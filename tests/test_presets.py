@@ -742,6 +742,10 @@ def test_cross_end_revision_freezes_real_experts_complete_ports_and_unchanged_de
         for name in ('server', 'client'):
             assert dag.input_ports(prefix + name)['sources'] == ([prefix + 'contract'] if stage == 'plan' else [])
     assert len(delivery.work.members) == 4 and len(delivery.review.members) == 3
+    units = {unit['id']: unit for unit in task['input']['work_units']}
+    assert units['server']['paths'] == ['src/server', 'tests/server']
+    assert units['client']['paths'] == ['src/client', 'tests/client']
+    assert units['integration-tests']['paths'] == ['tests/integration', 'docs/validation']
     leaves = {item['path']: item for item in graph['instances'] if item['kind'] == 'agent'}
     assert len(leaves) == task['budget']['model_invocations'] == 17
     base = installed['root']
@@ -852,28 +856,47 @@ def test_revision_impact_finds_cross_end_limit_before_shared_work_publication(tm
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Budgeted native preparation requires Linux/WSL2')
-def test_cross_end_revision_prepares_exact_member_slots_on_the_original_native_owner(registration, tmp_path):
+def test_cross_end_revision_prepares_exact_member_slots_on_the_original_native_owner(registration):
     state, project = registration
     example = Path(__file__).parents[1] / 'examples/composition/development-specialists'
-    published = runpy.run_path(str(example / 'publish.py'))['publish'](state, example, version='1.0.0')
-    definition = json.loads((example / 'task.example.json').read_bytes())
-    definition['starting_sha'] = subprocess.check_output(['git', '-C', project['repo'], 'rev-parse', 'HEAD'], text=True).strip()
-    definition['issue_id'] = '1'
-    definition['composition'].update(manifest=published['manifest']['path'], manifest_digest=published['manifest']['digest'])
-    project['allowed_paths'] = definition['input']['allowed_paths']
+    publish = runpy.run_path(str(example / 'publish.py'))['publish']
+    split = publish(state, example, version='1.0.0')
+    control = publish(state, example, version='1.0.0', single_owner=True)
+    split_task = json.loads((example / 'task.example.json').read_bytes())
+    control_task = control['task']
+    assert control['references']['preparation'] == split['references']['preparation']
+    split_review, control_review = (
+        next(node['ref'] for node in result['publications']['delivery']['definition']['nodes'] if node['id'] == 'review')
+        for result in (split, control)
+    )
+    assert split_review == control_review
+    assert split_task['composition']['preparation'] == control_task['composition']['preparation']
+    assert split_task['budget'] == control_task['budget']
+    assert split_task['input']['acceptance'] == control_task['input']['acceptance']
+    assert split_task['input']['allowed_paths'] == control_task['input']['allowed_paths']
+    assert control_task['input']['work_units'][0]['paths'] == [
+        path for unit in split_task['input']['work_units'][:-1] for path in unit['paths']
+    ]
+    assert control_task['input']['work_units'][1]['depends_on'] == ['owner']
+    starting_sha = subprocess.check_output(['git', '-C', project['repo'], 'rev-parse', 'HEAD'], text=True).strip()
+    project['allowed_paths'] = split_task['input']['allowed_paths']
     registrations.register(state, project, 0)
-    prepared = tasks.prepare(state, 'demo', definition, 1)
-    assert prepared['status'] == 'prepared'
-    preview = tasks.preview(state, 'demo', definition, 1)
-    document = preview['files']['task.spec.json']
-    execution_input(document).require_submission()
-    assert document['schema_version'] == 12 and len(document['budget']['slots']) == 17
-    assert document['budget']['instance'] == prepared['budget']
-    assert document['composition']['preparation']['protocol'] == 'preparation-dag-v1'
-    graph = task_envelopes.manifest_graph(document['composition']['manifest'])
-    assert {item['path'] for item in graph['instances'] if item['kind'] == 'agent'} == (
-        document['composition']['preparation']['members'].keys()
-        | document['composition']['execution']['members'].keys() | document['composition']['members'].keys())
-    created = tasks.create(state, 'demo', definition, 1, preview['preview_sha256'], prepare_sha256=prepared['prepare_sha256'])
-    assert created['status'] == 'published' and created['execution_started_by_operation'] is False
-    assert tasks.show(state, 'demo', definition['task_id'])['admission_envelope'] == document
+
+    for definition, published, slots in ((split_task, split, 17), (control_task, control, 15)):
+        definition.update(starting_sha=starting_sha, issue_id='1')
+        definition['composition'].update(manifest=published['manifest']['path'], manifest_digest=published['manifest']['digest'])
+        prepared = tasks.prepare(state, 'demo', definition, 1)
+        assert prepared['status'] == 'prepared'
+        preview = tasks.preview(state, 'demo', definition, 1)
+        document = preview['files']['task.spec.json']
+        execution_input(document).require_submission()
+        assert document['schema_version'] == 12 and len(document['budget']['slots']) == slots
+        assert document['budget']['instance'] == prepared['budget']
+        assert document['composition']['preparation']['protocol'] == 'preparation-dag-v1'
+        graph = task_envelopes.manifest_graph(document['composition']['manifest'])
+        assert {item['path'] for item in graph['instances'] if item['kind'] == 'agent'} == (
+            document['composition']['preparation']['members'].keys()
+            | document['composition']['execution']['members'].keys() | document['composition']['members'].keys())
+        created = tasks.create(state, 'demo', definition, 1, preview['preview_sha256'], prepare_sha256=prepared['prepare_sha256'])
+        assert created['status'] == 'published' and created['execution_started_by_operation'] is False
+        assert tasks.show(state, 'demo', definition['task_id'])['admission_envelope'] == document

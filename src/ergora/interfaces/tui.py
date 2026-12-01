@@ -1,0 +1,1012 @@
+"""Lightweight inline streaming TUI for Ergora (Obsidian Minimal).
+
+Follows Claude Code and Codex terminal ergonomics: inline scrollback (no
+alternate-screen takeover), five input prefixes (``/``, ``@``, ``!``, ``#``,
+``?``), customizable keybindings, fast skippable character animations, and an
+in-session two-step Goal Lock draft/freeze workflow (persistent backend
+Supervisor enforcement attaches with ``ERG-GOAL-01``).
+
+Uses ``prompt_toolkit`` and ``rich`` when the optional ``ergora[tui]`` extra is
+installed, and falls back to a pure-stdlib inline REPL otherwise.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import ergora.agents.runs as agent_runs
+import ergora.configuration.projects as projects
+from ergora import __version__
+from ergora.interfaces.animation_importer import CURATED_CODEX_PETS
+from ergora.interfaces.animations import (
+    VALID_MODES,
+    catalog,
+    load_local_packs,
+    play_startup_animation,
+    render_ci_banner,
+    render_frame,
+    select_animation,
+)
+from ergora.interfaces.brand import (
+    BRAND_NAME,
+    GLYPH_INLINE_ASCII,
+    GLYPH_INLINE_UNICODE,
+    OBSIDIAN_PALETTE,
+)
+from ergora.interfaces.keybindings import format_cheat_sheet, load_keybindings
+from ergora.storage.state import State, now
+
+MODE_ORDER: tuple[str, ...] = ("plan", "guided", "goal_lock")
+MAX_SHELL_OUTPUT_CHARS = 8192
+SHELL_TIMEOUT_SECONDS = 30
+DIFF_TIMEOUT_SECONDS = 10
+
+SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("/goal", "Manage local session Goal Lock draft/contract (pending ERG-GOAL-01 backend)"),
+    ("/plan", "Switch to read-only Plan mode before editing"),
+    ("/status", "Show workspace, project, and local Goal Lock summary"),
+    ("/approve", "Confirm pending local Goal Lock draft or inspect approval status"),
+    ("/stop", "Stop active turn or stop local Goal Lock"),
+    ("/dag", "Show active project tasks and DAG summary"),
+    ("/agents", "Show agent runs, sessions, and local Goal Lock state"),
+    ("/review", "Show review queue and independent verification gates"),
+    ("/evidence", "Show verification evidence summary"),
+    ("/diff", "Show git working-tree summary for active project"),
+    ("/rewind", "Inspect checkpoints and rewind session notes/transcript"),
+    ("/clear", "Clear session transcript while preserving active local Goal Lock"),
+    ("/model", "Show or switch session model preference"),
+    ("/permissions", "Show current execution mode and approval boundary"),
+    ("/context", "Show pinned @references, #constraints, and session context"),
+    ("/compact", "Compact transcript while preserving #constraints and Goal Lock"),
+    ("/resume", "List recent sessions for active project"),
+    ("/init", "Show quick Ergora project setup and onboarding commands"),
+    ("/config", "Show active TUI theme, animation, and keybindings settings"),
+    ("/console", "Show local Obsidian Web Console URL and launch command"),
+    ("/doctor", "Inspect local Ergora TUI, state, and optional extras readiness"),
+    ("/keymap", "Show customizable keyboard shortcuts (alias: /shortcuts)"),
+    ("/theme", "Inspect Obsidian palette, switch animation mode, or preview animation"),
+    ("/pet", "Browse curated awesome-codex-pet slugs or list installed local packs"),
+    ("/help", "Show all slash commands and input prefixes"),
+    ("/exit", "Exit the Ergora inline TUI (alias: /quit)"),
+)
+
+
+@dataclass(frozen=True)
+class TuiLaunchConfig:
+    """Configuration options for initializing a ``TuiSession`` or ``run_tui``."""
+
+    project: str | None = None
+    initial_mode: str = "guided"
+    model: str | None = None
+    resume_session: str | None = None
+    initial_prompt: str | None = None
+    goal: str | None = None
+    auto_confirm: bool = False
+    animation_mode: str = "default"
+    banner: bool = False
+    allow_shell: bool = False
+
+
+@dataclass(frozen=True)
+class ParsedInput:
+    """Normalized representation of one composer line across the five prefixes."""
+
+    kind: str  # command | context_ref | shell | note | help | prompt | empty
+    raw: str
+    command: str = ""
+    args: str = ""
+    refs: tuple[str, ...] = ()
+    body: str = ""
+
+
+@dataclass
+class LocalGoalContract:
+    """In-session frozen goal contract aligned with the upcoming ``ERG-GOAL-01`` schema."""
+
+    objective: str
+    non_negotiables: tuple[str, ...] = ()
+    verification_checks: tuple[str, ...] = ()
+    requested_stop_authority: str = "independent_verifier"
+    no_progress_rounds: int = 3
+    requested_supervisor_mode: str = "goal_mode"
+    scope: str = "local_session"
+    backend_binding: str = "pending (ERG-GOAL-01)"
+    contract_revision: int = 1
+    created_at: str = field(default_factory=now)
+    contract_sha256: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.contract_sha256:
+            canonical = {
+                "objective": self.objective,
+                "non_negotiables": list(self.non_negotiables),
+                "verification_checks": list(self.verification_checks),
+                "requested_stop_authority": self.requested_stop_authority,
+                "no_progress_rounds": self.no_progress_rounds,
+                "requested_supervisor_mode": self.requested_supervisor_mode,
+                "scope": self.scope,
+                "contract_revision": self.contract_revision,
+            }
+            self.contract_sha256 = hashlib.sha256(
+                json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "objective": self.objective,
+            "non_negotiables": list(self.non_negotiables),
+            "verification_checks": list(self.verification_checks),
+            "requested_stop_authority": self.requested_stop_authority,
+            "no_progress_rounds": self.no_progress_rounds,
+            "requested_supervisor_mode": self.requested_supervisor_mode,
+            "scope": self.scope,
+            "backend_binding": self.backend_binding,
+            "contract_revision": self.contract_revision,
+            "created_at": self.created_at,
+            "contract_sha256": self.contract_sha256,
+        }
+
+
+@dataclass
+class LocalGoalState:
+    """In-session lifecycle state for the local TUI Goal Lock."""
+
+    status: str = "inactive"  # inactive | draft | locked | paused | stopped
+    enforcement: str = "inactive"  # inactive | local_session_only
+    draft: LocalGoalContract | None = None
+    active: LocalGoalContract | None = None
+    stop_reason: str | None = None
+    history: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "enforcement": self.enforcement,
+            "scope": "local_session",
+            "backend_binding": "pending (ERG-GOAL-01)",
+            "draft": self.draft.to_dict() if self.draft else None,
+            "active": self.active.to_dict() if self.active else None,
+            "stop_reason": self.stop_reason,
+            "revisions": len(self.history),
+        }
+
+
+@dataclass
+class CommandResult:
+    """Structured result emitted by ``TuiSession.handle_line``."""
+
+    output: str
+    should_exit: bool = False
+    status: str = "ok"
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+def _truncate_output(text: str, limit: int = MAX_SHELL_OUTPUT_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + f"\n... (output truncated at {limit} chars)"
+
+
+def parse_input_line(raw: str) -> ParsedInput:
+    """Parse one input line into command, @ref, !shell, #note, ?help, or prompt."""
+    stripped = raw.strip()
+    if not stripped:
+        result = ParsedInput(kind="empty", raw=raw)
+    elif stripped == "?":
+        result = ParsedInput(kind="help", raw=raw)
+    elif stripped.startswith("/"):
+        parts = stripped.split(None, 1)
+        result = ParsedInput(kind="command", raw=raw, command=parts[0].lower(), args=parts[1].strip() if len(parts) > 1 else "")
+    elif stripped.startswith("!"):
+        result = ParsedInput(kind="shell", raw=raw, body=stripped[1:].strip())
+    elif stripped.startswith("#"):
+        result = ParsedInput(kind="note", raw=raw, body=stripped[1:].strip())
+    else:
+        tokens = stripped.split()
+        refs = tuple(token[1:] for token in tokens if token.startswith("@") and len(token) > 1)
+        if refs:
+            remainder = " ".join(token for token in tokens if not (token.startswith("@") and len(token) > 1))
+            result = ParsedInput(kind="context_ref", raw=raw, refs=refs, body=remainder)
+        else:
+            result = ParsedInput(kind="prompt", raw=raw, body=stripped)
+    return result
+
+
+class TuiSession:
+    """Stateful inline TUI controller backed by Ergora's local State."""
+
+    def __init__(
+        self,
+        state: State,
+        config: TuiLaunchConfig | None = None,
+        *,
+        color: bool = True,
+    ) -> None:
+        cfg = config or TuiLaunchConfig()
+        if cfg.animation_mode not in VALID_MODES:
+            raise ValueError(f"Unsupported animation mode: {cfg.animation_mode!r}")
+        if cfg.initial_mode not in MODE_ORDER:
+            raise ValueError(f"Unsupported execution mode: {cfg.initial_mode!r}")
+        self.state = state
+        self.project = cfg.project or self._infer_default_project()
+        self.mode = cfg.initial_mode
+        self.model = cfg.model
+        self.resume_session = cfg.resume_session
+        self.animation_mode = cfg.animation_mode
+        self.allow_shell = cfg.allow_shell
+        self.color = color
+        self.verbose_transcript = False
+        self.goal_state = LocalGoalState()
+        self.pinned_refs: list[str] = []
+        self.constraints: list[str] = []
+        self.queued_prompts: list[str] = []
+        self.transcript: list[dict[str, str]] = []
+        self.checkpoints: list[dict[str, Any]] = []
+
+    def _infer_default_project(self) -> str | None:
+        try:
+            items = projects.list_projects(self.state)
+        except Exception:
+            return None
+        if len(items) == 1:
+            return str(items[0].get("id") or "") or None
+        return None
+
+    def cycle_mode(self) -> str:
+        """Cycle Plan -> Guided -> Goal Lock view mode (bound to Shift+Tab; never alters Goal Lock state)."""
+        idx = MODE_ORDER.index(self.mode)
+        self.mode = MODE_ORDER[(idx + 1) % len(MODE_ORDER)]
+        return self.mode
+
+    def queue_prompt(self, text: str) -> int:
+        """Queue a follow-up prompt (bound to Tab)."""
+        cleaned = text.strip()
+        if cleaned:
+            self.queued_prompts.append(cleaned)
+        return len(self.queued_prompts)
+
+    def snapshot_checkpoint(self, label: str) -> dict[str, Any]:
+        snap = {
+            "index": len(self.checkpoints) + 1,
+            "label": label,
+            "created_at": now(),
+            "mode": self.mode,
+            "transcript_len": len(self.transcript),
+            "constraints": list(self.constraints),
+            "pinned_refs": list(self.pinned_refs),
+        }
+        self.checkpoints.append(snap)
+        return snap
+
+    def hud_line(self) -> str:
+        """Return one-line Obsidian header / bottom-toolbar HUD summary."""
+        glyph = GLYPH_INLINE_UNICODE if self.color else GLYPH_INLINE_ASCII
+        proj = self.project or "no-project"
+        mode_tag = self.mode.upper().replace("_", " ")
+        if self.goal_state.status == "locked" and self.goal_state.active is not None:
+            short_sha = self.goal_state.active.contract_sha256[:8]
+            pending_note = " +amend-draft" if self.goal_state.draft is not None else ""
+            goal_tag = f"LOCAL GOAL LOCK rev.{self.goal_state.active.contract_revision} ({short_sha}){pending_note} [in-session]"
+        elif self.goal_state.status == "draft":
+            goal_tag = "LOCAL GOAL DRAFT (awaiting /goal confirm)"
+        elif self.goal_state.status == "paused" and self.goal_state.active is not None:
+            goal_tag = f"LOCAL GOAL PAUSED rev.{self.goal_state.active.contract_revision}"
+        else:
+            goal_tag = "local-goal=inactive"
+        return f"{glyph} {BRAND_NAME} v{__version__} | project={proj} | mode={mode_tag} | {goal_tag}"
+
+    def prepare_goal_draft(self, objective: str, *, auto_confirm: bool = False) -> CommandResult:
+        """Prepare a local Goal Lock contract draft; freeze immediately if ``auto_confirm``."""
+        text = objective.strip()
+        if not text:
+            return CommandResult(
+                output="Usage: /goal <objective> [--yes]  or  /goal status|confirm|pause|resume|amend|stop",
+                status="error",
+            )
+        next_rev = len(self.goal_state.history) + 1
+        draft = LocalGoalContract(
+            objective=text,
+            non_negotiables=tuple(self.constraints),
+            verification_checks=("independent_acceptance_evidence", "no_unverified_stop"),
+            contract_revision=next_rev,
+        )
+        self.goal_state.draft = draft
+        if auto_confirm:
+            return self.confirm_goal_draft()
+        if self.goal_state.active is None:
+            self.goal_state.status = "draft"
+        lines = [
+            "Local Goal Contract Draft (Step 1/2 — not yet locked; in-session until ERG-GOAL-01 backend binds):",
+            f"  Objective         : {draft.objective}",
+            f"  Scope             : {draft.scope} ({draft.backend_binding})",
+            f"  Requested Mode    : {draft.requested_supervisor_mode} (stop_authority={draft.requested_stop_authority})",
+            f"  No-Progress Limit : {draft.no_progress_rounds} rounds",
+            f"  Revision          : rev.{draft.contract_revision}",
+            f"  Contract SHA-256  : {draft.contract_sha256}",
+        ]
+        if draft.non_negotiables:
+            lines.append("  Non-Negotiables   : " + "; ".join(draft.non_negotiables))
+        lines.append("Run `/goal confirm` (or `/approve`) to activate the local session Goal Lock, or `/goal cancel`.")
+        return CommandResult(output="\n".join(lines), data={"goal": self.goal_state.to_dict()})
+
+    def confirm_goal_draft(self) -> CommandResult:
+        """Step 2/2: freeze pending draft as the active local-session Goal Lock."""
+        if self.goal_state.draft is None:
+            return CommandResult(output="No pending goal draft. Run `/goal <objective>` first.", status="error")
+        frozen = self.goal_state.draft
+        self.goal_state.draft = None
+        self.goal_state.active = frozen
+        self.goal_state.status = "locked"
+        self.goal_state.enforcement = "local_session_only"
+        self.goal_state.stop_reason = None
+        self.goal_state.history.append(frozen.to_dict())
+        self.mode = "goal_lock"
+        self.snapshot_checkpoint(f"goal-lock-rev-{frozen.contract_revision}")
+        output = (
+            f"LOCAL GOAL LOCKED (rev.{frozen.contract_revision}, sha={frozen.contract_sha256[:12]}).\n"
+            f"Scope: in-session TUI guard active (blocks accidental /exit and preserves contract digest; "
+            f"persistent backend Supervisor enforcement attaches with ERG-GOAL-01).\n"
+            f"Objective: {frozen.objective}"
+        )
+        return CommandResult(output=output, data={"goal": self.goal_state.to_dict()})
+
+    def _goal_status(self) -> CommandResult:
+        state_doc = self.goal_state.to_dict()
+        if self.goal_state.active is not None:
+            active = self.goal_state.active
+            text = (
+                f"Local Goal Lock: {self.goal_state.status} (enforcement={self.goal_state.enforcement}; {active.backend_binding})\n"
+                f"  Revision   : rev.{active.contract_revision} ({active.contract_sha256[:12]})\n"
+                f"  Objective  : {active.objective}\n"
+                f"  Pending    : {'amend draft awaiting /goal confirm' if self.goal_state.draft else 'none'}"
+            )
+        elif self.goal_state.draft is not None:
+            text = (
+                f"Local Goal Lock: draft pending confirmation ({self.goal_state.draft.contract_sha256[:12]})\n"
+                f"  Objective  : {self.goal_state.draft.objective}\n"
+                "  Next step  : /goal confirm"
+            )
+        else:
+            text = "Local Goal Lock: inactive (in-session). Run `/goal <objective>` to draft a contract."
+        return CommandResult(output=text, data={"goal": state_doc})
+
+    def _goal_cancel(self, _rest: str) -> CommandResult:
+        if self.goal_state.draft is None:
+            return CommandResult(output="No pending goal draft to cancel.", data={"goal": self.goal_state.to_dict()})
+        self.goal_state.draft = None
+        if self.goal_state.status == "draft":
+            self.goal_state.status = "inactive"
+        return CommandResult(
+            output=f"Cancelled pending goal draft (status remains {self.goal_state.status}).",
+            data={"goal": self.goal_state.to_dict()},
+        )
+
+    def _goal_pause(self, _rest: str) -> CommandResult:
+        if self.goal_state.status != "locked" or self.goal_state.active is None:
+            return CommandResult(output="No locked local Goal Lock to pause.", status="error")
+        self.goal_state.status = "paused"
+        return CommandResult(
+            output="Local Goal Lock paused (contract preserved; run `/goal resume` to re-lock).",
+            data={"goal": self.goal_state.to_dict()},
+        )
+
+    def _goal_resume(self, _rest: str) -> CommandResult:
+        if self.goal_state.status != "paused" or self.goal_state.active is None:
+            return CommandResult(
+                output="No paused local Goal Lock to resume. Run `/goal <objective>` to draft a new one.",
+                status="error",
+            )
+        self.goal_state.status = "locked"
+        self.goal_state.enforcement = "local_session_only"
+        self.mode = "goal_lock"
+        return CommandResult(
+            output=f"Local Goal Lock resumed (rev.{self.goal_state.active.contract_revision}, in-session).",
+            data={"goal": self.goal_state.to_dict()},
+        )
+
+    def _goal_stop(self, rest: str) -> CommandResult:
+        reason = rest or "explicit user stop"
+        self.goal_state.status = "stopped"
+        self.goal_state.enforcement = "inactive"
+        self.goal_state.stop_reason = reason
+        self.goal_state.active = None
+        self.goal_state.draft = None
+        self.mode = "guided"
+        return CommandResult(
+            output=f"Local Goal Lock stopped by human override (reason: {reason}). Re-locking requires a new `/goal` draft.",
+            data={"goal": self.goal_state.to_dict()},
+        )
+
+    def _goal_amend(self, rest: str) -> CommandResult:
+        if not rest:
+            return CommandResult(output="Usage: /goal amend <updated objective>", status="error")
+        return self.prepare_goal_draft(rest, auto_confirm=False)
+
+    def _cmd_goal(self, args: str) -> CommandResult:
+        if not args or args == "status":
+            return self._goal_status()
+        parts = args.split(None, 1)
+        sub = parts[0].lower()
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        sub_handlers: dict[str, Callable[[str], CommandResult]] = {
+            "confirm": lambda _: self.confirm_goal_draft(),
+            "cancel": self._goal_cancel,
+            "pause": self._goal_pause,
+            "resume": self._goal_resume,
+            "stop": self._goal_stop,
+            "amend": self._goal_amend,
+        }
+        if sub in sub_handlers:
+            return sub_handlers[sub](rest)
+        objective = rest if sub == "on" else args
+        auto_confirm = False
+        if objective.endswith(" --yes"):
+            auto_confirm = True
+            objective = objective[: -len(" --yes")].strip()
+        elif objective.startswith("--yes "):
+            auto_confirm = True
+            objective = objective[len("--yes ") :].strip()
+        return self.prepare_goal_draft(objective, auto_confirm=auto_confirm)
+
+    def _cmd_plan(self, _args: str) -> CommandResult:
+        self.mode = "plan"
+        return CommandResult(output="Switched to PLAN mode (read-only analysis before making edits).")
+
+    def _cmd_approve(self, _args: str) -> CommandResult:
+        if self.goal_state.draft is not None:
+            return self.confirm_goal_draft()
+        return CommandResult(output="No pending in-session approval or goal draft.")
+
+    def _cmd_stop(self, args: str) -> CommandResult:
+        if self.goal_state.status in ("locked", "paused"):
+            return self._goal_stop(args)
+        self.queued_prompts.clear()
+        return CommandResult(output="Cleared queued turns; no active local Goal Lock running.")
+
+    def _cmd_dag(self, _args: str) -> CommandResult:
+        items = projects.list_projects(self.state)
+        lines = [f"Registered projects ({len(items)}):"]
+        for item in items[:10]:
+            marker = "*" if item.get("id") == self.project else " "
+            lines.append(f"  {marker} {item.get('id')} -> {item.get('repo')}")
+        if not items:
+            lines.append("  (none yet — register a project via `ergora project add <id> <repo>`)")
+        return CommandResult(output="\n".join(lines), data={"projects": items})
+
+    def _cmd_agents(self, _args: str) -> CommandResult:
+        lines = [
+            f"Local Goal Lock : {self.goal_state.status} (enforcement={self.goal_state.enforcement})",
+            f"Active project  : {self.project or '(none selected)'}",
+        ]
+        runs: list[dict[str, Any]] = []
+        if self.project:
+            try:
+                runs = agent_runs.runs(self.state, self.project)
+            except Exception:
+                runs = []
+        lines.append(f"Recorded runs   : {len(runs)}")
+        for run in runs[:5]:
+            lines.append(f"  - {run.get('id', '?')} [{run.get('role', '?')}] status={run.get('status', '?')}")
+        return CommandResult(output="\n".join(lines), data={"runs": runs, "goal": self.goal_state.to_dict()})
+
+    def _cmd_review(self, _args: str) -> CommandResult:
+        return CommandResult(
+            output=(
+                "Independent verification & review gates:\n"
+                "  - Review packets  : ergora review ...\n"
+                "  - Task acceptance : ergora campaign ...\n"
+                f"  - Local Goal Lock : {self.goal_state.status} (backend binding pending ERG-GOAL-01)"
+            )
+        )
+
+    def _cmd_evidence(self, _args: str) -> CommandResult:
+        return CommandResult(
+            output=(
+                f"State directory: {self.state.root}\n"
+                f"Active project : {self.project or '(none)'}\n"
+                "Inspect task and verification receipts via `ergora task ...` or the Obsidian Web Console."
+            )
+        )
+
+    def _cmd_diff(self, _args: str) -> CommandResult:
+        repo_path: Path | None = None
+        if self.project:
+            for item in projects.list_projects(self.state):
+                if item.get("id") == self.project and item.get("repo"):
+                    repo_path = Path(str(item["repo"]))
+                    break
+        target = repo_path if repo_path and repo_path.is_dir() else Path.cwd()
+        try:
+            proc = subprocess.run(
+                ["git", "status", "--short", "--branch"],
+                cwd=target,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=DIFF_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return CommandResult(output=f"git status timed out after {DIFF_TIMEOUT_SECONDS}s at {target}", status="error")
+        except OSError as error:
+            return CommandResult(output=f"Could not inspect git diff status: {error}", status="error")
+        if proc.returncode != 0:
+            return CommandResult(output=f"Not a git repository: {target}")
+        return CommandResult(output=_truncate_output(proc.stdout.strip()) or f"Clean working tree at {target}")
+
+    def _cmd_rewind(self, args: str) -> CommandResult:
+        if not self.checkpoints:
+            return CommandResult(output="No checkpoints recorded in this session yet.")
+        if not args:
+            lines = ["Session checkpoints (run `/rewind <index>` to restore):"]
+            for snap in self.checkpoints:
+                lines.append(f"  [{snap['index']}] {snap['label']} (mode={snap['mode']}, turns={snap['transcript_len']})")
+            return CommandResult(output="\n".join(lines))
+        try:
+            idx = int(args.strip())
+        except ValueError:
+            return CommandResult(output="Usage: /rewind <checkpoint-index>", status="error")
+        if idx < 1 or idx > len(self.checkpoints):
+            return CommandResult(output=f"Checkpoint index out of range (1..{len(self.checkpoints)})", status="error")
+        snap = self.checkpoints[idx - 1]
+        self.transcript = self.transcript[: snap["transcript_len"]]
+        self.constraints = list(snap["constraints"])
+        self.pinned_refs = list(snap["pinned_refs"])
+        self.mode = str(snap["mode"])
+        return CommandResult(output=f"Rewound session to checkpoint [{idx}] {snap['label']}.")
+
+    def _cmd_model(self, args: str) -> CommandResult:
+        if args.strip():
+            self.model = args.strip()
+            return CommandResult(output=f"Session model preference set to {self.model!r}.")
+        return CommandResult(
+            output=(
+                f"Active project : {self.project or '(none)'}\n"
+                f"Session model  : {self.model or '(project default)'}\n"
+                "Pass `/model <name>` to set a session model preference, or inspect bindings via `ergora project show`."
+            )
+        )
+
+    def _cmd_permissions(self, _args: str) -> CommandResult:
+        return CommandResult(
+            output=(
+                f"Execution mode   : {self.mode}\n"
+                f"Local Goal Lock  : {self.goal_state.status} (enforcement={self.goal_state.enforcement})\n"
+                f"Inline !shell    : {'enabled' if self.allow_shell else 'preview-only (pass --allow-shell to execute)'}\n"
+                "Cycle view mode anytime with Shift+Tab."
+            )
+        )
+
+    def _cmd_context(self, _args: str) -> CommandResult:
+        lines = [
+            f"Project        : {self.project or '(none)'}",
+            f"Transcript len : {len(self.transcript)} entries",
+            f"Queued prompts : {len(self.queued_prompts)}",
+            f"Pinned @refs   : {', '.join(self.pinned_refs) if self.pinned_refs else '(none)'}",
+            f"Constraints (#): {len(self.constraints)}",
+        ]
+        for idx, note in enumerate(self.constraints, 1):
+            lines.append(f"  #{idx} {note}")
+        return CommandResult(output="\n".join(lines))
+
+    def _cmd_compact(self, _args: str) -> CommandResult:
+        before = len(self.transcript)
+        self.transcript = self.transcript[-4:]
+        return CommandResult(
+            output=(
+                f"Compacted transcript ({before} -> {len(self.transcript)} entries); "
+                f"preserved {len(self.constraints)} #constraints and active Goal Lock."
+            )
+        )
+
+    def _cmd_resume(self, _args: str) -> CommandResult:
+        if not self.project:
+            return CommandResult(output="Select a project (`ergora tui --project <id>`) to list resumable sessions.")
+        try:
+            payload = agent_runs.sessions(self.state, self.project, after=0, limit=10)
+        except Exception as error:
+            return CommandResult(output=f"Could not list sessions: {error}", status="error")
+        items = payload.get("sessions", []) if isinstance(payload, dict) else []
+        if not items:
+            return CommandResult(output=f"No recorded sessions for project {self.project!r}.")
+        lines = [f"Recent sessions for {self.project}:"]
+        for item in items:
+            lines.append(f"  - {item.get('session_id', '?')} ({item.get('status', '?')})")
+        return CommandResult(output="\n".join(lines))
+
+    def _cmd_console(self, _args: str) -> CommandResult:
+        return CommandResult(
+            output="Obsidian Web Console: run `ergora console` (or `ergora serve`) and open http://127.0.0.1:8977/"
+        )
+
+    def _cmd_doctor(self, _args: str) -> CommandResult:
+        extras = {
+            name: importlib.util.find_spec(mod) is not None
+            for name, mod in (
+                ("prompt_toolkit", "prompt_toolkit"),
+                ("rich", "rich"),
+                ("Pillow", "PIL"),
+                ("fastapi", "fastapi"),
+            )
+        }
+        installed_packs = load_local_packs(self.state.root)
+        lines = [
+            f"{BRAND_NAME} TUI Doctor (v{__version__}):",
+            f"  State root        : {self.state.root}",
+            f"  Default theme     : obsidian ({OBSIDIAN_PALETTE['bg_canvas']})",
+            f"  Animation mode    : {self.animation_mode}",
+            f"  Local anim packs  : {len(installed_packs)}",
+            "  Optional packages : " + ", ".join(f"{k}={'ok' if v else 'missing'}" for k, v in extras.items()),
+        ]
+        return CommandResult(output="\n".join(lines), data={"extras": extras})
+
+    def _cmd_keymap(self, _args: str) -> CommandResult:
+        return CommandResult(
+            output=format_cheat_sheet(self.state.root),
+            data={"bindings": load_keybindings(self.state.root)},
+        )
+
+    def _cmd_theme(self, args: str) -> CommandResult:
+        parts = args.split()
+        if parts and parts[0] in VALID_MODES:
+            self.animation_mode = parts[0]
+            return CommandResult(output=f"Animation mode set to {self.animation_mode!r}.")
+        if parts and parts[0] == "preview":
+            scene = parts[1] if len(parts) > 1 else "startup"
+            pack = select_animation(scene, home=self.state.root, mode=self.animation_mode)
+            if pack is None:
+                return CommandResult(output="Animations are currently off (`/theme default` to re-enable).")
+            frame = render_frame(pack, -1, color=self.color)
+            return CommandResult(output=f"[{pack['category']}:{pack['id']}]\n{frame}", data={"animation": pack})
+        items = catalog(self.state.root)
+        geo = sum(1 for item in items if item["category"] == "geometry")
+        eggs = sum(1 for item in items if item["category"] == "easter_egg")
+        return CommandResult(
+            output=(
+                f"Theme: Obsidian Minimal (bg={OBSIDIAN_PALETTE['bg_canvas']}, accent={OBSIDIAN_PALETTE['accent_primary']})\n"
+                f"Animation mode: {self.animation_mode} (90% geometry={geo} packs / 10% easter_egg={eggs} packs)\n"
+                "Usage: /theme minimal|default|fun|off  or  /theme preview [scene]"
+            )
+        )
+
+    def _cmd_pet(self, args: str) -> CommandResult:
+        if args.strip() == "list":
+            local = load_local_packs(self.state.root)
+            if not local:
+                return CommandResult(
+                    output="No local pet packs installed yet. Install via `ergora pet install awesome-codex-pet/<slug>`."
+                )
+            lines = [f"Installed local character packs ({len(local)}):"]
+            for pack in local[:20]:
+                lines.append(f"  - {pack['id']} [{pack['scene']}] {pack['title']}")
+            return CommandResult(output="\n".join(lines))
+        lines = [
+            f"Curated awesome-codex-pet catalog ({len(CURATED_CODEX_PETS)} verified v2 pets, local CC BY-NC 4.0 install):"
+        ]
+        for pet in CURATED_CODEX_PETS[:10]:
+            lines.append(f"  - {pet['slug']:<34} {pet['name']} by @{pet['author']}")
+        lines.append("Install locally via `ergora pet install awesome-codex-pet/<slug>` (or `ergora pet catalog`).")
+        return CommandResult(output="\n".join(lines))
+
+    def _cmd_help(self, _args: str) -> CommandResult:
+        lines = [
+            "Prefixes: /command  @path/ref  !shell  #constraint-note  ?shortcuts",
+            "Slash commands:",
+        ]
+        for cmd, desc in SLASH_COMMANDS:
+            lines.append(f"  {cmd:<14} {desc}")
+        return CommandResult(output="\n".join(lines))
+
+    def _cmd_status(self, _args: str) -> CommandResult:
+        items = projects.list_projects(self.state)
+        lines = [
+            self.hud_line(),
+            f"  State root      : {self.state.root}",
+            f"  Projects        : {len(items)}",
+            f"  Model           : {self.model or '(project default)'}",
+            f"  Resumed session : {self.resume_session or '(new)'}",
+            f"  Turns / Notes   : {len(self.transcript)} turns, {len(self.constraints)} #constraints",
+        ]
+        return CommandResult(output="\n".join(lines), data={"goal": self.goal_state.to_dict(), "mode": self.mode})
+
+    def _cmd_clear(self, _args: str) -> CommandResult:
+        cleared = len(self.transcript)
+        self.transcript.clear()
+        self.queued_prompts.clear()
+        note = " (active local Goal Lock preserved)" if self.goal_state.status == "locked" else ""
+        return CommandResult(output=f"Cleared {cleared} transcript entries{note}.")
+
+    def _cmd_init(self, _args: str) -> CommandResult:
+        return CommandResult(
+            output=(
+                "Ergora Quick Init:\n"
+                "  1. Register project : ergora project add <id> <repo-path>\n"
+                "  2. Check readiness  : ergora doctor\n"
+                "  3. Open Web Console : ergora console\n"
+                "  4. Lock a target    : /goal <objective> -> /goal confirm"
+            )
+        )
+
+    def _cmd_config(self, _args: str) -> CommandResult:
+        return CommandResult(
+            output=(
+                f"Theme          : obsidian ({OBSIDIAN_PALETTE['bg_canvas']})\n"
+                f"Animation mode : {self.animation_mode}\n"
+                f"Execution mode : {self.mode}\n"
+                f"Model          : {self.model or '(project default)'}\n"
+                f"Keybindings    : {self.state.root / 'keybindings.json'}"
+            )
+        )
+
+    def _cmd_exit(self, args: str) -> CommandResult:
+        force = "--force" in args.split()
+        if self.goal_state.status == "locked" and not force:
+            return CommandResult(
+                output=(
+                    "Local Goal Lock is active (in-session guard). "
+                    "Run `/goal pause`, `/goal stop <reason>`, or `/exit --force` to leave."
+                ),
+                should_exit=False,
+                status="blocked",
+            )
+        return CommandResult(output="Leaving Ergora TUI.", should_exit=True)
+
+    def _dispatch_command(self, parsed: ParsedInput) -> CommandResult:
+        handlers: dict[str, Callable[[str], CommandResult]] = {
+            "/goal": self._cmd_goal,
+            "/plan": self._cmd_plan,
+            "/status": self._cmd_status,
+            "/approve": self._cmd_approve,
+            "/stop": self._cmd_stop,
+            "/dag": self._cmd_dag,
+            "/agents": self._cmd_agents,
+            "/review": self._cmd_review,
+            "/evidence": self._cmd_evidence,
+            "/diff": self._cmd_diff,
+            "/rewind": self._cmd_rewind,
+            "/clear": self._cmd_clear,
+            "/model": self._cmd_model,
+            "/permissions": self._cmd_permissions,
+            "/context": self._cmd_context,
+            "/compact": self._cmd_compact,
+            "/resume": self._cmd_resume,
+            "/init": self._cmd_init,
+            "/config": self._cmd_config,
+            "/console": self._cmd_console,
+            "/doctor": self._cmd_doctor,
+            "/keymap": self._cmd_keymap,
+            "/shortcuts": self._cmd_keymap,
+            "/theme": self._cmd_theme,
+            "/pet": self._cmd_pet,
+            "/help": self._cmd_help,
+            "/exit": self._cmd_exit,
+            "/quit": self._cmd_exit,
+        }
+        handler = handlers.get(parsed.command)
+        if handler is None:
+            return CommandResult(
+                output=f"Unknown command {parsed.command!r}. Type `/help` to list available commands.",
+                status="error",
+            )
+        return handler(parsed.args)
+
+    def _exec_shell_argv(self, argv: list[str], cwd: Path) -> CommandResult:
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=SHELL_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return CommandResult(
+                output=f"Command timed out after {SHELL_TIMEOUT_SECONDS}s (cwd={cwd}): {argv[0]}",
+                status="error",
+            )
+        except OSError as error:
+            return CommandResult(output=f"Command failed (cwd={cwd}): {error}", status="error")
+        combined = _truncate_output((proc.stdout + proc.stderr).strip())
+        return CommandResult(
+            output=combined or f"(exit {proc.returncode})",
+            status="ok" if proc.returncode == 0 else "error",
+            data={"returncode": proc.returncode, "cwd": str(cwd)},
+        )
+
+    def _handle_shell(self, command_text: str) -> CommandResult:
+        if not command_text:
+            return CommandResult(output="Usage: !<command> (executes without shell expansion when --allow-shell is set)")
+        try:
+            argv = shlex.split(command_text)
+        except ValueError as error:
+            return CommandResult(output=f"Invalid command syntax: {error}", status="error")
+        if not argv:
+            return CommandResult(output="Empty command.")
+        cwd = Path.cwd()
+        if not self.allow_shell:
+            return CommandResult(
+                output=f"[preview cwd={cwd}] !{' '.join(argv)} (restart with `ergora tui --allow-shell` to execute locally)"
+            )
+        return self._exec_shell_argv(argv, cwd)
+
+    def _handle_note(self, parsed: ParsedInput) -> CommandResult:
+        if not parsed.body:
+            return CommandResult(output="Usage: #<constraint or non-negotiable note>")
+        self.constraints.append(parsed.body)
+        self.snapshot_checkpoint(f"note-{len(self.constraints)}")
+        return CommandResult(output=f"Pinned constraint #{len(self.constraints)}: {parsed.body}")
+
+    def _handle_context_ref(self, parsed: ParsedInput) -> CommandResult:
+        for ref in parsed.refs:
+            if ref not in self.pinned_refs:
+                self.pinned_refs.append(ref)
+        self.transcript.append({"role": "user", "text": parsed.raw.strip()})
+        self.snapshot_checkpoint(f"ref-{len(self.pinned_refs)}")
+        suffix = f"\nRecorded prompt ({self.mode}): {parsed.body}" if parsed.body else ""
+        return CommandResult(output=f"Attached context reference(s): {', '.join(parsed.refs)}{suffix}")
+
+    def _handle_prompt(self, parsed: ParsedInput) -> CommandResult:
+        self.transcript.append({"role": "user", "text": parsed.body})
+        self.snapshot_checkpoint(f"turn-{len(self.transcript)}")
+        scope_note = (
+            f"bound to local Goal Lock rev.{self.goal_state.active.contract_revision}"
+            if self.goal_state.status == "locked" and self.goal_state.active is not None
+            else f"mode={self.mode}"
+        )
+        return CommandResult(output=f"[{scope_note}] Recorded turn #{len(self.transcript)}: {parsed.body}")
+
+    def handle_line(self, raw: str) -> CommandResult:
+        """Process one user input line and update session state."""
+        parsed = parse_input_line(raw)
+        dispatch: dict[str, Callable[[ParsedInput], CommandResult]] = {
+            "empty": lambda _: CommandResult(output=""),
+            "help": lambda _: self._cmd_keymap(""),
+            "command": self._dispatch_command,
+            "note": self._handle_note,
+            "shell": lambda p: self._handle_shell(p.body),
+            "context_ref": self._handle_context_ref,
+            "prompt": self._handle_prompt,
+        }
+        return dispatch[parsed.kind](parsed)
+
+
+def _build_prompt_session(session: TuiSession) -> Any:
+    from prompt_toolkit import PromptSession  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.completion import Completer, Completion  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.key_binding import KeyBindings  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.styles import Style  # pyright: ignore[reportMissingImports]
+
+    class _SlashCompleter(Completer):
+        def get_completions(self, document, complete_event):
+            text = document.text_before_cursor
+            if not text.startswith("/"):
+                return
+            lowered = text.lower()
+            for cmd, desc in SLASH_COMMANDS:
+                if cmd.startswith(lowered):
+                    yield Completion(cmd, start_position=-len(text), display_meta=desc)
+
+    kb = KeyBindings()
+
+    @kb.add("s-tab")
+    def _cycle_mode(event) -> None:
+        session.cycle_mode()
+        event.app.invalidate()
+
+    @kb.add("c-o")
+    def _toggle_verbose(event) -> None:
+        session.verbose_transcript = not session.verbose_transcript
+        event.app.invalidate()
+
+    style = Style.from_dict(
+        {
+            "bottom-toolbar": f"bg:{OBSIDIAN_PALETTE['bg_surface']} {OBSIDIAN_PALETTE['text_secondary']}",
+            "prompt": f"bold {OBSIDIAN_PALETTE['accent_primary']}",
+        }
+    )
+    return PromptSession(
+        completer=_SlashCompleter(),
+        key_bindings=kb,
+        style=style,
+        bottom_toolbar=lambda: f" {session.hud_line()}  |  Shift+Tab mode  /help commands  ? keys ",
+    )
+
+
+def _run_prompt_toolkit_loop(session: TuiSession) -> int:
+    prompt_session = _build_prompt_session(session)
+    while True:
+        try:
+            line = prompt_session.prompt("ergora> ")
+        except KeyboardInterrupt:
+            print("(interrupted — type /exit to quit)")
+            continue
+        except EOFError:
+            return 0
+        result = session.handle_line(line)
+        if result.output:
+            print(result.output)
+        if result.should_exit:
+            return 0
+
+
+def _emit_startup_header(
+    session: TuiSession,
+    cfg: TuiLaunchConfig,
+    *,
+    is_tty: bool,
+    inp: Any,
+    out: Any,
+) -> bool:
+    if is_tty:
+        play_startup_animation(out, stdin=inp, home=session.state.root, mode=cfg.animation_mode)
+    elif cfg.banner:
+        text_banner = render_ci_banner("startup", home=session.state.root, mode=cfg.animation_mode)
+        if text_banner:
+            out.write(text_banner + "\n")
+    out.write(session.hud_line() + "\n")
+    out.write("Type /help for commands, ? for shortcuts, or /goal <objective> to draft a local Goal Lock.\n")
+    if cfg.resume_session:
+        out.write(f"Bound to session: {cfg.resume_session}\n")
+    if cfg.goal:
+        res = session.prepare_goal_draft(cfg.goal, auto_confirm=cfg.auto_confirm)
+        if res.output:
+            out.write(res.output + "\n")
+    if cfg.initial_prompt:
+        prompt_res = session.handle_line(cfg.initial_prompt)
+        if prompt_res.output:
+            out.write(prompt_res.output + "\n")
+        if prompt_res.should_exit:
+            out.flush()
+            return True
+    out.flush()
+    return False
+
+
+def _run_stdlib_loop(session: TuiSession, *, is_tty: bool, inp: Any, out: Any) -> int:
+    while True:
+        if is_tty:
+            out.write("ergora> ")
+            out.flush()
+        raw = inp.readline()
+        if raw == "":
+            return 0
+        result = session.handle_line(raw)
+        if result.output:
+            out.write(result.output + "\n")
+            out.flush()
+        if result.should_exit:
+            return 0
+
+
+def run_tui(
+    state: State,
+    config: TuiLaunchConfig | None = None,
+    *,
+    stdin: Any | None = None,
+    stdout: Any | None = None,
+) -> int:
+    """Launch the Ergora inline streaming TUI with graceful stdlib fallback."""
+    cfg = config or TuiLaunchConfig()
+    out = sys.stdout if stdout is None else stdout
+    inp = sys.stdin if stdin is None else stdin
+    is_tty = bool(getattr(inp, "isatty", lambda: False)()) and bool(getattr(out, "isatty", lambda: False)())
+    session = TuiSession(state, cfg, color=is_tty and "NO_COLOR" not in os.environ)
+    if _emit_startup_header(session, cfg, is_tty=is_tty, inp=inp, out=out):
+        return 0
+    if not is_tty and cfg.initial_prompt and inp is sys.stdin:
+        return 0
+    if is_tty and inp is sys.stdin and out is sys.stdout and importlib.util.find_spec("prompt_toolkit") is not None:
+        return _run_prompt_toolkit_loop(session)
+    return _run_stdlib_loop(session, is_tty=is_tty, inp=inp, out=out)

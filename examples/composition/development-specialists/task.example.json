@@ -7,11 +7,12 @@
   "input": {
     "goal": "Change the one current interface used by the supplied server and client together. Establish its actual callers, data and failure contract from the exact baseline before planning; replace these illustrative paths with the real project scope.",
     "allowed_paths": [
-      "src/contracts", "src/server", "src/client", "tests/contracts", "tests/integration", "docs/contracts", "docs/validation"
+      "src/contracts", "src/server", "src/client", "tests/contracts", "tests/server", "tests/client",
+      "tests/integration", "docs/contracts", "docs/validation"
     ],
     "acceptance": [
       "The approved current contract accounts for every affected caller, supported input, output and failure path with source or check evidence.",
-      "Contract owns the shared fixture and interface specification; server and client use that exact contract and write only their separate implementation paths.",
+      "The shared fixture and interface specification have one owner. Both components and their tests conform to the exact contract.",
       "Integration checks consume both completed implementations and bind their results to the dependency-integrated candidate.",
       "Persistent data and recovery obligations are preserved and verified where affected; missing evidence blocks the relevant completion claim."
     ],
@@ -31,14 +32,14 @@
       {
         "id": "server",
         "depends_on": ["contract"],
-        "paths": ["src/server"],
-        "instructions": "Implement the approved server change from the complete contract result and fixture in the dependency-integrated candidate."
+        "paths": ["src/server", "tests/server"],
+        "instructions": "Implement the approved server change and its component tests from the complete contract result and fixture."
       },
       {
         "id": "client",
         "depends_on": ["contract"],
-        "paths": ["src/client"],
-        "instructions": "Implement the approved client change from the same complete contract result and fixture in the dependency-integrated candidate."
+        "paths": ["src/client", "tests/client"],
+        "instructions": "Implement the approved client change and its component tests from the same complete contract result and fixture."
       },
       {
         "id": "integration-tests",
@@ -66,7 +67,8 @@
       },
       "mode": "task-mcp",
       "repository_paths": [
-        "src/contracts", "src/server", "src/client", "tests/contracts", "tests/integration", "docs/contracts", "docs/validation"
+        "src/contracts", "src/server", "src/client", "tests/contracts", "tests/server", "tests/client",
+        "tests/integration", "docs/contracts", "docs/validation"
       ]
     },
     "execution": {
@@ -88,11 +90,11 @@
       },
       "root/development/work/server": {
         "binding": {"tool": "codex", "sandbox": "current-container", "model": "gpt-6.2-sol", "reasoning_effort": "max"},
-        "reason": "Explicit trusted-container selection for the scoped server writer."
+        "reason": "Explicit trusted-container selection for the server implementation and component tests."
       },
       "root/development/work/client": {
         "binding": {"tool": "codex", "sandbox": "current-container", "model": "gpt-6.2-sol", "reasoning_effort": "max"},
-        "reason": "Explicit trusted-container selection for the scoped client writer."
+        "reason": "Explicit trusted-container selection for the client implementation and component tests."
       },
       "root/development/work/integration-tests": {
         "binding": {"tool": "codex", "sandbox": "current-container", "model": "gpt-6.2-sol", "reasoning_effort": "max"},

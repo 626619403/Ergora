@@ -28,6 +28,7 @@ export async function api(path, body, method = "POST", decode) {
           : "") ||
       `HTTP ${response.status}`,
   );
+  error.status = response.status;
   error.response = result;
   throw error;
 }

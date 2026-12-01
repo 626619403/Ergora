@@ -21,6 +21,7 @@ Ergora 以包版本 `0.1.0` 发布，同时独立管理控制平面 SQLite 架�
 - **AST 权威写所有权门禁**（`_AUTHORITATIVE_WRITE_GATES`）：静态约束修改类 Temporal 工作流更新、工作区运行、原生登记/任务/训练 RPC、周期准入/停止见证、外部工单回写、离线备份与服务控制只能由声明的唯一网关模块调用，阻断直接导入、相对导入、别名导入、`getattr`、`importlib.import_module` 与通配符绕过。
 - **顶层包环与 SCC 棘轮**：`storage/` 与 `runtime/` 保持无环基础层且对其他 Ergora 包零出边；`interfaces/` 保持纯顶层传输层；历史遗留顶层包环（`ALLOWED_LEGACY_PACKAGE_CYCLE_PAIRS`）与 Tarjan 强连通分量成员（`ALLOWED_LEGACY_SCC_PACKAGES`）只减不增；跨测试 `from test_* import` 保持为 `0`。
 - **公共卫生与外部保密规则门禁**：递归扫描普通 UTF-8 文件与嵌套 ZIP 归档中的个人或主机路径，禁止在 `docs/` 下提交超过 1 MiB 的大型 HTML 归档，并支持通过 `ERGORA_CONFIDENTIAL_PATTERNS_FILE` 挂接仓库外的外部正则扫描规则。
+- **界面、CLI 与核心依赖极简门禁**：保持核心 `[project].dependencies` 极简（仅 `PyYAML` 与 `jsonschema`），要求非 TTY 与 JSON CLI 输出零 ANSI 转义污染，禁止在 `src/ergora/data/console/` 下提交第三方位图/视频素材或外部 CDN 链接，禁止 `innerHTML`/`outerHTML`/`document.write` 注入面与内联 HTML 事件处理器，并核验 Obsidian 暗色工作室外壳保留全部既有控制台 DOM 契约挂钩。
 
 ## 指南、平台与验收范围
 

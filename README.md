@@ -12,6 +12,8 @@ The `ergora` CLI and local console manage projects, Agent and Workflow definitio
 
 ## Quick start
 
+Follow the step-by-step [Getting Started guide](docs/getting-started.md) to install Ergora `v0.1.0`, run a first `training-optimization` task on a synthetic project, and read your first verified receipt.
+
 Use Git, Python 3.11+ and venv/pip on Linux. Clone into a directory that does not already exist:
 
 ```bash

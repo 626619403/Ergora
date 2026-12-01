@@ -19,9 +19,22 @@ Use a new receipt filename and an unused version when changing this task revisio
 
 Copy [task.example.json](task.example.json), set `composition.manifest` to the receipt's `manifest.path` and `composition.manifest_digest` to its `manifest.digest`, and replace the issue, task ID, exact baseline and illustrative contract/paths with verified project facts. The invalid placeholders intentionally prevent execution. Use the original [prepare → preview → dual-digest create lifecycle](../../../docs/development/preparation.md#prepare-under-a-single-budget-authorization), then start and approve the exact canonical plan through that task's original owner. Registered Linux/WSL2 execution, task-MCP and the declared trusted current-container writer boundary are required; definition installation establishes none of their availability or authentication.
 
-The work split keeps one writer per original unit. Contract owns the interface specification and shared fixture; server and client write separate implementation paths after contract; integration-tests waits for both and owns only its assigned tests and validation notes. Methods remain in the existing Agents and their inherited Skills. The fixture and implementation directories must match the real repository; overlapping write prefixes require a smaller owner or an actual serial dependency. The unchanged trusted integrate and verify stages run before independent review of the same final candidate.
+Contract owns the interface specification and shared fixture. Server and client each own their implementation and component tests and start after the contract. The integration-test unit waits for both and owns the cross-component checks and validation notes. Match implementation and test paths to the real repository. Update task scope, preparation paths and work scopes together. Assign overlapping paths to one writer or order them through a work dependency. The trusted integrate and verify stages run before independent review of the same final candidate.
 
 This graph has 5 inventory + 5 plan + 4 work + 3 review = 17 finite model slots. Coordinators consume slots. The task example's writers use `gpt-6.2-sol/max`, satisfying the Agent-level floor also required by their planner role. Preparation is read-only. Add any applicable required or explicitly advisory review before freezing and increase the budget by the actual added leaf count; excluded experts have no empty leaf. All actual members must finish under the one original clock and cleanup reserve. Unknown calls retain their original identities for reconciliation. Review proposals can be batched or appended for later supervisor-managed tasks; they do not alter this frozen graph, slots or deadline.
+
+## Compare work ownership
+
+Publish the single-owner control using the same library and revision as the split arm.
+
+```bash
+python examples/composition/development-specialists/publish.py \
+  --home ./cross-end-library --version 1.0.0 --single-owner > ./cross-end-control-receipts.json
+```
+
+Use the control receipt's `task` object as its task document. It includes the frozen manifest and assigns the contract, both components and their component tests to one work unit. The same independent integration-test unit runs next. The control admits 15 model slots under the same 17-invocation ceiling. Both arms share the preparation and final review definitions.
+
+Supply the same starting commit, request, validation commands, model settings and budgets to the two tasks. Give each task its own identity and obtain approval for each exact plan. Compare original invocation materials and usage, readbacks, clarification count, and time to the first verified result. Require candidate-bound integration and final verification in both arms. Use a bounded change under an agreed interface for the comparison.
 
 For a governance task, use the same revision sequence with `repository-governance` as the installed source. Select governance-mapper and architecture-test-author for inventory; select refactoring-engineer and architecture-test-author for plan. Both groups use `expert-results` over their two experts, coordinator consuming that join, and `done` over those experts plus coordinator. Retain the source's knowledge-map and boundary-test work units, disjoint ownership and three reviews: 3 + 3 + 2 + 3 = 11 slots. A deliberately smaller one-member preparation group retains an explicit `done` all-join covering its coordinator, with the group result pointing to `done`. Save the actual publication receipts and recalculate all selected leaves for either revision; these choices are explicit task revisions.
 

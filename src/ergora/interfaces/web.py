@@ -39,6 +39,7 @@ from ergora.interfaces.http_models import Payload
 from ergora.interfaces.improvement_http import build_improvement_router
 from ergora.interfaces.sessions_http import build_sessions_router
 from ergora.interfaces.training_http import build_training_router
+from ergora.interfaces.ui_http import build_ui_router
 from ergora.storage.assets import write_atomic_text
 from ergora.storage.state import State
 
@@ -377,5 +378,6 @@ def create_app(home: Path | None = None, *, auth_token: str | None = None,
     application.include_router(build_development_router(state))
     application.include_router(build_sessions_router(state))
     application.include_router(build_improvement_router(state, allow_private_research=allow_private_research))
+    application.include_router(build_ui_router(state))
 
     return application

@@ -12,6 +12,8 @@ Ergora 将任务目标、角色、允许的变更、人类决定、并行工作�
 
 ## 快速开始
 
+先阅读分步[新手入门指南](docs/zh-CN/getting-started.md)，安装 Ergora `v0.1.0`、用现成 `training-optimization` 模板在合成项目上启动首个任务，并读取首次可核验回执。
+
 在 Linux 上使用 Git、Python 3.11+ 和 venv/pip。克隆到尚不存在的目录：
 
 ```bash

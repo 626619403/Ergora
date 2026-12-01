@@ -13,6 +13,12 @@ import { issuesView } from "./issues.js";
 import { trainingView } from "./training.js";
 import { workflowView, resetWorkflow, disposeGraph, drawGraph } from "./workflow.js";
 import { definitionsView, disposeDefinitionGraph, drawDefinitionGraph } from "./definitions.js";
+import {
+  initStudio,
+  invalidateGoalStatus,
+  syncStudioNavigation,
+  syncGoalStatus,
+} from "./studio.js";
 
 let refreshSequence = 0;
 let refreshing = false;
@@ -29,6 +35,7 @@ async function refresh(expectedProject) {
   refreshError = "";
   if (app.data?.project.id !== app.project) {
     app.data = null;
+    invalidateGoalStatus();
     render();
   }
   try {
@@ -48,6 +55,7 @@ async function refresh(expectedProject) {
     const projectId = app.project;
     if (app.data && (dataControlDirectory !== bootstrap.state_directory || app.data.project.id !== projectId)) {
       app.data = null;
+      invalidateGoalStatus();
       render();
     }
     const data = projectId
@@ -79,11 +87,13 @@ async function refresh(expectedProject) {
         : [node("option", {}, "先注册一个项目")]),
     );
     refreshing = false;
+    syncGoalStatus();
     render();
   } catch (error) {
     if (sequence !== refreshSequence) return;
     refreshing = false;
     refreshError = error.message;
+    invalidateGoalStatus();
     render();
     throw error;
   }
@@ -116,7 +126,7 @@ function helpDialog() {
     node(
       "p",
       {},
-      "本地控制台沿用当前用户权限；请仅注册可信项目。使用指南与集成协议见仓库 docs/USAGE.md 和 docs/INTEGRATIONS.md。",
+      "本地控制台沿用当前用户权限；请仅注册可信项目。快捷键可按 Ctrl/Cmd+K 打开命令面板查询；完整使用指南与架构说明见仓库 docs/README.md 和 docs/architecture/current.md。",
     ),
   ]);
 }
@@ -129,6 +139,7 @@ function render({ sourceSnapshot = "" } = {}) {
     .forEach((item) =>
       item.classList.toggle("active", item.dataset.tab === app.tab),
     );
+  syncStudioNavigation();
   if (app.tab === "definitions" && app.bootstrap) {
     $("#main").replaceChildren(...definitionsView(render));
     drawDefinitionGraph();
@@ -188,6 +199,7 @@ window.addEventListener("pageshow", (event) => {
 $("#project-select").addEventListener("change", (event) => {
   app.project = event.target.value;
   resetWorkflow();
+  invalidateGoalStatus();
   refresh().catch((error) => notify(error.message, true));
 });
 document.querySelectorAll("[data-tab]").forEach((item) =>
@@ -203,4 +215,5 @@ $("#refresh").addEventListener("click", () =>
 );
 $("#add-project").addEventListener("click", () => projectDialog(refresh));
 $("#help").addEventListener("click", helpDialog);
+initStudio({ refresh, render, helpDialog, projectDialog });
 refresh().catch((error) => notify(error.message, true));

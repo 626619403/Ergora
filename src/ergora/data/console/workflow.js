@@ -433,43 +433,46 @@ export function drawGraph(projectId, render) {
       padding: 35,
       spacingFactor: 1.2,
     },
-    style: [
-      {
-        selector: "node",
-        style: {
-          "background-color": "#edf3e6",
-          "border-color": "#98b38d",
-          "border-width": 1,
-          shape: "round-rectangle",
-          width: 125,
-          height: 52,
-          label: "data(label)",
-          "font-size": 11,
-          color: "#294d36",
-          "text-valign": "center",
-          "text-wrap": "wrap",
-          "text-max-width": 115,
+    style: (() => {
+      const dark = document.documentElement.dataset.theme !== "light";
+      return [
+        {
+          selector: "node",
+          style: {
+            "background-color": dark ? "#1a1e25" : "#edf2f7",
+            "border-color": dark ? "#323949" : "#94a3b8",
+            "border-width": 1,
+            shape: "round-rectangle",
+            width: 125,
+            height: 52,
+            label: "data(label)",
+            "font-size": 11,
+            color: dark ? "#e6e9ef" : "#161b22",
+            "text-valign": "center",
+            "text-wrap": "wrap",
+            "text-max-width": 115,
+          },
         },
-      },
-      {
-        selector: "node.selected",
-        style: {
-          "background-color": "#d0dfbd",
-          "border-color": "#3e7050",
-          "border-width": 2,
+        {
+          selector: "node.selected",
+          style: {
+            "background-color": dark ? "#222936" : "#dbeafe",
+            "border-color": dark ? "#f8fafc" : "#2563eb",
+            "border-width": 2,
+          },
         },
-      },
-      {
-        selector: "edge",
-        style: {
-          width: 1.5,
-          "line-color": "#93ad85",
-          "target-arrow-color": "#93ad85",
-          "target-arrow-shape": "triangle",
-          "curve-style": "bezier",
+        {
+          selector: "edge",
+          style: {
+            width: 1.5,
+            "line-color": dark ? "#5b9cf6" : "#64748b",
+            "target-arrow-color": dark ? "#5b9cf6" : "#64748b",
+            "target-arrow-shape": "triangle",
+            "curve-style": "bezier",
+          },
         },
-      },
-    ],
+      ];
+    })(),
   });
   if (restored && complete && current.layout.zoom !== undefined) {
     graph.zoom(current.layout.zoom);

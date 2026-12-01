@@ -25,6 +25,7 @@ import ergora.improvement.memory as memory
 import ergora.improvement.optimization as optimization
 import ergora.improvement.research as research
 import ergora.improvement.skill_adoption as skills
+import ergora.interfaces.ui_cli as ui_cli
 import ergora.issues.application as issues
 import ergora.issues.writebacks as issue_writebacks
 import ergora.native.compiler as native_compiler
@@ -1299,6 +1300,7 @@ _PARSER_REGISTRARS = (
     _register_campaign_parser,
     _register_research_parser,
     _register_gpu_pool_parser,
+    ui_cli.register_ui_parsers,
 )
 
 
@@ -2421,6 +2423,14 @@ _COMMAND_HANDLERS = {
     "skill": _handle_skill,
     "evaluation": _handle_evaluation,
     "research": _handle_research,
+    "tui": ui_cli.handle_tui,
+    "theme": ui_cli.handle_theme,
+    "pet": ui_cli.handle_pet,
+    "console": _handle_serve,
+    "doctor": ui_cli.handle_doctor,
+    "status": ui_cli.handle_status,
+    "resume": ui_cli.handle_resume,
+    "keymap": ui_cli.handle_keymap,
 }
 
 
@@ -2430,6 +2440,8 @@ def main(argv: list[str] | None = None) -> int:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
     argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv and sys.stdin.isatty() and sys.stdout.isatty():
+        return ui_cli.launch_default_tui()
     if argv[:1] == ["workflow"]:
         return native_compiler.workflow(argv[1:])
     args = parser().parse_args(argv)

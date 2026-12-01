@@ -46,7 +46,7 @@ export function overview(data, base, { refresh, render }) {
         { className: "hero-art", "aria-hidden": "true" },
         node("div", { className: "orbit-node" }, "◇"),
         node("div", { className: "orbit-line" }),
-        node("div", { className: "orbit-node center" }, "e"),
+        node("div", { className: "orbit-node center" }, "◈"),
         node("div", { className: "orbit-line" }),
         node("div", { className: "orbit-node" }, "◎"),
       ),

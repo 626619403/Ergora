@@ -1091,3 +1091,124 @@ def test_bilingual_documentation_parity_purity_and_links():
     assert not zh_to_en_leaks, f"Chinese docs linking to English counterparts: {zh_to_en_leaks[:10]}"
     assert not broken_files, f"Broken relative documentation links: {broken_files[:10]}"
     assert not broken_anchors, f"Broken markdown #anchor links: {broken_anchors[:10]}"
+
+
+_FORBIDDEN_UI_MEDIA_EXTS = frozenset({".gif", ".webp", ".png", ".jpg", ".jpeg", ".bmp", ".ico", ".mp4", ".webm", ".mov"})
+_EXTERNAL_WEB_REF_RE = re.compile(
+    r"""(?:src|href|xlink:href)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//""",
+    re.IGNORECASE,
+)
+_JS_XSS_SINK_RE = re.compile(
+    r"\.(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\bdocument\.write\s*\(|\beval\s*\(|\bnew\s+Function\s*\("
+)
+_HTML_INLINE_HANDLER_RE = re.compile(r"""\son[a-z]+\s*=""", re.IGNORECASE)
+
+
+def test_core_dependencies_stay_minimal_and_tui_remains_optional():
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    core_deps = pyproject["project"]["dependencies"]
+    dep_names = {re.split(r"[<>=!~;\s\[]", dep, maxsplit=1)[0].lower() for dep in core_deps}
+    assert dep_names == {"pyyaml", "jsonschema"}, (
+        f"Core [project].dependencies must stay minimal (PyYAML + jsonschema only); got {sorted(dep_names)}"
+    )
+
+
+def test_cli_non_tty_and_json_output_stay_clean_without_ansi(tmp_path: Path):
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    bare = subprocess.run(
+        [sys.executable, "-m", "ergora"],
+        cwd=ROOT,
+        env=env,
+        input="",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+        check=False,
+    )
+    assert bare.returncode == 2, f"Bare non-TTY `ergora` must keep exit code 2, got {bare.returncode}"
+    assert "\x1b" not in bare.stdout and "\x1b" not in bare.stderr, "Non-TTY bare CLI must not emit ANSI escapes"
+
+    tools = subprocess.run(
+        [sys.executable, "-m", "ergora", "--home", str(tmp_path / "control"), "tools", "list"],
+        cwd=ROOT,
+        env=env,
+        input="",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+        check=False,
+    )
+    assert tools.returncode == 0, f"`ergora tools list` failed: {tools.stderr}"
+    assert "\x1b" not in tools.stdout and "\x1b" not in tools.stderr, "JSON CLI output must contain 0 ANSI escapes"
+    parsed = json.loads(tools.stdout)
+    assert isinstance(parsed, dict) and "inspector" in parsed
+
+
+def test_console_assets_contain_no_third_party_media_or_external_cdn():
+    console_dir = SRC_DIR / "data" / "console"
+    interfaces_dir = SRC_DIR / "interfaces"
+
+    forbidden_media = [
+        p.relative_to(ROOT).as_posix()
+        for base in (console_dir, interfaces_dir)
+        for p in sorted(base.rglob("*"))
+        if p.is_file() and p.suffix.lower() in _FORBIDDEN_UI_MEDIA_EXTS
+    ]
+    assert not forbidden_media, f"Do not commit raster/video third-party media in UI assets: {forbidden_media}"
+
+    external_cdn: list[str] = []
+    for path in sorted(console_dir.glob("*")):
+        if path.is_file() and path.suffix.lower() in {".html", ".css", ".svg", ".js"}:
+            text = path.read_text(encoding="utf-8")
+            if _EXTERNAL_WEB_REF_RE.search(text):
+                external_cdn.append(path.relative_to(ROOT).as_posix())
+    assert not external_cdn, f"Console assets must stay 100% offline with zero external CDN refs: {external_cdn}"
+
+    xss_sinks: list[str] = []
+    for path in sorted(console_dir.glob("*.js")):
+        text = path.read_text(encoding="utf-8")
+        if _JS_XSS_SINK_RE.search(text):
+            xss_sinks.append(path.relative_to(ROOT).as_posix())
+    assert not xss_sinks, f"First-party console JS must avoid unsafe DOM/code sinks: {xss_sinks}"
+
+
+def test_console_html_declares_obsidian_studio_shell_and_preserves_contract_hooks():
+    index_html = (SRC_DIR / "data" / "console" / "index.html").read_text(encoding="utf-8")
+    assert 'data-theme="obsidian"' in index_html, "Console must default to Obsidian Dark theme"
+    assert not _HTML_INLINE_HANDLER_RE.search(index_html), "index.html must contain zero inline JS event handlers (CSP)"
+    assert 'src="/assets/favicon.svg"' in index_html, "Brand icon must default to built-in favicon.svg (zero 404)"
+    assert "Goal Mode · 只读" in index_html, "Goal Mode HUD must start in honest read-only state"
+
+    required_tabs = (
+        "overview",
+        "tools",
+        "tasks",
+        "issues",
+        "training",
+        "memory",
+        "skills",
+        "retrospectives",
+        "research",
+        "workflow",
+        "definitions",
+    )
+    for tab in required_tabs:
+        assert f'data-tab="{tab}"' in index_html, f"Missing original console navigation tab: {tab}"
+
+    required_hooks = (
+        'class="activity-rail"',
+        'id="project-select"',
+        'id="main"',
+        'id="notice"',
+        'id="dialog"',
+        'id="drawer"',
+        'id="command-palette"',
+        'id="goal-hud-btn"',
+        'id="char-widget"',
+    )
+    for hook in required_hooks:
+        assert hook in index_html, f"Missing Obsidian Studio DOM hook: {hook}"

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Ergora Convergent Prism Animated">
+  <style>
+    .bg { fill: #0D0F12; stroke: #232833; stroke-width: 1.5; }
+    .rail-base { fill: none; stroke: #303744; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    .rail-mid { fill: none; stroke: #525B6B; stroke-width: 2.6; stroke-linecap: round; }
+    .rail-pulse { fill: none; stroke: #F8FAFC; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 8 34; animation: ergora-gleam 2.6s ease-in-out infinite; }
+    .rail-pulse-mid { animation-delay: 0.25s; }
+    .rail-pulse-bot { animation-delay: 0.5s; }
+    .prism-core { transform-origin: 42px 32px; animation: ergora-prism-breathe 2.6s ease-in-out infinite; }
+    @keyframes ergora-gleam {
+      0% { stroke-dashoffset: 42; opacity: 0.15; }
+      45% { opacity: 0.95; }
+      100% { stroke-dashoffset: 0; opacity: 0.15; }
+    }
+    @keyframes ergora-prism-breathe {
+      0%, 100% { transform: scale(1); opacity: 0.92; }
+      55% { transform: scale(1.05); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .rail-pulse, .prism-core { animation: none !important; }
+      .rail-pulse { opacity: 0.72; stroke-dasharray: none; }
+    }
+  </style>
+  <rect class="bg" x="2" y="2" width="60" height="60" rx="14"/>
+  <!-- Static matte-steel abstract converging E-rails -->
+  <path class="rail-base" d="M15 20 H31 L39 28"/>
+  <line class="rail-mid" x1="15" y1="32" x2="29" y2="32"/>
+  <path class="rail-base" d="M15 44 H31 L39 36"/>
+  <!-- Subtle pure-white light pulses converging into the contract core -->
+  <path class="rail-pulse" d="M15 20 H31 L39 28"/>
+  <line class="rail-pulse rail-pulse-mid" x1="15" y1="32" x2="29" y2="32"/>
+  <path class="rail-pulse rail-pulse-bot" d="M15 44 H31 L39 36"/>
+  <!-- Pure white hollow prism core -->
+  <g class="prism-core">
+    <polygon points="42,22.5 51.5,32 42,41.5 32.5,32" fill="#F8FAFC"/>
+    <polygon points="42,27.8 46.2,32 42,36.2 37.8,32" fill="#0D0F12"/>
+  </g>
+</svg>

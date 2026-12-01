@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="obsidian">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="dark light" />
     <title>Ergora · 协作与演进</title>
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
     <link rel="stylesheet" href="/assets/style.css" />
@@ -11,72 +11,220 @@
     <script type="module" src="/assets/app.js"></script>
   </head>
   <body>
+    <aside class="activity-rail" aria-label="工作区活动栏">
+      <div class="rail-group">
+        <button
+          type="button"
+          class="rail-item active"
+          data-zone="workspace"
+          title="总览与工具（总览、工具、资料、记忆）"
+          aria-label="总览与工具"
+          aria-pressed="true"
+        >
+          ◈
+        </button>
+        <button
+          type="button"
+          class="rail-item"
+          data-zone="delivery"
+          title="交付与任务（正式任务、工单来源、工作流设计）"
+          aria-label="交付与任务"
+          aria-pressed="false"
+        >
+          ▷
+        </button>
+        <button
+          type="button"
+          class="rail-item"
+          data-zone="training"
+          title="训练与改进（训练实验、Skill 演进、复盘改进）"
+          aria-label="训练与改进"
+          aria-pressed="false"
+        >
+          △
+        </button>
+        <button
+          type="button"
+          class="rail-item"
+          data-zone="definitions"
+          title="定义与组合库（Agent 与组合库）"
+          aria-label="定义与组合库"
+          aria-pressed="false"
+        >
+          ⋈
+        </button>
+      </div>
+      <div class="rail-group rail-bottom">
+        <button
+          type="button"
+          id="rail-cmd-btn"
+          class="rail-item"
+          title="命令面板 (Ctrl/Cmd+K)"
+          aria-label="打开命令面板"
+        >
+          ⌘
+        </button>
+        <button
+          type="button"
+          id="rail-goal-btn"
+          class="rail-item"
+          title="监管者 Goal Mode"
+          aria-label="打开监管者 Goal Mode"
+        >
+          ◎
+        </button>
+        <button
+          type="button"
+          id="rail-theme-btn"
+          class="rail-item"
+          title="切换暗色/亮色主题"
+          aria-label="切换暗色或亮色主题"
+        >
+          ◐
+        </button>
+      </div>
+    </aside>
+
     <aside class="sidebar">
-      <a class="brand" href="/"
-        ><span class="brand-icon">e<span></span></span
-        ><span>Ergora<small>协作与演进</small></span></a
-      >
+      <a class="brand" href="/">
+        <span class="brand-icon" aria-hidden="true">
+          <img
+            id="brand-icon-img"
+            class="brand-svg"
+            src="/assets/favicon.svg"
+            alt=""
+            width="28"
+            height="28"
+          />
+          <span class="brand-fallback" hidden>◈</span>
+        </span>
+        <span>Ergora<small>OBSIDIAN STUDIO</small></span>
+      </a>
       <label class="workspace-label" for="project-select">当前项目</label>
       <select id="project-select" aria-label="当前项目">
         <option>正在读取…</option>
       </select>
       <nav aria-label="主导航">
-        <button data-tab="overview" class="nav-item active">
+        <div class="nav-group-label" data-zone-label="workspace">总览与运维</div>
+        <button data-tab="overview" data-zone="workspace" class="nav-item active">
           <span>◈</span>项目总览
         </button>
-        <button data-tab="tools" class="nav-item">
+        <button data-tab="tools" data-zone="workspace" class="nav-item">
           <span>⌘</span>工具绑定
         </button>
-        <button data-tab="tasks" class="nav-item">
-          <span>▷</span>正式任务
-        </button>
-        <button data-tab="issues" class="nav-item">
-          <span>▧</span>工单来源
-        </button>
-        <button data-tab="training" class="nav-item">
-          <span>△</span>训练实验
-        </button>
-        <button data-tab="memory" class="nav-item">
+        <button data-tab="memory" data-zone="workspace" class="nav-item">
           <span>▤</span>长期记忆
         </button>
-        <button data-tab="skills" class="nav-item">
-          <span>◇</span>Skill 演进
-        </button>
-        <button data-tab="retrospectives" class="nav-item">
-          <span>↻</span>复盘改进
-        </button>
-        <button data-tab="research" class="nav-item">
+        <button data-tab="research" data-zone="workspace" class="nav-item">
           <span>◎</span>资料观察
         </button>
-        <button data-tab="workflow" class="nav-item">
+
+        <div class="nav-group-label" data-zone-label="delivery">交付与任务</div>
+        <button data-tab="tasks" data-zone="delivery" class="nav-item">
+          <span>▷</span>正式任务
+        </button>
+        <button data-tab="issues" data-zone="delivery" class="nav-item">
+          <span>▧</span>工单来源
+        </button>
+        <button data-tab="workflow" data-zone="delivery" class="nav-item">
           <span>⌁</span>工作流设计
         </button>
-        <button data-tab="definitions" class="nav-item">
+
+        <div class="nav-group-label" data-zone-label="training">训练与改进</div>
+        <button data-tab="training" data-zone="training" class="nav-item">
+          <span>△</span>训练实验
+        </button>
+        <button data-tab="skills" data-zone="training" class="nav-item">
+          <span>◇</span>Skill 演进
+        </button>
+        <button data-tab="retrospectives" data-zone="training" class="nav-item">
+          <span>↻</span>复盘改进
+        </button>
+
+        <div class="nav-group-label" data-zone-label="definitions">定义与编排</div>
+        <button data-tab="definitions" data-zone="definitions" class="nav-item">
           <span>⋈</span>Agent 与组合库
         </button>
       </nav>
       <div class="sidebar-bottom">
-        <span class="live-dot"></span> 数据保存在本机<small id="version"
-          >Ergora</small
-        >
+        <div id="char-widget" class="char-widget" aria-label="字符微动画状态挂件">
+          <div class="char-widget-head">
+            <span id="char-widget-title" class="char-widget-title">Convergent Prism</span>
+            <div class="char-widget-controls">
+              <button
+                type="button"
+                id="char-cycle-btn"
+                class="char-mini-btn"
+                title="切换字符微动画"
+                aria-label="切换字符微动画"
+              >
+                ↻
+              </button>
+              <button
+                type="button"
+                id="char-toggle-btn"
+                class="char-mini-btn"
+                title="暂停或继续动画"
+                aria-label="暂停或继续动画"
+              >
+                ⏸
+              </button>
+            </div>
+          </div>
+          <pre id="char-widget-stage" class="char-widget-stage" aria-live="off"></pre>
+        </div>
+        <div class="sidebar-status">
+          <span class="live-dot"></span>数据保存在本机<small id="version">Ergora</small>
+        </div>
       </div>
     </aside>
+
     <div class="app-shell">
       <header class="topbar">
         <div class="breadcrumb">
           工作空间 <span>/</span> <strong id="project-title">选择项目</strong>
         </div>
         <div class="top-actions">
-          <span class="local-pill">本地控制台</span
-          ><button
+          <button
+            type="button"
+            id="cmd-palette-btn"
+            class="cmd-trigger"
+            title="打开命令面板 (Ctrl+K / Cmd+K)"
+            aria-label="打开命令面板"
+          >
+            <span class="cmd-trigger-label">命令与跳转…</span>
+            <kbd>⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            id="goal-hud-btn"
+            class="goal-pill"
+            title="查看监管者 Goal Mode 状态与契约"
+            aria-label="监管者 Goal Mode 状态"
+          >
+            <span class="goal-dot"></span>
+            <span id="goal-hud-label">Goal Mode · 只读</span>
+          </button>
+          <span class="local-pill">本地控制台</span>
+          <button
+            type="button"
+            id="theme-toggle"
+            class="icon-button"
+            title="切换暗色/亮色主题"
+            aria-label="切换暗色/亮色主题"
+          >
+            ◐
+          </button>
+          <button
             id="refresh"
             class="icon-button"
             title="刷新"
             aria-label="刷新"
           >
-            ↻</button
-          ><button id="help" class="quiet-button">使用指南</button
-          ><button id="add-project" class="primary small">＋ 新建项目</button>
+            ↻
+          </button>
+          <button id="help" class="quiet-button">使用指南</button>
+          <button id="add-project" class="primary small">＋ 新建项目</button>
         </div>
       </header>
       <main id="main" tabindex="-1">
@@ -86,6 +234,52 @@
         </div>
       </main>
     </div>
+
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+    <aside
+      id="drawer"
+      class="drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="drawer-title"
+      hidden
+    >
+      <div class="drawer-header">
+        <div>
+          <h2 id="drawer-title">详情抽屉</h2>
+          <small id="drawer-subtitle" class="muted"></small>
+        </div>
+        <button
+          type="button"
+          id="drawer-close"
+          class="close"
+          aria-label="关闭抽屉"
+        >
+          ×
+        </button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+
+    <dialog id="command-palette" class="command-palette" aria-label="命令面板">
+      <div class="palette-head">
+        <input
+          id="command-input"
+          type="search"
+          placeholder="搜索页面、项目、快捷操作或快捷键…"
+          autocomplete="off"
+          aria-label="搜索命令"
+        />
+        <kbd>Esc</kbd>
+      </div>
+      <div id="command-list" class="palette-list" role="listbox"></div>
+      <div class="palette-foot">
+        <span>↑↓ 选择</span>
+        <span>Enter 执行</span>
+        <span>Ctrl/Cmd+K 切换</span>
+      </div>
+    </dialog>
+
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <dialog id="dialog"><div id="dialog-content"></div></dialog>
   </body>
