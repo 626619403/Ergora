@@ -180,7 +180,8 @@
       ],
       "operations": {
         "*": [
-          "agent.run"
+          "agent.run",
+          "composition.run-input"
         ]
       },
       "platforms": [],
@@ -262,7 +263,8 @@
       ],
       "operations": {
         "*": [
-          "agent.run"
+          "agent.run",
+          "composition.run-input"
         ]
       },
       "platforms": [],
@@ -928,12 +930,20 @@
       "implementation": "antigravity-cli",
       "layers": [],
       "capabilities": [
+        "baseline-inspection",
+        "experiment-design",
+        "independent-candidate-review",
+        "kernel-generation",
+        "performance-analysis",
+        "plan-write",
+        "repository-read",
         "scoped-code-write",
         "test-execution"
       ],
       "operations": {
         "*": [
-          "agent.run"
+          "agent.run",
+          "composition.run-input"
         ]
       },
       "platforms": [
@@ -959,19 +969,22 @@
             "type": "string",
             "title": "模型 ID（留空使用 agy 设置）",
             "minLength": 1,
-            "pattern": "\\S",
+            "pattern": "^[^\\s-](?:[^\\r\\n\\u0000]*[^\\s])?$",
             "not": {
-              "pattern": "\u0000"
+              "pattern": "[\r\n\u0000]"
             }
           },
           "effort": {
             "type": "string",
             "title": "agy 推理强度（留空使用模型默认）",
-            "minLength": 1,
-            "pattern": "\\S",
-            "not": {
-              "pattern": "\u0000"
-            }
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "x-ergora-empty-label": "使用 agy 原有推理设置"
           }
         },
         "required": [
@@ -979,7 +992,7 @@
         ],
         "additionalProperties": false
       },
-      "note": "实现角色使用 agy 原生登录并请求终端沙箱，实际沙箱能力依赖运行环境。",
+      "note": "支持全部专家角色与只读 composition text-only 调用；使用 agy 原生登录并请求终端沙箱，实际沙箱能力依赖运行环境。",
       "installation": {
         "kind": "external",
         "url": "https://antigravity.google/docs/cli/headless"

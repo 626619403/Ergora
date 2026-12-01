@@ -116,6 +116,57 @@ def test_campaign_task_list_uses_original_state_without_fetching_each_job(consol
     assert "private-seed" not in response.text and "foreign" not in response.text
 
 
+def test_campaign_goal_reads_the_selected_original_campaign(console, monkeypatch):
+    from ergora.campaigns import application
+
+    client, state, _ = console
+    calls = []
+
+    async def status(reader, project, campaign, *, online):
+        assert reader._read_only
+        calls.append((reader.root, project, campaign, online))
+        if campaign == "missing":
+            return {"project": project, "campaign": campaign, "plan": {"goal": "Record only"}}
+        live = online and campaign == "original"
+        conflict = online and campaign == "conflict"
+        remote = "not_requested"
+        workflow = "not_observed"
+        if online:
+            remote = "original_observed" if live or conflict else "unavailable"
+            workflow = "observed" if live else "unavailable"
+        return {"project": project, "campaign": campaign, "project_revision": 3, "plan_sha256": "a" * 64,
+                "run_id": "first-run", "plan": {"goal": "Verify the candidate"}, "private": "unused",
+                "remote_status": remote, "workflow_state_status": workflow,
+                **({"acceptance_history_status": "contradictory"} if conflict else {}),
+                "goal_mode": {"parent_task_id": "goal", "task_id": "check",
+                              "status": "completed" if live else "unobserved",
+                              **({"receipt_sha256": "b" * 64} if live else {})}}
+
+    monkeypatch.setattr(application, "status", status)
+    path = "/api/projects/demo/campaigns/original/goal"
+    assert client.get(path, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    offline = client.get(path).json()
+    assert offline["goal"]["status"] == "unobserved" and offline["remote_status"] == "not_requested"
+    result = client.get(path, params={"online": "true"})
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    assert result.json() == {
+        "project": "demo", "campaign": "original", "project_revision": 3, "plan_sha256": "a" * 64,
+        "remote_status": "original_observed", "workflow_state_status": "observed",
+        "run_id": "first-run", "goal": {"objective": "Verify the candidate", "parent_task_id": "goal",
+                                      "task_id": "check", "status": "completed", "receipt_sha256": "b" * 64},
+    }
+    unavailable = client.get("/api/projects/demo/campaigns/unavailable/goal", params={"online": "true"}).json()
+    assert unavailable["goal"]["status"] == "unobserved"
+    assert unavailable["remote_status"] == unavailable["workflow_state_status"] == "unavailable"
+    conflict = client.get("/api/projects/demo/campaigns/conflict/goal", params={"online": "true"}).json()
+    assert conflict["acceptance_history_status"] == "contradictory"
+    assert client.get("/api/projects/demo/campaigns/missing/goal").status_code == 404
+    assert calls == [(state.root, "demo", "original", False), (state.root, "demo", "original", True),
+                     (state.root, "demo", "unavailable", True),
+                     (state.root, "demo", "conflict", True),
+                     (state.root, "demo", "missing", False)]
+
+
 def test_campaign_task_list_preserves_the_bound_pool_session_and_lease(console, monkeypatch):
     from ergora.campaigns import application
     from ergora.campaigns.records import validate_tasks

@@ -19,6 +19,7 @@ flowchart TB
   Retrospectives --> Shared
   App --> Issues["issues.js / 当前工单与离线快照"]
   Views --> Agents["agents.js / 独立调用"]
+  Views --> RoleMatrix["role-matrix.js / 角色后端与模型路由矩阵"]
   Definitions --> Graph["composition-graph.js / 已发布预览图"]
   Definitions --> Compare["composition-comparison.js / 两个精确预览对比"]
   Tasks --> Selection["task-composition.js / 清单与逐叶选择"]
@@ -39,6 +40,7 @@ flowchart TB
 - **正式任务选择**：`tasks.js` 遵循原始创建与原始 ID 恢复用例，收集可选来源快照，并在具备完整执行组合时提交既有 `definition3`（及现行受支持组合格式）；`task-composition.js` 仅持有完整清单选择、工作单元分配与逐叶绑定；`binding-fields.js` 负责共享 schema 字段展示。正式准入始终由后端把关。原始 v7 导出记录可打开 `candidate-observation.js` 中的内聚观测弹窗，调用既有的 `issues.application.remote_candidate`；任务所有者提供固定的原始记录与存活性条件，不依赖旧弹窗内容。观测视图仅管理临时基线选择、异步代际与安全结果展示，不做持久化也不做平台分发。`candidate-review.js` 封装已有 PR/MR 的显式保存、原始字段恢复与独立 SHA 读取，复用既有的 `issues.application.link_review` 与 `review_link`；通过同一幂等 POST 进行恢复时可能发生首次落盘，因此页面不宣称其为只读操作，也不在浏览器端另建恢复台账。`issue-writeback.js` 封装评论与标签的准备、原始字段恢复、独立 SHA 状态、显式发送以及有界观测，直接消费既有的 `issue_writebacks` 统一生命周期；页面仅管理临时选择与忙碌态，不做平台分发也不维护第二套台账，且在状态未知时不提供发送入口。
 
 - **Obsidian 暗色工作室外壳与 Goal Mode 状态栏**：`studio.js` 绑定活动栏分区、`Cmd/Ctrl+K` 命令面板、主题切换、滑出抽屉以及可选 `/api/ui/*` 只读元数据，全程不引入内联事件处理器与 `innerHTML` 注入面。监管者 Goal Mode 状态栏严格在当前 `(project, control_home, selection_generation)` 作用域内探测 `/api/goals`，当服务端未挂载 Goal Mode 端点时如实降级为只读契约说明；浏览器状态绝不创建第二调度器或伪造目标锁定。
+- **角色后端与模型路由矩阵**：`role-matrix.js` 挂载于 `tools.js`（亦可通过 `Cmd/Ctrl+K` 命令面板直达），消费 `GET /api/projects/{project_id}/role-bindings`、`POST /api/projects/{project_id}/role-bindings/preview` 与 `PUT /api/projects/{project_id}/role-bindings`（并在 `binding-fields.js` 中提供基于 `model_catalog` 的 `<datalist>` 模型建议）。操作者可按模板筛选角色、套用内置预设（如 `hybrid-gemini-codex`）或按角色/按后端设置自定义模型 ID 与推理强度字段（`reasoning_effort` 与 `effort` 按工具隔离，绝不跨工具泄漏）；所有写入均须携带预览摘要（`preview_sha256`）与期望项目修订号显式确认，草稿一经修改即清空旧预览，服务端返回 HTTP 404 时诚实降级，绝不静默切换模型。
 
 视图、控制目录、项目、原始运行与编辑代际共同约束迟到应答；已被替换的会话无法写回新会话。草稿与资源缓冲区使用有界内存历史与 `sessionStorage`，在数据损坏或超出配额时提供明确的下载与清空选项。画布布局、折叠状态与浏览器缓存都不是契约、执行台账或协同编辑存储。
 

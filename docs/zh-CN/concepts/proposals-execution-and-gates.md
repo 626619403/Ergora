@@ -20,6 +20,8 @@ flowchart LR
   Human -->|"拒绝 / 负结果"| Neg["保留归档与 negative-results.jsonl"]
 ```
 
+![Ergora 职责分离与可信门禁终端示范](../../assets/demos/gates-and-contracts.svg)
+
 ## 五层证据边界
 
 切勿混淆不同层级的输出。`demo-opt` 旅程完整覆盖全部五层：

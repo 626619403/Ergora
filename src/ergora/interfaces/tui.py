@@ -26,6 +26,7 @@ from typing import Any
 
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
+import ergora.configuration.routing as model_routing
 from ergora import __version__
 from ergora.interfaces.animation_importer import CURATED_CODEX_PETS
 from ergora.interfaces.animations import (
@@ -64,7 +65,8 @@ SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/diff", "Show git working-tree summary for active project"),
     ("/rewind", "Inspect checkpoints and rewind session notes/transcript"),
     ("/clear", "Clear session transcript while preserving active local Goal Lock"),
-    ("/model", "Show or switch session model preference"),
+    ("/model", "Show or switch session model preference and inspect project role bindings"),
+    ("/backend", "Inspect or switch per-role backends/models and routing profiles for the active project"),
     ("/permissions", "Show current execution mode and approval boundary"),
     ("/context", "Show pinned @references, #constraints, and session context"),
     ("/compact", "Compact transcript while preserving #constraints and Goal Lock"),
@@ -565,16 +567,151 @@ class TuiSession:
         self.mode = str(snap["mode"])
         return CommandResult(output=f"Rewound session to checkpoint [{idx}] {snap['label']}.")
 
+    @staticmethod
+    def _format_binding(binding: dict[str, Any]) -> str:
+        parts = [str(binding.get("tool", "?"))]
+        if binding.get("model"):
+            parts.append(str(binding["model"]))
+        effort = binding.get("reasoning_effort") or binding.get("effort")
+        if effort:
+            parts.append(f"effort={effort}")
+        return " / ".join(parts)
+
     def _cmd_model(self, args: str) -> CommandResult:
         if args.strip():
             self.model = args.strip()
             return CommandResult(output=f"Session model preference set to {self.model!r}.")
+        lines = [
+            f"Active project : {self.project or '(none)'}",
+            f"Session model  : {self.model or '(project default)'}",
+        ]
+        if self.project:
+            try:
+                matrix = model_routing.role_matrix(self.state, self.project)
+            except ValueError:
+                matrix = None
+            if matrix is not None:
+                lines.append(f"Role bindings (rev.{matrix['project']['revision']}):")
+                for row in matrix["roles"]:
+                    lines.append(f"  - {row['role']:<20} {self._format_binding(row['binding'])}")
+        lines.append("Pass `/model <name>` for session preference, or `/backend` to switch per-role backends/models.")
+        return CommandResult(output="\n".join(lines))
+
+    def _backend_show(self, template: str | None) -> CommandResult:
+        if not self.project:
+            return CommandResult(output="Select a project (`ergora tui --project <id>`) to inspect or switch role backends.", status="error")
+        matrix = model_routing.role_matrix(self.state, self.project, template=template)
+        header = f"Project {matrix['project']['id']} role bindings (rev.{matrix['project']['revision']})"
+        if template:
+            header += f" [template={template}]"
+        lines = [header + ":"]
+        for row in matrix["roles"]:
+            lines.append(f"  - {row['role']:<20} {self._format_binding(row['binding'])}")
+        lines.append("Routing profiles:")
+        for prof in matrix["profiles"]:
+            tag = " [recommended]" if prof["recommended"] else ""
+            lines.append(f"  - {prof['id']}{tag}: {prof['title']}")
+        lines.append("Usage: /backend profile <id> [--template <kind>] [--apply] | /backend set <role=tool[:model[:effort]]> [--apply]")
+        return CommandResult(output="\n".join(lines), data=matrix)
+
+    def _backend_commit_or_preview(self, preview: dict[str, Any], *, apply: bool) -> CommandResult:
+        project_id = str(preview["project"]["id"])
+        if not apply:
+            lines = [
+                f"Preview role switch for {project_id} (rev.{preview['expected_revision']}, changed={preview['changed_count']}):",
+            ]
+            for change in preview["changes"]:
+                marker = "*" if change["changed"] else "="
+                lines.append(
+                    f"  {marker} {change['role']:<20} {self._format_binding(change['before'])} -> {self._format_binding(change['after'])}"
+                )
+            lines.append(f"preview_sha256: {preview['preview_sha256']}")
+            lines.append("Re-run with `--apply` to save these bindings atomically.")
+            return CommandResult(output="\n".join(lines), data=preview)
+        if preview["changed_count"] == 0:
+            return CommandResult(
+                output=f"No role bindings changed on {project_id} (remains at rev.{preview['expected_revision']}).",
+                data={"project": self.state.project(project_id), "updated_roles": []},
+            )
+        expected_rev = int(preview["expected_revision"])
+        saved = model_routing.apply_role_bindings(
+            self.state,
+            project_id,
+            expected_revision=expected_rev,
+            bindings=preview["resolved_bindings"],
+            preview_sha256=str(preview["preview_sha256"]),
+        )
         return CommandResult(
             output=(
-                f"Active project : {self.project or '(none)'}\n"
-                f"Session model  : {self.model or '(project default)'}\n"
-                "Pass `/model <name>` to set a session model preference, or inspect bindings via `ergora project show`."
-            )
+                f"Updated {len(saved['updated_roles'])} role binding(s) on {saved['project']['id']} "
+                f"(rev.{expected_rev} -> rev.{saved['project']['revision']})."
+            ),
+            data=saved,
+        )
+
+    def _backend_profile(self, tokens: list[str]) -> CommandResult:
+        if not self.project:
+            return CommandResult(output="Select a project (`ergora tui --project <id>`) first.", status="error")
+        if not tokens:
+            return CommandResult(output="Usage: /backend profile <id> [--template <kind>] [--apply]", status="error")
+        profile_id = tokens[0]
+        apply = False
+        template: str | None = None
+        idx = 1
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "--apply":
+                apply = True
+            elif tok == "--template" and idx + 1 < len(tokens):
+                template = tokens[idx + 1]
+                idx += 1
+            else:
+                return CommandResult(output=f"Unsupported option {tok!r} for /backend profile.", status="error")
+            idx += 1
+        project = self.state.project(self.project)
+        preview = model_routing.preview_role_bindings(
+            self.state,
+            self.project,
+            model_routing.RoleSwitchRequest(
+                expected_revision=project["revision"], profile=profile_id, template=template,
+            ),
+        )
+        return self._backend_commit_or_preview(preview, apply=apply)
+
+    def _backend_set(self, tokens: list[str]) -> CommandResult:
+        if not self.project:
+            return CommandResult(output="Select a project (`ergora tui --project <id>`) first.", status="error")
+        apply = "--apply" in tokens
+        specs = [tok for tok in tokens if tok != "--apply"]
+        if not specs:
+            return CommandResult(output="Usage: /backend set <role=tool[:model[:effort]]> [...] [--apply]", status="error")
+        updates = dict(model_routing.parse_role_spec(spec) for spec in specs)
+        project = self.state.project(self.project)
+        preview = model_routing.preview_role_bindings(
+            self.state,
+            self.project,
+            model_routing.RoleSwitchRequest(expected_revision=project["revision"], bindings=updates),
+        )
+        return self._backend_commit_or_preview(preview, apply=apply)
+
+    def _cmd_backend(self, args: str) -> CommandResult:
+        try:
+            tokens = shlex.split(args) if args.strip() else []
+        except ValueError as error:
+            return CommandResult(output=f"Invalid /backend syntax: {error}", status="error")
+        try:
+            if not tokens or tokens[0] == "show":
+                template = tokens[1] if len(tokens) > 1 and tokens[0] == "show" else None
+                return self._backend_show(template)
+            if tokens[0] == "profile":
+                return self._backend_profile(tokens[1:])
+            if tokens[0] == "set":
+                return self._backend_set(tokens[1:])
+        except ValueError as error:
+            return CommandResult(output=f"Backend switch error: {error}", status="error")
+        return CommandResult(
+            output="Usage: /backend [show [template]] | /backend profile <id> [--template <kind>] [--apply] | /backend set <role=tool[:model[:effort]]> [--apply]",
+            status="error",
         )
 
     def _cmd_permissions(self, _args: str) -> CommandResult:
@@ -776,6 +913,7 @@ class TuiSession:
             "/rewind": self._cmd_rewind,
             "/clear": self._cmd_clear,
             "/model": self._cmd_model,
+            "/backend": self._cmd_backend,
             "/permissions": self._cmd_permissions,
             "/context": self._cmd_context,
             "/compact": self._cmd_compact,

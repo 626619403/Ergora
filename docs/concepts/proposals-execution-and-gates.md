@@ -20,6 +20,8 @@ flowchart LR
   Human -->|"Reject / negative result"| Neg["Retained Archive + negative-results.jsonl"]
 ```
 
+![Ergora separation of duties and trusted gate terminal demo](../assets/demos/gates-and-contracts.svg)
+
 ## Five distinct evidence tiers
 
 Never mix outputs from different evidence tiers. The `demo-opt` journey illustrates all five tiers:

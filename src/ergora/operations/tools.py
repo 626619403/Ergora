@@ -47,14 +47,17 @@ def catalog() -> dict:
                 raise ValueError(f"Unsupported component probe: {probe}")
             operations = component["operations"]
             supported = not component["platforms"] or sys.platform in component["platforms"]
-            result[layer].append({"tool": tool, "installed": installed if supported else False,
-                                  "supported": supported, "platform_note": "" if supported else component["platform_note"],
-                                  "authentication": "not_checked",
-                                  "operations": operations[layer] if layer in operations else operations["*"],
-                                  "capabilities": agents.TOOL_CAPABILITIES.get(tool, []),
-                                  "requires": agents.ROLE_CAPABILITIES.get(layer, []),
-                                  "configuration": components.configuration(layer, tool, sys.platform),
-                                  "note": component["note"], "installation": component["installation"]})
+            entry = {"tool": tool, "installed": installed if supported else False,
+                     "supported": supported, "platform_note": "" if supported else component["platform_note"],
+                     "authentication": "not_checked",
+                     "operations": operations[layer] if layer in operations else operations["*"],
+                     "capabilities": agents.TOOL_CAPABILITIES.get(tool, []),
+                     "requires": agents.ROLE_CAPABILITIES.get(layer, []),
+                     "configuration": components.configuration(layer, tool, sys.platform),
+                     "note": component["note"], "installation": component["installation"]}
+            if component["kind"] == "agent":
+                entry["invocation_modes"] = list(agent_backends.supported_modes(tool))
+            result[layer].append(entry)
     return deepcopy(result)
 
 

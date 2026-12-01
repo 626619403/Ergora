@@ -350,6 +350,18 @@ record-only 计划可包含一个根任务，其来源为 `{"kind":"training_ful
 
 在声明了 `recipient` 的释放任务上设置 `"recover_release_receipt": true`，可允许在原读取器的 Activity 回复发生心跳超时后，对已持久化的回执执行一次本地校验。恢复过程在同一读取窗口与 STOP 屏障内校验原尝试与清理；状态保留原 Activity 超时，并在已保存回执被接受时单独展示 `readback_completion.recovery_history`。声明接手方沿用其原授权；回执恢复期间不会运行任何新的所有者操作或原生读取器。
 
+### 用固定检查记录目标
+
+使用此流程在本地 Campaign 中确认一个固定检查目标。
+
+1. 在 Campaign 计划中使用 `goal_policy: {"parent_task_id":"candidate-goal"}` 启用该模式。计划须包含一个人工观测的固定检查任务和该父任务的一份冻结验收契约。将该任务 ID 同时填入 `task_ids` 和 `required_work_units`。
+2. 运行现有 `campaign preview`。随后使用相同的修订号和计划摘要运行 `campaign create --confirm`。
+3. 使用 `campaign observe-check --confirm` 记录原始检查。
+4. 记录已批准的决策 JSON。
+   `ergora campaign record-acceptance PROJECT CAMPAIGN decision.json --command-id DECISION_ID --confirm`
+   同一决策须复用相同的命令 ID。命令使用 `unix:<effective-user-id>` 作为执行者 ID。将其填入 `authorized_deciders` 和 `decision.decided_by`。
+5. 运行 `campaign status --online`。读取 `goal_mode.status`。目标完成需要已接受的决策和匹配的原始检查回执。同一状态视图也会报告原 Campaign 的 STOP 或过期状态。
+
 ## 在正式任务中检查直属依赖
 
 在只读的 Campaign 时间线中输入原 Campaign ID 与任务 ID。**直属依赖** 表格会为所选任务冻结的 `depends_on` 中的每一项展示原任务 ID、可用状态与证据来源；对应接口响应在 `direct_dependencies` 中提供 `task_id`、`status` 和 `state_source`。来源为 `workflow` 表示经校验的工作流状态，`history` 表示经校验的原始 History 观察；不可用的行使用 `state_source: unavailable` 且 `status: null`。

@@ -1390,6 +1390,9 @@ async def record_acceptance(
         raise ValueError('Campaign task acceptance requires --confirm and a safe command_id')
     if not isinstance(authenticated_actor, str) or not authenticated_actor.strip():
         raise ValueError('Campaign task acceptance requires an authenticated decision maker')
+    parent_id = decision.get('parent_task_id') if isinstance(decision, dict) else None
+    if not safe_id(parent_id):
+        raise ValueError('Campaign task acceptance requires a safe parent_task_id')
     files = CampaignFiles(state.root, project, campaign)
     opening, attempt, result = files.load()
     if opening is None or attempt is None:
@@ -1447,7 +1450,6 @@ async def record_acceptance(
         if isinstance(live_tasks, dict)
         else {}
     )
-    parent_id = decision.get('parent_task_id') if isinstance(decision, dict) else None
     live_acceptance = live_state.get('task_acceptance')
     existing_receipt, prior_refs = _reconcile_live_acceptance(
         live_acceptance, parent_id, update_id, identity(command), decision

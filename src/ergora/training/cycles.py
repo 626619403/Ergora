@@ -278,7 +278,11 @@ def create(state: State, project_id: str, definition: dict, destination: Path) -
         import ergora.configuration.catalog as components
         import ergora.definitions.agents as agent_definitions
         project_binding = components.resolve_binding(project, leaf['role'])
-        effective_binding = {**leaf['backend_request'], **project_binding['binding']}
+        effective_binding = (
+            {**leaf['backend_request'], **project_binding['binding']}
+            if project_binding['binding'].get('tool') == leaf['backend_request'].get('tool')
+            else dict(project_binding['binding'])
+        )
         agents.validate_binding(leaf['role'], effective_binding, formal=True)
         selected_definition = agent_definitions.library(analyst_source / 'assets').get(leaf['ref']['id'], leaf['ref']['version'])
         components.validate_agent_minimum(effective_binding, selected_definition['definition'].get('invocation_minimum'))
@@ -411,8 +415,13 @@ def _validate_scope(plan):
         raise ValueError('Bounded cycle requires the exact frozen readonly analyst leaf and finite slot cap')
     import ergora.configuration.catalog as components
     project_binding = components.resolve_binding(plan['project'], leaf['role'])
+    expected_analyst_binding = (
+        {**leaf['backend_request'], **project_binding['binding']}
+        if project_binding['binding'].get('tool') == leaf['backend_request'].get('tool')
+        else dict(project_binding['binding'])
+    )
     if (analyst['project_binding'] != project_binding or
-            analyst['binding'] != {**leaf['backend_request'], **project_binding['binding']}):
+            analyst['binding'] != expected_analyst_binding):
         raise ValueError('Frozen analyst changed its actual original project binding')
     failures = definition['historical_failures']
     if len({item['ordinal'] for item in failures}) != len(failures) or any(

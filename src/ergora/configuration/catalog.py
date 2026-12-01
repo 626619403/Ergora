@@ -55,20 +55,45 @@ CATALOG = {layer: _choices(layer) for layer in LAYERS}
 CHOICES = {role: CATALOG[role] for role in ROLE_CAPABILITIES}
 
 
-def validate_agent_minimum(binding: object, minimum: dict | None) -> None:
+_CODEX_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+_TOOL_EFFORT_SPECS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "codex": ("reasoning_effort", _CODEX_EFFORTS),
+    "claude-code": ("effort", ("low", "medium", "high", "xhigh", "max", "ultracode")),
+    "antigravity-cli": ("effort", ("low", "medium", "high", "xhigh", "max")),
+}
+
+
+def validate_agent_minimum(
+    binding: object,
+    minimum: dict | None,
+    *,
+    allow_provider_switch: bool = False,
+) -> None:
     """Check a definition's explicit floor without probing or substituting a model."""
     if minimum is None:
         return
-    efforts = ("low", "medium", "high", "xhigh", "max", "ultra")
     if (not isinstance(minimum, dict) or set(minimum) != {"model", "reasoning_effort"}
             or not isinstance(minimum["model"], str) or not minimum["model"].strip() or "\0" in minimum["model"]
-            or minimum["reasoning_effort"] not in efforts[1:]):
+            or minimum["reasoning_effort"] not in _CODEX_EFFORTS[1:]):
         raise ValueError("Invalid Agent invocation minimum")
-    if not isinstance(binding, dict) or binding.get("tool") != "codex" or binding.get("model") != minimum["model"]:
-        raise ValueError("Agent invocation minimum requires explicit Codex model " + minimum["model"])
-    effort = binding.get("reasoning_effort")
-    if effort not in efforts or efforts.index(effort) < efforts.index(minimum["reasoning_effort"]):
-        raise ValueError("Agent invocation requires reasoning_effort at least " + minimum["reasoning_effort"])
+    if not allow_provider_switch:
+        if not isinstance(binding, dict) or binding.get("tool") != "codex" or binding.get("model") != minimum["model"]:
+            raise ValueError("Agent invocation minimum requires explicit Codex model " + minimum["model"])
+        effort = binding.get("reasoning_effort")
+        if effort not in _CODEX_EFFORTS or _CODEX_EFFORTS.index(effort) < _CODEX_EFFORTS.index(minimum["reasoning_effort"]):
+            raise ValueError("Agent invocation requires reasoning_effort at least " + minimum["reasoning_effort"])
+        return
+    if not isinstance(binding, dict) or not isinstance(binding.get("tool"), str):
+        raise ValueError("Agent invocation minimum requires a valid tool binding")
+    spec = _TOOL_EFFORT_SPECS.get(binding["tool"])
+    if spec is None:
+        return
+    effort_field, supported = spec
+    requested_floor = minimum["reasoning_effort"]
+    effective_floor = requested_floor if requested_floor in supported else supported[-1]
+    effort = binding.get(effort_field)
+    if effort not in supported or supported.index(effort) < supported.index(effective_floor):
+        raise ValueError(f"Agent invocation requires {effort_field} at least {effective_floor}")
 
 
 def configuration(layer: str, tool: str, platform: str) -> dict:

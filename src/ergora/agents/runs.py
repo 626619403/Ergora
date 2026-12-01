@@ -23,6 +23,7 @@ import ergora.agents.invocation as agents
 import ergora.agents.mcp as task_mcp
 import ergora.agents.native_sources as native_sources
 import ergora.configuration.projects as projects
+import ergora.configuration.routing as routing
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
 import ergora.improvement.document_corrections as document_corrections
@@ -144,6 +145,8 @@ def run_agent(state: State, project_id: str, role: str, prompt: str, timeout: in
 
 def _admit_input(state: State, project_id: str, source: Path, *, backend: str | None,
                  model: str | None, reason: str | None, mode: str, codex_config: Path | None,
+                 effort: str | None = None, use_project_bindings: bool = False,
+                 routing_profile: str | None = None, allow_provider_switch: bool = False,
                  binding_override: dict | None = None, input_digest: str | None = None,
                  _fixed_check_proof: dict | None = None) -> tuple[dict, dict]:
     """One current admission produces both the preview and the persisted call contract."""
@@ -163,11 +166,14 @@ def _admit_input(state: State, project_id: str, source: Path, *, backend: str | 
     permissions = leaf["permissions"]
     if permissions["write"] or permissions["shell"] or permissions["network"]:
         raise ValueError(f"{'Text-only' if mode == 'text-only' else 'Task MCP'} calls cannot satisfy write, shell or network requests; use a read-only leaf")
-    return prepared, _admission(state, project_id, prepared, backend=backend, model=model, reason=reason,
-        mode=mode, codex_config=codex_config, binding_override=binding_override)
+    return prepared, _admission(state, project_id, prepared, backend=backend, model=model, effort=effort,
+        reason=reason, mode=mode, codex_config=codex_config, use_project_bindings=use_project_bindings,
+        routing_profile=routing_profile, allow_provider_switch=allow_provider_switch,
+        binding_override=binding_override)
 
 
-def _admission(state, project_id, prepared, *, backend, model, reason, mode, codex_config, binding_override):
+def _admission(state, project_id, prepared, *, backend, model, reason, mode, codex_config, binding_override,
+               effort=None, use_project_bindings=False, routing_profile=None, allow_provider_switch=False):
     """Share selection and evidence, while each caller owns its authority checks."""
     project = state.project(project_id)
     leaf = next(item for item in prepared['composition']['instances'] if item['path'] == prepared['request']['instance'])
@@ -175,14 +181,24 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
     reference = leaf["ref"]
     definition = agent_definitions.library(Path(prepared["path"]) / "assets").get(reference["id"], reference["version"])
     agent_definitions.validate_admission(definition)
-    if binding_override is not None and (backend is not None or model is not None):
-        raise ValueError("Choose a complete binding override or backend/model fields")
-    binding = dict(binding_override) if binding_override is not None else (
-        {"tool": backend} if backend and backend != leaf["backend_request"]["tool"]
-        else dict(leaf["backend_request"]))
-    if model is not None:
-        binding["model"] = model
-    policy = _composition_policy(leaf['role'], binding, definition['definition'].get('invocation_minimum'), mode, codex_config)
+    if allow_provider_switch and (not isinstance(reason, str) or not reason.strip()):
+        raise ValueError("Provider switch requires an explicit non-empty backend reason")
+    binding, binding_source = routing.resolve_leaf_binding(
+        project,
+        leaf,
+        routing.LeafBindingRequest(
+            backend=backend,
+            model=model,
+            effort=effort,
+            use_project_bindings=use_project_bindings,
+            routing_profile=routing_profile,
+            binding_override=binding_override,
+        ),
+    )
+    policy = _composition_policy(
+        leaf['role'], binding, definition['definition'].get('invocation_minimum'), mode,
+        (codex_config, allow_provider_switch),
+    )
     chain = []
     path = leaf["path"]
     instances = {item["path"]: item for item in prepared["composition"]["instances"]}
@@ -196,20 +212,29 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
                   read_scope_semantics=("Declared upper bounds; actual guarantees are in capabilities" if mode == "workspace-task-mcp" else
                                         "Permission paths are upper bounds; only declared fixed resources are provided"),
                   sdk_check="top-level package presence only; actual compatibility/readiness checked during run" if mode != "text-only" else "not required")
-    return {"schema_version": 1, "kind": "composition-admission", "project": project_id,
+    effective_reason = reason or (
+        "operator-selected override" if backend or model or effort
+        else (binding_source if binding_source != "definition-selected" else "definition-selected backend")
+    )
+    document = {"schema_version": 1, "kind": "composition-admission", "project": project_id,
         "project_revision": project["revision"], "role": leaf["role"], "binding": binding,
-        "requested_binding": leaf["backend_request"], "backend_reason": reason or (
-            "operator-selected override" if backend or model else "definition-selected backend"),
+        "requested_binding": leaf["backend_request"], "backend_reason": effective_reason,
         "input_digest": prepared["digest"], "input_request": prepared["request"],
         "prompt_sha256": prepared["request"]["prompt_sha256"],
         "context": {"resources": [{key: value for key, value in resource.items() if key != "text"}
                                   for resource in leaf["resources"]]},
         "policy": policy, "formal_execution_authorized": False}
+    if allow_provider_switch:
+        document["provider_switch_authorized"] = True
+    return document
 
 
-def _composition_policy(role, binding, minimum, mode, codex_config):
+def _composition_policy(role, binding, minimum, mode, policy_options):
+    codex_config, allow_provider_switch = (
+        policy_options if isinstance(policy_options, tuple) else (policy_options, False)
+    )
     agents.validate_binding(role, binding, formal=True)
-    components.validate_agent_minimum(binding, minimum)
+    components.validate_agent_minimum(binding, minimum, allow_provider_switch=allow_provider_switch)
     adapter = agent_backends.for_binding(binding, {"codex": {"config": codex_config}})
     adapter.check_invocation()
     adapter.check_mode(mode)
@@ -219,23 +244,33 @@ def _composition_policy(role, binding, minimum, mode, codex_config):
     return policy
 
 
-def preflight_graph_leaf(leaf, codex_config):
+def preflight_graph_leaf(leaf, codex_config, *, binding=None, allow_provider_switch=False):
     """Check the known text-only backend binding through original leaf admission."""
-    _composition_policy(leaf['role'], leaf['backend_request'], leaf.get('invocation_minimum'), 'text-only', codex_config)
+    selected = binding if binding is not None else leaf['backend_request']
+    _composition_policy(
+        leaf['role'], selected, leaf.get('invocation_minimum'), 'text-only',
+        (codex_config, allow_provider_switch),
+    )
 
 
 def check_input(state: State, project_id: str, source: Path, *, backend: str | None = None,
-                model: str | None = None, reason: str | None = None, mode: str = "text-only",
-                codex_config: Path | None = None, input_digest: str | None = None) -> dict:
+                model: str | None = None, effort: str | None = None, reason: str | None = None,
+                mode: str = "text-only", codex_config: Path | None = None, input_digest: str | None = None,
+                use_project_bindings: bool = False, routing_profile: str | None = None,
+                allow_provider_switch: bool = False) -> dict:
     """Current admission only: no model, server, run record or formal authorization."""
-    _, document = _admit_input(state, project_id, source, backend=backend, model=model, reason=reason, mode=mode,
-                               codex_config=codex_config, input_digest=input_digest)
+    _, document = _admit_input(state, project_id, source, backend=backend, model=model, effort=effort,
+                               reason=reason, mode=mode, codex_config=codex_config, input_digest=input_digest,
+                               use_project_bindings=use_project_bindings, routing_profile=routing_profile,
+                               allow_provider_switch=allow_provider_switch)
     return document
 
 
 def run_input(state: State, project_id: str, source: Path, timeout: int = 300, *,
-              backend: str | None = None, model: str | None = None, reason: str | None = None,
-              codex_config: Path | None = None, mode: str = "text-only", binding_override: dict | None = None,
+              backend: str | None = None, model: str | None = None, effort: str | None = None,
+              reason: str | None = None, codex_config: Path | None = None, mode: str = "text-only",
+              use_project_bindings: bool = False, routing_profile: str | None = None,
+              allow_provider_switch: bool = False, binding_override: dict | None = None,
               result_schema: dict | None = None, env: dict | None = None,
               codex_bin: str = "codex", supervised: bool = False,
               input_digest: str | None = None, stop_requested=None, remaining=None,
@@ -244,9 +279,12 @@ def run_input(state: State, project_id: str, source: Path, timeout: int = 300, *
               _allow_omitted_response: bool = False) -> dict:
     """Run a restricted leaf through explicit admission and retain its original authority."""
     contracts.validate(timeout, {"type": "integer", "minimum": 1, "maximum": 3600}, "Agent timeout")
-    prepared, document = _admit_input(state, project_id, source, backend=backend, model=model, reason=reason, mode=mode,
-                                      codex_config=codex_config, binding_override=binding_override,
-                                      input_digest=input_digest, _fixed_check_proof=_fixed_check_proof)
+    prepared, document = _admit_input(state, project_id, source, backend=backend, model=model, effort=effort,
+                                      reason=reason, mode=mode, codex_config=codex_config,
+                                      use_project_bindings=use_project_bindings, routing_profile=routing_profile,
+                                      allow_provider_switch=allow_provider_switch,
+                                      binding_override=binding_override, input_digest=input_digest,
+                                      _fixed_check_proof=_fixed_check_proof)
     if expected_revision is not None and document['project_revision'] != expected_revision:
         raise ValueError('Project revision changed before the workflow leaf was admitted')
     if run_id is not None:
@@ -796,7 +834,14 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
             raise native_sources.ArtifactIdentityError("Saved input differs from the original run input identity")
         leaf = next(item for item in prepared['composition']['instances']
                     if item['path'] == prepared['request']['instance'])
-        components.validate_agent_minimum(document.get('binding'), leaf.get('invocation_minimum'))
+        switch_ok = (
+            document.get('provider_switch_authorized') is True
+            and isinstance(document.get('backend_reason'), str)
+            and bool(document['backend_reason'].strip())
+        )
+        components.validate_agent_minimum(
+            document.get('binding'), leaf.get('invocation_minimum'), allow_provider_switch=switch_ok
+        )
         observed["input"] = {"available": True, **prepared}
     except (OSError, ValueError, RecursionError) as error:
         observed["input"] = {"available": False, **native_sources.observation_failure(error)}

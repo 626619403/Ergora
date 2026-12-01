@@ -1,0 +1,685 @@
+"""Tests for ERG-TPL-MODEL-01: multi-backend/model template routing, agy composition, CLI, HTTP, and TUI."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import ergora.agents.backends as agent_backends
+import ergora.agents.graphs as graphs
+import ergora.agents.invocation as agents
+import ergora.agents.runs as agent_runs
+import ergora.configuration.catalog as components
+import ergora.configuration.projects as projects
+import ergora.configuration.routing as model_routing
+import ergora.definitions.workflows as workflows
+import ergora.interfaces.cli as cli
+import ergora.operations.tools as tools
+from ergora.interfaces.tui import TuiLaunchConfig, TuiSession
+from ergora.interfaces.web import create_app
+from ergora.runtime import processes
+from ergora.storage.state import State
+
+
+def _init_project(tmp_path: Path, project_id: str = "demo") -> tuple[State, Path]:
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    state = State(tmp_path / "state")
+    projects.create(state, project_id, repo)
+    return state, repo
+
+
+def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
+    for role in components.ROLE_CAPABILITIES:
+        assert "antigravity-cli" in components.CHOICES[role], role
+    assert agent_backends.supported_modes("antigravity-cli") == ("native", "text-only")
+    assert agent_backends.supports_mode("antigravity-cli", "text-only") is True
+    assert agent_backends.supports_mode("antigravity-cli", "task-mcp") is False
+
+    adapter = agent_backends.for_binding({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"})
+    policy = adapter.composition_policy("text-only")
+    assert policy["mode"] == "text-only"
+    assert policy["capabilities"]["write"]["status"] == "unsupported"
+    assert policy["capabilities"]["shell"]["status"] == "unsupported"
+    assert policy["capabilities"]["backend_sandbox"]["status"] == "advisory"
+    assert policy["capabilities"]["backend_sandbox"]["requested"] == "native-sandbox"
+    assert "no pre-execution tool-disable flag" in policy["model_tools"]
+    with pytest.raises(ValueError, match="no composition capability contract"):
+        adapter.composition_policy("task-mcp")
+    with pytest.raises(ValueError, match="Unknown agent backend"):
+        agent_backends.supported_modes("nonexistent-tool")
+    for bad_model in ("--dangerously-skip-permissions", "-x", " gemini-2.5-pro", "gemini\n--sandbox"):
+        with pytest.raises(ValueError):
+            agents.validate_binding("reviewer", {"tool": "antigravity-cli", "model": bad_model})
+
+    catalog_view = tools.catalog()
+    agy_entry = next(item for item in catalog_view["reviewer"] if item["tool"] == "antigravity-cli")
+    assert agy_entry["invocation_modes"] == ["native", "text-only"]
+    assert agy_entry["configuration"]["properties"]["effort"]["enum"] == ["low", "medium", "high", "xhigh", "max"]
+    assert model_routing.MODEL_CATALOG["deepseek-cli"]["supports_model"] is False
+    assert model_routing.MODEL_CATALOG["deepseek-cli"]["suggested_models"] == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Native CLI adapters require Linux")
+@pytest.mark.parametrize(
+    "case, mode, expect_ok",
+    [
+        ("two_turn_schema", "native", True),
+        ("two_turn_schema", "text-only", True),
+        ("two_turn_missing_finish", "text-only", False),
+        ("disallowed_tool_step", "text-only", False),
+        ("wrong_step_conversation", "text-only", False),
+        ("wrong_top_conversation", "text-only", False),
+        ("disallowed_event_kind", "text-only", False),
+        ("missing_step_type", "text-only", False),
+        ("nonstring_step_type", "text-only", False),
+    ],
+)
+def test_antigravity_two_turn_internal_schema_trace_and_text_only_tool_audit(tmp_path, case, mode, expect_ok):
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    cli_path = tmp_path / "fake-agy"
+    cli_path.write_text(
+        f"""#!{sys.executable}
+import json
+from pathlib import Path
+import sys
+
+case = {case!r}
+mode = {mode!r}
+args = sys.argv[1:]
+assert args[:4] == ["--input-format", "stream-json", "--output-format", "stream-json"]
+assert "--sandbox" in args
+assert "--model=gemini-2.5-pro" in args
+assert ("--disable-slash-commands" in args) == (mode == "text-only")
+assert "--json-schema" in args
+payload = {{"summary": "ok", "artifacts": {{"response": "checked"}}, "decision": "approve"}}
+cid = "conv-1"
+print(json.dumps({{"event": "init", "conversation_id": cid, "init": {{"cwd": str(Path.cwd())}}}}))
+if case == "two_turn_schema":
+    for idx, kind in enumerate(["user_input", "agent_response", "user_input", "agent_response", "finish"]):
+        print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": idx, "step_type": kind, "state": "DONE"}}}}))
+elif case == "disallowed_tool_step":
+    for idx, kind in enumerate(["user_input", "tool_call", "agent_response", "finish"]):
+        print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": idx, "step_type": kind, "state": "DONE"}}}}))
+elif case == "wrong_step_conversation":
+    print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": "other-conv", "step_index": 0, "step_type": "finish", "state": "DONE"}}}}))
+elif case == "wrong_top_conversation":
+    print(json.dumps({{"event": "step_update", "conversation_id": "other-conv", "step_update": {{"conversation_id": cid, "step_index": 0, "step_type": "finish"}}}}))
+elif case == "disallowed_event_kind":
+    print(json.dumps({{"event": "tool_invocation", "conversation_id": cid, "tool": "shell"}}))
+elif case == "missing_step_type":
+    print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": 0}}}}))
+elif case == "nonstring_step_type":
+    print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": 0, "step_type": 42}}}}))
+print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "status": "SUCCESS", "response": json.dumps(payload), "num_turns": 2, "structured_output": payload}}}}))
+""",
+        encoding="utf-8",
+    )
+    cli_path.chmod(0o700)
+    schema = agents.result_schema(["response"], review=True)
+    report = agents.invoke(
+        {"tool": "antigravity-cli", "executable": str(cli_path), "model": "gemini-2.5-pro", "effort": "high"},
+        "reviewer",
+        "Review change.",
+        worktree,
+        tmp_path / "out",
+        10,
+        schema,
+        mode=mode,
+    )
+    if expect_ok:
+        assert report["status"] == "succeeded", report
+        assert json.loads(Path(report["result"]).read_text(encoding="utf-8"))["decision"] == "approve"
+    else:
+        assert report["status"] == "failed", report
+
+
+def test_validate_agent_minimum_preserves_codex_floor_and_enforces_switched_effort_floor():
+    minimum = {"model": "gpt-6.2-sol", "reasoning_effort": "high"}
+    with pytest.raises(ValueError, match="requires explicit Codex model"):
+        components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"}, minimum)
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"},
+        minimum,
+        allow_provider_switch=True,
+    )
+    components.validate_agent_minimum(
+        {"tool": "claude-code", "model": "claude-sonnet-4-6", "effort": "max"},
+        {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
+        allow_provider_switch=True,
+    )
+    # ultra clamps to agy's top supported level (max)
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
+        {"model": "gpt-6.2-sol", "reasoning_effort": "ultra"},
+        allow_provider_switch=True,
+    )
+    with pytest.raises(ValueError, match="requires effort at least high"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "medium"},
+            minimum,
+            allow_provider_switch=True,
+        )
+    with pytest.raises(ValueError, match="requires reasoning_effort at least max"):
+        components.validate_agent_minimum(
+            {"tool": "codex", "model": "gpt-5.4", "reasoning_effort": "high"},
+            {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
+            allow_provider_switch=True,
+        )
+
+
+def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
+    state, _ = _init_project(tmp_path)
+    profiles = model_routing.routing_profiles()
+    hybrid = next(item for item in profiles["profiles"] if item["id"] == "hybrid-gemini-codex")
+    assert hybrid["recommended"] is True
+    assert hybrid["roles"]["implementer"]["tool"] == "codex"
+    assert hybrid["roles"]["inspector"]["tool"] == "antigravity-cli"
+    assert hybrid["roles"]["reviewer"]["tool"] == "antigravity-cli"
+
+    preview = model_routing.preview_role_bindings(
+        state,
+        "demo",
+        model_routing.RoleSwitchRequest(
+            expected_revision=1,
+            profile="hybrid-gemini-codex",
+            template="large-change",
+            tool_models={"antigravity-cli": "gemini-2.5-pro", "codex": "gpt-5.4"},
+        ),
+    )
+    assert set(preview["resolved_bindings"]) == {"inspector", "planner", "implementer", "reviewer"}
+    assert preview["changed_count"] == 4
+    assert state.project("demo")["revision"] == 1
+
+    with pytest.raises(ValueError, match="preview_sha256"):
+        model_routing.apply_role_bindings(
+            state,
+            "demo",
+            expected_revision=1,
+            bindings=preview["resolved_bindings"],
+            preview_sha256="0" * 64,
+        )
+    assert state.project("demo")["revision"] == 1
+
+    saved = model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=1,
+        bindings=preview["resolved_bindings"],
+        preview_sha256=preview["preview_sha256"],
+    )
+    assert saved["project"]["revision"] == 2
+    assert saved["project"]["bindings"]["inspector"] == {
+        "tool": "antigravity-cli",
+        "model": "gemini-2.5-pro",
+        "effort": "high",
+    }
+    assert saved["project"]["bindings"]["implementer"] == {
+        "tool": "codex",
+        "model": "gpt-5.4",
+        "reasoning_effort": "high",
+    }
+    # Untouched training roles keep authority revision 1 while updated development roles advance to 2
+    revs = saved["project"]["native_authority_revisions"]
+    assert revs["inspector"] == 2 and revs["implementer"] == 2
+    assert revs["experiment-planner"] == 1 and revs["kernel-tuner"] == 1
+
+    # Stale revision fails cleanly
+    with pytest.raises(ValueError, match="Project revision changed"):
+        model_routing.preview_role_bindings(
+            state, "demo", model_routing.RoleSwitchRequest(expected_revision=1, profile="all-claude")
+        )
+
+    # TA-B4: invalid template or cross-template role rejected; zero-change commit does not bump revision
+    with pytest.raises(ValueError, match="Unknown template"):
+        model_routing.preview_role_bindings(
+            state,
+            "demo",
+            model_routing.RoleSwitchRequest(
+                expected_revision=2, template="BOGUS_TEMPLATE", bindings={"reviewer": {"tool": "codex"}}
+            ),
+        )
+    with pytest.raises(ValueError, match="does not belong to template"):
+        model_routing.preview_role_bindings(
+            state,
+            "demo",
+            model_routing.RoleSwitchRequest(
+                expected_revision=2, template="training-optimization", bindings={"reviewer": {"tool": "codex"}}
+            ),
+        )
+    noop_preview = model_routing.preview_role_bindings(
+        state,
+        "demo",
+        model_routing.RoleSwitchRequest(
+            expected_revision=2,
+            bindings={"inspector": saved["project"]["bindings"]["inspector"]},
+        ),
+    )
+    assert noop_preview["changed_count"] == 0
+    noop_saved = model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=2,
+        bindings=noop_preview["resolved_bindings"],
+        preview_sha256=noop_preview["preview_sha256"],
+    )
+    assert noop_saved["project"]["revision"] == 2 and noop_saved["updated_roles"] == []
+
+    # 1-of-2 changed reports only the single updated role
+    partial_preview = model_routing.preview_role_bindings(
+        state,
+        "demo",
+        model_routing.RoleSwitchRequest(
+            expected_revision=2,
+            bindings={
+                "inspector": saved["project"]["bindings"]["inspector"],
+                "reviewer": {"tool": "claude-code", "model": "claude-sonnet-4-6", "effort": "high"},
+            },
+        ),
+    )
+    partial_saved = model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=2,
+        bindings=partial_preview["resolved_bindings"],
+        preview_sha256=partial_preview["preview_sha256"],
+    )
+    assert partial_saved["project"]["revision"] == 3 and partial_saved["updated_roles"] == ["reviewer"]
+
+    # TA-B5: legacy inherited-bindings project applying hybrid-gemini-codex must honor signed preview_sha256
+    legacy_doc = state.project("demo")
+    legacy_doc["bindings"] = {"implementer": {"tool": "antigravity-cli", "effort": "high"}}
+    legacy_doc["revision"] = 4
+    legacy_doc.pop("native_authority_revisions", None)
+    with state.connect() as db:
+        db.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps(legacy_doc), "demo"))
+    legacy_preview = model_routing.preview_role_bindings(
+        state, "demo", model_routing.RoleSwitchRequest(expected_revision=4, profile="hybrid-gemini-codex")
+    )
+    assert legacy_preview["changed_count"] == 1
+    legacy_saved = model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=4,
+        bindings=legacy_preview["resolved_bindings"],
+        preview_sha256=legacy_preview["preview_sha256"],
+    )
+    assert legacy_saved["project"]["revision"] == 5
+    assert legacy_saved["updated_roles"] == ["implementer"]
+    assert legacy_saved["configuration"]["layers"]["implementer"]["binding"] == {
+        "tool": "codex",
+        "reasoning_effort": "high",
+    }
+    for non_impl in ("inspector", "planner", "reviewer", "experiment-planner", "performance-analyst", "kernel-tuner"):
+        assert legacy_saved["configuration"]["layers"][non_impl]["binding"] == {
+            "tool": "antigravity-cli",
+            "effort": "high",
+        }
+        assert legacy_saved["project"]["native_authority_revisions"][non_impl] == 4
+    assert legacy_saved["project"]["native_authority_revisions"]["implementer"] == 5
+
+
+def test_parse_role_spec_and_tool_overrides():
+    role, binding = model_routing.parse_role_spec("inspector=antigravity-cli:gemini-2.5-pro:high")
+    assert role == "inspector"
+    assert binding == {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"}
+
+    role2, binding2 = model_routing.parse_role_spec("implementer=codex::max")
+    assert role2 == "implementer"
+    assert binding2 == {"tool": "codex", "reasoning_effort": "max"}
+
+    with pytest.raises(ValueError, match="Unknown agent role"):
+        model_routing.parse_role_spec("unknown=codex")
+    with pytest.raises(ValueError, match="does not accept a reasoning effort"):
+        model_routing.parse_role_spec("implementer=deepseek-cli:deepseek-chat:high")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity headless invocation requires Linux")
+def test_composition_input_project_bindings_and_provider_switch_audit(tmp_path, monkeypatch):
+    from fixtures.review_support import make_restricted_composition_prepared
+
+    factory = make_restricted_composition_prepared(tmp_path)
+    requested = {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "high"}
+    state, _, source = factory(
+        binding=requested,
+        minimum={"model": "gpt-6.2-sol", "reasoning_effort": "high"},
+    )
+    projects.bind_roles(
+        state,
+        "demo",
+        {"reviewer": {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"}},
+        1,
+    )
+
+    # Without --allow-provider-switch, Codex floor still blocks
+    with pytest.raises(ValueError, match="requires explicit Codex model"):
+        agent_runs.check_input(state, "demo", source, use_project_bindings=True)
+    # With --allow-provider-switch but missing reason, fails closed
+    with pytest.raises(ValueError, match="explicit non-empty backend reason"):
+        agent_runs.check_input(state, "demo", source, use_project_bindings=True, allow_provider_switch=True)
+
+    admitted = agent_runs.check_input(
+        state,
+        "demo",
+        source,
+        use_project_bindings=True,
+        allow_provider_switch=True,
+        reason="Switch reviewer to Gemini per project hybrid bindings",
+    )
+    assert admitted["binding"] == {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"}
+    assert admitted["provider_switch_authorized"] is True
+    assert admitted["policy"]["mode"] == "text-only"
+
+    seen_argv: list[list[str]] = []
+
+    def fake_run(argv, cwd, output, *_args, **_kwargs):
+        seen_argv.append(list(argv))
+        output.mkdir()
+        payload = {"summary": "Gemini review", "artifacts": {"response": "Verified"}, "decision": "approve"}
+        lines = [
+            {"event": "init", "conversation_id": "c-1", "init": {"cwd": str(cwd.resolve())}},
+            {"event": "step_update", "step_update": {"conversation_id": "c-1", "step_index": 0, "step_type": "user_input"}},
+            {"event": "step_update", "step_update": {"conversation_id": "c-1", "step_index": 1, "step_type": "agent_response"}},
+            {"event": "step_update", "step_update": {"conversation_id": "c-1", "step_index": 2, "step_type": "finish"}},
+            {"event": "result", "result": {"conversation_id": "c-1", "status": "SUCCESS", "response": json.dumps(payload), "num_turns": 2, "structured_output": payload}},
+        ]
+        (output / "stdout.txt").write_text("\n".join(json.dumps(item) for item in lines) + "\n", encoding="utf-8")
+        return {"status": "succeeded", "returncode": 0, "output": str(output)}
+
+    monkeypatch.setattr(processes, "run", fake_run)
+    run = agent_runs.run_input(
+        state,
+        "demo",
+        source,
+        use_project_bindings=True,
+        allow_provider_switch=True,
+        reason="Run switched reviewer with Gemini",
+    )
+    assert run["status"] == "succeeded"
+    assert run["provider_switch_authorized"] is True
+    assert seen_argv[0][0] == "agy" and "--disable-slash-commands" in seen_argv[0]
+    observed = agent_runs.inspect_run(state, "demo", run["id"])
+    assert observed["input"]["available"] is True and observed["result"]["available"] is True
+
+    # Tampering binding effort below floor still fails offline inspection
+    run["binding"] = {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "low"}
+    with state.connect() as db:
+        db.execute("UPDATE agent_runs SET document=? WHERE id=?", (json.dumps(run), run["id"]))
+    tampered = agent_runs.inspect_run(state, "demo", run["id"])
+    assert tampered["input"]["available"] is False and "at least high" in tampered["input"]["error"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity headless invocation requires Linux")
+def test_standalone_graph_supports_routing_profile_and_leaf_overrides(tmp_path, monkeypatch):
+    state, _ = _init_project(tmp_path)
+    installed = workflows.install_preset(state, "engineering-review")
+    root = workflows.get(state, installed["root"]["id"], installed["root"]["version"])["definition"]
+    grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
+    manifest = workflows.prepare_manifest(state.root, root["id"], root["version"], grant, tmp_path / "manifest")
+    graph = workflows.inspect_manifest(Path(manifest["path"]), material=True)["composition"]
+    agent_leaves = [item["path"] for item in graph["instances"] if item["kind"] == "agent"]
+    assert len(agent_leaves) >= 2
+    claude_leaf = agent_leaves[0]
+    gemini_leaf = agent_leaves[1]
+
+    dispatched: list[tuple[str, list[str]]] = []
+
+    def fake_run(argv, cwd, output, *_args, **_kwargs):
+        dispatched.append((argv[0], list(argv)))
+        output.mkdir()
+        payload = {"summary": "Review ok", "artifacts": {"response": "Verified"}, "decision": "approve"}
+        if argv[0] == "agy":
+            lines = [
+                {"event": "init", "conversation_id": "g-1", "init": {"cwd": str(cwd.resolve())}},
+                {"event": "step_update", "step_update": {"conversation_id": "g-1", "step_index": 0, "step_type": "finish"}},
+                {"event": "result", "result": {"conversation_id": "g-1", "status": "SUCCESS", "response": json.dumps(payload), "num_turns": 2, "structured_output": payload}},
+            ]
+            (output / "stdout.txt").write_text("\n".join(json.dumps(item) for item in lines) + "\n", encoding="utf-8")
+        else:
+            (output / "stdout.txt").write_text(json.dumps({"structured_output": payload, "is_error": False}), encoding="utf-8")
+        return {"status": "succeeded", "returncode": 0, "output": str(output)}
+
+    monkeypatch.setattr(processes, "run", fake_run)
+    # Override one reviewer leaf to claude-code and route the remaining reviewer leaves to antigravity-cli
+    overrides = {
+        claude_leaf: {"tool": "claude-code", "model": "claude-sonnet-4-6", "effort": "max"},
+        "role:reviewer": {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
+    }
+    receipt = graphs.run_graph(
+        state,
+        "demo",
+        Path(manifest["path"]),
+        manifest["digest"],
+        {"task": {"summary": "Audit change"}},
+        tmp_path / "graph-run",
+        500_000,
+        120,
+        backend_overrides=overrides,
+        allow_provider_switch=True,
+        backend_reason="Hybrid Gemini + Claude review graph",
+    )
+    assert receipt["status"] == "succeeded", receipt
+    assert "leaf_bindings" in receipt
+    assert receipt["leaf_bindings"][claude_leaf]["binding"]["tool"] == "claude-code"
+    assert receipt["leaf_bindings"][gemini_leaf]["binding"]["tool"] == "antigravity-cli"
+    programs = {prog for prog, _ in dispatched}
+    assert programs == {"agy", "claude"}
+    inspected = graphs.inspect_graph(state, "demo", tmp_path / "graph-run", manifest["digest"])
+    assert inspected["graph_receipt"]["status"] == "succeeded"
+
+    # TA-B3: invalid override container & unknown tool raise ValueError cleanly (never KeyError)
+    with pytest.raises(ValueError, match="JSON object"):
+        graphs.run_graph(
+            state, "demo", Path(manifest["path"]), manifest["digest"],
+            {"task": {"summary": "Bad"}}, tmp_path / "graph-bad-type", 500_000, 60,
+            backend_overrides=[],  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="Unknown agent backend"):
+        graphs.run_graph(
+            state, "demo", Path(manifest["path"]), manifest["digest"],
+            {"task": {"summary": "Bad tool"}}, tmp_path / "graph-bad-tool", 500_000, 60,
+            backend_overrides={"*": {"tool": "nonexistent-tool"}},
+        )
+
+
+def test_cli_role_bindings_bind_roles_and_routing_profiles(tmp_path, capsys):
+    state, repo = _init_project(tmp_path)
+    home = str(state.root)
+
+    assert cli.main(["--home", home, "tools", "routing-profiles"]) == 0
+    profiles_out = json.loads(capsys.readouterr().out)
+    assert any(p["id"] == "hybrid-gemini-codex" and p["recommended"] for p in profiles_out["profiles"])
+    assert "text-only" in profiles_out["model_catalog"]["antigravity-cli"]["invocation_modes"]
+
+    assert cli.main(["--home", home, "project", "role-bindings", "demo", "--template", "training-optimization"]) == 0
+    matrix = json.loads(capsys.readouterr().out)
+    assert [row["role"] for row in matrix["roles"]] == ["experiment-planner", "performance-analyst", "kernel-tuner"]
+
+    assert (
+        cli.main(
+            [
+                "--home",
+                home,
+                "project",
+                "bind-roles",
+                "demo",
+                "--profile",
+                "hybrid-gemini-codex",
+                "--tool-model",
+                "antigravity-cli=gemini-2.5-pro",
+                "--tool-model",
+                "codex=gpt-5.4",
+                "--revision",
+                "1",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["changed_count"] == 7 and len(preview["preview_sha256"]) == 64
+    assert state.project("demo")["revision"] == 1
+
+    assert (
+        cli.main(
+            [
+                "--home",
+                home,
+                "project",
+                "bind-roles",
+                "demo",
+                "--profile",
+                "hybrid-gemini-codex",
+                "--tool-model",
+                "antigravity-cli=gemini-2.5-pro",
+                "--tool-model",
+                "codex=gpt-5.4",
+                "--revision",
+                "1",
+                "--preview-sha256",
+                preview["preview_sha256"],
+            ]
+        )
+        == 0
+    )
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["project"]["revision"] == 2
+    assert applied["project"]["bindings"]["implementer"]["tool"] == "codex"
+    assert applied["project"]["bindings"]["reviewer"]["tool"] == "antigravity-cli"
+
+    assert (
+        cli.main(
+            [
+                "--home",
+                home,
+                "project",
+                "bind-roles",
+                "demo",
+                "--set",
+                "reviewer=claude-code:claude-sonnet-4-6:high",
+                "--revision",
+                "2",
+            ]
+        )
+        == 0
+    )
+    rebound = json.loads(capsys.readouterr().out)
+    assert rebound["project"]["revision"] == 3
+    assert rebound["project"]["bindings"]["reviewer"] == {
+        "tool": "claude-code",
+        "model": "claude-sonnet-4-6",
+        "effort": "high",
+    }
+    assert repo.exists()
+
+
+def test_http_routing_endpoints_and_bootstrap_contract(tmp_path):
+    state, _ = _init_project(tmp_path)
+    app = create_app(state.root)
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    bootstrap = client.get("/api/bootstrap")
+    assert bootstrap.status_code == 200
+    boot_data = bootstrap.json()
+    assert any(p["id"] == "hybrid-gemini-codex" for p in boot_data["routing_profiles"])
+    assert "antigravity-cli" in boot_data["model_catalog"]
+    assert "text-only" in boot_data["model_catalog"]["antigravity-cli"]["invocation_modes"]
+
+    rp = client.get("/api/routing-profiles")
+    assert rp.status_code == 200 and rp.json()["schema_version"] == 1
+
+    matrix = client.get("/api/projects/demo/role-bindings", params={"template": "large-change"})
+    assert matrix.status_code == 200
+    mdata = matrix.json()
+    assert mdata["template"] == "large-change"
+    assert [row["role"] for row in mdata["roles"]] == ["inspector", "planner", "implementer", "reviewer"]
+
+    headers = {"x-ergora-request": "1"}
+    preview_res = client.post(
+        "/api/projects/demo/role-bindings/preview",
+        headers=headers,
+        json={
+            "revision": 1,
+            "profile": "hybrid-gemini-codex",
+            "template": "large-change",
+            "bindings": {"reviewer": {"tool": "claude-code", "model": "claude-sonnet-4-6", "effort": "high"}},
+        },
+    )
+    assert preview_res.status_code == 200, preview_res.text
+    preview = preview_res.json()
+    assert preview["resolved_bindings"]["inspector"]["tool"] == "antigravity-cli"
+    assert preview["resolved_bindings"]["implementer"]["tool"] == "codex"
+    assert preview["resolved_bindings"]["reviewer"]["tool"] == "claude-code"
+
+    missing_sha = client.put(
+        "/api/projects/demo/role-bindings",
+        headers=headers,
+        json={"revision": 1, "bindings": preview["resolved_bindings"]},
+    )
+    assert missing_sha.status_code == 422 and state.project("demo")["revision"] == 1
+
+    bad_sha = client.put(
+        "/api/projects/demo/role-bindings",
+        headers=headers,
+        json={"revision": 1, "bindings": preview["resolved_bindings"], "preview_sha256": "a" * 64},
+    )
+    assert bad_sha.status_code == 400 and state.project("demo")["revision"] == 1
+
+    apply_res = client.put(
+        "/api/projects/demo/role-bindings",
+        headers=headers,
+        json={
+            "revision": 1,
+            "bindings": preview["resolved_bindings"],
+            "preview_sha256": preview["preview_sha256"],
+        },
+    )
+    assert apply_res.status_code == 200, apply_res.text
+    saved = apply_res.json()
+    assert saved["project"]["revision"] == 2
+    assert set(saved["updated_roles"]) == {"inspector", "planner", "implementer", "reviewer"}
+    assert saved["configuration"]["layers"]["reviewer"]["binding"]["tool"] == "claude-code"
+
+    # Missing x-ergora-request header is rejected by local origin middleware
+    no_header = client.put(
+        "/api/projects/demo/role-bindings",
+        json={"revision": 2, "bindings": {"reviewer": {"tool": "codex"}}},
+    )
+    assert no_header.status_code == 403
+
+
+def test_tui_backend_and_model_commands(tmp_path):
+    state, _ = _init_project(tmp_path)
+    session = TuiSession(state, TuiLaunchConfig(project="demo"), color=False)
+
+    show = session.handle_line("/backend")
+    assert show.status == "ok" and "hybrid-gemini-codex [recommended]" in show.output
+
+    preview = session.handle_line("/backend profile hybrid-gemini-codex --template large-change")
+    assert preview.status == "ok" and "preview_sha256:" in preview.output
+    assert state.project("demo")["revision"] == 1
+
+    applied = session.handle_line("/backend profile hybrid-gemini-codex --template large-change --apply")
+    assert applied.status == "ok" and "rev.1 -> rev.2" in applied.output
+    assert state.project("demo")["bindings"]["inspector"]["tool"] == "antigravity-cli"
+    assert state.project("demo")["bindings"]["implementer"]["tool"] == "codex"
+
+    one_role = session.handle_line("/backend set reviewer=claude-code:claude-sonnet-4-6:high --apply")
+    assert one_role.status == "ok" and "rev.2 -> rev.3" in one_role.output
+    assert state.project("demo")["bindings"]["reviewer"]["model"] == "claude-sonnet-4-6"
+
+    noop = session.handle_line("/backend set reviewer=claude-code:claude-sonnet-4-6:high --apply")
+    assert noop.status == "ok" and "remains at rev.3" in noop.output
+    assert state.project("demo")["revision"] == 3
+
+    model_view = session.handle_line("/model")
+    assert model_view.status == "ok" and "claude-sonnet-4-6" in model_view.output
+    model_set = session.handle_line("/model gemini-2.5-pro")
+    assert model_set.status == "ok" and session.model == "gemini-2.5-pro"

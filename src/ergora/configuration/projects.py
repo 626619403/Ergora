@@ -98,7 +98,54 @@ def bind(state: State, project_id: str, layer: str, binding: dict, expected_revi
         roles = components.ROLE_CAPABILITIES
         before = _configured_native_roles(document)
         revisions = {role: native_authority_revision(document, role) for role in roles}
-        document["bindings"][layer] = binding
+        document["bindings"][layer] = deepcopy(binding)
+        document["revision"] += 1
+        after = _configured_native_roles(document)
+        document["native_authority_revisions"] = {
+            role: document["revision"] if before.get(role) != after.get(role)
+            else revisions[role] for role in roles
+        }
+        db.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps(document), project_id))
+    return document
+
+
+def _validate_role_bindings(role_bindings: dict[str, dict]) -> dict[str, dict]:
+    if not isinstance(role_bindings, dict) or not role_bindings:
+        raise ValueError("Role bindings update requires a non-empty mapping of agent roles")
+    validated: dict[str, dict] = {}
+    for role, binding in role_bindings.items():
+        if role not in components.ROLE_CAPABILITIES:
+            raise ValueError(f"Unknown agent role: {role}")
+        if not isinstance(binding, dict):
+            raise ValueError(f"Role binding for {role} must be a JSON object")
+        validate_binding(role, binding)
+        validated[role] = deepcopy(binding)
+    return validated
+
+
+def bind_roles(state: State, project_id: str, role_bindings: dict[str, dict], expected_revision: int) -> dict:
+    """Atomically validate and update multiple agent role bindings under one revision."""
+    if type(expected_revision) is not int or expected_revision < 1:
+        raise ValueError("Expected project revision must be a positive integer")
+    validated = _validate_role_bindings(role_bindings)
+    with state.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT document FROM projects WHERE id=?", (project_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"Unknown project: {project_id}")
+        document = json.loads(row[0])
+        if document["revision"] != expected_revision:
+            raise ValueError("Project revision changed; reload before saving")
+        if document.get("registration", {}).get("status") == "pending":
+            raise ValueError("Project registration is pending; resume it before changing bindings")
+        roles = components.ROLE_CAPABILITIES
+        before = _configured_native_roles(document)
+        changed = [role for role, binding in validated.items() if before.get(role) != binding]
+        if not changed:
+            return document
+        revisions = {role: native_authority_revision(document, role) for role in roles}
+        for role, binding in validated.items():
+            document["bindings"][role] = binding
         document["revision"] += 1
         after = _configured_native_roles(document)
         document["native_authority_revisions"] = {

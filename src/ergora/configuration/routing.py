@@ -1,0 +1,521 @@
+"""Multi-agent backend & model routing profiles, previews, and atomic switching."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any
+
+import ergora.configuration.bindings as layer_bindings
+import ergora.configuration.projects as projects
+import ergora.native.resources as native_resources
+from ergora.configuration import catalog as components
+from ergora.storage.state import State
+
+_NON_EXECUTION_ROLES: tuple[str, ...] = (
+    "inspector",
+    "planner",
+    "reviewer",
+    "experiment-planner",
+    "performance-analyst",
+    "kernel-tuner",
+)
+
+_ALL_AGENT_ROLES: tuple[str, ...] = tuple(
+    role
+    for role, _meta in sorted(
+        ((name, meta) for name, meta in components.LAYERS.items() if meta["kind"] == "agent"),
+        key=lambda item: item[1]["display_order"],
+    )
+)
+
+MODEL_CATALOG: dict[str, dict[str, Any]] = {
+    "codex": {
+        "provider_family": "gpt",
+        "supports_model": True,
+        "effort_field": "reasoning_effort",
+        "effort_choices": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "suggested_models": ["gpt-5.4", "gpt-5.3-codex", "o3"],
+    },
+    "claude-code": {
+        "provider_family": "claude",
+        "supports_model": True,
+        "effort_field": "effort",
+        "effort_choices": ["low", "medium", "high", "xhigh", "max", "ultracode"],
+        "suggested_models": ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+    },
+    "antigravity-cli": {
+        "provider_family": "gemini",
+        "supports_model": True,
+        "effort_field": "effort",
+        "effort_choices": ["low", "medium", "high", "xhigh", "max"],
+        "suggested_models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+    },
+    "deepseek-cli": {
+        "provider_family": "deepseek",
+        "supports_model": False,
+        "effort_field": None,
+        "effort_choices": [],
+        "suggested_models": [],
+    },
+    "deepseek-harness": {
+        "provider_family": "deepseek",
+        "supports_model": True,
+        "effort_field": None,
+        "effort_choices": [],
+        "suggested_models": ["deepseek-reasoner", "deepseek-chat"],
+    },
+}
+
+
+def _profile_roles(research_binding: dict[str, Any], execution_binding: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    roles: dict[str, dict[str, Any]] = {role: deepcopy(research_binding) for role in _NON_EXECUTION_ROLES}
+    roles["implementer"] = deepcopy(execution_binding)
+    return roles
+
+
+_RAW_PROFILES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "hybrid-gemini-codex",
+        "title": "Hybrid: Gemini Research/Review + Codex Execution",
+        "title_zh": "混合架构：Gemini 调研/规划/审查 + Codex 执行（推荐）",
+        "recommended": True,
+        "description": (
+            "Uses antigravity-cli (Gemini) for research, planning, review, and analysis roles, "
+            "and codex (GPT) for implementer execution."
+        ),
+        "description_zh": "调研、规划、审查与分析角色使用 antigravity-cli（Gemini），代码实现角色使用 codex（GPT）。",
+        "roles": _profile_roles(
+            {"tool": "antigravity-cli", "effort": "high"},
+            {"tool": "codex", "reasoning_effort": "high"},
+        ),
+    },
+    {
+        "id": "hybrid-claude-codex",
+        "title": "Hybrid: Claude Research/Review + Codex Execution",
+        "title_zh": "混合架构：Claude 调研/规划/审查 + Codex 执行",
+        "recommended": False,
+        "description": (
+            "Uses claude-code (Claude) for research, planning, review, and analysis roles, "
+            "and codex (GPT) for implementer execution."
+        ),
+        "description_zh": "调研、规划、审查与分析角色使用 claude-code（Claude），代码实现角色使用 codex（GPT）。",
+        "roles": _profile_roles(
+            {"tool": "claude-code", "effort": "high"},
+            {"tool": "codex", "reasoning_effort": "high"},
+        ),
+    },
+    {
+        "id": "all-gemini",
+        "title": "All Gemini (Antigravity CLI)",
+        "title_zh": "全角色 Gemini（Antigravity CLI）",
+        "recommended": False,
+        "description": "Assigns antigravity-cli to every specialist and implementation role.",
+        "description_zh": "全部专家与实现角色统一绑定到 antigravity-cli（Gemini）。",
+        "roles": _profile_roles(
+            {"tool": "antigravity-cli", "effort": "high"},
+            {"tool": "antigravity-cli", "effort": "high"},
+        ),
+    },
+    {
+        "id": "all-claude",
+        "title": "All Claude (Claude Code)",
+        "title_zh": "全角色 Claude（Claude Code）",
+        "recommended": False,
+        "description": "Assigns claude-code to every specialist and implementation role.",
+        "description_zh": "全部专家与实现角色统一绑定到 claude-code（Claude）。",
+        "roles": _profile_roles(
+            {"tool": "claude-code", "effort": "high"},
+            {"tool": "claude-code", "effort": "high"},
+        ),
+    },
+    {
+        "id": "all-codex",
+        "title": "All Codex (GPT)",
+        "title_zh": "全角色 Codex（GPT）",
+        "recommended": False,
+        "description": "Assigns codex to every specialist and implementation role.",
+        "description_zh": "全部专家与实现角色统一绑定到 codex（GPT）。",
+        "roles": _profile_roles(
+            {"tool": "codex", "reasoning_effort": "high"},
+            {"tool": "codex", "reasoning_effort": "high"},
+        ),
+    },
+)
+
+_PROFILES_BY_ID: dict[str, dict[str, Any]] = {item["id"]: item for item in _RAW_PROFILES}
+
+
+def routing_profiles() -> dict[str, Any]:
+    """Return isolated copies of built-in multi-agent routing profiles and model suggestions."""
+    return {
+        "schema_version": 1,
+        "profiles": deepcopy(list(_RAW_PROFILES)),
+        "model_catalog": deepcopy(MODEL_CATALOG),
+    }
+
+
+def _template_role_index() -> dict[str, list[str]]:
+    membership: dict[str, list[str]] = {role: [] for role in _ALL_AGENT_ROLES}
+    for kind in native_resources.TEMPLATES:
+        contract = native_resources.agent_contract(kind)
+        for role in contract["agents"]:
+            if role in membership:
+                membership[role].append(kind)
+    return membership
+
+
+def template_roles(template: str | None = None) -> tuple[str, ...]:
+    """Return ordered agent roles belonging to a workflow template, or all agent roles."""
+    if template is None:
+        return _ALL_AGENT_ROLES
+    if template not in native_resources.TEMPLATES:
+        raise ValueError(f"Unknown template: {template}; choices: {native_resources.TEMPLATES}")
+    contract_roles = set(native_resources.agent_contract(template)["agents"])
+    return tuple(role for role in _ALL_AGENT_ROLES if role in contract_roles)
+
+
+def apply_tool_effort(binding: dict[str, Any], effort: str) -> dict[str, Any]:
+    """Return a copy of binding with effort mapped to the backend's native field."""
+    if not isinstance(effort, str) or not effort.strip():
+        raise ValueError("Effort level must be a non-empty string")
+    tool = binding.get("tool")
+    meta = MODEL_CATALOG.get(str(tool))
+    effort_field = meta["effort_field"] if meta else None
+    if not effort_field:
+        raise ValueError(f"Backend {tool!r} does not accept a reasoning effort setting")
+    updated = deepcopy(binding)
+    updated[effort_field] = effort.strip()
+    return updated
+
+
+def parse_tool_kv(spec: str, *, label: str) -> tuple[str, str]:
+    """Parse ``tool=value`` CLI options cleanly."""
+    if "=" not in spec:
+        raise ValueError(f"Invalid {label} specification {spec!r}; expected tool=value")
+    tool, value = spec.split("=", 1)
+    tool, value = tool.strip(), value.strip()
+    if tool not in components.COMPONENTS or components.COMPONENTS[tool]["kind"] != "agent":
+        raise ValueError(f"Unknown agent backend in {label}: {tool!r}")
+    if not value:
+        raise ValueError(f"Empty value in {label} specification for {tool!r}")
+    return tool, value
+
+
+def parse_role_spec(spec: str) -> tuple[str, dict[str, Any]]:
+    """Parse ``role=tool[:model[:effort]]`` into a validated ``(role, binding)`` pair."""
+    if "=" not in spec:
+        raise ValueError(f"Invalid role specification {spec!r}; expected role=tool[:model[:effort]]")
+    role, raw_target = spec.split("=", 1)
+    role = role.strip()
+    if role not in components.ROLE_CAPABILITIES:
+        raise ValueError(f"Unknown agent role: {role!r}; choices: {sorted(components.ROLE_CAPABILITIES)}")
+    parts = raw_target.split(":", 2)
+    tool = parts[0].strip()
+    if not tool:
+        raise ValueError(f"Missing backend tool in role specification: {spec!r}")
+    binding: dict[str, Any] = {"tool": tool}
+    if len(parts) >= 2 and parts[1].strip():
+        binding["model"] = parts[1].strip()
+    if len(parts) == 3 and parts[2].strip():
+        binding = apply_tool_effort(binding, parts[2].strip())
+    layer_bindings.validate_agent_binding(role, binding)
+    return role, binding
+
+
+def _apply_tool_overrides(
+    binding: dict[str, Any],
+    *,
+    tool_models: dict[str, str] | None,
+    tool_efforts: dict[str, str] | None,
+) -> dict[str, Any]:
+    updated = deepcopy(binding)
+    tool = str(updated.get("tool", ""))
+    if tool_models and tool in tool_models:
+        model = tool_models[tool]
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"Model override for {tool!r} must be a non-empty string")
+        updated["model"] = model.strip()
+    if tool_efforts and tool in tool_efforts:
+        updated = apply_tool_effort(updated, tool_efforts[tool])
+    return updated
+
+
+def profile_bindings(
+    profile_id: str,
+    *,
+    template: str | None = None,
+    tool_models: dict[str, str] | None = None,
+    tool_efforts: dict[str, str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Expand a built-in routing profile into validated per-role bindings."""
+    if profile_id not in _PROFILES_BY_ID:
+        raise ValueError(f"Unknown routing profile: {profile_id!r}; choices: {sorted(_PROFILES_BY_ID)}")
+    selected_roles = template_roles(template)
+    raw = _PROFILES_BY_ID[profile_id]["roles"]
+    resolved: dict[str, dict[str, Any]] = {}
+    for role in selected_roles:
+        binding = _apply_tool_overrides(raw[role], tool_models=tool_models, tool_efforts=tool_efforts)
+        layer_bindings.validate_agent_binding(role, binding)
+        resolved[role] = binding
+    return resolved
+
+
+def role_matrix(state: State, project_id: str, *, template: str | None = None) -> dict[str, Any]:
+    """Return the project's current per-role backend/model matrix for CLI, TUI, and Web Console."""
+    project = state.project(project_id)
+    config = projects.effective_configuration(project)
+    selected_roles = template_roles(template)
+    membership = _template_role_index()
+    rows = []
+    for role in selected_roles:
+        layer_meta = components.LAYERS[role]
+        resolved = config["layers"][role]
+        rows.append(
+            {
+                "role": role,
+                "title": layer_meta["title"],
+                "description": layer_meta["description"],
+                "icon": layer_meta["icon"],
+                "binding": resolved["binding"],
+                "source": resolved["source"],
+                "validation": resolved["validation"],
+                "templates": membership[role],
+                "compatible_tools": list(components.CHOICES[role]),
+            }
+        )
+    return {
+        "schema_version": 1,
+        "project": {key: project[key] for key in ("id", "repo", "revision")},
+        "template": template,
+        "templates": list(native_resources.TEMPLATES),
+        "roles": rows,
+        "profiles": deepcopy(list(_RAW_PROFILES)),
+        "model_catalog": deepcopy(MODEL_CATALOG),
+    }
+
+
+def _preview_digest(project_id: str, expected_revision: int, resolved_bindings: dict[str, dict[str, Any]]) -> str:
+    canonical = json.dumps(
+        {
+            "schema_version": 1,
+            "project": project_id,
+            "expected_revision": expected_revision,
+            "resolved_bindings": resolved_bindings,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _validate_override_map(mapping: dict[str, str] | None, *, label: str) -> None:
+    if mapping is None:
+        return
+    if not isinstance(mapping, dict):
+        raise ValueError(f"{label} must be a JSON object mapping tool name to string value")
+    for tool, value in mapping.items():
+        if tool not in components.COMPONENTS or components.COMPONENTS[tool]["kind"] != "agent":
+            raise ValueError(f"Unknown agent backend in {label}: {tool!r}")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Invalid {label} value for {tool!r}")
+
+
+@dataclass(frozen=True)
+class RoleSwitchRequest:
+    """Validated inputs for previewing an atomic multi-role binding update."""
+
+    expected_revision: int
+    profile: str | None = None
+    template: str | None = None
+    bindings: dict[str, dict[str, Any]] | None = None
+    tool_models: dict[str, str] | None = None
+    tool_efforts: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class LeafBindingRequest:
+    """Explicit backend/model selection inputs for one composition leaf."""
+
+    backend: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    use_project_bindings: bool = False
+    routing_profile: str | None = None
+    binding_override: dict[str, Any] | None = None
+
+
+def _validate_explicit_role_bindings(
+    bindings: dict[str, dict[str, Any]],
+    *,
+    allowed_roles: set[str] | None,
+    template: str | None,
+    tool_models: dict[str, str] | None,
+    tool_efforts: dict[str, str] | None,
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(bindings, dict):
+        raise ValueError("Role bindings must be a JSON object mapping role names to bindings")
+    validated: dict[str, dict[str, Any]] = {}
+    for role, raw_binding in bindings.items():
+        if role not in components.ROLE_CAPABILITIES:
+            raise ValueError(f"Unknown agent role: {role}")
+        if allowed_roles is not None and role not in allowed_roles:
+            raise ValueError(f"Role {role!r} does not belong to template {template!r}")
+        if not isinstance(raw_binding, dict):
+            raise ValueError(f"Role binding for {role} must be a JSON object")
+        updated = _apply_tool_overrides(raw_binding, tool_models=tool_models, tool_efforts=tool_efforts)
+        layer_bindings.validate_agent_binding(role, updated)
+        validated[role] = updated
+    return validated
+
+
+def _resolve_requested_roles(project: dict[str, Any], request: RoleSwitchRequest) -> dict[str, dict[str, Any]]:
+    allowed_roles = set(template_roles(request.template)) if request.template is not None else None
+    resolved: dict[str, dict[str, Any]] = {}
+    if request.profile is not None:
+        resolved.update(
+            profile_bindings(
+                request.profile,
+                template=request.template,
+                tool_models=request.tool_models,
+                tool_efforts=request.tool_efforts,
+            )
+        )
+    if request.bindings is not None:
+        resolved.update(
+            _validate_explicit_role_bindings(
+                request.bindings,
+                allowed_roles=allowed_roles,
+                template=request.template,
+                tool_models=request.tool_models,
+                tool_efforts=request.tool_efforts,
+            )
+        )
+    if not resolved and (request.tool_models or request.tool_efforts):
+        for role in template_roles(request.template):
+            current = components.resolve_binding(project, role)["binding"]
+            updated = _apply_tool_overrides(
+                current, tool_models=request.tool_models, tool_efforts=request.tool_efforts
+            )
+            layer_bindings.validate_agent_binding(role, updated)
+            resolved[role] = updated
+    if not resolved:
+        raise ValueError("Provide a routing profile, explicit role bindings, or tool overrides to preview")
+    return resolved
+
+
+def preview_role_bindings(state: State, project_id: str, request: RoleSwitchRequest) -> dict[str, Any]:
+    """Compute a zero-write diff and deterministic preview SHA-256 for multi-role switching."""
+    if type(request.expected_revision) is not int or request.expected_revision < 1:
+        raise ValueError("Expected project revision must be a positive integer")
+    _validate_override_map(request.tool_models, label="tool_models")
+    _validate_override_map(request.tool_efforts, label="tool_efforts")
+    project = state.project(project_id)
+    if project["revision"] != request.expected_revision:
+        raise ValueError("Project revision changed; reload before previewing")
+    if project.get("registration", {}).get("status") == "pending":
+        raise ValueError("Project registration is pending; resume it before changing bindings")
+
+    resolved = _resolve_requested_roles(project, request)
+    ordered_roles = [role for role in _ALL_AGENT_ROLES if role in resolved]
+    ordered_resolved = {role: resolved[role] for role in ordered_roles}
+    changes = []
+    for role in ordered_roles:
+        before = components.resolve_binding(project, role)["binding"]
+        after = ordered_resolved[role]
+        changes.append({"role": role, "before": before, "after": after, "changed": before != after})
+    return {
+        "schema_version": 1,
+        "project": {key: project[key] for key in ("id", "revision")},
+        "expected_revision": request.expected_revision,
+        "profile": request.profile,
+        "template": request.template,
+        "changes": changes,
+        "resolved_bindings": ordered_resolved,
+        "changed_count": sum(1 for item in changes if item["changed"]),
+        "preview_sha256": _preview_digest(project_id, request.expected_revision, ordered_resolved),
+    }
+
+
+def apply_role_bindings(
+    state: State,
+    project_id: str,
+    *,
+    expected_revision: int,
+    bindings: dict[str, dict[str, Any]],
+    preview_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Verify optional preview SHA-256 and atomically commit multi-role bindings."""
+    if not isinstance(bindings, dict) or not bindings:
+        raise ValueError("Role bindings update requires a non-empty mapping of agent roles")
+    ordered_roles = [role for role in _ALL_AGENT_ROLES if role in bindings]
+    unknown = set(bindings) - set(components.ROLE_CAPABILITIES)
+    if unknown:
+        raise ValueError(f"Unknown agent role: {sorted(unknown)[0]}")
+    ordered_bindings = {role: deepcopy(bindings[role]) for role in ordered_roles}
+    if preview_sha256 is not None:
+        expected = _preview_digest(project_id, expected_revision, ordered_bindings)
+        if preview_sha256 != expected:
+            raise ValueError("Role bindings differ from the reviewed preview_sha256; preview again before saving")
+    before_project = state.project(project_id)
+    before_effective = {role: components.resolve_binding(before_project, role)["binding"] for role in _ALL_AGENT_ROLES}
+    updated = projects.bind_roles(state, project_id, ordered_bindings, expected_revision)
+    after_effective = {role: components.resolve_binding(updated, role)["binding"] for role in _ALL_AGENT_ROLES}
+    actually_updated = [role for role in _ALL_AGENT_ROLES if before_effective[role] != after_effective[role]]
+    return {
+        "project": updated,
+        "configuration": projects.effective_configuration(updated),
+        "updated_roles": actually_updated,
+    }
+
+
+def resolve_leaf_binding(
+    project: dict[str, Any],
+    leaf: dict[str, Any],
+    request: LeafBindingRequest,
+) -> tuple[dict[str, Any], str]:
+    """Resolve one composition leaf's effective binding and explicit source label."""
+    selectors = sum(
+        bool(flag)
+        for flag in (
+            request.binding_override is not None,
+            request.use_project_bindings,
+            request.routing_profile is not None,
+        )
+    )
+    if selectors > 1:
+        raise ValueError("Choose at most one of binding_override, use_project_bindings, or routing_profile")
+    if request.binding_override is not None and (
+        request.backend is not None or request.model is not None or request.effort is not None
+    ):
+        raise ValueError("Choose a complete binding override or backend/model/effort fields")
+
+    role = leaf["role"]
+    if request.binding_override is not None:
+        return deepcopy(request.binding_override), "binding-override"
+    if request.routing_profile is not None:
+        base = profile_bindings(request.routing_profile)[role]
+        source = f"routing-profile:{request.routing_profile}"
+    elif request.use_project_bindings:
+        base = deepcopy(components.resolve_binding(project, role)["binding"])
+        source = f"project-binding:{role}"
+    else:
+        base = (
+            {"tool": request.backend}
+            if request.backend and request.backend != leaf["backend_request"]["tool"]
+            else deepcopy(leaf["backend_request"])
+        )
+        source = "operator-override" if (request.backend or request.model or request.effort) else "definition-selected"
+
+    if request.backend is not None and request.backend != base.get("tool"):
+        base = {"tool": request.backend}
+        source = "operator-override"
+    if request.model is not None:
+        base["model"] = request.model
+    if request.effort is not None:
+        base = apply_tool_effort(base, request.effort)
+    return base, source

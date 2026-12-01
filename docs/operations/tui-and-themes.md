@@ -22,6 +22,8 @@ If `prompt_toolkit` is absent, `ergora tui` falls back to standard line input wi
 
 ## 2. Start and Use the Inline TUI
 
+![Ergora inline TUI session](../assets/demos/tui-inline-session.svg)
+
 Start an interactive session in the terminal:
 
 ```bash

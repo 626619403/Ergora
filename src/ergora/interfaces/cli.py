@@ -9,10 +9,12 @@ import sys
 from pathlib import Path
 from threading import current_thread, main_thread
 
+import ergora.agents.backends as agent_backends
 import ergora.agents.invocation as agents
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.configuration.registrations as registrations
+import ergora.configuration.routing as model_routing
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.bundles as definition_bundles
 import ergora.definitions.skills as skill_assets
@@ -309,6 +311,13 @@ def _register_composition_execution_parsers(operations) -> None:
         operation.add_argument("--backend", choices=sorted({tool for choices in agents.CHOICES.values() for tool in choices}),
                                help="Registered Agent backend; unsupported role/mode/configuration fails admission")
         operation.add_argument("--model")
+        operation.add_argument("--effort", help="Reasoning effort level mapped to the backend's native effort field")
+        operation.add_argument("--use-project-bindings", action="store_true",
+                               help="Resolve the leaf backend/model from the project's bound role configuration")
+        operation.add_argument("--routing-profile",
+                               help="Resolve the leaf backend from a built-in routing profile (e.g. hybrid-gemini-codex)")
+        operation.add_argument("--allow-provider-switch", action="store_true",
+                               help="Explicitly authorize switching away from a Codex-only invocation_minimum (requires --backend-reason)")
         operation.add_argument("--backend-reason")
         operation.add_argument("--codex-config", type=Path, help="Inference settings only; native tool and permission settings are ignored")
         if name == "run-input":
@@ -322,6 +331,15 @@ def _register_composition_execution_parsers(operations) -> None:
     graph.add_argument("--max-prompt-bytes", type=int, required=True)
     graph.add_argument("--timeout", type=int, default=300, help="Overall graph deadline in seconds")
     graph.add_argument("--codex-config", type=Path)
+    graph.add_argument("--use-project-bindings", action="store_true",
+                       help="Resolve each workflow leaf from the project's bound role configuration")
+    graph.add_argument("--routing-profile",
+                       help="Resolve workflow leaves from a built-in routing profile (e.g. hybrid-gemini-codex)")
+    graph.add_argument("--backend-overrides", type=Path,
+                       help="JSON mapping leaf path, role:<role>, or * to a backend binding object")
+    graph.add_argument("--allow-provider-switch", action="store_true",
+                       help="Explicitly authorize cross-provider switching for leaves with invocation_minimum (requires --backend-reason)")
+    graph.add_argument("--backend-reason", help="Explicit operator reason recorded for switched workflow leaves")
     graph.add_argument("--recoverable", action="store_true", help="Keep original interruption recovery authority on Linux")
     graph.add_argument("--pause-before-route", metavar="INSTANCE", help="Pause a recoverable graph before one chosen follow-up")
     graph.add_argument("--packaging-consultation", action="store_true",
@@ -427,6 +445,25 @@ def _register_project_parser(commands) -> None:
     bind.add_argument("layer")
     bind.add_argument("--binding", type=Path, required=True, help="JSON tool binding")
     bind.add_argument("--revision", type=int, required=True)
+    role_matrix = operations.add_parser("role-bindings", help="Inspect agent role backend/model matrix and routing profiles")
+    role_matrix.add_argument("id")
+    role_matrix.add_argument("--template", choices=native_resources.TEMPLATES,
+                             help="Optional template filter (repository-governance, large-change, training-optimization)")
+    bind_roles = operations.add_parser("bind-roles", help="Preview or atomically switch multiple agent role backends and models")
+    bind_roles.add_argument("id")
+    bind_roles.add_argument("--profile", help="Built-in routing profile (e.g. hybrid-gemini-codex, all-gemini, all-claude, all-codex)")
+    bind_roles.add_argument("--template", choices=native_resources.TEMPLATES,
+                            help="Limit profile or tool overrides to roles used by one template")
+    bind_roles.add_argument("--set", dest="role_specs", action="append", default=[], metavar="ROLE=TOOL[:MODEL[:EFFORT]]",
+                            help="Explicit per-role override (repeatable)")
+    bind_roles.add_argument("--bindings-file", type=Path, help="JSON object mapping agent role names to binding objects")
+    bind_roles.add_argument("--tool-model", dest="tool_models", action="append", default=[], metavar="TOOL=MODEL",
+                            help="Apply a model ID to every updated role using TOOL (repeatable)")
+    bind_roles.add_argument("--tool-effort", dest="tool_efforts", action="append", default=[], metavar="TOOL=EFFORT",
+                            help="Apply a reasoning effort level to every updated role using TOOL (repeatable)")
+    bind_roles.add_argument("--revision", type=int, required=True)
+    bind_roles.add_argument("--dry-run", action="store_true", help="Preview diff and preview_sha256 without modifying project state")
+    bind_roles.add_argument("--preview-sha256", help="Optional exact preview_sha256 to verify before committing")
 
 
 def _register_issue_writeback_parsers(operations) -> None:
@@ -736,6 +773,7 @@ def _register_tools_parser(commands) -> None:
     operations = tool.add_subparsers(dest="operation", required=True)
     operations.add_parser("list")
     operations.add_parser("profiles", help="Describe SDK installation combinations and their external requirements")
+    operations.add_parser("routing-profiles", help="List built-in multi-agent backend/model routing profiles and model suggestions")
     doctor = operations.add_parser("doctor")
     doctor.add_argument("project")
     doctor.add_argument("--probe", action="store_true", help="Explicit local version/credential status and TCP probes; never calls a model")
@@ -1201,6 +1239,7 @@ def _register_campaign_parser(commands) -> None:
         ("create", "Confirm an exact plan and start it once, or recover its original start"),
         ("status", "Read the original local record, optionally checking Temporal"),
         ("observe-check", "Observe the exact original fixed check for a frozen task"),
+        ("record-acceptance", "Confirm an original acceptance decision as the local Unix operator"),
         ("receive-notice", "Accept one signed GitHub Actions hint for the original fixed check"),
         ("rollover", "Confirm one opted-in rollover while the original fixed check is pending"),
         ("stop", "Confirm one stop request against the original campaign run"),
@@ -1216,11 +1255,14 @@ def _register_campaign_parser(commands) -> None:
             operation.add_argument("--plan-sha256", required=True)
         if name == "observe-check":
             operation.add_argument("task_id")
+        if name == "record-acceptance":
+            operation.add_argument("decision", type=Path)
+            operation.add_argument("--command-id", required=True)
         if name == "receive-notice":
             operation.add_argument("--payload", type=Path, required=True)
             operation.add_argument("--delivery-id", required=True)
             operation.add_argument("--signature", required=True)
-        if name in ("create", "stop", "observe-check", "rollover"):
+        if name in ("create", "stop", "observe-check", "rollover", "record-acceptance"):
             operation.add_argument("--confirm", action="store_true")
         if name == "status":
             operation.add_argument("--online", action="store_true")
@@ -1370,6 +1412,7 @@ _CAMPAIGN_DIRECT_EXIT_CHECKS = {
     "worker-service": lambda output: output["outcome"] in ("confirmed", "observed"),
     "rollover": lambda output: output.get("rollover", {}).get("status") == "verified",
     "observe-check": lambda output: output["status"] in ("observed", "waiting_job"),
+    "record-acceptance": lambda output: output["status"] == "recorded",
 }
 
 
@@ -1398,12 +1441,20 @@ def _campaign_exit_code(operation: str, output: dict) -> int:
 
 def _handle_campaign(args) -> int:
     from ergora.campaigns import application as campaigns
+    from ergora.campaigns.records import MAX_RECORD_BYTES, operator
+    from ergora.storage.assets import decode_record, read_regular_bytes
 
     state = State(args.home, read_only=True)
 
     def _status_op():
         op = campaigns.status(state, args.project, args.id, online=args.online, task_id=args.task_id)
         return _campaign_check_observation(op) if args.task_id is not None else op
+
+    def _acceptance_op():
+        decision = decode_record(read_regular_bytes(args.decision, max_bytes=MAX_RECORD_BYTES))
+        actor = f"unix:{operator()['euid']}"
+        return campaigns.record_acceptance(state, args.project, args.id, decision, command_id=args.command_id,
+                                           confirm=args.confirm, authenticated_actor=actor)
 
     operations = {
         "create": lambda: campaigns.create(state, args.project, args.id, args.plan, args.revision,
@@ -1414,6 +1465,7 @@ def _handle_campaign(args) -> int:
         "stop": lambda: campaigns.stop(state, args.project, args.id, confirm=args.confirm),
         "observe-check": lambda: _campaign_check_observation(
             campaigns.observe_check(state, args.project, args.id, args.task_id, confirm=args.confirm)),
+        "record-acceptance": _acceptance_op,
         "receive-notice": lambda: campaigns.receive_notice(state, args.project, args.id, args.payload,
                                                            args.delivery_id, args.signature),
         "worker-service": lambda: campaigns.manage_worker(state, args.project, args.id, args.action,
@@ -1692,6 +1744,55 @@ def _project_import_reference(state: State, args):
     return registrations.preview_import(state, specification, args.revision)
 
 
+def _enrich_model_catalog(catalog: dict) -> dict:
+    for tool, meta in catalog.items():
+        meta["invocation_modes"] = list(agent_backends.supported_modes(tool))
+    return catalog
+
+
+def _project_role_bindings(state: State, args):
+    matrix = model_routing.role_matrix(state, args.id, template=args.template)
+    _enrich_model_catalog(matrix["model_catalog"])
+    return matrix
+
+
+def _project_bind_roles(state: State, args):
+    if args.dry_run and args.preview_sha256 is not None:
+        raise ValueError("--preview-sha256 cannot be combined with --dry-run")
+    explicit_bindings: dict[str, dict] = {}
+    if args.bindings_file is not None:
+        loaded = _read_utf8_json(args.bindings_file)
+        if not isinstance(loaded, dict):
+            raise ValueError("--bindings-file must contain a JSON object mapping agent roles to bindings")
+        explicit_bindings.update(loaded)
+    for spec in args.role_specs:
+        role, binding = model_routing.parse_role_spec(spec)
+        explicit_bindings[role] = binding
+    tool_models = dict(model_routing.parse_tool_kv(item, label="tool-model") for item in args.tool_models) or None
+    tool_efforts = dict(model_routing.parse_tool_kv(item, label="tool-effort") for item in args.tool_efforts) or None
+    preview = model_routing.preview_role_bindings(
+        state,
+        args.id,
+        model_routing.RoleSwitchRequest(
+            expected_revision=args.revision,
+            profile=args.profile,
+            template=args.template,
+            bindings=explicit_bindings or None,
+            tool_models=tool_models,
+            tool_efforts=tool_efforts,
+        ),
+    )
+    if args.dry_run:
+        return preview
+    return model_routing.apply_role_bindings(
+        state,
+        args.id,
+        expected_revision=args.revision,
+        bindings=preview["resolved_bindings"],
+        preview_sha256=args.preview_sha256,
+    )
+
+
 def _handle_project(args) -> int:
     state = State(args.home)
     operations = {
@@ -1706,6 +1807,8 @@ def _handle_project(args) -> int:
         "resume-registration": lambda: registrations.resume(state, args.id, args.revision),
         "import-reference": lambda: _project_import_reference(state, args),
         "bind": lambda: projects.bind(state, args.id, args.layer, _read_utf8_json(args.binding), args.revision),
+        "role-bindings": lambda: _project_role_bindings(state, args),
+        "bind-roles": lambda: _project_bind_roles(state, args),
     }
     return _emit(operations[args.operation]())
 
@@ -1749,9 +1852,16 @@ def _handle_issue(args) -> int:
     return _emit(output, code)
 
 
+def _tools_routing_profiles():
+    payload = model_routing.routing_profiles()
+    _enrich_model_catalog(payload["model_catalog"])
+    return payload
+
+
 def _handle_tools(args) -> int:
     operations = {
         "profiles": tools.installation_profiles,
+        "routing-profiles": _tools_routing_profiles,
         "list": tools.catalog,
         "doctor": lambda: tools.doctor(State(args.home), args.project, probe=args.probe, timeout=args.timeout),
     }
@@ -1944,12 +2054,16 @@ def _handle_composition_graph(args) -> int:
     handlers = {signum: signal.signal(signum, request_stop) for signum in (signal.SIGINT, signal.SIGTERM)}
     try:
         if args.operation == "run-graph":
+            overrides = _read_utf8_json(args.backend_overrides) if args.backend_overrides is not None else None
             output = graphs.run_graph(
                 State(args.home), args.project, args.manifest, args.manifest_digest,
                 definition_bundles.parse_json(raw.decode("utf-8-sig"), "Workflow inputs", finite=True),
                 args.directory, args.max_prompt_bytes, args.timeout, codex_config=args.codex_config,
                 stop_requested=lambda: stopped, recoverable=args.recoverable,
-                pause_before_route=args.pause_before_route, packaging_consultation=args.packaging_consultation)
+                pause_before_route=args.pause_before_route, packaging_consultation=args.packaging_consultation,
+                backend_overrides=overrides, use_project_bindings=args.use_project_bindings,
+                routing_profile=args.routing_profile, allow_provider_switch=args.allow_provider_switch,
+                backend_reason=args.backend_reason)
         else:
             output = graphs.resume_graph(
                 args.home, args.project, args.directory, args.manifest_digest,
@@ -2020,12 +2134,16 @@ def _handle_composition(args) -> int:
         "verify-manifest": lambda: workflow_definitions.inspect_manifest(args.directory, material=args.material),
         "check-input": lambda: agent_runs.check_input(
             State(args.home), args.project, args.directory,
-            backend=args.backend, model=args.model, reason=args.backend_reason, mode=args.mode,
-            codex_config=args.codex_config, input_digest=args.input_digest),
+            backend=args.backend, model=args.model, effort=args.effort, reason=args.backend_reason, mode=args.mode,
+            codex_config=args.codex_config, input_digest=args.input_digest,
+            use_project_bindings=args.use_project_bindings, routing_profile=args.routing_profile,
+            allow_provider_switch=args.allow_provider_switch),
         "run-input": lambda: agent_runs.run_input(
             State(args.home), args.project, args.directory, args.timeout,
-            backend=args.backend, model=args.model, reason=args.backend_reason,
-            codex_config=args.codex_config, mode=args.mode, input_digest=args.input_digest),
+            backend=args.backend, model=args.model, effort=args.effort, reason=args.backend_reason,
+            codex_config=args.codex_config, mode=args.mode, input_digest=args.input_digest,
+            use_project_bindings=args.use_project_bindings, routing_profile=args.routing_profile,
+            allow_provider_switch=args.allow_provider_switch),
         "inspect-graph": lambda: _composition_inspect_graph(args),
         "inspect-run": lambda: agent_runs.inspect_run(State(args.home), args.project, args.id, max_result_bytes=args.max_result_bytes),
         "import": lambda: workflow_definitions.import_bundle(State(args.home), args.directory),

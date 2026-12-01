@@ -748,24 +748,89 @@ class _HeadlessCliBackend(AgentBackend):
         return [("version", [processes.resolve_program(self.executable(), cwd), "--version"])]
 
 
+_AGY_TEXT_ONLY_EVENTS = frozenset({"init", "result", "step_update"})
+_AGY_TEXT_ONLY_STEP_TYPES = frozenset({"user_input", "agent_response", "finish", "thinking", "reasoning"})
+
+
 class AntigravityBackend(_HeadlessCliBackend):
     default_executable = "agy"
+    invocation_modes = ("native", "text-only")
     guidance = ("Sign in interactively with agy before a headless call.",
                 "The native sandbox is requested and requires host namespace support. Check actual edits and test results.")
 
+    def composition_policy(self, mode: str) -> dict:
+        if mode != "text-only":
+            raise ValueError(f"{self.binding['tool']} has no composition capability contract for {mode}")
+        policy = _restricted_policy(
+            mode,
+            [],
+            "Native Antigravity CLI authentication; not checked",
+            {
+                "status": "advisory",
+                "requested": "native-sandbox",
+                "effective": None,
+                "scope": "Native --sandbox requested; host namespace support required",
+            },
+        )
+        policy.update(
+            ambient_configuration="slash commands disabled via --disable-slash-commands; native account session remains active",
+            model_tools=(
+                "agy CLI has no pre-execution tool-disable flag; relies on --sandbox, "
+                "--disable-slash-commands, empty working directory, and fail-closed post-run stream audit"
+            ),
+            native_errors="Any non-SUCCESS status or disallowed/malformed stream event rejects this call; no implicit retry",
+        )
+        return policy
+
+    @staticmethod
+    def _validate_model_value(model: str) -> str:
+        if not model or model != model.strip() or model.startswith("-") or any(ch in model for ch in ("\r", "\n", "\0")):
+            raise ValueError("Antigravity model ID must not start with '-' or contain leading/trailing whitespace or newlines")
+        return model
+
     def command(self, request: Invocation) -> tuple[list[str], str]:
         argv = [self.executable(), "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox"]
-        for field in ("model", "effort"):
-            if field in self.binding:
-                argv.extend((f"--{field}", self.binding[field]))
+        if request.mode == "text-only":
+            argv.append("--disable-slash-commands")
+        if "model" in self.binding:
+            argv.append(f"--model={self._validate_model_value(self.binding['model'])}")
+        if "effort" in self.binding:
+            argv.extend(("--effort", self.binding["effort"]))
         if request.schema is not None:
             argv.extend(("--json-schema", json.dumps(request.schema)))
         message = {"event": "user", "message": {"content": request.prompt}}
         return argv, json.dumps(message, ensure_ascii=False) + "\n"
 
     @staticmethod
-    def _terminal(output: Path, request: Invocation) -> dict:
-        opening, terminal = _headless_turn(_events(output), "event", "init", "result")
+    def _audit_steps(events: list[dict], identity: str, request: Invocation) -> list[str]:
+        step_types: list[str] = []
+        for event in events:
+            top_cid = event.get("conversation_id")
+            if top_cid is not None and top_cid != identity:
+                raise ValueError("Antigravity event belongs to an unknown conversation")
+            kind = event.get("event")
+            if request.mode == "text-only" and kind not in _AGY_TEXT_ONLY_EVENTS:
+                raise ValueError(f"Antigravity text-only call emitted disallowed event: {kind!r}")
+            if kind != "step_update":
+                continue
+            step = event.get("step_update")
+            if not isinstance(step, dict):
+                raise ValueError("Antigravity emitted a malformed step_update event")
+            step_cid = step.get("conversation_id")
+            if step_cid is not None and step_cid != identity:
+                raise ValueError("Antigravity step_update belongs to an unknown conversation")
+            step_type = step.get("step_type")
+            if not isinstance(step_type, str) or not step_type.strip():
+                raise ValueError("Antigravity step_update is missing a valid step_type")
+            step_types.append(step_type)
+            if request.mode == "text-only" and step_type not in _AGY_TEXT_ONLY_STEP_TYPES:
+                raise ValueError(f"Antigravity text-only call executed disallowed step: {step_type}")
+        return step_types
+
+    @classmethod
+    def _terminal(cls, output: Path, request: Invocation) -> dict:
+        events = list(_events(output))
+        opening, terminal = _headless_turn(events, "event", "init", "result")
         init = opening.get("init")
         _check_headless_cwd(init.get("cwd") if isinstance(init, dict) else None, request.cwd)
         result = terminal.get("result")
@@ -774,8 +839,16 @@ class AntigravityBackend(_HeadlessCliBackend):
             raise ValueError("Antigravity result belongs to an unknown conversation")
         if result.get("status") != "SUCCESS":
             raise ValueError("Antigravity did not report a successful turn; see native stdout and stderr")
+        step_types = cls._audit_steps(events, identity, request)
         turns = result.get("num_turns")
-        if type(turns) is not int or turns != 1:
+        internal_schema_turn = (
+            turns == 2
+            and request.schema is not None
+            and isinstance(result.get("structured_output"), dict)
+            and "finish" in step_types
+            and step_types.count("user_input") <= 2
+        )
+        if type(turns) is not int or (turns != 1 and not internal_schema_turn):
             raise ValueError("Antigravity did not report exactly one user turn")
         return result
 
@@ -877,10 +950,18 @@ _BACKENDS = {"codex": CodexBackend, "claude-code": ClaudeCodeBackend,
              "antigravity-cli": AntigravityBackend, "deepseek-cli": DeepSeekCliBackend}
 
 
+def supported_modes(tool: str) -> tuple[str, ...]:
+    """Read the registered backend's exact declared invocation modes without constructing it."""
+    component = components.COMPONENTS.get(tool)
+    if component is None or component.get("kind") != "agent":
+        raise ValueError(f"Unknown agent backend: {tool!r}")
+    implementation = component["implementation"]
+    return _BACKENDS[implementation].invocation_modes
+
+
 def supports_mode(tool: str, mode: str) -> bool:
     """Read the registered backend's mode declaration without constructing it."""
-    implementation = components.COMPONENTS[tool]["implementation"]
-    return mode in _BACKENDS[implementation].invocation_modes
+    return mode in supported_modes(tool)
 
 
 def for_binding(binding: dict, configurations: dict | None = None) -> AgentBackend:

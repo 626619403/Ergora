@@ -660,6 +660,21 @@ function buildPaletteEntries() {
       run: cycleCharAnimation,
     },
     {
+      icon: "⇄",
+      title: "切换角色后端与模型矩阵",
+      meta: "tools · routing",
+      keywords: "model backend routing profile matrix gemini claude codex 切换 模型 后端 矩阵 路由",
+      run: () => {
+        app.tab = "tools";
+        callbacks.render?.();
+        const matrix = $("#role-matrix-panel");
+        if (matrix) {
+          if (typeof matrix.scrollIntoView === "function") matrix.scrollIntoView({ block: "start" });
+          if (typeof matrix.focus === "function") matrix.focus();
+        }
+      },
+    },
+    {
       icon: "＋",
       title: "注册新项目",
       meta: "project",

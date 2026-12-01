@@ -350,6 +350,18 @@ Use `campaign status PROJECT CAMPAIGN --online --task-id TASK` for the independe
 
 On a release task with a declared recipient, set `"recover_release_receipt": true` to allow one local verification of a durable receipt after the original reader's Activity reply times out on heartbeat. Recovery verifies the original attempt and cleanup within the same read window and STOP fence. Status preserves the original Activity timeout and shows a separate `readback_completion.recovery_history` when the saved receipt is accepted. The declared recipient uses its original authorization. No new owner operation or native reader runs during receipt recovery.
 
+### Record a goal with a fixed check
+
+Use this workflow for one fixed-check goal in a local Campaign.
+
+1. Opt in with `goal_policy: {"parent_task_id":"candidate-goal"}` in the Campaign plan. Include one manually observed fixed-check task and one frozen acceptance contract for that parent. Put that task ID in both `task_ids` and `required_work_units`.
+2. Run `campaign preview`. Then run `campaign create --confirm` with the same revision and plan digest.
+3. Record the original check with `campaign observe-check --confirm`.
+4. Record the approved decision JSON.
+   `ergora campaign record-acceptance PROJECT CAMPAIGN decision.json --command-id DECISION_ID --confirm`
+   Reuse the command ID for the same decision. The command uses `unix:<effective-user-id>` as the actor. Add that ID to `authorized_deciders` and `decision.decided_by`.
+5. Run `campaign status --online`. Read `goal_mode.status`. Completion requires an accepted decision and the matching original check receipt. The same status view reports STOP or expiry from the original Campaign.
+
 ## Inspect direct dependencies in Formal Tasks
 
 Open the read-only Campaign timeline for the original Campaign and task ID. The **Direct dependencies** table shows the original task ID, available status and evidence source for each entry in the selected task's frozen `depends_on`. The response provides those fields as `task_id`, `status` and `state_source` in `direct_dependencies`. The source is `workflow` for verified Workflow state or `history` for a verified original History observation. An unavailable row uses `state_source: unavailable` and `status: null`.

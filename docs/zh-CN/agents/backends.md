@@ -26,7 +26,7 @@ Windows 原生的安装与认证见[Windows 指南](../install/windows.md)。原
 
 ## 项目选择与独立调用
 
-通过控制台“工具绑定”为每个角色选择工具，也可以使用 JSON：
+通过控制台“工具绑定”为每个角色选择工具（既可使用顶部的“角色后端与模型路由矩阵”按模板批量切换，也可点各角色卡片单独配置），也可以使用 JSON。`GET /api/routing-profiles` 暴露的内置路由预设包括推荐的 `hybrid-gemini-codex`（盘点、规划、审查与分析角色使用 `antigravity-cli`，`implementer` 使用 `codex`）、`hybrid-claude-codex`、`all-gemini`、`all-claude` 与 `all-codex`。`POST /api/projects/{project_id}/role-bindings/preview` 在零写入下计算确定性 `preview_sha256`。控制台批量确认提交该 `preview_sha256` 和期望项目 `revision`。HTTP `PUT /api/projects/{project_id}/role-bindings` 要求传入两项，并在写入前校验。对 schema 声明了 `model` 字段的后端，绑定在 `model_catalog` 建议之外完全支持任意自定义模型 ID，既不改写已冻结的运行中任务，也绝不静默切换模型：
 
 ```json
 {"tool":"codex","model":"YOUR_MODEL_ID"}

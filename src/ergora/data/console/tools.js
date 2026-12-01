@@ -6,6 +6,7 @@ import {
 import { app, bindingFor } from "./state.js";
 import { bindingFields } from "./binding-fields.js";
 import { compositionDialog } from "./agents.js";
+import { roleMatrixPanel, summarizeBinding } from "./role-matrix.js";
 
 export function toolsView(data, base, { refresh, render }) {
   const diagnostics = node("div", {}, pre(data.tools));
@@ -14,6 +15,7 @@ export function toolsView(data, base, { refresh, render }) {
       "为每一层选择工具",
       "工具按项目绑定。检查结果区分本地可用性；认证、服务连接和实际效果需要进一步确认。",
     ),
+    roleMatrixPanel(data, base, { refresh }),
     node(
       "div",
       { className: "tools-grid" },
@@ -22,6 +24,10 @@ export function toolsView(data, base, { refresh, render }) {
         const resolved = data.configuration.layers[layer];
         const source = { project: "项目绑定", inherited: "继承实现者", "legacy-default": "旧项目兼容默认" }[resolved.source.kind];
         const check = data.tools.checks.find((item) => item.layer === layer);
+        const detailSummary =
+          binding.model || binding.reasoning_effort || binding.effort
+            ? summarizeBinding(binding)
+            : "";
         return node(
           "section",
           { className: "panel tool-card" },
@@ -35,6 +41,7 @@ export function toolsView(data, base, { refresh, render }) {
               "div",
               {},
               node("div", { className: "tool-name" }, binding.tool),
+              detailSummary ? node("div", { className: "tool-meta mono" }, detailSummary) : null,
               node("div", {}, source),
               badge(
                 !resolved.validation.valid
@@ -102,7 +109,10 @@ function bindingDialog(data, layer, refresh) {
     }
     const component = choices.find((item) => item.tool === choice.value);
     const same = choice.value === current.tool ? current : {};
-    editor = bindingFields(component, same, { projectId: data.project.id });
+    editor = bindingFields(component, same, {
+      projectId: data.project.id,
+      modelCatalog: app.bootstrap?.model_catalog || null,
+    });
     options.replaceChildren(editor.element);
   }
   choice.addEventListener("change", fields);

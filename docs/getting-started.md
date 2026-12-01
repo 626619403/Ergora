@@ -4,6 +4,8 @@ English · [简体中文](zh-CN/getting-started.md) · [Documentation](README.md
 
 This guide uses Ergora `v0.1.0` (commit `057e5be29ac895c19ea87d6be77390928e99c805`). Every example uses synthetic data in one project (`demo-opt`). The guide marks each output as a proposal contract, an advisory model map, a synthetic demo receipt, or a real measurement.
 
+![Ergora quickstart terminal session](assets/demos/quickstart-flow.svg)
+
 ## 1. Quick Install
 
 ### Prerequisites

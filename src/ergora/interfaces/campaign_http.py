@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 import ergora.campaigns.application as campaigns
 from ergora.campaigns.records import (
@@ -247,6 +247,26 @@ def _campaign_task_timeline(observed: dict, task_id: str) -> dict:
 
 
 def register_campaign_routes(application: FastAPI, state_root: Path) -> None:
+    @application.get("/api/projects/{project_id}/campaigns/{campaign_id}/goal")
+    async def campaign_goal(project_id: str, campaign_id: str, online: bool = False):
+        reader = State(state_root, read_only=True)
+        observed = await campaigns.status(reader, project_id, campaign_id, online=online)
+        goal = observed.get("goal_mode")
+        if goal is None:
+            raise HTTPException(status_code=404, detail="Campaign has no configured fixed-check goal")
+        return {
+            "project": observed["project"],
+            "campaign": observed["campaign"],
+            "project_revision": observed["project_revision"],
+            "plan_sha256": observed["plan_sha256"],
+            "run_id": observed["run_id"],
+            "remote_status": observed["remote_status"],
+            "workflow_state_status": observed["workflow_state_status"],
+            **({"acceptance_history_status": observed["acceptance_history_status"]}
+               if "acceptance_history_status" in observed else {}),
+            "goal": {"objective": observed["plan"]["goal"], **goal},
+        }
+
     @application.get("/api/projects/{project_id}/campaigns/{campaign_id}/tasks")
     async def campaign_task_list(project_id: str, campaign_id: str):
         reader = State(state_root, read_only=True)

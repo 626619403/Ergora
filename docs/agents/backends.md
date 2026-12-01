@@ -26,7 +26,7 @@ See the [Windows guide](../install/windows.md#install-and-authenticate-agents) f
 
 ## Project selection and standalone calls
 
-Select a tool for each role in the console's “Tool bindings”, or use JSON:
+Select a tool for each role in “Tool bindings”, or use JSON. Use the top Role Backend and Model Routing Matrix to switch multiple roles by template. `GET /api/routing-profiles` lists five presets: recommended `hybrid-gemini-codex`, `hybrid-claude-codex`, `all-gemini`, `all-claude`, and `all-codex`. In `hybrid-gemini-codex`, `antigravity-cli` handles inspection, planning, review, and analysis, and `codex` handles `implementer`. `POST /api/projects/{project_id}/role-bindings/preview` computes `preview_sha256` without writing files. Console batch apply sends `preview_sha256` with the expected project `revision`. `PUT /api/projects/{project_id}/role-bindings` requires both values. Ergora checks them before writing. Backends with a `model` schema field accept custom model IDs alongside `model_catalog` suggestions. Batch updates keep frozen running tasks unchanged and never switch models silently:
 
 ```json
 {"tool":"codex","model":"YOUR_MODEL_ID"}

@@ -22,6 +22,8 @@ ergora doctor --json
 
 ## 2. 启动与使用内联 TUI
 
+![Ergora 内联 TUI 会话示范](../../assets/demos/tui-inline-session.svg)
+
 在终端直接启动交互式会话：
 
 ```bash

@@ -937,8 +937,11 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
     state, definition = registration
     registrations.register(state, definition, 0)
     fields = _goal_plan_fields(2)
+    decider = f'unix:{os.geteuid()}'
+    fields['acceptance_contracts'][0]['authorized_deciders'] = [decider]
     source = fields['tasks'][0]['source']
     plan = tmp_path / 'goal.json'
+    decision_file = tmp_path / 'decision.json'
     expiry = int(time.time()) + 120
     sha = plan_file(plan, expiry, **fields)
 
@@ -948,6 +951,14 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
                 'stop_requested': False}
 
     monkeypatch.setattr(application, '_read_original_check', read_check)
+
+    async def submit_decision(decision, command_id, *, expect=0):
+        decision_file.write_text(json.dumps(decision), encoding='utf-8')
+        args = campaign_args(state, 'record-acceptance', 'goal', decision_file, '--command-id', command_id, '--confirm')
+        process = await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'ergora', *args],
+                                          capture_output=True, text=True, timeout=20)
+        assert process.returncode == expect, process.stderr or process.stdout
+        return json.loads(process.stdout) if expect == 0 else process.stderr
 
     async def exercise():
         async with await WorkflowEnvironment.start_local(
@@ -983,21 +994,23 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
                 decision = {
                     'parent_task_id': 'goal', 'contract_revision': 1, 'authority_version': 1,
                     'work_unit_id': 'check', 'work_unit_disposition': 'accepted_work_unit',
-                    'parent_outcome': 'accepted', 'decided_by': 'reviewer',
+                    'parent_outcome': 'accepted', 'decided_by': decider,
                     'evidence_refs': [_acceptance_evidence('goal', 'check', 'fixed-original', 'f')],
                     'successor_intents': [], 'explicit_wait': None,
                 }
                 with pytest.raises(ValueError, match='receipt_sha256 differs'):
                     await application.record_acceptance(
                         state, 'demo', 'goal', decision, command_id='wrong', confirm=True,
-                        authenticated_actor='reviewer',
+                        authenticated_actor=decider,
                     )
                 decision['evidence_refs'][0]['receipt_sha256'] = proof
-                acceptance = await application.record_acceptance(
-                    state, 'demo', 'goal', decision, command_id='accepted', confirm=True,
-                    authenticated_actor='reviewer',
-                )
+                malformed = await submit_decision({**decision, 'parent_task_id': []}, 'malformed', expect=2)
+                assert 'requires a safe parent_task_id' in malformed
+                rejected = await submit_decision({**decision, 'decided_by': 'another-actor'}, 'forged', expect=2)
+                assert 'Authenticated caller identity does not match' in rejected
+                acceptance = await submit_decision(decision, 'accepted')
                 assert acceptance['status'] == 'recorded'
+                assert await submit_decision(decision, 'accepted') == acceptance
                 live = await application.status(state, 'demo', 'goal', online=True)
                 assert live['goal_mode']['status'] == 'completed'
                 assert live['goal_mode']['receipt_sha256'] == proof
@@ -1015,11 +1028,8 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
             try:
                 stopped = await application.stop(state, 'demo', 'goal', confirm=True)
                 assert stopped['stop']['receipt']['decision'] == 'accepted'
-                with pytest.raises(ValueError, match='no longer admits new task acceptance decisions'):
-                    await application.record_acceptance(
-                        state, 'demo', 'goal', decision, command_id='after-stop', confirm=True,
-                        authenticated_actor='reviewer',
-                    )
+                refused = await submit_decision(decision, 'after-stop', expect=2)
+                assert 'no longer admits new task acceptance decisions' in refused
                 final = await application.status(state, 'demo', 'goal', online=True)
                 assert final['goal_mode']['status'] == 'completed'
                 assert final['goal_mode']['launch_block_reason'] == 'stop_requested'

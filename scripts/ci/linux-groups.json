@@ -3,6 +3,7 @@
     [
       "tests/test_agents.py",
       "tests/test_composition_runtime.py",
+      "tests/test_console_role_matrix.py",
       "tests/test_definition_console.py",
       "tests/test_document_corrections.py",
       "tests/test_memory.py",
@@ -54,6 +55,7 @@
       "tests/test_issue_label_writebacks.py",
       "tests/test_issue_writebacks.py",
       "tests/test_task_runtime.py",
+      "tests/test_template_model_switching.py",
       "tests/test_training_cycle_controller.py",
       "tests/test_workflow_definitions.py"
     ],
@@ -62,6 +64,7 @@
       "tests/test_budget_workflow.py",
       "tests/test_composition_invocations.py",
       "tests/test_composition_manifests.py",
+      "tests/test_docs_terminal_demos.py",
       "tests/test_full_stage_materials.py",
       "tests/test_original_payloads.py",
       "tests/test_local_gpu_pool.py",
