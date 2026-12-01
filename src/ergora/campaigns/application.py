@@ -613,6 +613,50 @@ def _recipient_status(state, files, opening, attempt, result, output):
     return {**output, 'recipient': wake}
 
 
+def _goal_proof(output: dict, task_id: str, evidence: dict) -> str | None:
+    receipt = output.get('tasks', {}).get(task_id, {}).get('receipt')
+    if receipt is None:
+        terminal = output.get('task_observation_history', {}).get(task_id, {}).get('terminal', {})
+        if terminal.get('status') == 'verified':
+            receipt = terminal.get('receipt')
+    if receipt is None:
+        return None
+    digest = identity(receipt)
+    if any(ref['work_unit_id'] == task_id and ref['receipt_sha256'] == digest for ref in evidence.values()):
+        return digest
+    return None
+
+
+def _goal_status(output: dict) -> dict | None:
+    plan = output.get('plan', {})
+    if 'goal_policy' not in plan:
+        return None
+    parent_id = plan['goal_policy']['parent_task_id']
+    task_id = plan['tasks'][0]['task_id']
+    view = output.get('task_acceptance', {}).get(parent_id, {})
+    goal = {'parent_task_id': parent_id, 'task_id': task_id, 'status': view.get('parent_outcome', 'unobserved')}
+    for key in ('state_source', 'launch_block_reason'):
+        if key in view:
+            goal[key] = view[key]
+    if goal['status'] == 'accepted':
+        receipt_sha = _goal_proof(output, task_id, view['evidence_by_id'])
+        if receipt_sha is None:
+            goal['status'] = 'unverified'
+        else:
+            goal.update(status='completed', receipt_sha256=receipt_sha)
+        return goal
+    if goal['status'] in ACCEPTANCE_TERMINAL_OUTCOMES:
+        return goal
+
+    stop = output.get('stop', {}).get('receipt')
+    if stop is not None and stop['decision'] == 'accepted':
+        goal.update(status='stopped', launch_block_reason='stop_requested')
+    elif (output.get('workflow_state', {}).get('phase') == 'expired'
+          or view.get('launch_block_reason') == 'deadline_expired'):
+        goal.update(status='expired', launch_block_reason='deadline_expired')
+    return goal
+
+
 async def status(state: State, project: str, campaign: str, *, online: bool = False, task_id: str | None = None) -> dict:
     """Read the saved evidence, optionally observing the verified original Workflow on the saved route."""
     files = CampaignFiles(state.root, project, campaign)
@@ -732,6 +776,9 @@ async def status(state: State, project: str, campaign: str, *, online: bool = Fa
     output = _recipient_status(state, files, opening, attempt, result, output)
     if opening is not None:
         _include_unobserved_tasks(opening, output)
+    goal = _goal_status(output)
+    if goal is not None:
+        output['goal_mode'] = goal
     return output
 
 

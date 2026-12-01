@@ -878,6 +878,174 @@ def test_campaign_fixed_task_plan_checks_exact_dag_and_source():
         validate_tasks([{**first, 'source': {**pending, 'pending': 1}}])
 
 
+def _goal_plan_fields(revision):
+    from ergora.campaigns.records import FIXED_TASK_SOURCE
+
+    source = dict.fromkeys(FIXED_TASK_SOURCE, 'a' * 64)
+    source.update(project_revision=revision, candidate_sha='a' * 40, operation_id='check',
+                  job_id='check-' + 'a' * 40 + '-' + 'b' * 24)
+    return {
+        'goal_policy': {'parent_task_id': 'goal'},
+        'tasks': [{'task_id': 'check', 'depends_on': [], 'source': source}],
+        'acceptance_contracts': [{
+            'parent_task_id': 'goal', 'contract_revision': 1, 'authority_version': 1,
+            'authorized_deciders': ['reviewer'], 'declared_obligations': [],
+            'allow_negative_work_unit_closure': False, 'allow_legitimate_negative_closure': False,
+            'task_ids': ['check'], 'required_work_units': ['check'],
+        }],
+    }
+
+
+def test_campaign_goal_policy_requires_a_bound_fixed_check(tmp_path):
+    from ergora.campaigns.records import read_plan
+
+    path = tmp_path / 'goal.json'
+    expiry = int(time.time()) + 120
+    fields = _goal_plan_fields(2)
+    sha = plan_file(path, expiry, **fields)
+    assert read_plan(path, sha)['goal_policy'] == {'parent_task_id': 'goal'}
+
+    for overrides, message in (
+        ({'goal_policy': {'parent_task_id': 'other'}}, 'selected frozen acceptance contract'),
+        ({'acceptance_contracts': [{**fields['acceptance_contracts'][0], 'required_work_units': []}]},
+         'must require the original fixed-check work unit'),
+        ({'tasks': [*fields['tasks'], {**fields['tasks'][0], 'task_id': 'extra'}]},
+         'requires one manually observed fixed-check task'),
+    ):
+        changed = plan_file(path, expiry, **{**fields, **overrides})
+        with pytest.raises(ValueError, match=message):
+            read_plan(path, changed)
+
+
+def test_campaign_goal_status_reports_original_expiry():
+    output = {'plan': _goal_plan_fields(2), 'workflow_state': {'phase': 'expired'}}
+    assert application._goal_status(output) == {
+        'parent_task_id': 'goal', 'task_id': 'check', 'status': 'expired',
+        'launch_block_reason': 'deadline_expired',
+    }
+    output['task_acceptance'] = {'goal': {'parent_outcome': 'closed_legitimately'}}
+    assert application._goal_status(output)['status'] == 'closed_legitimately'
+
+
+@pytest.mark.skipif(not os.environ.get('ERGORA_TEST_TEMPORAL_BIN'), reason='Requires the optional local Temporal CLI')
+def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registration, tmp_path, monkeypatch):
+    pytest.importorskip('temporalio')
+    from temporalio.testing import WorkflowEnvironment
+
+    from ergora.campaigns.records import identity
+
+    state, definition = registration
+    registrations.register(state, definition, 0)
+    fields = _goal_plan_fields(2)
+    source = fields['tasks'][0]['source']
+    plan = tmp_path / 'goal.json'
+    expiry = int(time.time()) + 120
+    sha = plan_file(plan, expiry, **fields)
+
+    async def read_check(_state, project, selected, *_args):
+        assert project == 'demo' and selected == source
+        return {**source, 'project': project, 'status': 'succeeded', 'cleanup_confirmed': True,
+                'stop_requested': False}
+
+    monkeypatch.setattr(application, '_read_original_check', read_check)
+
+    async def exercise():
+        async with await WorkflowEnvironment.start_local(
+            ip='127.0.0.1', ui=False, dev_server_existing_path=os.environ['ERGORA_TEST_TEMPORAL_BIN'],
+            dev_server_database_filename=str(tmp_path / 'goal-temporal.sqlite'),
+        ) as service:
+            projects.bind(state, 'demo', 'scheduler', {
+                'tool': 'temporal', 'address': service.client.service_client.config.target_host,
+                'namespace': service.client.namespace, 'task_queue': 'goal-acceptance',
+            }, 1)
+            preview = await application.preview(state, 'demo', 'goal', plan, 2, sha)
+            assert preview['plan']['goal_policy'] == fields['goal_policy']
+            created = await application.create(state, 'demo', 'goal', plan, 2, sha, confirm=True)
+            replay = await application.create(state, 'demo', 'goal', plan, 2, sha, confirm=True)
+            assert created['run_id'] == replay['run_id']
+            changed_sha = plan_file(plan, expiry, **fields, goal='Change the confirmed goal')
+            with pytest.raises(ValueError, match='original'):
+                await application.create(state, 'demo', 'goal', plan, 2, changed_sha, confirm=True)
+            offline = await application.status(state, 'demo', 'goal')
+            assert offline['goal_mode']['status'] == 'unobserved'
+
+            worker = asyncio.create_task(application.worker(state, 'demo', 'goal'))
+            try:
+                async with asyncio.timeout(12):
+                    while True:
+                        status = await application.status(state, 'demo', 'goal', online=True)
+                        if status.get('tasks', {}).get('check', {}).get('eligible'):
+                            break
+                        await asyncio.sleep(.1)
+                assert status['goal_mode']['status'] == 'open'
+                observed = await application.observe_check(state, 'demo', 'goal', 'check', confirm=True)
+                proof = identity(observed['receipt'])
+                decision = {
+                    'parent_task_id': 'goal', 'contract_revision': 1, 'authority_version': 1,
+                    'work_unit_id': 'check', 'work_unit_disposition': 'accepted_work_unit',
+                    'parent_outcome': 'accepted', 'decided_by': 'reviewer',
+                    'evidence_refs': [_acceptance_evidence('goal', 'check', 'fixed-original', 'f')],
+                    'successor_intents': [], 'explicit_wait': None,
+                }
+                with pytest.raises(ValueError, match='receipt_sha256 differs'):
+                    await application.record_acceptance(
+                        state, 'demo', 'goal', decision, command_id='wrong', confirm=True,
+                        authenticated_actor='reviewer',
+                    )
+                decision['evidence_refs'][0]['receipt_sha256'] = proof
+                acceptance = await application.record_acceptance(
+                    state, 'demo', 'goal', decision, command_id='accepted', confirm=True,
+                    authenticated_actor='reviewer',
+                )
+                assert acceptance['status'] == 'recorded'
+                live = await application.status(state, 'demo', 'goal', online=True)
+                assert live['goal_mode']['status'] == 'completed'
+                assert live['goal_mode']['receipt_sha256'] == proof
+            finally:
+                worker.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await worker
+
+            recovered = await application.status(state, 'demo', 'goal', online=True)
+            assert recovered['run_id'] == created['run_id']
+            assert recovered['goal_mode']['state_source'] == 'history'
+            assert recovered['goal_mode']['receipt_sha256'] == proof
+            assert recovered['goal_mode']['status'] == 'completed'
+            replacement = asyncio.create_task(application.worker(state, 'demo', 'goal'))
+            try:
+                stopped = await application.stop(state, 'demo', 'goal', confirm=True)
+                assert stopped['stop']['receipt']['decision'] == 'accepted'
+                with pytest.raises(ValueError, match='no longer admits new task acceptance decisions'):
+                    await application.record_acceptance(
+                        state, 'demo', 'goal', decision, command_id='after-stop', confirm=True,
+                        authenticated_actor='reviewer',
+                    )
+                final = await application.status(state, 'demo', 'goal', online=True)
+                assert final['goal_mode']['status'] == 'completed'
+                assert final['goal_mode']['launch_block_reason'] == 'stop_requested'
+            finally:
+                replacement.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await replacement
+
+            assert plan_file(plan, expiry, **fields) == sha
+            await application.create(state, 'demo', 'unfinished', plan, 2, sha, confirm=True)
+            unfinished_worker = asyncio.create_task(application.worker(state, 'demo', 'unfinished'))
+            try:
+                await application.stop(state, 'demo', 'unfinished', confirm=True)
+                for online in (False, True):
+                    stopped_goal = await application.status(state, 'demo', 'unfinished', online=online)
+                    assert stopped_goal['goal_mode']['status'] == 'stopped'
+                    assert stopped_goal['goal_mode']['launch_block_reason'] == 'stop_requested'
+                    assert 'receipt_sha256' not in stopped_goal['goal_mode']
+            finally:
+                unfinished_worker.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await unfinished_worker
+
+    asyncio.run(exercise())
+
+
 def test_readback_guard_dispatch_uses_the_validated_registration_snapshot(registration, tmp_path, monkeypatch):
     pytest.importorskip('temporalio')
     from copy import deepcopy

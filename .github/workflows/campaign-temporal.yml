@@ -73,6 +73,7 @@ jobs:
           for nodeid in \
             tests/test_campaigns.py::test_worker_arms_original_fixed_wait_and_reconciles_after_replacement \
             tests/test_campaigns.py::test_task_acceptance_live_temporal_worker_restart_stop_and_replay \
+            tests/test_campaigns.py::test_campaign_goal_completion_keeps_original_proof_after_worker_loss \
             tests/test_campaigns.py::test_task_acceptance_live_temporal_concurrency_barrier_claim_release_and_batch; do
             slug="${nodeid##*::}"
             ERGORA_TEST_TEMPORAL_BIN="$tool_dir/temporal" \

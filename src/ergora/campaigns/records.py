@@ -175,9 +175,25 @@ def require_check_project(state, opening):
     return project
 
 
+def _validate_goal_policy(plan):
+    policy = plan['goal_policy']
+    if not isinstance(policy, dict) or policy.keys() != {'parent_task_id'} or not safe_id(policy['parent_task_id']):
+        raise ValueError('Campaign goal_policy requires an exact parent_task_id')
+    tasks = plan.get('tasks', [])
+    if (len(tasks) != 1 or training_readback_task(tasks[0]) or 'readback' in tasks[0] or 'assignment' in plan):
+        raise ValueError('Campaign Goal Mode requires one manually observed fixed-check task')
+    contracts = plan.get('acceptance_contracts', [])
+    if len(contracts) != 1 or contracts[0]['parent_task_id'] != policy['parent_task_id']:
+        raise ValueError('Campaign Goal Mode requires the selected frozen acceptance contract')
+    task_ids = [tasks[0]['task_id']]
+    if contracts[0].get('task_ids') != task_ids or contracts[0].get('required_work_units') != task_ids:
+        raise ValueError('Campaign Goal Mode acceptance must require the original fixed-check work unit')
+
+
 def validate_plan(plan):
     required = {'schema_version', 'goal', 'acceptance', 'baseline_commit', 'evidence_format', 'limits'}
-    if (not isinstance(plan, dict) or set(plan) - {'tasks', 'rollover', 'assignment', 'acceptance_contracts'} != required
+    optional = {'tasks', 'rollover', 'assignment', 'acceptance_contracts', 'goal_policy'}
+    if (not isinstance(plan, dict) or set(plan) - optional != required
             or type(plan['schema_version']) is not int or plan['schema_version'] != 1):
         raise ValueError('Campaign plan requires schema_version 1 and the complete record-only fields')
     for name in ('goal', 'acceptance', 'evidence_format'):
@@ -203,6 +219,8 @@ def validate_plan(plan):
         validate_acceptance_contracts(plan['acceptance_contracts'], plan.get('tasks', ()))
     if 'assignment' in plan:
         validate_assignment(plan)
+    if 'goal_policy' in plan:
+        _validate_goal_policy(plan)
     # Also rejects unpaired Unicode surrogates before an intent can be saved.
     identity(plan)
 
