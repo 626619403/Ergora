@@ -17,7 +17,6 @@ import {
   initStudio,
   invalidateGoalStatus,
   syncStudioNavigation,
-  syncGoalStatus,
 } from "./studio.js";
 
 let refreshSequence = 0;
@@ -41,6 +40,7 @@ async function refresh(expectedProject) {
   try {
     const bootstrap = await api("/api/bootstrap");
     if (sequence !== refreshSequence) return;
+    const previousScope = [app.project, app.bootstrap?.state_directory];
     app.bootstrap = bootstrap;
     app.layers = Object.fromEntries(
       Object.entries(bootstrap.layers)
@@ -53,9 +53,10 @@ async function refresh(expectedProject) {
     if (!bootstrap.projects.some((project) => project.id === app.project))
       app.project = bootstrap.projects[0]?.id || null;
     const projectId = app.project;
+    if (previousScope[0] !== projectId || previousScope[1] !== bootstrap.state_directory)
+      invalidateGoalStatus();
     if (app.data && (dataControlDirectory !== bootstrap.state_directory || app.data.project.id !== projectId)) {
       app.data = null;
-      invalidateGoalStatus();
       render();
     }
     const data = projectId
@@ -87,7 +88,6 @@ async function refresh(expectedProject) {
         : [node("option", {}, "先注册一个项目")]),
     );
     refreshing = false;
-    syncGoalStatus();
     render();
   } catch (error) {
     if (sequence !== refreshSequence) return;

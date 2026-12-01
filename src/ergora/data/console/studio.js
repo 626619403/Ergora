@@ -1,8 +1,8 @@
 // Ergora Obsidian Studio shell: Activity Rail, Cmd/Ctrl+K Palette, Slide-over Drawer,
-// Character Micro-Animation Widget, and honest Supervisor Goal Mode HUD.
+// Character Micro-Animation Widget, and Campaign Goal Mode HUD.
 // All dynamic text enters the DOM exclusively through Text nodes (never innerHTML).
 import { api } from "./api.js";
-import { $, node, button, pre, badge, row, notify } from "./ui.js";
+import { $, node, button, pre, badge, row, field, notify } from "./ui.js";
 import { app } from "./state.js";
 
 const ZONE_TABS = {
@@ -80,15 +80,7 @@ let charTimer = null;
 let charPaused = false;
 let activeDrawer = null;
 let lastDrawerTrigger = null;
-let goalGeneration = 0;
-let goalSnapshot = {
-  state: "idle",
-  project: null,
-  controlHome: null,
-  active: null,
-  httpStatus: null,
-  error: "",
-};
+let goalSnapshot = null;
 
 const prefersReducedMotion = () =>
   typeof window.matchMedia === "function" &&
@@ -344,255 +336,102 @@ async function hydrateOptionalUiAssets() {
   }
 }
 
-function hasMatchingGoalScope(project, controlHome) {
-  return goalSnapshot.project === project && goalSnapshot.controlHome === controlHome;
-}
-
-function scopedGoalView(project, controlHome) {
-  if (hasMatchingGoalScope(project, controlHome)) return goalSnapshot;
-  return { state: "idle", project, controlHome, active: null, httpStatus: null, error: "" };
+function goalScopeIsCurrent(project, controlHome) {
+  return app.project === project && app.bootstrap?.state_directory === controlHome;
 }
 
 function updateGoalHudPill() {
   const pill = $("#goal-hud-btn");
   const label = $("#goal-hud-label");
   if (!pill || !label) return;
-  const scoped = scopedGoalView(app.project || null, app.bootstrap?.state_directory || null);
-  if (scoped.state === "available" && scoped.active) {
-    pill.classList.add("active");
-    label.textContent = `Goal Mode · ${scoped.active.status || "locked"}`;
-    pill.title = "当前项目已锁定监管者 Goal Mode 目标";
-  } else if (scoped.state === "available") {
-    pill.classList.remove("active");
-    label.textContent = "Goal Mode · 待锁定";
-    pill.title = "监管者 /api/goals 已启用，当前项目暂无锁定目标";
-  } else if (scoped.state === "unmounted") {
-    pill.classList.remove("active");
-    label.textContent = "Goal Mode · 未挂载";
-    pill.title = "当前服务端尚未挂载 /api/goals（等待 ERG-GOAL-01）";
-  } else if (scoped.state === "error") {
-    pill.classList.remove("active");
-    label.textContent = "Goal Mode · 状态异常";
-    pill.title = scoped.httpStatus
-      ? `/api/goals 请求异常（HTTP ${scoped.httpStatus}）`
-      : `/api/goals 请求异常：${scoped.error || "网络错误"}`;
-  } else {
-    pill.classList.remove("active");
-    label.textContent = "Goal Mode · 只读";
-    pill.title = "查看监管者 Goal Mode 只读契约与后端状态";
-  }
+  const snapshot = goalSnapshot;
+  const observed = snapshot && goalScopeIsCurrent(snapshot.project, snapshot.controlHome)
+    ? snapshot.response : null;
+  pill.classList.toggle("active", observed?.goal.status === "completed");
+  label.textContent = observed ? `Goal Mode · ${observed.goal.status}` : "Goal Mode · 只读";
+  pill.title = observed ? `Campaign ${observed.campaign}` : "按 Campaign ID 读取目标";
 }
 
 export function invalidateGoalStatus() {
-  goalGeneration += 1;
-  goalSnapshot = {
-    state: "idle",
-    project: app.project || null,
-    controlHome: app.bootstrap?.state_directory || null,
-    active: null,
-    httpStatus: null,
-    error: "",
-  };
+  goalSnapshot = null;
   updateGoalHudPill();
-  if (activeDrawer === "goal" && !$("#drawer")?.hidden) {
-    closeDrawer();
-  }
+  if (activeDrawer === "goal") closeDrawer();
 }
 
-export async function syncGoalStatus() {
-  const controlHome = app.bootstrap?.state_directory || null;
-  const project = app.project || null;
-  const generation = ++goalGeneration;
-  goalSnapshot = {
-    state: "idle",
-    project,
-    controlHome,
-    active: null,
-    httpStatus: null,
-    error: "",
-  };
-  updateGoalHudPill();
-  if (!project || !controlHome) {
-    return { updated: true, snapshot: goalSnapshot };
-  }
-  const isCurrentScope = () =>
-    generation === goalGeneration &&
-    (app.project || null) === project &&
-    (app.bootstrap?.state_directory || null) === controlHome;
-  try {
-    const response = await api(`/api/goals?project=${encodeURIComponent(project)}`);
-    if (!isCurrentScope()) return { updated: false, snapshot: null };
-    const active =
-      response?.active ||
-      (Array.isArray(response?.goals) ? response.goals.find((g) => g.status === "locked") : null);
-    goalSnapshot = {
-      state: "available",
-      project,
-      controlHome,
-      active: active || null,
-      httpStatus: 200,
-      error: "",
-    };
-  } catch (error) {
-    if (!isCurrentScope()) return { updated: false, snapshot: null };
-    const httpStatus = Number.isInteger(error?.status) ? error.status : null;
-    goalSnapshot = {
-      state: httpStatus === 404 ? "unmounted" : "error",
-      project,
-      controlHome,
-      active: null,
-      httpStatus,
-      error: error?.message || "",
-    };
-  }
-  updateGoalHudPill();
-  return { updated: true, snapshot: goalSnapshot };
+function goalReadback(response) {
+  const { goal } = response;
+  const fields = [
+    ["目标状态", goal.status],
+    ["原运行", response.remote_status],
+    ["工作流状态", response.workflow_state_status],
+    ["验收历史", response.acceptance_history_status],
+    ["Run ID", response.run_id],
+    ["目标任务", goal.parent_task_id],
+    ["固定检查", goal.task_id],
+    ["冻结项目修订", response.project_revision],
+    ["计划 SHA-256", response.plan_sha256],
+    ["回执 SHA-256", goal.receipt_sha256],
+    ["状态来源", goal.state_source],
+    ["启动阻塞", goal.launch_block_reason],
+  ];
+  return [
+    node("h3", {}, goal.objective),
+    node("dl", { className: "task-facts" }, fields.filter(([, value]) => value)
+      .flatMap(([label, value]) => [node("dt", {}, label), node("dd", {}, value)])),
+  ];
 }
 
 function openGoalDrawer() {
-  const currentProject = app.project || null;
-  const currentControlHome = app.bootstrap?.state_directory || null;
-  const projectLabel = currentProject || "未选择项目";
-  const controlHomeLabel = currentControlHome || "未加载";
-  const scoped = scopedGoalView(currentProject, currentControlHome);
-  const cards = [];
-
-  if (scoped.state === "available") {
-    const active = scoped.active;
-    cards.push(
-      node(
-        "div",
-        { className: `goal-card${active ? " locked" : ""}` },
-        row(
-          badge(active ? `已锁定 · ${active.status || "locked"}` : "未锁定", active ? "purple" : "gray"),
-          badge(`项目：${projectLabel}`, "gray"),
-        ),
-        node("p", { className: "form-note" }, `控制目录：${controlHomeLabel}`),
-        active
-          ? pre(active)
-          : node("p", {}, "当前项目尚未锁定活跃监管者目标。请使用后端预览与二次确认契约提交冻结目标。"),
-      ),
-    );
-  } else if (scoped.state === "unmounted") {
-    cards.push(
-      node(
-        "div",
-        { className: "goal-card" },
-        row(
-          badge("契约视图（只读）", "purple"),
-          badge("未挂载 /api/goals（等待 ERG-GOAL-01）", "amber"),
-        ),
-        node(
-          "p",
-          {},
-          "当前服务端返回 HTTP 404，尚未挂载 /api/goals 监管者运行时端点。控制台遵循单一真相原则，绝不在浏览器侧伪造后台调度或虚假 Goal Mode 执行状态。",
-        ),
-        node(
-          "p",
-          { className: "form-note" },
-          `绑定作用域：project=${projectLabel} · control_home=${controlHomeLabel}`,
-        ),
-      ),
-    );
-  } else if (scoped.state === "error") {
-    const statusBadge = scoped.httpStatus ? `HTTP ${scoped.httpStatus}` : "网络或请求异常";
-    cards.push(
-      node(
-        "div",
-        { className: "goal-card" },
-        row(
-          badge("状态同步失败", "red"),
-          badge(statusBadge, "amber"),
-        ),
-        node(
-          "p",
-          {},
-          `查询 /api/goals 时服务端返回异常（${statusBadge}），当前无法确认监管者 Goal Mode 状态，控制台不会将其误判为未挂载。`,
-        ),
-        scoped.error ? pre(scoped.error) : null,
-        node(
-          "p",
-          { className: "form-note" },
-          `绑定作用域：project=${projectLabel} · control_home=${controlHomeLabel}`,
-        ),
-      ),
-    );
-  } else {
-    cards.push(
-      node(
-        "div",
-        { className: "goal-card" },
-        row(
-          badge("只读视图", "purple"),
-          badge("尚未完成当前作用域同步", "gray"),
-        ),
-        node(
-          "p",
-          {},
-          "当前项目作用域尚未完成 /api/goals 同步，或工作空间正在切换。控制台不会复用上一项目或旧控制目录的缓存状态。",
-        ),
-        node(
-          "p",
-          { className: "form-note" },
-          `绑定作用域：project=${projectLabel} · control_home=${controlHomeLabel}`,
-        ),
-      ),
-    );
-  }
-
-  cards.push(
-    node(
-      "div",
-      { className: "goal-card" },
-      node("h3", {}, "两步锁定契约（模板与监管者通用）"),
-      node(
-        "p",
-        {},
-        "1. 预览阶段冻结目标正文、验收标准、预算上限与不可擅停规则（计算 contract_sha256 与 expected_revision）；",
-      ),
-      node(
-        "p",
-        {},
-        "2. 显式确认后由后端监管者进入 goal_mode 并向下游专家与子 Agent 透传目标契约，直至独立验证门禁通过或触发无进展熔断。",
-      ),
-      node(
-        "p",
-        { className: "form-note" },
-        "说明：当前 ergora tui 内的 /goal 命令仅维护本地会话草稿与锁定提示，后端监管者强制执行与 /api/goals 运行时接入将随 ERG-GOAL-01 交付。",
-      ),
-      pre("ergora tui\n/goal <明确且可验证的目标>\n/goal confirm"),
-      row(
-        button("刷新后端状态", async () => {
-          const reqProject = app.project || null;
-          const reqControlHome = app.bootstrap?.state_directory || null;
-          const result = await syncGoalStatus();
-          if (!result.updated) return;
-          const sameScope =
-            (app.project || null) === reqProject &&
-            (app.bootstrap?.state_directory || null) === reqControlHome;
-          if (!sameScope) return;
-          if (activeDrawer === "goal" && !$("#drawer")?.hidden) {
-            openGoalDrawer();
-          }
-          if (result.snapshot.state === "available") {
-            notify("已同步监管者 Goal Mode 状态");
-          } else if (result.snapshot.state === "unmounted") {
-            notify("当前服务端未挂载 /api/goals（HTTP 404）");
-          } else if (result.snapshot.state === "error") {
-            const code = result.snapshot.httpStatus ? `HTTP ${result.snapshot.httpStatus}` : "请求失败";
-            notify(`同步 /api/goals 失败（${code}）：${result.snapshot.error || "未知错误"}`, true);
-          } else {
-            notify("请先选择项目后再同步 Goal Mode 状态");
-          }
-        }),
-      ),
-    ),
-  );
-
+  const project = app.project;
+  const controlHome = app.bootstrap?.state_directory;
+  const previous = goalScopeIsCurrent(goalSnapshot?.project, goalSnapshot?.controlHome)
+    ? goalSnapshot : null;
+  const result = node("div", { className: "goal-card", "aria-live": "polite" },
+    previous ? goalReadback(previous.response) : null);
+  result.hidden = !previous;
+  const campaign = field("原 Campaign ID", "campaign", previous?.response.campaign || "", "text", {
+    required: true, pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}", maxlength: 64, autocomplete: "off",
+  });
+  let selection = 0;
+  const clear = () => {
+    selection++;
+    goalSnapshot = null;
+    updateGoalHudPill();
+    result.hidden = true;
+    result.replaceChildren();
+  };
+  const active = () => activeDrawer === "goal" && !$("#drawer")?.hidden &&
+    result.isConnected && goalScopeIsCurrent(project, controlHome);
+  const read = async (event) => {
+    event.preventDefault();
+    if (!active()) return;
+    const campaignId = new FormData(event.currentTarget).get("campaign");
+    clear();
+    const request = selection;
+    result.hidden = false;
+    result.textContent = "正在读取原 Campaign…";
+    const base = `/api/projects/${encodeURIComponent(project)}/campaigns/${encodeURIComponent(campaignId)}`;
+    try {
+      const response = await api(`${base}/goal?online=true`);
+      if (!active() || request !== selection) return;
+      if (response?.project !== project || response.campaign !== campaignId || !response.goal?.status)
+        throw new Error("返回的目标与所选 Campaign 不匹配");
+      result.replaceChildren(...goalReadback(response));
+      goalSnapshot = { project, controlHome, response };
+      updateGoalHudPill();
+    } catch (error) {
+      if (active() && request === selection)
+        result.textContent = `无法读取目标 · ${error.status ? `HTTP ${error.status} · ` : ""}${error.message}`;
+    }
+  };
   openDrawer({
     title: "监管者 Goal Mode",
-    subtitle: `${projectLabel} · 异步视图代际 #${goalGeneration}`,
-    content: cards,
+    subtitle: project || "未选择项目",
+    content: project && controlHome ? [
+      node("form", { onsubmit: read, oninput: clear }, campaign,
+        row(node("button", { className: "primary", type: "submit" }, "读取目标"))),
+      result,
+    ] : node("p", {}, "选择项目后可读取 Campaign 目标。"),
     kind: "goal",
   });
 }

@@ -1924,11 +1924,6 @@ dialog::backdrop {
   margin-bottom: 14px;
 }
 
-.goal-card.locked {
-  border-color: var(--goal);
-  box-shadow: 0 0 0 1px rgba(158, 123, 255, 0.2);
-}
-
 /* Cmd/Ctrl+K Command Palette */
 .command-palette {
   max-width: 580px;
