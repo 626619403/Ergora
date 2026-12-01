@@ -1,0 +1,48 @@
+# Projects and Workspaces
+
+English · [简体中文](../zh-CN/concepts/projects-and-workspaces.md) · [Documentation](../README.md)
+
+Ergora separates your business repository from control-plane state and runtime workspaces. This boundary keeps project history clean and makes recovery explicit.
+
+## Three separate locations
+
+Every project uses three distinct storage locations.
+
+1. **Business Git repository**: Your code repository (such as `$WORK_DIR/demo-repo` for `demo-opt`). Ergora reads pinned commits and exports candidate branches without editing your active checkout.
+2. **Control home (`ERGORA_HOME`)**: Local SQLite state, project registrations, Agent and Workflow definitions, frozen manifests, and saved `runs/` receipts.
+3. **External execution state (`STATE`)**: Runtime task directories, execution ledgers, isolated worktrees, process logs, and the Temporal database when formal or training runners operate.
+
+```mermaid
+flowchart LR
+  Repo["Business Git Repo (demo-opt)"] -->|"Pinned commit + read-only spec"| Control["Control Home (ERGORA_HOME)"]
+  Control -->|"Explicit approval + digest"| State["External Execution State (STATE)"]
+  State -->|"Candidate branch export"| Repo
+  State -. "Original receipts + archives" .-> Control
+```
+
+## Lightweight vs unified registration
+
+Ergora supports two project registration levels.
+
+- **Lightweight project (`ergora project add`)**: Registers a project ID, repository path, and tool bindings. This level supports static compositions, single-leaf calls (`run-input`), memory, Skills, and the local console.
+- **Unified registration (`ergora project register`)**: Adds normalized execution directories (`installation`, `config_directory`, `state_directory`), allowed write paths, and trusted check commands required by formal six-stage development tasks.
+
+## Concrete `demo-opt` example
+
+In the [Getting Started guide](../getting-started.md), one command registers `demo-opt` against a synthetic Git repository:
+
+```bash
+ergora project add demo-opt --repo "$WORK_DIR/demo-repo"
+```
+
+Every later receipt binds `project = "demo-opt"` and its revision number (`revision = 1`). When `root/flow/map` runs in `text-only` mode, Ergora executes inside a new empty working directory and leaves `$WORK_DIR/demo-repo` untouched.
+
+## Candidate branches and backup boundaries
+
+Formal development tasks export reviewable changes to a separate local branch rather than pushing or merging upstream. Control-home backups (`ergora state backup --offline`) cover only `$ERGORA_HOME`. Complete disaster recovery requires backing up `$ERGORA_HOME`, external `STATE`, the Temporal database, and business Git repositories during the same offline window.
+
+## Next reading
+
+- [Register a project](../projects/registration.md)
+- [Back up and restore the local task stack](../operations/backup-recovery.md)
+- [Issue context](../projects/issues.md) · [Candidate actions](../projects/candidate-actions.md)

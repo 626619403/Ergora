@@ -1,0 +1,274 @@
+site_name: Ergora
+site_description: Project contracts, verified workflows, and evidence-backed control plane for multi-agent engineering and training optimization.
+site_url: https://inferiormouse.github.io/Ergora/
+repo_url: https://github.com/inferiorMouse/Ergora
+repo_name: inferiorMouse/Ergora
+docs_dir: docs
+use_directory_urls: true
+
+theme:
+  name: material
+  language: en
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to Obsidian Dark mode
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.path
+    - navigation.top
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+extra_css:
+  - assets/obsidian.css
+
+hooks:
+  - scripts/docs/mkdocs_hooks.py
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+plugins:
+  - search:
+      lang:
+        - en
+      separator: '[\s\u200b\u3000\-、。，．？！；]+'
+  - privacy:
+      assets_fetch: true
+      cache_dir: .ergora/mkdocs-cache/privacy
+  - i18n:
+      docs_structure: folder
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: false
+      languages:
+        - locale: en
+          default: true
+          name: English
+          build: true
+        - locale: zh-CN
+          name: 简体中文
+          build: true
+          site_name: Ergora 文档
+          theme:
+            language: zh
+          nav_translations:
+            Getting Started: 快速上手
+            Overview: 概览
+            Quick Start Guide: 新手入门指南
+            Install (Linux / WSL2): 安装（Linux / WSL2）
+            Install (Windows): 安装（Windows）
+            Upgrades: 升级与迁移
+            Configure Agents: 配置与认证 Agent
+            Register a Project: 注册项目
+            Core Concepts: 核心概念
+            Projects & Workspaces: 项目与工作区
+            Agents & Resources: Agent 与资源版本
+            Compositions & Manifests: 工作流组合与清单
+            Permissions & Grants: 权限与最小授权
+            Proposals, Execution & Gates: 提案、执行与证据门禁
+            Goal Mode & Recovery: 目标锁定与恢复
+            Guides & Examples: 功能指南与使用样例
+            Training Optimization: 训练优化
+            Training Overview: 训练总览
+            Optimization Proposals: 优化提案
+            Optimization Specialists: 优化专家选择
+            Prepare Experiments: 准备实验契约
+            Execute & Recover Training: 提交、执行与恢复训练
+            Finite Controllers: 有限训练控制器
+            Evidence & Approval: 证据审查与采用
+            Development & Refactoring: 正式开发与重构
+            Development Templates: 开发模板
+            Prepare Tasks: 准备任务
+            Formal Tasks: 正式任务执行
+            Run & Recover: 运行与恢复
+            Design & Approval: 设计与审批
+            Evidence & Export: 证据与候选导出
+            Code Review & Reports: 代码审查与报告
+            Review Materials: 审查材料包
+            Invoke & Aggregate: 调用与聚合审查
+            Training Review: 训练审查
+            Evidence Reports: 证据报告
+            Custom Agents & Workflows: 自定义 Agent 与工作流
+            Agent Definitions: Agent 定义库
+            Shared Resources: 共享资源库
+            Compose Workflows: 组合与冻结工作流
+            Workflow Contracts: 工作流数据与执行契约
+            Permissions & Budgets: 继承资源、权限与静态预算
+            Workflow Revisions: 工作流修订与影响分析
+            Single-Leaf Calls: 单叶调用与回查
+            Improvement & Campaigns: 持续改进与活动编排
+            Improvement Workflow: 改进工作流
+            Durable Campaigns: 持久活动编排
+            Project Memory: 项目记忆
+            Retrospectives: 复盘与文档修正
+            Skills & Evaluation: Skill 评估与优化
+            Research & Schedules: 有界研究与定时调度
+            Console, TUI & Operations: 控制台、TUI 与运维
+            Interactive TUI & Themes: 交互式 TUI、快捷键与主题
+            Local Web Console: 本地 Web 控制台
+            Services & Diagnostics: 服务管理与诊断
+            Backup & Recovery: 备份与恢复
+            Project Issues: 项目工单集成
+            Candidate Actions: 候选回写动作
+            Agent Backends: Agent 后端适配
+            Formal Execution: 正式六阶段执行
+            DeepSeek Harness: DeepSeek Harness 适配
+            ForgeKernel: ForgeKernel 内核生成
+            Reference: 参考
+            CLI Reference: CLI 命令参考
+            Contracts & Receipts: 契约与回执格式
+            Troubleshooting: 故障排查
+            Glossary: 领域术语表
+            Active Plan: 当前计划与边界
+            Architecture: 架构与贡献者
+            Framework Tour: 框架导览
+            Current Architecture: 当前架构
+            Module Map: 模块地图
+            Interfaces: 接口层边界
+            Component Change Protocols: 组件变更协议
+            Reference Boundary: 参考实现边界
+            State Migrations: 状态库迁移
+            Testing Architecture: 测试体系
+            Contracts & Schemas: 底层契约与标识
+            Format Schemas: 格式契约
+            Identity Rules: 标识规则
+            Execution Internals: 执行引擎内部边界
+            Development Execution: 开发执行边界
+            Training Execution: 训练执行边界
+            Architecture Decisions (ADRs): 架构决策记录（ADR）
+
+nav:
+  - Getting Started:
+      - Overview: README.md
+      - Quick Start Guide: getting-started.md
+      - Install (Linux / WSL2): install/linux.md
+      - Install (Windows): install/windows.md
+      - Upgrades: install/upgrades.md
+      - Configure Agents: agents/configuration.md
+      - Register a Project: projects/registration.md
+  - Core Concepts:
+      - Projects & Workspaces: concepts/projects-and-workspaces.md
+      - Agents & Resources: concepts/agents-and-resources.md
+      - Compositions & Manifests: concepts/compositions-and-manifests.md
+      - Permissions & Grants: concepts/permissions-and-grants.md
+      - Proposals, Execution & Gates: concepts/proposals-execution-and-gates.md
+      - Goal Mode & Recovery: concepts/goal-mode-and-recovery.md
+  - Guides & Examples:
+      - Training Optimization:
+          - Training Overview: training/overview.md
+          - Optimization Proposals: training/proposals.md
+          - Optimization Specialists: training/specialists.md
+          - Prepare Experiments: training/prepare-experiments.md
+          - Execute & Recover Training: training/execution.md
+          - Finite Controllers: training/controllers.md
+          - Evidence & Approval: training/evidence-and-approval.md
+      - Development & Refactoring:
+          - Development Templates: development/templates.md
+          - Prepare Tasks: development/preparation.md
+          - Formal Tasks: development/tasks.md
+          - Run & Recover: development/run-and-recover.md
+          - Design & Approval: development/design-and-approval.md
+          - Evidence & Export: development/evidence-and-export.md
+      - Code Review & Reports:
+          - Review Materials: review/materials.md
+          - Invoke & Aggregate: review/invoke-and-aggregate.md
+          - Training Review: review/training.md
+          - Evidence Reports: review/evidence-reports.md
+      - Custom Agents & Workflows:
+          - Agent Definitions: definitions/agents.md
+          - Shared Resources: definitions/resources.md
+          - Compose Workflows: definitions/workflows/compose.md
+          - Workflow Contracts: definitions/workflows/contracts.md
+          - Permissions & Budgets: definitions/workflows/permissions.md
+          - Workflow Revisions: definitions/workflows/revisions.md
+          - Single-Leaf Calls: definitions/workflows/leaf-calls.md
+      - Improvement & Campaigns:
+          - Improvement Workflow: improvement/workflow.md
+          - Durable Campaigns: improvement/campaigns.md
+          - Project Memory: improvement/memory.md
+          - Retrospectives: improvement/retrospectives.md
+          - Skills & Evaluation: improvement/skills-and-evaluation.md
+          - Research & Schedules: improvement/research-and-schedules.md
+      - Console, TUI & Operations:
+          - Interactive TUI & Themes: operations/tui-and-themes.md
+          - Local Web Console: operations/console.md
+          - Services & Diagnostics: operations/services.md
+          - Backup & Recovery: operations/backup-recovery.md
+          - Project Issues: projects/issues.md
+          - Candidate Actions: projects/candidate-actions.md
+          - Agent Backends: agents/backends.md
+          - Formal Execution: agents/formal-execution.md
+          - DeepSeek Harness: agents/deepseek-harness.md
+          - ForgeKernel: agents/forgekernel.md
+  - Reference:
+      - CLI Reference: reference/cli.md
+      - Contracts & Receipts: reference/contracts.md
+      - Troubleshooting: reference/troubleshooting.md
+      - Glossary: GLOSSARY.md
+      - Active Plan: PLAN.md
+  - Architecture:
+      - Framework Tour: architecture/framework-tour.md
+      - Current Architecture: architecture/current.md
+      - Module Map: architecture/module-map.md
+      - Interfaces: architecture/interfaces.md
+      - Component Change Protocols: architecture/component-change-protocols.md
+      - Reference Boundary: architecture/reference-boundary.md
+      - State Migrations: architecture/state-migrations.md
+      - Testing Architecture: architecture/testing.md
+      - Contracts & Schemas:
+          - Format Schemas: architecture/contracts/formats.md
+          - Identity Rules: architecture/contracts/identities.md
+      - Execution Internals:
+          - Development Execution: architecture/execution/development.md
+          - Training Execution: architecture/execution/training.md
+      - Architecture Decisions (ADRs):
+          - 0001 Refactoring Foundations: architecture/decisions/0001-refactoring-foundations.md
+          - 0002 Static Boundaries: architecture/decisions/0002-static-boundaries.md
+          - 0003 Workflow Editor Stack: architecture/decisions/0003-workflow-editor-stack.md
+          - 0004 Agent Composition: architecture/decisions/0004-agent-composition.md
+          - 0005 Composable Workflows: architecture/decisions/0005-composable-workflows.md
+          - 0007 Agent Harness & Two-Tier Docs: architecture/decisions/0007-agent-harness-and-two-tier-documentation.md
+          - 0008 Subpackage Topology & Ownership: architecture/decisions/0008-subpackage-topology-and-write-ownership-gates.md
+          - 0009 Local GPU Pool & Subreaper Guard: architecture/decisions/0009-local-gpu-pool-ownership-and-subreaper-guard.md
+          - 0010 Durable Campaigns & Acceptance: architecture/decisions/0010-durable-campaign-orchestration-and-task-acceptance.md
+          - 0011 Finite Training Controller & Flock Veto: architecture/decisions/0011-finite-training-cycle-controller-and-flock-veto.md

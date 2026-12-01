@@ -1,0 +1,150 @@
+/* Ergora Obsidian Dark Monochrome Docs Theme
+ * Mirrors src/ergora/interfaces/brand.py OBSIDIAN_PALETTE.
+ */
+
+:root {
+  --ergora-canvas: #0D0F12;
+  --ergora-surface: #13161B;
+  --ergora-elevated: #1A1E25;
+  --ergora-hover: #222732;
+  --ergora-border: #232833;
+  --ergora-ink-strong: #F8FAFC;
+  --ergora-ink: #E6E9EF;
+  --ergora-ink-muted: #949BA8;
+  --ergora-ink-dim: #636B78;
+  --ergora-accent: #5B9CF6;
+  --ergora-goal: #9E7BFF;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: var(--ergora-canvas);
+  --md-default-bg-color--light: var(--ergora-surface);
+  --md-default-bg-color--lighter: var(--ergora-elevated);
+  --md-default-bg-color--lightest: var(--ergora-border);
+
+  --md-default-fg-color: var(--ergora-ink);
+  --md-default-fg-color--light: var(--ergora-ink-muted);
+  --md-default-fg-color--lighter: var(--ergora-ink-dim);
+  --md-default-fg-color--lightest: var(--ergora-border);
+
+  --md-primary-fg-color: var(--ergora-canvas);
+  --md-primary-fg-color--light: var(--ergora-surface);
+  --md-primary-fg-color--dark: #07090B;
+  --md-primary-bg-color: var(--ergora-ink-strong);
+  --md-primary-bg-color--light: var(--ergora-ink-muted);
+
+  --md-accent-fg-color: var(--ergora-accent);
+  --md-typeset-a-color: #7BB1F9;
+
+  --md-code-bg-color: var(--ergora-surface);
+  --md-code-fg-color: var(--ergora-ink);
+  --md-code-hl-color: rgba(91, 156, 246, 0.14);
+
+  --md-footer-bg-color: #0A0C0F;
+  --md-footer-bg-color--dark: #07090B;
+}
+
+/* Header and top navigation tabs */
+[data-md-color-scheme="slate"] .md-header {
+  background-color: var(--ergora-canvas);
+  border-bottom: 1px solid var(--ergora-border);
+  box-shadow: none;
+}
+
+[data-md-color-scheme="slate"] .md-tabs {
+  background-color: var(--ergora-surface);
+  border-bottom: 1px solid var(--ergora-border);
+}
+
+[data-md-color-scheme="slate"] .md-tabs__link--active,
+[data-md-color-scheme="slate"] .md-tabs__link:hover {
+  color: var(--ergora-ink-strong);
+}
+
+/* Monochrome logo container */
+.md-header__button.md-logo img,
+.md-header__button.md-logo svg {
+  height: 1.65rem;
+  width: 1.65rem;
+}
+
+/* Crisp typography and headings */
+[data-md-color-scheme="slate"] .md-typeset h1,
+[data-md-color-scheme="slate"] .md-typeset h2,
+[data-md-color-scheme="slate"] .md-typeset h3 {
+  color: var(--ergora-ink-strong);
+  letter-spacing: -0.015em;
+}
+
+[data-md-color-scheme="slate"] .md-typeset h2 {
+  border-bottom: 1px solid var(--ergora-border);
+  padding-bottom: 0.3rem;
+}
+
+/* Code blocks and inline code */
+[data-md-color-scheme="slate"] .md-typeset pre > code {
+  border: 1px solid var(--ergora-border);
+  border-radius: 6px;
+}
+
+[data-md-color-scheme="slate"] .md-typeset code:not(pre code) {
+  background-color: var(--ergora-elevated);
+  border: 1px solid var(--ergora-border);
+  border-radius: 4px;
+  padding: 0.08em 0.35em;
+}
+
+/* Tables */
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) {
+  background-color: var(--ergora-surface);
+  border: 1px solid var(--ergora-border);
+  border-radius: 6px;
+}
+
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) th {
+  background-color: var(--ergora-elevated);
+  color: var(--ergora-ink-strong);
+  border-bottom: 1px solid var(--ergora-border);
+}
+
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) td {
+  border-top: 1px solid var(--ergora-border);
+}
+
+/* Search bar */
+[data-md-color-scheme="slate"] .md-search__form {
+  background-color: var(--ergora-surface);
+  border: 1px solid var(--ergora-border);
+  border-radius: 6px;
+}
+
+[data-md-color-scheme="slate"] .md-search__form:hover {
+  background-color: var(--ergora-elevated);
+}
+
+/* Mermaid diagrams */
+[data-md-color-scheme="slate"] .mermaid {
+  background-color: var(--ergora-surface);
+  border: 1px solid var(--ergora-border);
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+/* Light-scheme subtle polish */
+[data-md-color-scheme="default"] .md-header {
+  background-color: #0D0F12;
+  color: #F8FAFC;
+}
+
+[data-md-color-scheme="default"] .md-tabs {
+  background-color: #13161B;
+  color: #E6E9EF;
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

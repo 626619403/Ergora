@@ -19,6 +19,19 @@ Choose the task you are performing. English and Simplified Chinese documentation
 
 Installation does not authenticate an Agent, start services or authorize a task. Control-home backups do not include execution data stored elsewhere.
 
+## Core concepts
+
+Start here to learn Ergora's mental model before running real tasks.
+
+|Concept|Guide|
+|---|---|
+|Business Git repositories, `$ERGORA_HOME`, external `STATE`, and candidate branches|[Projects and workspaces](concepts/projects-and-workspaces.md)|
+|Versioned specialist Agents, Skills, instructions, and model backend bindings|[Agents and resources](concepts/agents-and-resources.md)|
+|Nested workflow DAGs, inheritance, dependencies, named ports, and frozen manifests|[Compositions and manifests](concepts/compositions-and-manifests.md)|
+|`schema_version: 1` permission grants, narrowing ceilings, and static budget caps|[Permissions and grants](concepts/permissions-and-grants.md)|
+|Three-way separation of proposal, execution, and human adoption by `evidence_sha256`|[Proposals, execution, and gates](concepts/proposals-execution-and-gates.md)|
+|Two-step lock contracts, honest Goal Mode scope, original-ID recovery, and offline backups|[Goal Mode and recovery](concepts/goal-mode-and-recovery.md)|
+
 ## Run a formal development task
 
 Follow [template journeys](development/templates.md) for governance, large changes and refactoring, then use the relevant operation:

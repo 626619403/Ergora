@@ -19,6 +19,19 @@
 
 安装不会认证 Agent、启动服务或授权任务。Control-home 备份不包含存储在其他位置的执行数据。
 
+## 核心概念
+
+在运行真实任务之前，先通过以下短页建立 Ergora 的核心心智模型。
+
+|概念|指南|
+|---|---|
+|业务 Git 仓库、`$ERGORA_HOME`、外部 `STATE` 与候选分支边界|[项目与工作空间](zh-CN/concepts/projects-and-workspaces.md)|
+|版本化专家 Agent、Skill、说明继承与模型后端绑定|[Agent 与共享资源](zh-CN/concepts/agents-and-resources.md)|
+|嵌套工作流 DAG、结构继承、控制依赖、命名端口与冻结清单|[工作流组合与冻结清单](zh-CN/concepts/compositions-and-manifests.md)|
+|`schema_version: 1` 权限授予、只窄化不放宽上限与静态预算|[权限边界与授予文件](zh-CN/concepts/permissions-and-grants.md)|
+|提案、执行与按 `evidence_sha256` 人工采用的三权分离|[提案、执行与证据门禁](zh-CN/concepts/proposals-execution-and-gates.md)|
+|两步锁定契约、Goal Mode 诚实边界、原身份恢复与离线备份|[目标模式与故障恢复](zh-CN/concepts/goal-mode-and-recovery.md)|
+
 ## 运行正式开发任务
 
 参照[模板旅程](zh-CN/development/templates.md)进行治理、大型变更和重构，然后使用相应操作：
