@@ -48,6 +48,7 @@
     [
       "src/ergora/data/reference/platform/upstream/platform/tests/test_runtime.py",
       "tests/test_agent_definitions.py",
+      "tests/test_bench_cli_backend_gates.py",
       "tests/test_budget_submission.py",
       "tests/test_composition_workers.py",
       "tests/test_deepseek_backend.py",

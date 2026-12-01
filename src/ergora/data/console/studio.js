@@ -429,7 +429,7 @@ function openGoalDrawer() {
     subtitle: project || "未选择项目",
     content: project && controlHome ? [
       node("form", { onsubmit: read, oninput: clear }, campaign,
-        row(node("button", { className: "primary", type: "submit" }, "读取目标"))),
+        row(node("button", { className: "primary", type: "submit" }, `读取 ${project} 的目标`))),
       result,
     ] : node("p", {}, "选择项目后可读取 Campaign 目标。"),
     kind: "goal",

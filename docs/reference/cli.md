@@ -34,6 +34,7 @@ Output and exit-code rules:
 | `ergora reference verify` | Check the bundled v2.2 reference archive (`283` files) offline | — |
 | `ergora tools list` | List built-in agent and support component definitions | — |
 | `ergora tools profiles` | Show installation profile recipes (`control`, `development`, `research`) | — |
+| `ergora tools routing-profiles` | List five built-in multi-provider routing presets and model catalog | — |
 | `ergora tools doctor` | Check registered project tool readiness | Project ID |
 | `ergora state info` | Inspect database schema version (`6`) without mutating state | — |
 | `ergora state backup` | Create an offline checked backup of `$ERGORA_HOME` | `--offline` |
@@ -69,6 +70,8 @@ Read [Interactive TUI, Console Shortcuts, and Themes](../operations/tui-and-them
 | `ergora project add` | Register a Git repository as an Ergora project | `--repo` |
 | `ergora project list` / `show` | List projects or show current revision and bindings | Project ID |
 | `ergora project bind` | Save a typed tool or issue-tracker binding for one revision | `--binding`, `--revision` |
+| `ergora project role-bindings` | Show per-role backend, model, and effort matrix for a project | `--template` |
+| `ergora project bind-roles` | Preview or atomically apply multi-role bindings by revision and digest | `--profile`, `--template`, `--set`, `--tool-model`, `--tool-effort`, `--revision`, `--dry-run`, `--preview-sha256` |
 | `ergora issue show` | Read one GitHub or GitLab issue as read-only context | Project ID, issue number |
 | `ergora issue capture` | Save one immutable content-addressed issue snapshot | `--revision` |
 | `ergora issue snapshots` / `snapshot` | List saved snapshots or read one snapshot by SHA-256 | `--limit`, `--after` |
@@ -89,10 +92,10 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 | `ergora composition preview` | Resolve graph expansion and permissions under a grant (`preview_sha256`) | `--grant`, `--admission` |
 | `ergora composition freeze-manifest` | Freeze an immutable static manifest bound to `--preview-sha256` | `--grant`, `--preview-sha256` |
 | `ergora composition verify-manifest` | Check a frozen manifest digest offline | Manifest path |
-| `ergora composition prepare-from-manifest` | Assemble one specialist leaf input bundle and digest | `--task`, `--directory`, `--max-prompt-bytes` |
+| `ergora composition prepare-from-manifest` | Assemble one specialist leaf input bundle and digest | `--task FILE`, `--directory`, `--max-prompt-bytes` |
 | `ergora composition verify-input` | Check a prepared leaf input bundle offline | Input directory |
-| `ergora composition check-input` | Run static admission checks for one project and leaf input | `--input-digest`, `--mode`, `--backend`, `--model`, `--codex-config` |
-| `ergora composition run-input` | Invoke one admitted leaf under strict read-only policy | `--input-digest`, `--mode`, `--backend`, `--model`, `--codex-config`, `--timeout` |
+| `ergora composition check-input` | Run static admission checks for one project and leaf input | `--input-digest`, `--mode`, `--backend`, `--model`, `--effort`, `--use-project-bindings`, `--routing-profile`, `--allow-provider-switch`, `--backend-reason`, `--codex-config` |
+| `ergora composition run-input` | Invoke one admitted leaf under strict read-only policy | `--input-digest`, `--mode`, `--backend`, `--model`, `--effort`, `--use-project-bindings`, `--routing-profile`, `--allow-provider-switch`, `--backend-reason`, `--codex-config`, `--timeout` |
 | `ergora composition inspect-run` | Inspect original input, prompt, and result receipts for one run ID | `--max-result-bytes` |
 | `ergora composition revise` / `plan-revisions` | Revise versioned definitions and inspect downstream impact | `--base-digest`, `--document`, `--check`, `--impact` |
 
@@ -103,11 +106,11 @@ Read [Getting Started](../getting-started.md) and [Single-leaf calls](../definit
 | Command Group | Primary Commands | Purpose |
 |---|---|---|
 | `ergora task` | `prepare`, `preview`, `create`, `creation`, `start`, `status`, `approve`, `cancel`, `export` | Preview, create, run, and recover formal six-stage development tasks |
-| `ergora agent` | `definition`, `run`, `sessions`, `session`, `continue`, `stop`, `runs`, `output` | Manage specialist Agent definitions and invoke registered backends directly |
+| `ergora agent` | `definition`, `run`, `sessions`, `session`, `continue`, `stop`, `runs`, `output` | Manage specialist Agent definitions and invoke registered backends (`--prompt FILE`) |
 | `ergora training` | `baseline-preview`, `init-baseline`, `runner-preview`, `register-runner`, `prepare`, `start`, `execute`, `cancel`, `stop-status` | Manage versioned baselines, trusted runners, paired experiments, and finite controllers |
 | `ergora kernel` | `plan`, `prepare`, `list`, `run`, `status` | Run bounded native kernel campaigns (`ForgeKernel`) |
 | `ergora gpu-pool` | `inspect`, `request`, `cancel`, `release`, `reconcile`, `close` | Manage explicit local GPU leases with subreaper protection |
-| `ergora campaign` | `preview`, `create`, `status`, `observe-check`, `receive-notice`, `rollover`, `stop`, `worker` | Run durable multi-task Temporal campaigns |
+| `ergora campaign` | `preview`, `create`, `status`, `observe-check`, `record-acceptance`, `receive-notice`, `rollover`, `stop`, `worker` | Run durable multi-task Temporal campaigns and fixed-check goals |
 
 Read [Training overview](../training/overview.md), [Formal tasks](../development/tasks.md), and [Durable campaigns](../improvement/campaigns.md).
 

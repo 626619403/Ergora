@@ -3,12 +3,14 @@
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tomllib
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -750,6 +752,65 @@ class _HeadlessCliBackend(AgentBackend):
 
 _AGY_TEXT_ONLY_EVENTS = frozenset({"init", "result", "step_update"})
 _AGY_TEXT_ONLY_STEP_TYPES = frozenset({"user_input", "agent_response", "finish", "thinking", "reasoning"})
+_AGY_TEXT_ONLY_SETTINGS = json.dumps(
+    {
+        "permissions": {
+            "deny": [
+                "command(*)",
+                "read_file(*)",
+                "read_file(/)",
+                "write_file(*)",
+                "write_file(/)",
+                "mcp(*)",
+                "read_url(*)",
+                "download_url(*)",
+                "execute_url(*)",
+                "unsandboxed(*)",
+            ]
+        }
+    },
+    separators=(",", ":"),
+)
+_AGY_TEXT_ONLY_HOOK_SCRIPT = (
+    "import json, sys\n"
+    "try:\n"
+    "    payload = json.loads(sys.stdin.read())\n"
+    "except Exception:\n"
+    "    payload = None\n"
+    "tool_call = payload.get('toolCall') if isinstance(payload, dict) else None\n"
+    "name = tool_call.get('name') if isinstance(tool_call, dict) else None\n"
+    "if isinstance(name, str) and name == 'finish':\n"
+    "    print(json.dumps({'decision': 'allow'}))\n"
+    "else:\n"
+    "    print(json.dumps({'decision': 'deny', 'reason': 'Ergora text-only mode forbids all external tools'}))\n"
+)
+
+
+def _write_exclusive_text(path_or_name: Path | str, content: str, *, dir_fd: int | None = None) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(path_or_name, flags, 0o600, dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+    except OSError:
+        with suppress(OSError):
+            os.unlink(path_or_name, dir_fd=dir_fd)
+        raise
+
+
+def _agy_hook_config_json(hook_script: Path) -> str:
+    command = f"{shlex.quote(sys.executable)} -I {shlex.quote(str(hook_script))}"
+    config = {
+        "ergora-text-only-deny": {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [{"type": "command", "command": command, "timeout": 5}],
+                }
+            ]
+        }
+    }
+    return json.dumps(config, indent=2) + "\n"
 
 
 class AntigravityBackend(_HeadlessCliBackend):
@@ -757,6 +818,11 @@ class AntigravityBackend(_HeadlessCliBackend):
     invocation_modes = ("native", "text-only")
     guidance = ("Sign in interactively with agy before a headless call.",
                 "The native sandbox is requested and requires host namespace support. Check actual edits and test results.")
+
+    def check_invocation(self) -> None:
+        super().check_invocation()
+        if "effort" in self.binding:
+            self._validate_effort_value(self.binding["effort"])
 
     def composition_policy(self, mode: str) -> dict:
         if mode != "text-only":
@@ -773,10 +839,15 @@ class AntigravityBackend(_HeadlessCliBackend):
             },
         )
         policy.update(
-            ambient_configuration="slash commands disabled via --disable-slash-commands; native account session remains active",
+            ambient_configuration=(
+                "slash commands disabled via --disable-slash-commands; pre-tool deny hook installed in "
+                "isolated cwd and permissions denied via session-only --settings; native account session remains active"
+            ),
             model_tools=(
-                "agy CLI has no pre-execution tool-disable flag; relies on --sandbox, "
-                "--disable-slash-commands, empty working directory, and fail-closed post-run stream audit"
+                "agy CLI has no pre-execution tool-disable flag; enforces pre-execution .agents/hooks.json "
+                "PreToolUse deny hook (allowing only finish) and session-only --settings permissions.deny rules "
+                "alongside --sandbox, --disable-slash-commands, isolated working directory, and fail-closed "
+                "post-run stream audit"
             ),
             native_errors="Any non-SUCCESS status or disallowed/malformed stream event rejects this call; no implicit retry",
         )
@@ -788,14 +859,63 @@ class AntigravityBackend(_HeadlessCliBackend):
             raise ValueError("Antigravity model ID must not start with '-' or contain leading/trailing whitespace or newlines")
         return model
 
+    @staticmethod
+    def _validate_effort_value(effort: object) -> str:
+        spec = components.tool_effort_spec("antigravity-cli")
+        if spec is None:
+            raise ValueError("Antigravity CLI effort configuration is unavailable")
+        _, supported = spec
+        if not isinstance(effort, str) or effort not in supported:
+            raise ValueError(
+                f"Antigravity CLI effort {effort!r} is not supported; choose one of {', '.join(supported)}"
+            )
+        return effort
+
+    @staticmethod
+    def _install_text_only_hook(request: Invocation) -> None:
+        if sys.platform != "linux":
+            raise ValueError("Antigravity CLI text-only hooks require Linux or WSL2")
+        hook_script = request.protocol.resolve() / "agy-text-only-hook.py"
+        config_json = _agy_hook_config_json(hook_script)
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            cwd_fd = os.open(request.cwd, dir_flags)
+        except OSError as error:
+            raise ValueError(
+                "Antigravity text-only mode requires an existing non-symlink working directory"
+            ) from error
+        try:
+            if os.listdir(cwd_fd):
+                raise ValueError("Antigravity text-only mode requires an empty isolated working directory")
+            os.mkdir(".agents", 0o700, dir_fd=cwd_fd)
+            script_created = False
+            try:
+                agents_fd = os.open(".agents", dir_flags, dir_fd=cwd_fd)
+                try:
+                    _write_exclusive_text(hook_script, _AGY_TEXT_ONLY_HOOK_SCRIPT)
+                    script_created = True
+                    _write_exclusive_text("hooks.json", config_json, dir_fd=agents_fd)
+                finally:
+                    os.close(agents_fd)
+            except OSError as error:
+                if script_created:
+                    with suppress(OSError):
+                        hook_script.unlink()
+                with suppress(OSError):
+                    os.rmdir(".agents", dir_fd=cwd_fd)
+                raise ValueError("Failed to install Antigravity text-only hooks safely") from error
+        finally:
+            os.close(cwd_fd)
+
     def command(self, request: Invocation) -> tuple[list[str], str]:
         argv = [self.executable(), "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox"]
         if request.mode == "text-only":
-            argv.append("--disable-slash-commands")
+            self._install_text_only_hook(request)
+            argv.extend(("--disable-slash-commands", "--settings", _AGY_TEXT_ONLY_SETTINGS))
         if "model" in self.binding:
             argv.append(f"--model={self._validate_model_value(self.binding['model'])}")
         if "effort" in self.binding:
-            argv.extend(("--effort", self.binding["effort"]))
+            argv.extend(("--effort", self._validate_effort_value(self.binding["effort"])))
         if request.schema is not None:
             argv.extend(("--json-schema", json.dumps(request.schema)))
         message = {"event": "user", "message": {"content": request.prompt}}
@@ -840,6 +960,8 @@ class AntigravityBackend(_HeadlessCliBackend):
         if result.get("status") != "SUCCESS":
             raise ValueError("Antigravity did not report a successful turn; see native stdout and stderr")
         step_types = cls._audit_steps(events, identity, request)
+        if request.mode == "text-only" and not step_types:
+            raise ValueError("Antigravity text-only call emitted no auditable step_update events")
         turns = result.get("num_turns")
         internal_schema_turn = (
             turns == 2

@@ -34,6 +34,7 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora reference verify` | 离线校验内置 v2.2 参考归档（`283` 个文件） | — |
 | `ergora tools list` | 列出内置 Agent 与支撑组件定义 | — |
 | `ergora tools profiles` | 查看安装配置档配方（`control`、`development`、`research`） | — |
+| `ergora tools routing-profiles` | 列出五套内置多提供商路由预设与模型目录 | — |
 | `ergora tools doctor` | 检查指定已注册项目的工具绑定就绪状态 | 项目 ID |
 | `ergora state info` | 在不修改状态前提下查看数据库结构版本（`6`） | — |
 | `ergora state backup` | 对 `$ERGORA_HOME` 执行停写后的离线可校验备份 | `--offline` |
@@ -69,6 +70,8 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora project add` | 将本地 Git 仓库注册为 Ergora 项目 | `--repo` |
 | `ergora project list` / `show` | 列出项目或查看当前修订号与工具绑定 | 项目 ID |
 | `ergora project bind` | 为指定项目修订号保存类型化工具或工单来源绑定 | `--binding`、`--revision` |
+| `ergora project role-bindings` | 查看项目逐角色后端、模型与推理强度矩阵 | `--template` |
+| `ergora project bind-roles` | 按修订号与预览摘要原子预览或应用多角色绑定 | `--profile`、`--template`、`--set`、`--tool-model`、`--tool-effort`、`--revision`、`--dry-run`、`--preview-sha256` |
 | `ergora issue show` | 以只读上下文方式读取单条 GitHub 或 GitLab 工单 | 项目 ID、工单编号 |
 | `ergora issue capture` | 保存一条不可变的内容寻址工单快照 | `--revision` |
 | `ergora issue snapshots` / `snapshot` | 列出已保存快照或按 SHA-256 读取单条快照 | `--limit`、`--after` |
@@ -89,10 +92,10 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora composition preview` | 在授权上限下展开图结构与权限（输出 `preview_sha256`） | `--grant`、`--admission` |
 | `ergora composition freeze-manifest` | 基于 `--preview-sha256` 冻结不可变静态清单 | `--grant`、`--preview-sha256` |
 | `ergora composition verify-manifest` | 离线校验冻结清单的内容摘要 | 清单路径 |
-| `ergora composition prepare-from-manifest` | 为单个专家叶节点装配输入包与摘要 | `--task`、`--directory`、`--max-prompt-bytes` |
+| `ergora composition prepare-from-manifest` | 为单个专家叶节点装配输入包与摘要 | `--task FILE`、`--directory`、`--max-prompt-bytes` |
 | `ergora composition verify-input` | 离线校验已装配的叶节点输入包 | 输入目录 |
-| `ergora composition check-input` | 对项目与叶节点输入执行静态准入检查 | `--input-digest`、`--mode`、`--backend`、`--model`、`--codex-config` |
-| `ergora composition run-input` | 在严格只读策略下调用单个已准入叶节点 | `--input-digest`、`--mode`、`--backend`、`--model`、`--codex-config`、`--timeout` |
+| `ergora composition check-input` | 对项目与叶节点输入执行静态准入检查 | `--input-digest`、`--mode`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config` |
+| `ergora composition run-input` | 在严格只读策略下调用单个已准入叶节点 | `--input-digest`、`--mode`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config`、`--timeout` |
 | `ergora composition inspect-run` | 按运行 ID 离线核查原始输入、提示词与结果回执 | `--max-result-bytes` |
 | `ergora composition revise` / `plan-revisions` | 修订版本化定义并评估下游影响 | `--base-digest`、`--document`、`--check`、`--impact` |
 
@@ -103,11 +106,11 @@ ergora [--version] [--home HOME] <command> [args...]
 | 命令分组 | 主要子命令 | 用途 |
 |---|---|---|
 | `ergora task` | `prepare`、`preview`、`create`、`creation`、`start`、`status`、`approve`、`cancel`、`export` | 预览、创建、执行并恢复正式六阶段开发任务 |
-| `ergora agent` | `definition`、`run`、`sessions`、`session`、`continue`、`stop`、`runs`、`output` | 管理专家 Agent 定义并按项目绑定直接调用后端 |
+| `ergora agent` | `definition`、`run`、`sessions`、`session`、`continue`、`stop`、`runs`、`output` | 管理专家 Agent 定义并按项目绑定调用后端（`--prompt FILE`） |
 | `ergora training` | `baseline-preview`、`init-baseline`、`runner-preview`、`register-runner`、`prepare`、`start`、`execute`、`cancel`、`stop-status` | 管理版本化基线、可信运行器、配对实验与有限控制器 |
 | `ergora kernel` | `plan`、`prepare`、`list`、`run`、`status` | 运行有界本地内核优化活动（`ForgeKernel`） |
 | `ergora gpu-pool` | `inspect`、`request`、`cancel`、`release`、`reconcile`、`close` | 管理带子进程收割保护的显式本地 GPU 租约 |
-| `ergora campaign` | `preview`、`create`、`status`、`observe-check`、`receive-notice`、`rollover`、`stop`、`worker` | 运行基于 Temporal 的持久多任务活动 |
+| `ergora campaign` | `preview`、`create`、`status`、`observe-check`、`record-acceptance`、`receive-notice`、`rollover`、`stop`、`worker` | 运行基于 Temporal 的持久多任务活动与固定检查目标 |
 
 详见 [训练总览](../training/overview.md)、[正式任务](../development/tasks.md) 与 [持久活动编排](../improvement/campaigns.md)。
 

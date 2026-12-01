@@ -298,7 +298,13 @@ def _register_composition_execution_parsers(operations) -> None:
     from_manifest = operations.add_parser("prepare-from-manifest", help="Prepare an independent leaf input from a verified static package")
     from_manifest.add_argument("manifest", type=Path)
     from_manifest.add_argument("instance", help="Exact Agent leaf path from the static composition")
-    from_manifest.add_argument("--task", type=Path, required=True, help="Operator-supplied UTF-8 task; workflow ports remain unexecuted")
+    from_manifest.add_argument(
+        "--task",
+        type=Path,
+        metavar="FILE",
+        required=True,
+        help="Path to operator-supplied UTF-8 task file; workflow ports remain unexecuted",
+    )
     from_manifest.add_argument("--directory", type=Path, required=True, help="New complete input bundle directory")
     from_manifest.add_argument("--max-prompt-bytes", type=int, required=True, help="Complete user prompt limit; not a model token guarantee")
     for name in ("check-input", "run-input"):
@@ -377,7 +383,13 @@ def _register_composition_manifest_parsers(operations) -> None:
                 operation.add_argument("--admission", type=Path, help="Exact selected execution route and its input bindings JSON")
             elif name == "prepare":
                 operation.add_argument("instance", help="Exact Agent leaf path from composition preview")
-                operation.add_argument("--task", type=Path, required=True, help="Operator-supplied UTF-8 task; does not execute workflow ports")
+                operation.add_argument(
+                    "--task",
+                    type=Path,
+                    metavar="FILE",
+                    required=True,
+                    help="Path to operator-supplied UTF-8 task file; does not execute workflow ports",
+                )
                 operation.add_argument("--directory", type=Path, required=True, help="New complete input bundle directory")
                 operation.add_argument("--max-prompt-bytes", type=int, required=True, help="Complete user prompt limit; not a model token guarantee")
             elif name == "prepare-manifest":
@@ -841,7 +853,7 @@ def _register_agent_parser(commands) -> None:
     run = operations.add_parser("run")
     run.add_argument("project")
     run.add_argument("role", choices=list(agents.ROLE_CAPABILITIES))
-    run.add_argument("--prompt", type=Path, required=True)
+    run.add_argument("--prompt", type=Path, metavar="FILE", required=True, help="Path to UTF-8 prompt file")
     run.add_argument("--timeout", type=int, default=300)
     run.add_argument("--skill", action="append", help="Include the current adopted version of this skill")
     run.add_argument("--recall", help="Recall project memories with this query before invoking the tool")
@@ -869,7 +881,7 @@ def _register_agent_parser(commands) -> None:
     continuation.add_argument("project")
     continuation.add_argument("id")
     continuation.add_argument("--parent", required=True, help="Latest original run selected from session history")
-    continuation.add_argument("--prompt", type=Path, required=True)
+    continuation.add_argument("--prompt", type=Path, metavar="FILE", required=True, help="Path to UTF-8 prompt file")
     continuation.add_argument("--revision", type=int, required=True)
     continuation.add_argument("--intent", required=True, help="Stable intent; a lost reply must be observed before any new work")
     continuation.add_argument("--timeout", type=int, default=300)
@@ -2079,9 +2091,33 @@ def _handle_composition_graph(args) -> int:
     return _emit(output, code)
 
 
+def _read_cli_text_file(path: Path, option: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except OSError as error:
+        reason = error.strerror or str(error)
+        raise ValueError(
+            f"{option} expects a readable UTF-8 file path (pass a file path, not inline text): {reason}"
+        ) from error
+
+
+def _read_cli_bounded_bytes_file(path: Path, option: str, limit: int) -> bytes:
+    try:
+        with path.open("rb") as source:
+            return source.read(limit)
+    except OSError as error:
+        reason = error.strerror or str(error)
+        raise ValueError(
+            f"{option} expects a readable UTF-8 file path (pass a file path, not inline text): {reason}"
+        ) from error
+
+
 def _composition_prepare_input(args):
-    with args.task.open("rb") as source:
-        task = source.read(contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"]["maximum"] + 1)
+    task = _read_cli_bounded_bytes_file(
+        args.task,
+        "--task",
+        contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"]["maximum"] + 1,
+    )
     if args.operation == "prepare":
         return workflow_definitions.prepare_input(
             resolve_home(args.home), args.id, args.version, args.instance,
@@ -2178,7 +2214,7 @@ def _handle_agent_definition(args):
 
 
 def _agent_continue_operation(state: State, args):
-    prompt = args.prompt.read_text(encoding="utf-8-sig")
+    prompt = _read_cli_text_file(args.prompt, "--prompt")
     if args.wait_for_slot:
         return agent_runs.continue_session(
             state, args.project, args.id, args.parent, prompt,
@@ -2203,7 +2239,7 @@ def _handle_agent(args) -> int:
             state, args.project, args.id, native_history=args.native_history,
             offset=args.history_offset, limit=args.history_limit, revision=args.history_revision),
         "run": lambda: agent_runs.run_agent(
-            state, args.project, args.role, args.prompt.read_text(encoding="utf-8-sig"),
+            state, args.project, args.role, _read_cli_text_file(args.prompt, "--prompt"),
             args.timeout, args.skill, args.recall, args.template,
             session_intent=args.session_intent, expected_revision=args.revision, codex_config=args.codex_config,
             **({"active_fixed_check": args.active_fixed_check} if args.active_fixed_check is not None else {})),

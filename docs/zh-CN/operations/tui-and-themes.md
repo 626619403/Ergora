@@ -71,7 +71,7 @@ TUI 输入框支持 5 种快捷前缀：
 | 命令 | 用途 |
 |---|---|
 | `/status`、`/doctor`、`/config` | 查看项目状态、可选扩展、主题与当前配置 |
-| `/plan`、`/permissions`、`/model` | 切换只读规划模式、核查权限边界或设置会话模型标签 |
+| `/plan`、`/permissions`、`/backend`、`/model` | 切换只读规划模式、核查权限边界、按 `preview_sha256` 预览或应用角色后端与模型，或查看绑定与设置会话模型 |
 | `/goal`、`/approve`、`/stop` | 起草、批准或停止本地会话目标锁定 |
 | `/dag`、`/agents`、`/review`、`/evidence`、`/diff` | 查看任务图、Agent 运行、审查队列、证据与工作区差异 |
 | `/context`、`/compact`、`/rewind`、`/clear` | 查看固定上下文、压缩历史、回溯检查点或清空对话记录 |

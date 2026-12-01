@@ -31,49 +31,81 @@ _ALL_AGENT_ROLES: tuple[str, ...] = tuple(
     )
 )
 
+def _model_catalog_entry(
+    tool: str,
+    *,
+    provider_family: str,
+    supports_model: bool,
+    suggested_models: list[str],
+) -> dict[str, Any]:
+    spec = components.tool_effort_spec(tool)
+    return {
+        "provider_family": provider_family,
+        "supports_model": supports_model,
+        "effort_field": spec[0] if spec is not None else None,
+        "effort_choices": list(spec[1]) if spec is not None else [],
+        "suggested_models": suggested_models,
+    }
+
+
 MODEL_CATALOG: dict[str, dict[str, Any]] = {
-    "codex": {
-        "provider_family": "gpt",
-        "supports_model": True,
-        "effort_field": "reasoning_effort",
-        "effort_choices": ["low", "medium", "high", "xhigh", "max", "ultra"],
-        "suggested_models": ["gpt-5.4", "gpt-5.3-codex", "o3"],
-    },
-    "claude-code": {
-        "provider_family": "claude",
-        "supports_model": True,
-        "effort_field": "effort",
-        "effort_choices": ["low", "medium", "high", "xhigh", "max", "ultracode"],
-        "suggested_models": ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
-    },
-    "antigravity-cli": {
-        "provider_family": "gemini",
-        "supports_model": True,
-        "effort_field": "effort",
-        "effort_choices": ["low", "medium", "high", "xhigh", "max"],
-        "suggested_models": ["gemini-2.5-pro", "gemini-2.5-flash"],
-    },
-    "deepseek-cli": {
-        "provider_family": "deepseek",
-        "supports_model": False,
-        "effort_field": None,
-        "effort_choices": [],
-        "suggested_models": [],
-    },
-    "deepseek-harness": {
-        "provider_family": "deepseek",
-        "supports_model": True,
-        "effort_field": None,
-        "effort_choices": [],
-        "suggested_models": ["deepseek-reasoner", "deepseek-chat"],
-    },
+    "codex": _model_catalog_entry(
+        "codex",
+        provider_family="gpt",
+        supports_model=True,
+        suggested_models=["gpt-5.4", "gpt-5.3-codex", "o3"],
+    ),
+    "claude-code": _model_catalog_entry(
+        "claude-code",
+        provider_family="claude",
+        supports_model=True,
+        suggested_models=["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+    ),
+    "antigravity-cli": _model_catalog_entry(
+        "antigravity-cli",
+        provider_family="gemini",
+        supports_model=True,
+        suggested_models=["gemini-2.5-pro", "gemini-2.5-flash"],
+    ),
+    "deepseek-cli": _model_catalog_entry(
+        "deepseek-cli",
+        provider_family="deepseek",
+        supports_model=False,
+        suggested_models=[],
+    ),
+    "deepseek-harness": _model_catalog_entry(
+        "deepseek-harness",
+        provider_family="deepseek",
+        supports_model=True,
+        suggested_models=["deepseek-reasoner", "deepseek-chat"],
+    ),
 }
 
 
-def _profile_roles(research_binding: dict[str, Any], execution_binding: dict[str, Any]) -> dict[str, dict[str, Any]]:
+_PRESERVED_SAME_TOOL_FIELDS: tuple[str, ...] = ("sandbox", "executable")
+
+
+def _profile_roles(
+    research_binding: dict[str, Any],
+    execution_binding: dict[str, Any],
+    review_binding: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
     roles: dict[str, dict[str, Any]] = {role: deepcopy(research_binding) for role in _NON_EXECUTION_ROLES}
+    roles["reviewer"] = deepcopy(review_binding)
     roles["implementer"] = deepcopy(execution_binding)
     return roles
+
+
+def _preserve_operational_fields(resolved_current: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
+    merged = deepcopy(target)
+    if resolved_current.get("source", {}).get("kind") != "project":
+        return merged
+    current = resolved_current["binding"]
+    if current.get("tool") == merged.get("tool"):
+        for field in _PRESERVED_SAME_TOOL_FIELDS:
+            if field in current and field not in merged:
+                merged[field] = deepcopy(current[field])
+    return merged
 
 
 _RAW_PROFILES: tuple[dict[str, Any], ...] = (
@@ -88,8 +120,9 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         ),
         "description_zh": "调研、规划、审查与分析角色使用 antigravity-cli（Gemini），代码实现角色使用 codex（GPT）。",
         "roles": _profile_roles(
+            {"tool": "antigravity-cli", "effort": "xhigh"},
+            {"tool": "codex", "reasoning_effort": "max"},
             {"tool": "antigravity-cli", "effort": "high"},
-            {"tool": "codex", "reasoning_effort": "high"},
         ),
     },
     {
@@ -103,8 +136,9 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         ),
         "description_zh": "调研、规划、审查与分析角色使用 claude-code（Claude），代码实现角色使用 codex（GPT）。",
         "roles": _profile_roles(
+            {"tool": "claude-code", "effort": "max"},
+            {"tool": "codex", "reasoning_effort": "max"},
             {"tool": "claude-code", "effort": "high"},
-            {"tool": "codex", "reasoning_effort": "high"},
         ),
     },
     {
@@ -115,7 +149,8 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "description": "Assigns antigravity-cli to every specialist and implementation role.",
         "description_zh": "全部专家与实现角色统一绑定到 antigravity-cli（Gemini）。",
         "roles": _profile_roles(
-            {"tool": "antigravity-cli", "effort": "high"},
+            {"tool": "antigravity-cli", "effort": "xhigh"},
+            {"tool": "antigravity-cli", "effort": "xhigh"},
             {"tool": "antigravity-cli", "effort": "high"},
         ),
     },
@@ -127,7 +162,8 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "description": "Assigns claude-code to every specialist and implementation role.",
         "description_zh": "全部专家与实现角色统一绑定到 claude-code（Claude）。",
         "roles": _profile_roles(
-            {"tool": "claude-code", "effort": "high"},
+            {"tool": "claude-code", "effort": "max"},
+            {"tool": "claude-code", "effort": "max"},
             {"tool": "claude-code", "effort": "high"},
         ),
     },
@@ -139,7 +175,8 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "description": "Assigns codex to every specialist and implementation role.",
         "description_zh": "全部专家与实现角色统一绑定到 codex（GPT）。",
         "roles": _profile_roles(
-            {"tool": "codex", "reasoning_effort": "high"},
+            {"tool": "codex", "reasoning_effort": "max"},
+            {"tool": "codex", "reasoning_effort": "max"},
             {"tool": "codex", "reasoning_effort": "high"},
         ),
     },
@@ -377,14 +414,17 @@ def _resolve_requested_roles(project: dict[str, Any], request: RoleSwitchRequest
     allowed_roles = set(template_roles(request.template)) if request.template is not None else None
     resolved: dict[str, dict[str, Any]] = {}
     if request.profile is not None:
-        resolved.update(
-            profile_bindings(
-                request.profile,
-                template=request.template,
-                tool_models=request.tool_models,
-                tool_efforts=request.tool_efforts,
-            )
+        profile_map = profile_bindings(
+            request.profile,
+            template=request.template,
+            tool_models=request.tool_models,
+            tool_efforts=request.tool_efforts,
         )
+        for role, target in profile_map.items():
+            resolved_current = components.resolve_binding(project, role)
+            merged = _preserve_operational_fields(resolved_current, target)
+            layer_bindings.validate_agent_binding(role, merged)
+            resolved[role] = merged
     if request.bindings is not None:
         resolved.update(
             _validate_explicit_role_bindings(
@@ -498,7 +538,8 @@ def resolve_leaf_binding(
     if request.binding_override is not None:
         return deepcopy(request.binding_override), "binding-override"
     if request.routing_profile is not None:
-        base = profile_bindings(request.routing_profile)[role]
+        resolved_current = components.resolve_binding(project, role)
+        base = _preserve_operational_fields(resolved_current, profile_bindings(request.routing_profile)[role])
         source = f"routing-profile:{request.routing_profile}"
     elif request.use_project_bindings:
         base = deepcopy(components.resolve_binding(project, role)["binding"])

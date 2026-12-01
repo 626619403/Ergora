@@ -40,6 +40,8 @@ ergora agent runs my-project
 ergora agent output my-project RUN_ID
 ```
 
+![Terminal demonstration of multi-provider role and model routing preview and atomic apply](../assets/demos/role-model-routing.svg)
+
 `--template` requires the role's actual structured artifacts; omitting it retains ordinary text invocation. Neither grants formal acceptance. Codex uses the role's default CLI sandbox. If the system cannot provide that sandbox, explicitly set `"sandbox":"current-container"` only after accepting the current container/user boundary. There is no automatic downgrade. Claude Code owns its authentication; its review/proposal roles use Read/Grep/Glob with session persistence and extra MCP configuration disabled. Codex remains the default reviewer.
 
 ### Set reasoning effort for each Agent
@@ -56,7 +58,7 @@ Add `reasoning_effort` to a Codex binding or `effort` to a Claude Code binding, 
 
 Set project roles in “Tool bindings” or `project bind`; set specialist instances in their `agent.json.backend` or the formal task's `composition.backend_overrides[<instance_path>].binding`. Formal tasks freeze the complete configuration. Changing project bindings or publishing an Agent version does not rewrite existing tasks. Parallel review branches can select separate backends, models and effort, following the original DAG and ancestor concurrency quotas.
 
-Codex choices are `low/medium/high/xhigh/max/ultra`; an explicit binding overrides `model_reasoning_effort` from `--codex-config`. Claude choices are `low/medium/high/xhigh/max/ultracode`, projected as native `--effort`. Omitting a field retains the CLI's existing settings; other backends do not expose these fields. Availability depends on the selected model, CLI, account and service. Ergora records explicit requests without estimating or promising equal computation across backends. Claude organization policies may cap effective effort; in JSON mode, relevant warnings may appear only in native debug logs. Requested effort alone does not establish applied effort.
+Codex choices are `low/medium/high/xhigh/max/ultra`; an explicit binding overrides `model_reasoning_effort` from `--codex-config`. Claude choices are `low/medium/high/xhigh/max/ultracode`, projected as native `--effort`. Antigravity CLI choices are `low/medium/high/xhigh`, projected as `--effort`. Its `text-only` calls install an isolated `PreToolUse` deny hook, pass session-only `--settings` `permissions.deny` rules, keep the prompt unchanged, and run a fail-closed post-run stream audit. Omitting a field retains the CLI's existing settings; other backends do not expose these fields. Availability depends on the selected model, CLI, account and service. Ergora records explicit requests without estimating or promising equal computation across backends. Claude organization policies may cap effective effort; in JSON mode, relevant warnings may appear only in native debug logs. Requested effort alone does not establish applied effort.
 
 See [official Codex configuration](https://developers.openai.com/codex/config-reference/), [Claude CLI flags](https://code.claude.com/docs/en/cli-reference#cli-flags) and [Claude model configuration](https://code.claude.com/docs/en/model-config). Binding validation refuses unsupported fields. Whether an accepted field works at the model still needs an actual invocation.
 

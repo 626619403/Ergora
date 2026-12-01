@@ -55,12 +55,27 @@ CATALOG = {layer: _choices(layer) for layer in LAYERS}
 CHOICES = {role: CATALOG[role] for role in ROLE_CAPABILITIES}
 
 
-_CODEX_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
-_TOOL_EFFORT_SPECS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "codex": ("reasoning_effort", _CODEX_EFFORTS),
-    "claude-code": ("effort", ("low", "medium", "high", "xhigh", "max", "ultracode")),
-    "antigravity-cli": ("effort", ("low", "medium", "high", "xhigh", "max")),
-}
+def _load_tool_effort_specs() -> dict[str, tuple[str, tuple[str, ...]]]:
+    specs: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for tool, component in COMPONENTS.items():
+        if component["kind"] != "agent":
+            continue
+        properties = component.get("configuration", {}).get("properties", {})
+        for field in ("reasoning_effort", "effort"):
+            enum = properties.get(field, {}).get("enum")
+            if isinstance(enum, list) and enum:
+                specs[tool] = (field, tuple(enum))
+                break
+    return specs
+
+
+TOOL_EFFORT_SPECS: dict[str, tuple[str, tuple[str, ...]]] = _load_tool_effort_specs()
+_CODEX_EFFORTS = TOOL_EFFORT_SPECS["codex"][1]
+
+
+def tool_effort_spec(tool: str) -> tuple[str, tuple[str, ...]] | None:
+    """Return (effort_field, supported_values) derived from components.json for an agent tool."""
+    return TOOL_EFFORT_SPECS.get(tool)
 
 
 def validate_agent_minimum(
@@ -78,14 +93,18 @@ def validate_agent_minimum(
         raise ValueError("Invalid Agent invocation minimum")
     if not allow_provider_switch:
         if not isinstance(binding, dict) or binding.get("tool") != "codex" or binding.get("model") != minimum["model"]:
-            raise ValueError("Agent invocation minimum requires explicit Codex model " + minimum["model"])
+            raise ValueError(
+                "Agent invocation minimum requires explicit Codex model "
+                + minimum["model"]
+                + " (pass --allow-provider-switch with --backend-reason to authorize a cross-provider or alternate-model override)"
+            )
         effort = binding.get("reasoning_effort")
         if effort not in _CODEX_EFFORTS or _CODEX_EFFORTS.index(effort) < _CODEX_EFFORTS.index(minimum["reasoning_effort"]):
             raise ValueError("Agent invocation requires reasoning_effort at least " + minimum["reasoning_effort"])
         return
     if not isinstance(binding, dict) or not isinstance(binding.get("tool"), str):
         raise ValueError("Agent invocation minimum requires a valid tool binding")
-    spec = _TOOL_EFFORT_SPECS.get(binding["tool"])
+    spec = tool_effort_spec(binding["tool"])
     if spec is None:
         return
     effort_field, supported = spec

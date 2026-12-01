@@ -71,7 +71,7 @@ The TUI composer supports five fast prefixes:
 | Command | Purpose |
 |---|---|
 | `/status`, `/doctor`, `/config` | Show project state, optional extras, theme, and active settings |
-| `/plan`, `/permissions`, `/model` | Switch to readonly Plan mode, check boundaries, or set session model label |
+| `/plan`, `/permissions`, `/backend`, `/model` | Switch to readonly Plan mode, check boundaries, preview or apply role backends and models (`preview_sha256`), or inspect bindings and set session model |
 | `/goal`, `/approve`, `/stop` | Draft, approve, or stop a local session Goal Lock |
 | `/dag`, `/agents`, `/review`, `/evidence`, `/diff` | Inspect tasks, agent runs, review queue, evidence, and working-tree diff |
 | `/context`, `/compact`, `/rewind`, `/clear` | Inspect pinned context, compact history, rewind checkpoints, or clear transcript |

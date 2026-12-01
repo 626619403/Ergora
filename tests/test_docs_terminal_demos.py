@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -16,6 +17,7 @@ EXPECTED_DEMOS = (
     "quickstart-flow.svg",
     "tui-inline-session.svg",
     "gates-and-contracts.svg",
+    "role-model-routing.svg",
 )
 
 
@@ -143,6 +145,22 @@ def test_committed_terminal_demo_svgs_are_safe_non_overlapping_and_accurate():
     assert "promotion_approved:" in gates_svg and "false" in gates_svg
     assert "runtime_started:" in gates_svg and "PASS" in gates_svg
 
+    routing_svg = (DEMOS_DIR / "role-model-routing.svg").read_text(encoding="utf-8")
+    assert "hybrid-gemini-codex" in routing_svg
+    assert "preview_sha256" in routing_svg
+    assert "antigravity-cli" in routing_svg
+    assert "reasoning_effort=max" in routing_svg
+    assert "effort=xhigh" in routing_svg
+    assert f'fill="{mod._PALETTE["bg"]}"' in routing_svg
+    assert re.search(r"(?<!_)effort=max", routing_svg) is None
+    routing_root = ET.fromstring(routing_svg)
+    vb_width = float(routing_root.attrib["viewBox"].split()[2])
+    assert vb_width >= 760.0
+    for text_el in routing_root.findall(".//svg:g/svg:text", ns):
+        x_val = float(text_el.attrib.get("x", "0"))
+        line_text = "".join(text_el.itertext())
+        assert x_val + mod.visual_width(line_text) * 7.8 <= vb_width
+
     expected_refs = (
         ("docs/getting-started.md", "assets/demos/quickstart-flow.svg"),
         ("docs/zh-CN/getting-started.md", "../assets/demos/quickstart-flow.svg"),
@@ -150,6 +168,8 @@ def test_committed_terminal_demo_svgs_are_safe_non_overlapping_and_accurate():
         ("docs/zh-CN/operations/tui-and-themes.md", "../../assets/demos/tui-inline-session.svg"),
         ("docs/concepts/proposals-execution-and-gates.md", "../assets/demos/gates-and-contracts.svg"),
         ("docs/zh-CN/concepts/proposals-execution-and-gates.md", "../../assets/demos/gates-and-contracts.svg"),
+        ("docs/agents/backends.md", "../assets/demos/role-model-routing.svg"),
+        ("docs/zh-CN/agents/backends.md", "../../assets/demos/role-model-routing.svg"),
     )
     for rel_doc, expected_img in expected_refs:
         text = (REPO_ROOT / rel_doc).read_text(encoding="utf-8")

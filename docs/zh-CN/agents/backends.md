@@ -40,6 +40,8 @@ ergora agent runs my-project
 ergora agent output my-project RUN_ID
 ```
 
+![多提供商角色与模型路由预览及原子应用终端演示](../../assets/demos/role-model-routing.svg)
+
 `--template` 要求该角色的真实结构化产物；不指定时保持普通文本调用。两者都不授予正式验收。Codex 默认使用角色对应的 CLI sandbox。若系统无法提供该 sandbox，仅在明确接受当前容器/用户边界后显式设置 `"sandbox":"current-container"`；不会自动降级。Claude Code 使用自己的认证，其审查/提案角色限制到 Read/Grep/Glob，并关闭会话持久化与额外 MCP 配置。Codex 仍为默认审查后端。
 
 ### 为每个 Agent 设置思考强度
@@ -56,7 +58,7 @@ Codex 的 binding 可增加 `reasoning_effort`，Claude Code 可增加 `effort`�
 
 项目角色在“工具绑定”表单或 `project bind` 中设置；专长实例在各自的 `agent.json.backend` 或正式任务的 `composition.backend_overrides[实例路径].binding` 中设置。正式任务会冻结这份完整配置；修改项目绑定或发布新的 Agent 版本不会改写已有任务。并行审查分支可分别选择后端、模型和强度，沿原 DAG 与祖先并发配额调度。
 
-Codex 的可选值为 `low/medium/high/xhigh/max/ultra`，显式 binding 会覆盖 `--codex-config` 文件中的 `model_reasoning_effort`。Claude 的可选值为 `low/medium/high/xhigh/max/ultracode`，投影为原生 `--effort`。省略字段时保留各 CLI 的原有设置；其他后端不暴露这两个字段。等级是否可用取决于所选模型、CLI、账户和服务；Ergora 记录明确请求，不估算或承诺各后端使用相同计算量。Claude 的组织策略可能限制实际强度，JSON 模式的相关警告可能只出现在原生调试日志中，仅凭请求值不能认定实际强度。
+Codex 的可选值为 `low/medium/high/xhigh/max/ultra`，显式 binding 会覆盖 `--codex-config` 文件中的 `model_reasoning_effort`。Claude 的可选值为 `low/medium/high/xhigh/max/ultracode`，投影为原生 `--effort`。Antigravity CLI 的可选值为 `low/medium/high/xhigh`，投影为 `--effort`；其 `text-only` 调用会在隔离工作目录写入 `PreToolUse` 拒绝钩子、传入会话级 `--settings` `permissions.deny` 规则、原样保留冻结提示词并执行事后 fail-closed 流审计。省略字段时保留各 CLI 的原有设置；其他后端不暴露这些字段。等级是否可用取决于所选模型、CLI、账户和服务；Ergora 记录明确请求，不估算或承诺各后端使用相同计算量。Claude 的组织策略可能限制实际强度，JSON 模式的相关警告可能只出现在原生调试日志中，仅凭请求值不能认定实际强度。
 
 参数说明见 [Codex 官方配置](https://developers.openai.com/codex/config-reference/)、[Claude CLI 参数](https://code.claude.com/docs/en/cli-reference#cli-flags) 和 [Claude 模型配置](https://code.claude.com/docs/en/model-config)。绑定校验会拒绝不支持的字段；已接受字段在模型端能否工作，仍需通过实际调用确认。
 

@@ -61,7 +61,9 @@ def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
     catalog_view = tools.catalog()
     agy_entry = next(item for item in catalog_view["reviewer"] if item["tool"] == "antigravity-cli")
     assert agy_entry["invocation_modes"] == ["native", "text-only"]
-    assert agy_entry["configuration"]["properties"]["effort"]["enum"] == ["low", "medium", "high", "xhigh", "max"]
+    assert agy_entry["configuration"]["properties"]["effort"]["enum"] == ["low", "medium", "high", "xhigh"]
+    with pytest.raises(ValueError):
+        agents.validate_binding("inspector", {"tool": "antigravity-cli", "effort": "max"})
     assert model_routing.MODEL_CATALOG["deepseek-cli"]["supports_model"] is False
     assert model_routing.MODEL_CATALOG["deepseek-cli"]["suggested_models"] == []
 
@@ -143,7 +145,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "statu
 
 def test_validate_agent_minimum_preserves_codex_floor_and_enforces_switched_effort_floor():
     minimum = {"model": "gpt-6.2-sol", "reasoning_effort": "high"}
-    with pytest.raises(ValueError, match="requires explicit Codex model"):
+    with pytest.raises(ValueError, match=r"requires explicit Codex model.*--allow-provider-switch.*--backend-reason"):
         components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"}, minimum)
     components.validate_agent_minimum(
         {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"},
@@ -155,12 +157,29 @@ def test_validate_agent_minimum_preserves_codex_floor_and_enforces_switched_effo
         {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
         allow_provider_switch=True,
     )
-    # ultra clamps to agy's top supported level (max)
+    # max and ultra clamp to agy's top supported level (xhigh); unsupported max is rejected
     components.validate_agent_minimum(
-        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
+        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"},
+        {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
+        allow_provider_switch=True,
+    )
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"},
         {"model": "gpt-6.2-sol", "reasoning_effort": "ultra"},
         allow_provider_switch=True,
     )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
+            {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
+            allow_provider_switch=True,
+        )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"},
+            {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
+            allow_provider_switch=True,
+        )
     with pytest.raises(ValueError, match="requires effort at least high"):
         components.validate_agent_minimum(
             {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "medium"},
@@ -219,12 +238,17 @@ def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
     assert saved["project"]["bindings"]["inspector"] == {
         "tool": "antigravity-cli",
         "model": "gemini-2.5-pro",
+        "effort": "xhigh",
+    }
+    assert saved["project"]["bindings"]["reviewer"] == {
+        "tool": "antigravity-cli",
+        "model": "gemini-2.5-pro",
         "effort": "high",
     }
     assert saved["project"]["bindings"]["implementer"] == {
         "tool": "codex",
         "model": "gpt-5.4",
-        "reasoning_effort": "high",
+        "reasoning_effort": "max",
     }
     # Untouched training roles keep authority revision 1 while updated development roles advance to 2
     revs = saved["project"]["native_authority_revisions"]
@@ -295,7 +319,7 @@ def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
 
     # TA-B5: legacy inherited-bindings project applying hybrid-gemini-codex must honor signed preview_sha256
     legacy_doc = state.project("demo")
-    legacy_doc["bindings"] = {"implementer": {"tool": "antigravity-cli", "effort": "high"}}
+    legacy_doc["bindings"] = {"implementer": {"tool": "antigravity-cli", "effort": "xhigh"}}
     legacy_doc["revision"] = 4
     legacy_doc.pop("native_authority_revisions", None)
     with state.connect() as db:
@@ -303,7 +327,8 @@ def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
     legacy_preview = model_routing.preview_role_bindings(
         state, "demo", model_routing.RoleSwitchRequest(expected_revision=4, profile="hybrid-gemini-codex")
     )
-    assert legacy_preview["changed_count"] == 1
+    # implementer switches to codex:max and reviewer switches from inherited xhigh to high; other 5 stay agy:xhigh
+    assert legacy_preview["changed_count"] == 2
     legacy_saved = model_routing.apply_role_bindings(
         state,
         "demo",
@@ -312,18 +337,23 @@ def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
         preview_sha256=legacy_preview["preview_sha256"],
     )
     assert legacy_saved["project"]["revision"] == 5
-    assert legacy_saved["updated_roles"] == ["implementer"]
+    assert legacy_saved["updated_roles"] == ["implementer", "reviewer"]
     assert legacy_saved["configuration"]["layers"]["implementer"]["binding"] == {
         "tool": "codex",
-        "reasoning_effort": "high",
+        "reasoning_effort": "max",
     }
-    for non_impl in ("inspector", "planner", "reviewer", "experiment-planner", "performance-analyst", "kernel-tuner"):
+    assert legacy_saved["configuration"]["layers"]["reviewer"]["binding"] == {
+        "tool": "antigravity-cli",
+        "effort": "high",
+    }
+    assert legacy_saved["project"]["native_authority_revisions"]["reviewer"] == 5
+    assert legacy_saved["project"]["native_authority_revisions"]["implementer"] == 5
+    for non_impl in ("inspector", "planner", "experiment-planner", "performance-analyst", "kernel-tuner"):
         assert legacy_saved["configuration"]["layers"][non_impl]["binding"] == {
             "tool": "antigravity-cli",
-            "effort": "high",
+            "effort": "xhigh",
         }
         assert legacy_saved["project"]["native_authority_revisions"][non_impl] == 4
-    assert legacy_saved["project"]["native_authority_revisions"]["implementer"] == 5
 
 
 def test_parse_role_spec_and_tool_overrides():
@@ -450,7 +480,7 @@ def test_standalone_graph_supports_routing_profile_and_leaf_overrides(tmp_path, 
     # Override one reviewer leaf to claude-code and route the remaining reviewer leaves to antigravity-cli
     overrides = {
         claude_leaf: {"tool": "claude-code", "model": "claude-sonnet-4-6", "effort": "max"},
-        "role:reviewer": {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
+        "role:reviewer": {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"},
     }
     receipt = graphs.run_graph(
         state,
@@ -683,3 +713,223 @@ def test_tui_backend_and_model_commands(tmp_path):
     assert model_view.status == "ok" and "claude-sonnet-4-6" in model_view.output
     model_set = session.handle_line("/model gemini-2.5-pro")
     assert model_set.status == "ok" and session.model == "gemini-2.5-pro"
+
+
+def test_all_builtin_routing_profiles_satisfy_every_bundled_template_leaf_minimum(tmp_path):
+    """DEFECT-BENCH-01/03: every built-in profile must satisfy every bundled preset leaf floor."""
+    state, _ = _init_project(tmp_path)
+    profiles = model_routing.routing_profiles()["profiles"]
+    assert len(profiles) == 5
+
+    checked_leaves = 0
+    seen_roles: set[str] = set()
+    for preset_name in ("repository-governance", "large-change", "training-optimization", "refactoring"):
+        installed = workflows.install_preset(state, preset_name)
+        root = installed["root"]
+        shown = workflows.get(state, root["id"], root["version"], material=False)
+        defn = shown["definition"]
+        grant = {"schema_version": 1, "permissions": defn["permissions"], "limits": defn["limits"]}
+        preview = workflows.preview(state.root, root["id"], root["version"], grant)
+        for inst in preview["instances"]:
+            if inst.get("kind") != "agent":
+                continue
+            checked_leaves += 1
+            role = inst["role"]
+            seen_roles.add(role)
+            minimum = inst.get("invocation_minimum")
+            for profile in profiles:
+                binding = profile["roles"][role]
+                agents.validate_binding(role, binding, formal=True)
+                components.validate_agent_minimum(binding, minimum, allow_provider_switch=True)
+    assert checked_leaves >= 30
+    assert seen_roles == {
+        "experiment-planner",
+        "implementer",
+        "inspector",
+        "kernel-tuner",
+        "performance-analyst",
+        "planner",
+        "reviewer",
+    }
+
+
+def test_routing_profile_preserves_same_tool_operational_fields_without_cross_tool_leak(tmp_path):
+    """DEFECT-BENCH-05: applying a profile keeps same-tool sandbox/executable without leaking across tools."""
+    state, _ = _init_project(tmp_path)
+    initial = model_routing.preview_role_bindings(
+        state,
+        "demo",
+        model_routing.RoleSwitchRequest(
+            expected_revision=1,
+            bindings={
+                "implementer": {"tool": "codex", "sandbox": "current-container", "reasoning_effort": "high"},
+                "planner": {"tool": "codex", "sandbox": "current-container", "reasoning_effort": "high"},
+                "inspector": {"tool": "antigravity-cli", "executable": "/opt/agy/bin/agy", "effort": "high"},
+            },
+        ),
+    )
+    model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=1,
+        bindings=initial["resolved_bindings"],
+        preview_sha256=initial["preview_sha256"],
+    )
+
+    # Leaf-level routing_profile preserves same-tool host fields too
+    project = state.project("demo")
+    impl_binding, impl_src = model_routing.resolve_leaf_binding(
+        project,
+        {"role": "implementer", "backend_request": {"tool": "codex"}},
+        model_routing.LeafBindingRequest(routing_profile="hybrid-gemini-codex"),
+    )
+    assert impl_src == "routing-profile:hybrid-gemini-codex"
+    assert impl_binding == {"tool": "codex", "sandbox": "current-container", "reasoning_effort": "max"}
+
+    insp_binding, _ = model_routing.resolve_leaf_binding(
+        project,
+        {"role": "inspector", "backend_request": {"tool": "codex"}},
+        model_routing.LeafBindingRequest(routing_profile="hybrid-gemini-codex"),
+    )
+    assert insp_binding == {"tool": "antigravity-cli", "executable": "/opt/agy/bin/agy", "effort": "xhigh"}
+
+    # Project-level profile preview + commit preserves same-tool fields and strips cross-tool fields
+    prof_preview = model_routing.preview_role_bindings(
+        state,
+        "demo",
+        model_routing.RoleSwitchRequest(expected_revision=2, profile="hybrid-gemini-codex"),
+    )
+    assert prof_preview["resolved_bindings"]["implementer"] == {
+        "tool": "codex",
+        "sandbox": "current-container",
+        "reasoning_effort": "max",
+    }
+    assert prof_preview["resolved_bindings"]["inspector"] == {
+        "tool": "antigravity-cli",
+        "executable": "/opt/agy/bin/agy",
+        "effort": "xhigh",
+    }
+    assert prof_preview["resolved_bindings"]["planner"] == {
+        "tool": "antigravity-cli",
+        "effort": "xhigh",
+    }
+    assert "sandbox" not in prof_preview["resolved_bindings"]["planner"]
+
+    saved = model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=2,
+        bindings=prof_preview["resolved_bindings"],
+        preview_sha256=prof_preview["preview_sha256"],
+    )
+    assert saved["project"]["revision"] == 3
+    assert saved["project"]["bindings"]["implementer"]["sandbox"] == "current-container"
+    assert saved["project"]["bindings"]["inspector"]["executable"] == "/opt/agy/bin/agy"
+
+    # Explicit role bindings update still lets operators intentionally clear sandbox
+    clear_preview = model_routing.preview_role_bindings(
+        state,
+        "demo",
+        model_routing.RoleSwitchRequest(
+            expected_revision=3,
+            bindings={"implementer": {"tool": "codex", "reasoning_effort": "max"}},
+        ),
+    )
+    assert "sandbox" not in clear_preview["resolved_bindings"]["implementer"]
+    cleared = model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=3,
+        bindings=clear_preview["resolved_bindings"],
+        preview_sha256=clear_preview["preview_sha256"],
+    )
+    assert "sandbox" not in cleared["project"]["bindings"]["implementer"]
+
+
+def test_legacy_inherited_implementer_sandbox_never_leaks_to_readonly_roles_and_effort_single_source(tmp_path):
+    """B3 P1 fix & single-source-of-truth: inherited implementer sandbox never leaks; efforts derive from catalog."""
+    # Single source of truth: catalog.tool_effort_spec and routing.MODEL_CATALOG match components.json
+    for tool in ("codex", "claude-code", "antigravity-cli"):
+        spec = components.tool_effort_spec(tool)
+        assert spec is not None
+        field, values = spec
+        props = components.COMPONENTS[tool]["configuration"]["properties"]
+        assert tuple(props[field]["enum"]) == values
+        assert model_routing.MODEL_CATALOG[tool]["effort_field"] == field
+        assert tuple(model_routing.MODEL_CATALOG[tool]["effort_choices"]) == values
+
+    state, _ = _init_project(tmp_path)
+    legacy_doc = state.project("demo")
+    legacy_doc["bindings"] = {
+        "implementer": {
+            "tool": "codex",
+            "sandbox": "current-container",
+            "reasoning_effort": "high",
+        }
+    }
+    legacy_doc["revision"] = 2
+    legacy_doc.pop("native_authority_revisions", None)
+    with state.connect() as db:
+        db.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps(legacy_doc), "demo"))
+
+    legacy_project = state.project("demo")
+    readonly_roles = ("inspector", "planner", "reviewer", "experiment-planner", "performance-analyst", "kernel-tuner")
+
+    # Leaf-level all-codex must keep sandbox ONLY on explicit implementer, never inherited roles
+    impl_leaf, _ = model_routing.resolve_leaf_binding(
+        legacy_project,
+        {"role": "implementer", "backend_request": {"tool": "codex"}},
+        model_routing.LeafBindingRequest(routing_profile="all-codex"),
+    )
+    assert impl_leaf["sandbox"] == "current-container"
+    for ro_role in readonly_roles:
+        ro_leaf, _ = model_routing.resolve_leaf_binding(
+            legacy_project,
+            {"role": ro_role, "backend_request": {"tool": "codex"}},
+            model_routing.LeafBindingRequest(routing_profile="all-codex"),
+        )
+        assert "sandbox" not in ro_leaf, ro_role
+
+    # Project-level all-codex preview + apply keeps implementer sandbox only and never persists it to read-only roles
+    all_codex_preview = model_routing.preview_role_bindings(
+        state, "demo", model_routing.RoleSwitchRequest(expected_revision=2, profile="all-codex")
+    )
+    assert all_codex_preview["resolved_bindings"]["implementer"]["sandbox"] == "current-container"
+    for ro_role in readonly_roles:
+        assert "sandbox" not in all_codex_preview["resolved_bindings"][ro_role], ro_role
+
+    saved = model_routing.apply_role_bindings(
+        state,
+        "demo",
+        expected_revision=2,
+        bindings=all_codex_preview["resolved_bindings"],
+        preview_sha256=all_codex_preview["preview_sha256"],
+    )
+    assert saved["project"]["bindings"]["implementer"]["sandbox"] == "current-container"
+    for ro_role in readonly_roles:
+        assert "sandbox" not in saved["project"]["bindings"][ro_role], ro_role
+
+    # Follow-up hybrid-gemini-codex keeps implementer codex sandbox and cleanly switches read-only roles
+    hybrid_preview = model_routing.preview_role_bindings(
+        state, "demo", model_routing.RoleSwitchRequest(expected_revision=3, profile="hybrid-gemini-codex")
+    )
+    assert hybrid_preview["resolved_bindings"]["implementer"]["sandbox"] == "current-container"
+    for ro_role in readonly_roles:
+        assert hybrid_preview["resolved_bindings"][ro_role]["tool"] == "antigravity-cli"
+        assert "sandbox" not in hybrid_preview["resolved_bindings"][ro_role], ro_role
+
+    # Legacy inherited antigravity-cli implementer with custom executable must not leak executable to read-only roles
+    legacy_agy = state.project("demo")
+    legacy_agy["bindings"] = {
+        "implementer": {"tool": "antigravity-cli", "executable": "/opt/agy/bin/agy", "effort": "high"}
+    }
+    legacy_agy["revision"] = 4
+    legacy_agy.pop("native_authority_revisions", None)
+    with state.connect() as db:
+        db.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps(legacy_agy), "demo"))
+    agy_preview = model_routing.preview_role_bindings(
+        state, "demo", model_routing.RoleSwitchRequest(expected_revision=4, profile="all-gemini")
+    )
+    assert agy_preview["resolved_bindings"]["implementer"]["executable"] == "/opt/agy/bin/agy"
+    for ro_role in readonly_roles:
+        assert "executable" not in agy_preview["resolved_bindings"][ro_role], ro_role
