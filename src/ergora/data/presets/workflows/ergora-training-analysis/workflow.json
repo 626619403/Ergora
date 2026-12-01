@@ -1,0 +1,100 @@
+{
+  "schema_version": 2,
+  "id": "ergora-training-analysis",
+  "version": "2.2.3",
+  "description": "Develop independent experiment-design and evidence-based performance hypotheses from the same fixed workload.",
+  "resources": [
+    {
+      "id": "ergora-training-analysis-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "6f29e0901e109099ae9d2fec6ea1b28915fe6269b4a57490adff51428873fedd"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task",
+    "flow"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "design",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-experiment-designer",
+        "version": "2.1.1",
+        "digest": "90cca8c6d2b453518007043ef3fb0475b0bc62a405badcdb4cd440f6daecb3af"
+      },
+      "role": "experiment-planner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "profile",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-performance-analyst",
+        "version": "2.3.1",
+        "digest": "a71aee4a0a46e2dd4090cc6e078e92e814ae3a0143c3db6b1c5a7fc5f4ccd577"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      },
+      "required_flow_map": "flow"
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "design",
+        "profile"
+      ]
+    }
+  ]
+}

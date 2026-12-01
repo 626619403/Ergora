@@ -1,0 +1,125 @@
+{
+  "schema_version": 2,
+  "id": "ergora-opt-cluster-resiliency-proposal",
+  "version": "1.2.1",
+  "description": "Limited readonly cluster resiliency proposal; complete optimization requires a shared training-proposal ancestor.",
+  "resources": [
+    {
+      "id": "ergora-opt-cluster-resiliency-proposal-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "741a8611c6180d8d91c7cc12532dee722a92ef20c71708cb506a3ad68f15423f"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "specialist",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-opt-cluster-resiliency-expert",
+        "version": "1.1.1",
+        "digest": "441032d5cecd847d83363ef640285c864afa2bb7329ea8a759259e95b076c867"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "design",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-experiment-designer",
+        "version": "2.1.1",
+        "digest": "90cca8c6d2b453518007043ef3fb0475b0bc62a405badcdb4cd440f6daecb3af"
+      },
+      "role": "experiment-planner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "analysis-results",
+      "join": "all",
+      "depends_on": [
+        "specialist",
+        "design"
+      ]
+    },
+    {
+      "id": "measurement",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-measurement-review",
+        "version": "2.0.2",
+        "digest": "5042a91a1a214930935c1d5df5cdf0b1d8bebe092136f3fbc9346980976ea688"
+      },
+      "depends_on": [
+        "analysis-results"
+      ],
+      "inputs": {
+        "task": {
+          "node": "analysis-results",
+          "output": "result"
+        }
+      }
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "specialist",
+        "design",
+        "measurement"
+      ]
+    }
+  ]
+}

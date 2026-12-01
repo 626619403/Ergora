@@ -1,0 +1,8 @@
+extends: substitution
+message: "Use canonical Ergora glossary term '%s' instead of ambiguous phrase '%s' (see docs/GLOSSARY.md)."
+level: warning
+ignorecase: true
+swap:
+  worker queue: Task Queue
+  formal task: Development Task
+  invocation run: Agent Run

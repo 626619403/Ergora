@@ -1,0 +1,57 @@
+{
+  "schema_version": 2,
+  "id": "ergora-large-change-template",
+  "version": "1.1.11",
+  "description": "Native parent for the large-change six-stage delivery.",
+  "resources": [
+    {
+      "id": "ergora-large-change-template-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "bdf4c7a67230b230139dd9a2145bff24d8d49b74ce143194c56c334777b9115b"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [
+      "workspace"
+    ],
+    "shell": true,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "development",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "development",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-large-change-delivery",
+        "version": "1.5.9",
+        "digest": "2c0d21fdb150d0e207f7b52602b362578562599b53a59ba31d3a69ca591e5ed7"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    }
+  ]
+}

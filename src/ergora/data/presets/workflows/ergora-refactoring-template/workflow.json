@@ -1,0 +1,63 @@
+{
+  "schema_version": 2,
+  "id": "ergora-refactoring-template",
+  "version": "1.3.9",
+  "description": "Behavior-preserving six-stage refactoring with repository-specific style, module ownership and realistic test-seam guidance.",
+  "resources": [
+    {
+      "id": "ergora-refactoring-template-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "b79e8fda3120e14fe44970adf67292a130930b21251789fad1745e6ff1917cf3"
+    },
+    {
+      "id": "ergora-codebase-quality-skill",
+      "kind": "skill",
+      "path": "skills/ergora-codebase-quality",
+      "digest": "da1e44ccfe144c1d561e76e626bd016d1ffcce089e9cdc1b917f118bd9185da3"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [
+      "workspace"
+    ],
+    "shell": true,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "development",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "development",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-refactoring-delivery",
+        "version": "1.2.9",
+        "digest": "d98fa1b7679b648cfb94e0cf687693fbbb4b0a6c5d65e7c343ed949d4b2a4160"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    }
+  ]
+}

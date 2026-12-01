@@ -1,0 +1,137 @@
+contexts:
+  - name: Ergora Domain
+    domainVisionStatement: >
+      Controlled multi-agent software delivery, durable campaign orchestration, and
+      bounded training optimization with explicit human authorization boundaries.
+    terms:
+      - name: Development Task
+        aliases: [formal task]
+        definition: >
+          A durable software-delivery work item with an explicit scope, plan, review,
+          and approval lifecycle.
+        examples:
+          - "Prefer Development Task over bare 'task' whenever worker routing queues are also discussed."
+      - name: Task Queue
+        aliases: [worker queue]
+        definition: >
+          A named execution routing queue consumed by background workflow workers.
+      - name: Agent Run
+        aliases: [invocation run]
+        definition: >
+          One concrete execution of a configured agent backend with bounded inputs,
+          captured outputs, and verified process teardown.
+      - name: Campaign
+        definition: >
+          A durable multi-round optimization orchestration supporting Record-Only Mode
+          and Recipient Mode while tracking plans, worker notices, observations,
+          acceptance decisions, successor claims, rollovers, and stop receipts.
+      - name: Training Cycle
+        aliases: [cycle]
+        definition: >
+          One budgeted training admission and execution cycle coordinating a finite
+          set of experiments under a non-renewable budget.
+      - name: Round
+        definition: >
+          One bounded iteration within a Campaign or Training Cycle that produces
+          candidate proposals, profiles, or evaluation screens.
+      - name: Trial
+        aliases: [experiment]
+        definition: >
+          An individual training or evaluation execution run against a pinned
+          Experiment Manifest and hardware budget.
+      - name: Agent Session
+        aliases: [session]
+        definition: >
+          A persistent conversational slot for an interactive agent backend, distinct
+          from a GPU Session, GPU Lease, or repository checkout.
+      - name: GPU Session
+        definition: >
+          The lifetime of a local cooperating GPU-pool owner coordinating lease
+          admission, reconciliation, and shutdown fencing.
+      - name: GPU Lease
+        aliases: [lease]
+        definition: >
+          An exclusive local GPU reservation granted to one authorized consumer inside
+          a GPU Session and reclaimed when the consumer exits or releases it.
+      - name: GPU Guard
+        definition: >
+          A process-level monitor verifying child exit and local GPU release before
+          a GPU Lease is marked released.
+      - name: Workflow Definition
+        aliases: [workflow package]
+        definition: >
+          A declarative user-authored graph of specialist steps, ports, and resource
+          bindings, distinct from a running durable workflow execution.
+      - name: Durable Workflow
+        aliases: [workflow execution]
+        definition: >
+          A long-running, event-sourced orchestration instance that coordinates
+          activities, human approvals, and recovery across process restarts.
+      - name: Execution Job
+        aliases: [job]
+        definition: >
+          One concrete subprocess or scheduled check execution tracked independently
+          of a Development Task.
+      - name: Work Unit
+        definition: >
+          A disjoint implementation slice of a Development Task owned by one writer
+          with explicit dependencies and acceptance bounds.
+      - name: Task Contract
+        definition: >
+          A durable acceptance and continuation contract separating execution status,
+          acceptance decision, successor continuation, and owner-verified resource release.
+      - name: Acceptance Decision
+        definition: >
+          An authoritative verdict on completed work bound to verified evidence,
+          distinct from raw process exit or model output.
+      - name: Successor Claim
+        definition: >
+          An exclusive atomic reservation of one named continuation task preventing
+          concurrent executors from launching duplicate work.
+      - name: Fixed Check
+        definition: >
+          An operator-pinned read-only verification check bound to a specific candidate
+          prior to review or promotion.
+      - name: Handoff Packet
+        definition: >
+          An immutable exported archive of verified inputs and evidence carried across
+          stages or sessions for offline inspection and replay.
+      - name: Writeback
+        definition: >
+          An idempotent external issue-tracker mutation (comment or label) recorded
+          before sending and reconciled by receipt.
+      - name: Candidate
+        definition: >
+          A proposed artifact under review or evaluation; qualify explicitly as Code
+          Candidate, Training Candidate, or Skill Candidate.
+      - name: Manifest
+        definition: >
+          An immutable content-addressed descriptor file; always qualify its domain
+          prefix (Experiment, Composition, Evaluation, or Registration Manifest).
+      - name: Intent
+        definition: >
+          An immutable pre-execution commitment recorded before a side-effecting
+          action so retries never duplicate starts or external writes.
+      - name: Attempt
+        definition: >
+          One concrete execution try bound to a single Intent.
+      - name: Receipt
+        definition: >
+          An acknowledgement or stop decision proving an Attempt was accepted,
+          observed, or rejected.
+      - name: Screen
+        definition: >
+          A bounded fast evaluation check used to filter candidates before committing
+          full training budget.
+      - name: Rollover
+        definition: >
+          A verified handoff from one active Campaign worker instance to a successor
+          instance while preserving exact observation lineage.
+      - name: Readback
+        definition: >
+          Re-observing persisted state or execution history after a lost
+          acknowledgement instead of blindly resending a side effect.
+      - name: Recipient
+        definition: >
+          The authorized downstream Campaign or workflow target woken when an
+          upstream observation or stop receipt settles.

@@ -1,0 +1,2 @@
+Follow the actual-role steps in the ergora-client-implementer Skill and read complete inherited and verified producer material. Inspector and planner calls remain read-only, with shell=false and network=[]; implementer changes only the original approved client unit on its dependency-integrated candidate.
+Preserve the inherited six-stage artifact, candidate, budget and recovery contract. Ground consumer work in the actual frontend, CLI or SDK. Trusted checks, commits, plan approval and lifecycle operations retain their original owners.

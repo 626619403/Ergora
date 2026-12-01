@@ -1,0 +1,1093 @@
+"""Repository-level governance, glossary, package-cycle, Ruff ratchet, Pyright, and CLI parity checks (ERG-OPS-04)."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import configparser
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import zipfile
+from collections import defaultdict
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = ROOT / "src" / "ergora"
+TESTS_DIR = ROOT / "tests"
+
+# Monotonic debt ratchets — lower these numbers as cleanup lands; never raise them.
+CROSS_TEST_IMPORT_RATCHET = 0
+
+# Frozen baseline of legacy mutual top-level package cycles (ERG-ARCH-02 / ADR 0008).
+# Neither runtime/ nor storage/ may depend on any other ergora package, and interfaces/
+# and native/ may never enter a 2-cycle or 3+-cycle SCC.
+ALLOWED_LEGACY_PACKAGE_CYCLE_PAIRS = frozenset(
+    {
+        ("agents", "campaigns"),
+        ("agents", "development"),
+        ("agents", "improvement"),
+        ("agents", "training"),
+        ("development", "improvement"),
+        ("development", "issues"),
+    }
+)
+ALLOWED_LEGACY_SCC_PACKAGES = frozenset(
+    {
+        "agents",
+        "campaigns",
+        "development",
+        "improvement",
+        "issues",
+        "operations",
+        "training",
+    }
+)
+
+CLEAN_COMPLEXITY_TARGETS = (
+    "src/ergora/__init__.py",
+    "src/ergora/__main__.py",
+    "src/ergora/_paths.py",
+    "src/ergora/agents/__init__.py",
+    "src/ergora/agents/mcp.py",
+    "src/ergora/agents/native_sources.py",
+    "src/ergora/agents/stage_driver.py",
+    "src/ergora/campaigns/__init__.py",
+    "src/ergora/campaigns/github_actions_notice.py",
+    "src/ergora/campaigns/task_acceptance.py",
+    "src/ergora/configuration/__init__.py",
+    "src/ergora/configuration/bindings.py",
+    "src/ergora/configuration/catalog.py",
+    "src/ergora/configuration/projects.py",
+    "src/ergora/configuration/validation.py",
+    "src/ergora/definitions/__init__.py",
+    "src/ergora/definitions/graph_contracts.py",
+    "src/ergora/development/__init__.py",
+    "src/ergora/development/budget.py",
+    "src/ergora/development/inputs.py",
+    "src/ergora/development/plan_methods.py",
+    "src/ergora/development/review/__init__.py",
+    "src/ergora/development/route_errors.py",
+    "src/ergora/development/runtime/__init__.py",
+    "src/ergora/development/runtime/candidate_checks.py",
+    "src/ergora/development/runtime/creation_process.py",
+    "src/ergora/development/runtime/export.py",
+    "src/ergora/development/runtime/fixed_checks.py",
+    "src/ergora/development/runtime/jobs.py",
+    "src/ergora/development/runtime/review_opinions.py",
+    "src/ergora/development/runtime/status.py",
+    "src/ergora/development/runtime/worker.py",
+    "src/ergora/improvement/__init__.py",
+    "src/ergora/improvement/case_markdown.py",
+    "src/ergora/improvement/shared_cases.py",
+    "src/ergora/interfaces/__init__.py",
+    "src/ergora/interfaces/cli.py",
+    "src/ergora/issues/__init__.py",
+    "src/ergora/issues/backends.py",
+    "src/ergora/issues/identity.py",
+    "src/ergora/issues/snapshots.py",
+    "src/ergora/native/__init__.py",
+    "src/ergora/native/commands.py",
+    "src/ergora/native/compiler.py",
+    "src/ergora/native/files.py",
+    "src/ergora/native/history.py",
+    "src/ergora/native/resources.py",
+    "src/ergora/operations/__init__.py",
+    "src/ergora/runtime/__init__.py",
+    "src/ergora/runtime/budget_clock.py",
+    "src/ergora/runtime/windows_job.py",
+    "src/ergora/storage/__init__.py",
+    "src/ergora/training/__init__.py",
+    "src/ergora/training/runtime/__init__.py",
+    "src/ergora/training/runtime/cancellation.py",
+    "src/ergora/training/runtime/context.py",
+    "src/ergora/training/runtime/setup.py",
+)
+
+# Zero-optional-dependency Pyright clean targets (safe to run in lightweight CI without extras).
+PYRIGHT_CLEAN_TARGETS = (
+    "src/ergora/__init__.py",
+    "src/ergora/__main__.py",
+    "src/ergora/_paths.py",
+    "src/ergora/agents/__init__.py",
+    "src/ergora/agents/active_fixed_check.py",
+    "src/ergora/agents/backends.py",
+    "src/ergora/agents/graphs.py",
+    "src/ergora/agents/invocation.py",
+    "src/ergora/agents/native_sources.py",
+    "src/ergora/agents/packaging_consultation.py",
+    "src/ergora/agents/runs.py",
+    "src/ergora/agents/stage_driver.py",
+    "src/ergora/campaigns/__init__.py",
+    "src/ergora/campaigns/application.py",
+    "src/ergora/campaigns/github_actions_notice.py",
+    "src/ergora/campaigns/recipient_gate.py",
+    "src/ergora/campaigns/records.py",
+    "src/ergora/campaigns/task_acceptance.py",
+    "src/ergora/configuration/__init__.py",
+    "src/ergora/configuration/bindings.py",
+    "src/ergora/configuration/catalog.py",
+    "src/ergora/configuration/projects.py",
+    "src/ergora/configuration/registrations.py",
+    "src/ergora/configuration/validation.py",
+    "src/ergora/definitions/__init__.py",
+    "src/ergora/definitions/agents.py",
+    "src/ergora/definitions/bundles.py",
+    "src/ergora/definitions/graph_contracts.py",
+    "src/ergora/definitions/skills.py",
+    "src/ergora/definitions/workflows.py",
+    "src/ergora/development/__init__.py",
+    "src/ergora/development/application.py",
+    "src/ergora/development/budget.py",
+    "src/ergora/development/context.py",
+    "src/ergora/development/dags.py",
+    "src/ergora/development/design.py",
+    "src/ergora/development/drafts.py",
+    "src/ergora/development/envelopes.py",
+    "src/ergora/development/handoff.py",
+    "src/ergora/development/native.py",
+    "src/ergora/development/plan_methods.py",
+    "src/ergora/development/review/__init__.py",
+    "src/ergora/development/review/packets.py",
+    "src/ergora/development/review/requests.py",
+    "src/ergora/development/review/sources.py",
+    "src/ergora/development/route_errors.py",
+    "src/ergora/development/runtime/__init__.py",
+    "src/ergora/development/runtime/candidate_checks.py",
+    "src/ergora/development/runtime/creation.py",
+    "src/ergora/development/runtime/creation_process.py",
+    "src/ergora/development/runtime/executor.py",
+    "src/ergora/development/runtime/fixed_checks.py",
+    "src/ergora/development/runtime/jobs.py",
+    "src/ergora/development/runtime/review_opinions.py",
+    "src/ergora/development/runtime/worker.py",
+    "src/ergora/development/six_stage.py",
+    "src/ergora/development/verification.py",
+    "src/ergora/improvement/__init__.py",
+    "src/ergora/improvement/case_markdown.py",
+    "src/ergora/improvement/document_corrections.py",
+    "src/ergora/improvement/evaluation.py",
+    "src/ergora/improvement/kernel.py",
+    "src/ergora/improvement/memory.py",
+    "src/ergora/improvement/research.py",
+    "src/ergora/improvement/retrospectives.py",
+    "src/ergora/improvement/shared_cases.py",
+    "src/ergora/improvement/skill_adoption.py",
+    "src/ergora/interfaces/__init__.py",
+    "src/ergora/interfaces/cli.py",
+    "src/ergora/interfaces/composition_preview.py",
+    "src/ergora/issues/__init__.py",
+    "src/ergora/issues/application.py",
+    "src/ergora/issues/backends.py",
+    "src/ergora/issues/identity.py",
+    "src/ergora/issues/snapshots.py",
+    "src/ergora/issues/writebacks.py",
+    "src/ergora/native/__init__.py",
+    "src/ergora/native/commands.py",
+    "src/ergora/native/compiler.py",
+    "src/ergora/native/files.py",
+    "src/ergora/native/history.py",
+    "src/ergora/native/registration.py",
+    "src/ergora/native/resources.py",
+    "src/ergora/operations/__init__.py",
+    "src/ergora/operations/backups.py",
+    "src/ergora/operations/services.py",
+    "src/ergora/operations/tools.py",
+    "src/ergora/runtime/__init__.py",
+    "src/ergora/runtime/action_observations.py",
+    "src/ergora/runtime/budget_clock.py",
+    "src/ergora/runtime/gpu_guard.py",
+    "src/ergora/runtime/gpu_pool.py",
+    "src/ergora/runtime/processes.py",
+    "src/ergora/runtime/windows_job.py",
+    "src/ergora/storage/__init__.py",
+    "src/ergora/storage/assets.py",
+    "src/ergora/storage/git.py",
+    "src/ergora/storage/state.py",
+    "src/ergora/training/__init__.py",
+    "src/ergora/training/application.py",
+    "src/ergora/training/configuration.py",
+    "src/ergora/training/cycles.py",
+    "src/ergora/training/execution_protocol.py",
+    "src/ergora/training/materials.py",
+    "src/ergora/training/native.py",
+    "src/ergora/training/rounds.py",
+    "src/ergora/training/runtime/__init__.py",
+    "src/ergora/training/runtime/budget.py",
+    "src/ergora/training/runtime/context.py",
+    "src/ergora/training/runtime/evidence.py",
+    "src/ergora/training/runtime/execution.py",
+    "src/ergora/training/runtime/preparation.py",
+    "src/ergora/training/runtime/setup.py",
+    "src/ergora/training/runtime/tracking.py",
+    "src/ergora/training/search.py",
+    "tests/conftest.py",
+    "tests/fixtures/agents_support.py",
+    "tests/fixtures/development_support.py",
+    "tests/fixtures/document_corrections_support.py",
+    "tests/fixtures/gpu_support.py",
+    "tests/fixtures/issues_support.py",
+    "tests/fixtures/presets_support.py",
+    "tests/fixtures/registrations_support.py",
+    "tests/fixtures/review_support.py",
+    "tests/fixtures/training_search_support.py",
+    "tests/fixtures/training_support.py",
+    "tests/fixtures/workflow_support.py",
+    "tests/test_repo_governance.py",
+)
+
+# Core & domain first-party modules verified at 0 errors under Pyright `standard` mode
+# (zero-optional-dependency; safe in both lightweight CI and developer venvs).
+PYRIGHT_STANDARD_TARGETS = (
+    "src/ergora/__init__.py",
+    "src/ergora/__main__.py",
+    "src/ergora/_paths.py",
+    "src/ergora/agents/__init__.py",
+    "src/ergora/agents/active_fixed_check.py",
+    "src/ergora/agents/backends.py",
+    "src/ergora/agents/graphs.py",
+    "src/ergora/agents/invocation.py",
+    "src/ergora/agents/native_sources.py",
+    "src/ergora/agents/packaging_consultation.py",
+    "src/ergora/agents/runs.py",
+    "src/ergora/agents/stage_driver.py",
+    "src/ergora/campaigns/__init__.py",
+    "src/ergora/campaigns/application.py",
+    "src/ergora/campaigns/github_actions_notice.py",
+    "src/ergora/campaigns/recipient_gate.py",
+    "src/ergora/campaigns/records.py",
+    "src/ergora/campaigns/task_acceptance.py",
+    "src/ergora/configuration/__init__.py",
+    "src/ergora/configuration/bindings.py",
+    "src/ergora/configuration/catalog.py",
+    "src/ergora/configuration/projects.py",
+    "src/ergora/configuration/validation.py",
+    "src/ergora/definitions/__init__.py",
+    "src/ergora/definitions/agents.py",
+    "src/ergora/definitions/bundles.py",
+    "src/ergora/definitions/graph_contracts.py",
+    "src/ergora/definitions/skills.py",
+    "src/ergora/definitions/workflows.py",
+    "src/ergora/development/__init__.py",
+    "src/ergora/development/application.py",
+    "src/ergora/development/budget.py",
+    "src/ergora/development/context.py",
+    "src/ergora/development/dags.py",
+    "src/ergora/development/design.py",
+    "src/ergora/development/drafts.py",
+    "src/ergora/development/envelopes.py",
+    "src/ergora/development/handoff.py",
+    "src/ergora/development/native.py",
+    "src/ergora/development/plan_methods.py",
+    "src/ergora/development/review/__init__.py",
+    "src/ergora/development/review/packets.py",
+    "src/ergora/development/review/requests.py",
+    "src/ergora/development/review/sources.py",
+    "src/ergora/development/route_errors.py",
+    "src/ergora/development/runtime/__init__.py",
+    "src/ergora/development/runtime/candidate_checks.py",
+    "src/ergora/development/runtime/creation.py",
+    "src/ergora/development/runtime/creation_process.py",
+    "src/ergora/development/runtime/executor.py",
+    "src/ergora/development/runtime/fixed_checks.py",
+    "src/ergora/development/runtime/jobs.py",
+    "src/ergora/development/runtime/review_opinions.py",
+    "src/ergora/development/runtime/worker.py",
+    "src/ergora/development/six_stage.py",
+    "src/ergora/development/verification.py",
+    "src/ergora/improvement/__init__.py",
+    "src/ergora/improvement/case_markdown.py",
+    "src/ergora/improvement/document_corrections.py",
+    "src/ergora/improvement/evaluation.py",
+    "src/ergora/improvement/kernel.py",
+    "src/ergora/improvement/memory.py",
+    "src/ergora/improvement/research.py",
+    "src/ergora/improvement/retrospectives.py",
+    "src/ergora/improvement/shared_cases.py",
+    "src/ergora/improvement/skill_adoption.py",
+    "src/ergora/interfaces/__init__.py",
+    "src/ergora/interfaces/cli.py",
+    "src/ergora/interfaces/composition_preview.py",
+    "src/ergora/issues/__init__.py",
+    "src/ergora/issues/application.py",
+    "src/ergora/issues/backends.py",
+    "src/ergora/issues/identity.py",
+    "src/ergora/issues/snapshots.py",
+    "src/ergora/issues/writebacks.py",
+    "src/ergora/native/__init__.py",
+    "src/ergora/native/commands.py",
+    "src/ergora/native/compiler.py",
+    "src/ergora/native/files.py",
+    "src/ergora/native/history.py",
+    "src/ergora/native/registration.py",
+    "src/ergora/native/resources.py",
+    "src/ergora/operations/__init__.py",
+    "src/ergora/operations/backups.py",
+    "src/ergora/operations/services.py",
+    "src/ergora/operations/tools.py",
+    "src/ergora/runtime/__init__.py",
+    "src/ergora/runtime/action_observations.py",
+    "src/ergora/runtime/budget_clock.py",
+    "src/ergora/runtime/gpu_pool.py",
+    "src/ergora/runtime/processes.py",
+    "src/ergora/runtime/windows_job.py",
+    "src/ergora/storage/__init__.py",
+    "src/ergora/storage/assets.py",
+    "src/ergora/storage/git.py",
+    "src/ergora/storage/state.py",
+    "src/ergora/training/__init__.py",
+    "src/ergora/training/application.py",
+    "src/ergora/training/configuration.py",
+    "src/ergora/training/cycles.py",
+    "src/ergora/training/execution_protocol.py",
+    "src/ergora/training/materials.py",
+    "src/ergora/training/native.py",
+    "src/ergora/training/rounds.py",
+    "src/ergora/training/runtime/__init__.py",
+    "src/ergora/training/runtime/budget.py",
+    "src/ergora/training/runtime/context.py",
+    "src/ergora/training/runtime/evidence.py",
+    "src/ergora/training/runtime/execution.py",
+    "src/ergora/training/runtime/preparation.py",
+    "src/ergora/training/runtime/setup.py",
+    "src/ergora/training/runtime/tracking.py",
+    "src/ergora/training/search.py",
+)
+
+
+def _find_tool(name: str) -> str | None:
+    return shutil.which(name) or shutil.which(name, path=str(Path(sys.executable).resolve().parent))
+
+
+def _is_test_module_name(name: str) -> bool:
+    return name.startswith(("test_", "tests.test_"))
+
+
+def _count_cross_test_imports(path: Path) -> int:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    count = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module and _is_test_module_name(node.module):
+                count += 1
+            elif node.level > 0 and not node.module:
+                count += sum(1 for alias in node.names if alias.name.startswith("test_"))
+        elif isinstance(node, ast.Import):
+            count += sum(1 for alias in node.names if _is_test_module_name(alias.name))
+    return count
+
+
+def _ruff_violations(ruff_bin: str, *args: str) -> list[dict[str, Any]]:
+    proc = subprocess.run(
+        [ruff_bin, "check", "--output-format", "json", *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode in (0, 1), f"ruff invocation failed ({proc.returncode}): {proc.stderr}"
+    return json.loads(proc.stdout or "[]")
+
+
+def test_agent_manifest_and_mcp_template_are_valid():
+    manifest_path = ROOT / ".agents" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == 1
+    assert manifest["repository"] == "ergora"
+    for entry in manifest["local_skills"]:
+        assert (ROOT / entry["path"]).is_file(), entry["path"]
+    assert (ROOT / manifest["glossary"]["human_doc"]).is_file()
+    assert (ROOT / manifest["glossary"]["contextive_yaml"]).is_file()
+    assert (ROOT / manifest["glossary"]["vale_config"]).is_file()
+    assert (ROOT / manifest["deterministic_gates"]["pre_commit_config"]).is_file()
+    assert (ROOT / manifest["deterministic_gates"]["ci_workflow"]).is_file()
+    assert "pyright_clean_targets" in manifest["deterministic_gates"]
+
+    mcp_path = ROOT / ".mcp.json.example"
+    mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+    servers = mcp["mcpServers"]
+    assert 1 <= len(servers) <= 6, f"Keep recommended MCP server count bounded: {len(servers)}"
+    raw_mcp = mcp_path.read_text(encoding="utf-8").lower()
+    for secret_marker in ("sk-", "ghp_", "glpat-", "bearer "):
+        assert secret_marker not in raw_mcp
+
+
+def test_contextive_glossary_yaml_is_valid_and_disambiguates_core_terms():
+    glossary_path = ROOT / ".contextive" / "definitions.glossary.yml"
+    raw_glossary = glossary_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw_glossary)
+    assert isinstance(data, dict) and data.get("contexts")
+    terms: dict[str, str] = {}
+    for context in data["contexts"]:
+        for item in context.get("terms", []):
+            name = item["name"].strip()
+            definition = item["definition"].strip()
+            assert name and definition
+            terms[name] = definition
+    required = {
+        "Development Task",
+        "Task Queue",
+        "Agent Run",
+        "Campaign",
+        "Training Cycle",
+        "Agent Session",
+        "GPU Session",
+        "GPU Lease",
+        "GPU Guard",
+        "Workflow Definition",
+        "Durable Workflow",
+        "Work Unit",
+        "Task Contract",
+        "Acceptance Decision",
+        "Successor Claim",
+        "Fixed Check",
+        "Handoff Packet",
+        "Writeback",
+        "Manifest",
+        "Intent",
+        "Attempt",
+        "Receipt",
+    }
+    missing = sorted(required - set(terms))
+    assert not missing, f"Missing canonical glossary terms: {missing}"
+    for leak in ("TrainingCycleWorkflowV3", ".composition-v12", "SO_PEERCRED"):
+        assert leak not in raw_glossary, f"Glossary must stay implementation-agnostic (found {leak})"
+
+
+def test_precommit_ci_and_vale_configs_are_valid():
+    precommit = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    assert isinstance(precommit, dict) and precommit.get("repos")
+    hook_ids = {hook["id"] for repo in precommit["repos"] for hook in repo.get("hooks", [])}
+    assert {"ruff-complexity-cli", "ergora-governance-and-boundaries"}.issubset(hook_ids)
+
+    workflow_text = (ROOT / ".github" / "workflows" / "quality-gates.yml").read_text(encoding="utf-8")
+    workflow = yaml.safe_load(workflow_text)
+    assert isinstance(workflow, dict) and "ruff-and-governance" in workflow.get("jobs", {})
+    assert workflow.get("permissions") == {"contents": "read"}
+    assert "concurrency" in workflow
+    pyproject_dev = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]["dev"]
+    for tool_prefix in ("ruff==", "pyright=="):
+        pinned = [dep for dep in pyproject_dev if dep.startswith(tool_prefix)]
+        assert len(pinned) == 1 and re.search(
+            rf"""(["']){re.escape(pinned[0])}\1""",
+            workflow_text,
+        ), f"quality-gates.yml must pin the exact same {tool_prefix}* version as pyproject.toml: {pinned}"
+
+    groups_data = json.loads((ROOT / "scripts" / "ci" / "linux-groups.json").read_text(encoding="utf-8"))
+    registered: set[str] = set()
+    for group in groups_data["linux_groups"]:
+        for entry in group:
+            rel = entry if isinstance(entry, str) else entry["file"]
+            assert (ROOT / rel).is_file(), f"linux-groups.json references missing file: {rel}"
+            registered.add(rel)
+    disk_tests = {f"tests/{p.name}" for p in TESTS_DIR.glob("test_*.py")}
+    missing_from_ci = sorted(disk_tests - registered)
+    assert not missing_from_ci, f"Unregistered tests missing from scripts/ci/linux-groups.json: {missing_from_ci}"
+
+    vale_raw = (ROOT / ".vale.ini").read_text(encoding="utf-8")
+    vale_ini = configparser.ConfigParser()
+    vale_ini.read_string("[DEFAULT]\n" + vale_raw)
+    assert vale_ini.defaults().get("vocab") == "Ergora"
+    assert vale_ini.defaults().get("stylespath") == ".vale/styles"
+    terminology = yaml.safe_load((ROOT / ".vale" / "styles" / "Ergora" / "Terminology.yml").read_text(encoding="utf-8"))
+    assert terminology["extends"] == "substitution"
+    assert isinstance(terminology.get("swap"), dict) and terminology["swap"]
+    assert (ROOT / ".vale" / "styles" / "config" / "vocabularies" / "Ergora" / "accept.txt").is_file()
+    reject_path = ROOT / ".vale" / "styles" / "config" / "vocabularies" / "Ergora" / "reject.txt"
+    assert reject_path.is_file()
+    reject_text = reject_path.read_text(encoding="utf-8")
+    for active_term in ("Human Approval", "Acceptance Evidence", "Task Contract", "Tool Binding", "Project Policy", "record-only campaign"):
+        assert active_term not in reject_text, f"Active domain term must not be rejected by Vale: {active_term}"
+
+
+def test_agents_constitution_and_active_docs_stay_compact():
+    agents_lines = (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()
+    assert len(agents_lines) <= 150, f"AGENTS.md should stay concise (<=150 lines), got {len(agents_lines)}"
+
+    optional_size_caps = (
+        (ROOT / "docs" / "PLAN.md", 16_000, "Active docs/PLAN.md"),
+        (ROOT / "docs" / "HANDOFF.md", 6_000, "Active docs/HANDOFF.md"),
+        (ROOT / "docs" / "HANDOFF.zh-CN.md", 6_000, "Active docs/HANDOFF.zh-CN.md"),
+    )
+    for path, limit, label in optional_size_caps:
+        if path.is_file():
+            size = path.stat().st_size
+            assert size <= limit, f"{label} should stay <={limit} bytes to prevent context rot, got {size}"
+
+
+def test_pyproject_declares_ruff_pyright_and_pytest_configuration():
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dev_deps = pyproject["project"]["optional-dependencies"]["dev"]
+    assert any(dep.startswith("ruff==") for dep in dev_deps), "Pin ruff version in pyproject.toml dev dependencies"
+    assert any(dep.startswith("pyright==") for dep in dev_deps), "Pin pyright version in pyproject.toml dev dependencies"
+
+    pytest_cfg = pyproject["tool"]["pytest"]["ini_options"]
+    assert pytest_cfg["testpaths"] == ["tests"]
+    assert "--strict-markers" in pytest_cfg["addopts"]
+
+    ruff = pyproject["tool"]["ruff"]
+    assert "src/ergora/data" in ruff["extend-exclude"]
+    assert ruff["force-exclude"] is True
+    selected = set(ruff["lint"]["select"])
+    assert {"E", "F", "B", "I", "UP", "SIM", "RUF", "S602", "PLR1714", "PLR5501"}.issubset(selected)
+    assert ruff["lint"]["pylint"]["max-statements"] == 100
+
+    pyright = pyproject["tool"]["pyright"]
+    assert pyright["typeCheckingMode"] == "basic"
+    assert "src/ergora" in pyright["include"]
+    assert {
+        "src",
+        "src/ergora/data/reference/platform/local",
+        "src/ergora/data/reference/platform/upstream",
+        "src/ergora/data/reference/platform/upstream/platform",
+        "src/ergora/data/reference/platform/upstream/temporal",
+    }.issubset(set(pyright.get("extraPaths", [])))
+
+
+def _collect_top_level_package_edges() -> dict[str, set[str]]:
+    edges: dict[str, set[str]] = defaultdict(set)
+
+    def _record_edge(pkg: str, target: str) -> None:
+        if target not in (pkg, "data") and (SRC_DIR / target).is_dir():
+            edges[pkg].add(target)
+
+    def _walk(pkg: str, cur_pkg_parts: list[str], node: ast.AST) -> None:
+        if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING"):
+            for branch in node.orelse:
+                _walk(pkg, cur_pkg_parts, branch)
+            return
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if parts[0] == "ergora" and len(parts) >= 2:
+                    _record_edge(pkg, parts[1])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                up = node.level - 1
+                if up <= len(cur_pkg_parts):
+                    base = cur_pkg_parts[: len(cur_pkg_parts) - up]
+                    if node.module:
+                        resolved = [*base, *node.module.split(".")]
+                        if resolved:
+                            _record_edge(pkg, resolved[0])
+                    else:
+                        for alias in node.names:
+                            resolved = [*base, alias.name]
+                            if resolved:
+                                _record_edge(pkg, resolved[0])
+            elif node.module:
+                parts = node.module.split(".")
+                if parts[0] == "ergora":
+                    if len(parts) >= 2:
+                        _record_edge(pkg, parts[1])
+                    else:
+                        for alias in node.names:
+                            _record_edge(pkg, alias.name)
+        for child in ast.iter_child_nodes(node):
+            _walk(pkg, cur_pkg_parts, child)
+
+    for path in sorted(SRC_DIR.rglob("*.py")):
+        rel = path.relative_to(SRC_DIR)
+        if len(rel.parts) < 2 or rel.parts[0] == "data":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        _walk(rel.parts[0], list(rel.parts[:-1]), tree)
+    return edges
+
+
+def _nontrivial_sccs(nodes: list[str], edges: dict[str, set[str]]) -> list[list[str]]:
+    counter = [0]
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    sccs: list[list[str]] = []
+
+    def _visit(node: str) -> None:
+        indices[node] = lowlink[node] = counter[0]
+        counter[0] += 1
+        stack.append(node)
+        on_stack.add(node)
+        for neighbor in sorted(edges.get(node, set())):
+            if neighbor not in indices:
+                _visit(neighbor)
+                lowlink[node] = min(lowlink[node], lowlink[neighbor])
+            elif neighbor in on_stack:
+                lowlink[node] = min(lowlink[node], indices[neighbor])
+        if lowlink[node] == indices[node]:
+            component: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.remove(member)
+                component.append(member)
+                if member == node:
+                    break
+            if len(component) > 1:
+                sccs.append(sorted(component))
+
+    for node in nodes:
+        if node not in indices:
+            _visit(node)
+    return sccs
+
+
+def test_top_level_package_dependency_cycles_do_not_grow():
+    edges = _collect_top_level_package_edges()
+    assert not edges.get("storage"), f"storage package must not depend on other ergora packages: {sorted(edges['storage'])}"
+    assert not edges.get("runtime"), f"runtime package must not depend on other ergora packages: {sorted(edges['runtime'])}"
+
+    all_pkgs = sorted(
+        p.name for p in SRC_DIR.iterdir() if p.is_dir() and p.name != "data" and not p.name.startswith("__")
+    )
+    scc_members = {pkg for comp in _nontrivial_sccs(all_pkgs, edges) for pkg in comp}
+    unexpected_scc = sorted(scc_members - ALLOWED_LEGACY_SCC_PACKAGES)
+    assert not unexpected_scc, f"Package(s) entered a top-level dependency cycle (2-cycle or 3+-cycle): {unexpected_scc}"
+
+    mutual_pairs = {
+        (min(a, b), max(a, b))
+        for a, targets in edges.items()
+        for b in targets
+        if a in edges.get(b, set())
+    }
+    unexpected_pairs = sorted(mutual_pairs - ALLOWED_LEGACY_PACKAGE_CYCLE_PAIRS)
+    assert not unexpected_pairs, f"New top-level mutual package cycle pair(s) introduced: {unexpected_pairs}"
+
+
+def test_cross_test_import_ratchet_does_not_increase():
+    per_file: dict[str, int] = {}
+    for path in sorted(TESTS_DIR.rglob("*.py")):
+        count = _count_cross_test_imports(path)
+        if count:
+            per_file[path.relative_to(TESTS_DIR).as_posix()] = count
+    total = sum(per_file.values())
+    assert total <= CROSS_TEST_IMPORT_RATCHET, (
+        f"Cross-test `from test_* import` count grew to {total} (ratchet={CROSS_TEST_IMPORT_RATCHET}); "
+        "move shared fixtures into tests/conftest.py instead."
+    )
+
+
+def test_cli_parser_and_command_handlers_stay_in_sync():
+    from ergora.interfaces import cli
+
+    subparsers = [a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    assert len(subparsers) == 1
+    parser_commands = set(subparsers[0].choices.keys())
+    handler_commands = set(cli._COMMAND_HANDLERS.keys())
+    assert parser_commands - {"workflow"} == handler_commands, (
+        f"Parser/handler drift: parser_only={sorted(parser_commands - {'workflow'} - handler_commands)}, "
+        f"handler_only={sorted(handler_commands - parser_commands)}"
+    )
+    assert all(callable(handler) for handler in cli._COMMAND_HANDLERS.values())
+
+
+def test_whole_repo_ruff_ratchet_and_clean_targets():
+    ruff_bin = _find_tool("ruff")
+    assert ruff_bin is not None, "ruff binary must be installed to enforce whole-repo static gates"
+
+    repo_violations = _ruff_violations(ruff_bin, "src/ergora", "tests")
+    assert not repo_violations, (
+        "Whole-repo Ruff deep rules must stay at 0 violations: "
+        + ", ".join(f"{v['filename']}:{v['location']['row']} {v['code']}" for v in repo_violations[:10])
+    )
+
+    complexity_violations = _ruff_violations(
+        ruff_bin,
+        "--extend-select",
+        "C901,PLR0911,PLR0912,PLR0913,PLR0915",
+        *CLEAN_COMPLEXITY_TARGETS,
+    )
+    assert not complexity_violations, (
+        "Clean complexity targets must stay free of C901/PLR0911/PLR0912/PLR0913/PLR0915 violations: "
+        + ", ".join(f"{v['filename']}:{v['location']['row']} {v['code']}" for v in complexity_violations[:10])
+    )
+
+
+def test_pyright_clean_targets_when_installed():
+    pyright_bin = _find_tool("pyright")
+    if pyright_bin is None:
+        return
+    proc = subprocess.run(
+        [pyright_bin, "--pythonpath", sys.executable, "--outputjson", *PYRIGHT_CLEAN_TARGETS],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode in (0, 1), f"pyright invocation failed ({proc.returncode}): {proc.stderr}"
+    report = json.loads(proc.stdout)
+    diagnostics = [d for d in report.get("generalDiagnostics", []) if d.get("severity") == "error"]
+    assert not diagnostics, (
+        "Pyright clean targets must stay at 0 errors: "
+        + ", ".join(f"{Path(d['file']).name}:{d['range']['start']['line'] + 1} {d['message']}" for d in diagnostics[:10])
+    )
+
+
+def test_pyright_standard_targets_when_installed():
+    pyright_bin = _find_tool("pyright")
+    if pyright_bin is None:
+        return
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    settings = pyproject["tool"]["pyright"]
+    extra_paths = [str(ROOT / rel) for rel in settings.get("extraPaths", [])]
+    config = {
+        "pythonVersion": settings["pythonVersion"],
+        "pythonPlatform": settings["pythonPlatform"],
+        "typeCheckingMode": "standard",
+        "extraPaths": extra_paths,
+    }
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as handle:
+        config_path = Path(handle.name)
+        json.dump(config, handle)
+    try:
+        proc = subprocess.run(
+            [
+                pyright_bin,
+                "-p",
+                str(config_path),
+                "--pythonpath",
+                sys.executable,
+                "--outputjson",
+                *(str(ROOT / rel) for rel in PYRIGHT_STANDARD_TARGETS),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        config_path.unlink(missing_ok=True)
+    assert proc.returncode in (0, 1), f"pyright standard invocation failed ({proc.returncode}): {proc.stderr}"
+    report = json.loads(proc.stdout)
+    diagnostics = [d for d in report.get("generalDiagnostics", []) if d.get("severity") == "error"]
+    assert not diagnostics, (
+        "Pyright standard targets must stay at 0 errors: "
+        + ", ".join(f"{Path(d['file']).name}:{d['range']['start']['line'] + 1} {d['message']}" for d in diagnostics[:10])
+    )
+
+
+def _iter_scan_files(root: Path) -> list[Path]:
+    """Return tracked files when inside a Git repository, otherwise all regular files."""
+    if (root / ".git").exists() and shutil.which("git"):
+        proc = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            files: list[Path] = []
+            for raw in proc.stdout.split(b"\x00"):
+                if not raw:
+                    continue
+                candidate = root / raw.decode("utf-8")
+                if candidate.is_file():
+                    files.append(candidate)
+            return sorted(files)
+    return sorted(p for p in root.rglob("*") if p.is_file())
+
+
+def _scan_tree_for_patterns(
+    root: Path,
+    patterns: Sequence[re.Pattern[str]],
+    *,
+    skip_rel_prefixes: tuple[str, ...] = (),
+) -> list[str]:
+    """Scan UTF-8 files, relative paths, and nested ZIP archives under root against compiled regex patterns."""
+    hits: list[str] = []
+    for path in _iter_scan_files(root):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith((".git/", ".venv", "__pycache__/", *skip_rel_prefixes)):
+            continue
+        for pat in patterns:
+            if pat.search(rel):
+                hits.append(f"{rel} [path] ({pat.pattern})")
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as archive:
+                for member in archive.namelist():
+                    for pat in patterns:
+                        if pat.search(member):
+                            hits.append(f"{rel}!{member} [path] ({pat.pattern})")
+                    try:
+                        text = archive.read(member).decode("utf-8")
+                    except UnicodeDecodeError:
+                        continue
+                    for pat in patterns:
+                        if pat.search(text):
+                            hits.append(f"{rel}!{member} ({pat.pattern})")
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        for pat in patterns:
+            if pat.search(text):
+                hits.append(f"{rel} ({pat.pattern})")
+    return hits
+
+
+def test_repository_hygiene_and_external_confidentiality_gate(tmp_path: Path):
+    # 1. Synthetic self-test verifying recursive plain-file, path-name, and nested-ZIP scanning.
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (probe / "plain.txt").write_text("prefix SYNTHETIC-FORBIDDEN-TOKEN-42 suffix\n", encoding="utf-8")
+    (probe / "SYNTHETIC-FORBIDDEN-TOKEN-42.md").write_text("clean content\n", encoding="utf-8")
+    with zipfile.ZipFile(probe / "nested.zip", "w") as archive:
+        archive.writestr("inner/doc.md", "hidden SYNTHETIC-FORBIDDEN-TOKEN-42 entry\n")
+        archive.writestr("inner/SYNTHETIC-FORBIDDEN-TOKEN-42.txt", "clean inner content\n")
+    sentinel = [re.compile(r"SYNTHETIC-FORBIDDEN-TOKEN-42")]
+    probe_hits = _scan_tree_for_patterns(probe, sentinel)
+    assert len(probe_hits) == 4
+    assert any("nested.zip!inner/doc.md" in item for item in probe_hits)
+    assert any("SYNTHETIC-FORBIDDEN-TOKEN-42.md [path]" in item for item in probe_hits)
+    assert any("nested.zip!inner/SYNTHETIC-FORBIDDEN-TOKEN-42.txt [path]" in item for item in probe_hits)
+
+    # 2. Public generic hygiene invariants (no personal/host paths or >1 MiB HTML blobs in tracked files).
+    public_forbidden = [
+        re.compile(r"(?<![A-Za-z0-9_-])(?:/home|/Users|/root)/(?!USER\b|user\b)[A-Za-z0-9._-]+/"),
+    ]
+    hygiene_hits = _scan_tree_for_patterns(
+        ROOT,
+        public_forbidden,
+        skip_rel_prefixes=("tests/test_repo_governance.py", ".ergora/"),
+    )
+    assert not hygiene_hits, f"Repository public hygiene gate failed: {hygiene_hits[:10]}"
+
+    oversized_html = [
+        p.relative_to(ROOT).as_posix()
+        for p in _iter_scan_files(ROOT)
+        if p.relative_to(ROOT).as_posix().startswith("docs/")
+        and p.suffix.lower() == ".html"
+        and p.stat().st_size > 1_048_576
+    ]
+    assert not oversized_html, f"Oversized (>1 MiB) committed HTML archive(s) under docs/: {oversized_html}"
+
+    # 3. Optional external confidentiality pattern file (kept outside the public repository).
+    patterns_env = os.environ.get("ERGORA_CONFIDENTIAL_PATTERNS_FILE", "").strip()
+    if patterns_env:
+        patterns_path = Path(patterns_env)
+        assert patterns_path.is_file(), f"ERGORA_CONFIDENTIAL_PATTERNS_FILE does not exist: {patterns_path}"
+        external_patterns = [
+            re.compile(line.strip(), re.IGNORECASE)
+            for line in patterns_path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        assert external_patterns, "External confidentiality pattern file must define at least one regex"
+        confidential_hits = _scan_tree_for_patterns(
+            ROOT,
+            external_patterns,
+            skip_rel_prefixes=(".ergora/",),
+        )
+        assert not confidential_hits, f"Confidential pattern leak(s) detected: {confidential_hits[:10]}"
+
+
+_DOC_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_DOC_LINK_RE = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)]+)\)")
+_DOC_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$")
+_DOC_FALLBACK_RE = re.compile(r"[（(]\s*(?:English|英文|Chinese source)\s*[）)]", re.IGNORECASE)
+
+
+def _gfm_heading_slug(heading: str) -> str:
+    text = re.sub(r"\s+#+\s*$", "", heading.strip())
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = text.replace("`", "").replace("*", "").lower()
+    return "".join(ch for ch in text if ch.isalnum() or ch in (" ", "-", "_")).replace(" ", "-")
+
+
+def _markdown_heading_slugs(path: Path, cache: dict[Path, set[str]]) -> set[str]:
+    if path in cache:
+        return cache[path]
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = _DOC_HEADING_RE.match(line)
+        if match:
+            base = _gfm_heading_slug(match.group(1))
+            if base in counts:
+                counts[base] += 1
+                slugs.add(f"{base}-{counts[base]}")
+            else:
+                counts[base] = 0
+                slugs.add(base)
+    cache[path] = slugs
+    return slugs
+
+
+def _markdown_heading_counts(path: Path) -> tuple[int, int]:
+    """Return (h1_count, h2_count) outside fenced code blocks."""
+    h1 = 0
+    h2 = 0
+    in_fence = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = re.match(r"^\s{0,3}(#{1,2})\s+", line)
+        if match:
+            if len(match.group(1)) == 1:
+                h1 += 1
+            else:
+                h2 += 1
+    return h1, h2
+
+
+def _is_zh_doc(path: Path) -> bool:
+    rel = path.relative_to(ROOT).as_posix()
+    return rel in ("README.zh-CN.md", "docs/README.zh-CN.md") or rel.startswith("docs/zh-CN/")
+
+
+def _check_doc_links(
+    path: Path,
+    heading_cache: dict[Path, set[str]],
+    broken_files: list[str],
+    broken_anchors: list[str],
+    zh_to_en_leaks: list[str],
+) -> None:
+    is_zh = _is_zh_doc(path)
+    rel_src = path.relative_to(ROOT).as_posix()
+    in_fence = False
+    for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for text, raw_target in _DOC_LINK_RE.findall(line):
+            target = raw_target.strip()
+            if target.startswith(("http://", "https://", "mailto:", "data:")):
+                continue
+            rel_part, frag = target.split("#", 1) if "#" in target else (target, "")
+            dest = path if not rel_part else (path.parent / unquote(rel_part)).resolve()
+            if not dest.exists():
+                broken_files.append(f"{rel_src}:{idx}: [{text}]({target})")
+                continue
+            if is_zh and idx > 6 and dest.is_file():
+                try:
+                    dest_rel = dest.relative_to(ROOT.resolve()).as_posix()
+                except ValueError:
+                    dest_rel = ""
+                if (
+                    dest_rel.startswith("docs/")
+                    and not dest_rel.startswith("docs/zh-CN/")
+                    and dest_rel != "docs/README.zh-CN.md"
+                ):
+                    zh_to_en_leaks.append(f"{rel_src}:{idx}: [{text}]({target}) -> {dest_rel}")
+            if frag and dest.is_file() and dest.suffix == ".md" and not re.match(r"^L\d+(-L\d+)?$", frag):
+                slug = unquote(frag).lower()
+                if slug not in _markdown_heading_slugs(dest, heading_cache):
+                    broken_anchors.append(f"{rel_src}:{idx}: [{text}]({target})")
+
+
+def test_bilingual_documentation_parity_purity_and_links():
+    docs_dir = ROOT / "docs"
+    en_docs = sorted(
+        p.relative_to(docs_dir).as_posix()
+        for p in docs_dir.rglob("*.md")
+        if not p.relative_to(docs_dir).as_posix().startswith(("zh-CN/", "coordination/"))
+        and p.relative_to(docs_dir).as_posix() != "README.zh-CN.md"
+    )
+    zh_docs = sorted(
+        p.relative_to(docs_dir).as_posix()
+        for p in docs_dir.rglob("*.md")
+        if p.relative_to(docs_dir).as_posix().startswith("zh-CN/")
+        or p.relative_to(docs_dir).as_posix() == "README.zh-CN.md"
+    )
+
+    missing_zh = [r for r in en_docs if ("README.zh-CN.md" if r == "README.md" else f"zh-CN/{r}") not in zh_docs]
+    extra_zh = [r for r in zh_docs if ("README.md" if r == "README.zh-CN.md" else r.removeprefix("zh-CN/")) not in en_docs]
+    assert not missing_zh, f"English docs missing Simplified Chinese counterparts: {missing_zh}"
+    assert not extra_zh, f"Chinese docs without English counterparts: {extra_zh}"
+    assert (ROOT / "README.md").is_file() and (ROOT / "README.zh-CN.md").is_file()
+
+    en_files = [ROOT / "README.md", *(docs_dir / r for r in en_docs)]
+    zh_files = [ROOT / "README.zh-CN.md", *(docs_dir / r for r in zh_docs)]
+    example_readmes = sorted((ROOT / "examples").rglob("README.md"))
+
+    en_cjk: list[str] = []
+    missing_en_switcher: list[str] = []
+    for path in [*en_files, *example_readmes]:
+        rel = path.relative_to(ROOT).as_posix()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        is_example = rel.startswith("examples/")
+        if not is_example and "[简体中文](" not in "\n".join(lines[:6]):
+            missing_en_switcher.append(rel)
+        for idx, line in enumerate(lines, 1):
+            if idx <= 6 and "[简体中文](" in line:
+                continue
+            if _DOC_CJK_RE.search(line):
+                en_cjk.append(f"{rel}:{idx}: {line[:80]}")
+
+    zh_fallback: list[str] = []
+    zh_english_prose: list[str] = []
+    missing_zh_switcher: list[str] = []
+    for path in zh_files:
+        rel = path.relative_to(ROOT).as_posix()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if "[English](" not in "\n".join(lines[:6]):
+            missing_zh_switcher.append(rel)
+        in_fence = False
+        for idx, line in enumerate(lines, 1):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if _DOC_FALLBACK_RE.search(line):
+                zh_fallback.append(f"{rel}:{idx}: {line[:80]}")
+            if idx <= 6 and ("[English](" in line or "badge.svg" in line or "shields.io" in line):
+                continue
+            cleaned = re.sub(r"`[^`]*`", "", line)
+            cleaned = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", cleaned)
+            cleaned = re.sub(r"\[([^\]]*)\]\([^)]+\)", r"\1", cleaned)
+            cleaned = re.sub(r"https?://\S+", "", cleaned)
+            if not _DOC_CJK_RE.search(cleaned) and len(re.findall(r"\b[A-Za-z]{3,}\b", cleaned)) >= 8:
+                zh_english_prose.append(f"{rel}:{idx}: {line[:90]}")
+
+    heading_mismatches = [
+        f"{en_path.relative_to(ROOT).as_posix()} {_markdown_heading_counts(en_path)} != "
+        f"{zh_path.relative_to(ROOT).as_posix()} {_markdown_heading_counts(zh_path)}"
+        for en_path, zh_path in [
+            (ROOT / "README.md", ROOT / "README.zh-CN.md"),
+            *(
+                (docs_dir / rel, docs_dir / ("README.zh-CN.md" if rel == "README.md" else f"zh-CN/{rel}"))
+                for rel in en_docs
+            ),
+        ]
+        if _markdown_heading_counts(en_path) != _markdown_heading_counts(zh_path)
+    ]
+
+    heading_cache: dict[Path, set[str]] = {}
+    broken_files: list[str] = []
+    broken_anchors: list[str] = []
+    zh_to_en_leaks: list[str] = []
+    for path in [*en_files, *zh_files, *example_readmes]:
+        _check_doc_links(path, heading_cache, broken_files, broken_anchors, zh_to_en_leaks)
+
+    assert not missing_en_switcher, f"English docs missing top [简体中文] switcher: {missing_en_switcher}"
+    assert not missing_zh_switcher, f"Chinese docs missing top [English] switcher: {missing_zh_switcher}"
+    assert not heading_mismatches, f"EN/ZH H1/H2 section structure mismatch: {heading_mismatches[:10]}"
+    assert not en_cjk, f"Non-switcher CJK text found in English docs: {en_cjk[:10]}"
+    assert not zh_fallback, f"English fallback label found in Chinese docs: {zh_fallback[:10]}"
+    assert not zh_english_prose, f"Untranslated English prose found in Chinese docs: {zh_english_prose[:10]}"
+    assert not zh_to_en_leaks, f"Chinese docs linking to English counterparts: {zh_to_en_leaks[:10]}"
+    assert not broken_files, f"Broken relative documentation links: {broken_files[:10]}"
+    assert not broken_anchors, f"Broken markdown #anchor links: {broken_anchors[:10]}"

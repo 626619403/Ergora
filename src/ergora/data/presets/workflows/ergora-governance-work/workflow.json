@@ -1,0 +1,104 @@
+{
+  "schema_version": 2,
+  "id": "ergora-governance-work",
+  "version": "1.1.3",
+  "description": "Map the two original governance units to complementary experts.",
+  "resources": [
+    {
+      "id": "ergora-governance-work-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "2d6bd12d60054bfe71460b4dc0cab3c19f63390361ae459170bd3dec712c94fc"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [
+      "workspace"
+    ],
+    "shell": true,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "done",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "knowledge-map",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-governance-mapper",
+        "version": "1.1.3",
+        "digest": "31037bfc353abee8ed298789b8e03399ba7c95fc613ba4887621df038f317861"
+      },
+      "role": "implementer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [
+          "workspace"
+        ],
+        "shell": true,
+        "network": []
+      }
+    },
+    {
+      "id": "boundary-test",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-architecture-test-author",
+        "version": "2.0.3",
+        "digest": "74a83f8ba91e468d541585b15da55773d9a04ce727c234f8eccc32a8d9d4228d"
+      },
+      "role": "implementer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [
+          "workspace"
+        ],
+        "shell": true,
+        "network": []
+      }
+    },
+    {
+      "id": "done",
+      "join": "all",
+      "depends_on": [
+        "knowledge-map",
+        "boundary-test"
+      ]
+    }
+  ]
+}

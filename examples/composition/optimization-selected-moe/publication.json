@@ -1,0 +1,116 @@
+{
+  "policy_source": {
+    "kind": "workflow",
+    "id": "ergora-training-proposal",
+    "version": "4.2.17",
+    "digest": "5f17fc0c5581da395ff283cf62b68442c1a0eaf09a41f7c41e310b9fc12a0033"
+  },
+  "policy_files": {
+    "skills/ergora-bottleneck-optimization/SKILL.md": {
+      "sha256": "c4a203c94901ce9504b9a3bbabf22c36fe2fa7f3f7ebd136de5323780dcd0dd9",
+      "executable_bits": 0,
+      "bytes": 11228
+    },
+    "skills/ergora-bottleneck-optimization/references/direction-catalog.md": {
+      "sha256": "1361cc1bf6e4e0699309c16028156f24ceba877a015c637b3aa800bbfb1f2319",
+      "executable_bits": 0,
+      "bytes": 3374
+    },
+    "skills/ergora-bottleneck-optimization/references/stage-quality-and-parity.md": {
+      "sha256": "0885d877c1f26e17d82dd62436546a8573bca04a261a9d31058f288e6c13c6f2",
+      "executable_bits": 0,
+      "bytes": 2719
+    },
+    "skills/ergora-library-environment-optimization/SKILL.md": {
+      "sha256": "17a251af0d955a0401862cbfd8c28c22b83a96a2b63b20cbc58025e4567ee12d",
+      "executable_bits": 0,
+      "bytes": 4728
+    },
+    "skills/ergora-library-environment-optimization/references/native-harness-preflight.md": {
+      "sha256": "d8a64cd10949e03a4b1c24f6f45ac907a89ad28a2ccfe5cba4842680dafb3ecf",
+      "executable_bits": 0,
+      "bytes": 3324
+    },
+    "context/environment-change-record.md": {
+      "sha256": "d6f2e8f05a4ce52fddaa2fe42240df374c387eb164c6979e77684cc44d7936a9",
+      "executable_bits": 0,
+      "bytes": 4223
+    }
+  },
+  "bases": {
+    "inventory": {
+      "kind": "workflow",
+      "id": "ergora-development-preparation",
+      "version": "1.3.3",
+      "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+    },
+    "plan": {
+      "kind": "workflow",
+      "id": "ergora-development-preparation",
+      "version": "1.3.3",
+      "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+    },
+    "preparation": {
+      "kind": "workflow",
+      "id": "ergora-development-preparation",
+      "version": "1.3.3",
+      "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+    },
+    "review": {
+      "kind": "workflow",
+      "id": "ergora-delivery-review",
+      "version": "1.2.8",
+      "digest": "5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40"
+    },
+    "delivery": {
+      "kind": "workflow",
+      "id": "ergora-large-change-delivery",
+      "version": "1.5.9",
+      "digest": "2c0d21fdb150d0e207f7b52602b362578562599b53a59ba31d3a69ca591e5ed7"
+    },
+    "root": {
+      "kind": "workflow",
+      "id": "native-development",
+      "version": "1.1.0",
+      "digest": "d785a8d7765fd4e6256863ad722619033c2ef60f9640b6d283b693da838c859b"
+    }
+  },
+  "published": {
+    "inventory": {
+      "kind": "workflow",
+      "id": "ergora-optimization-inventory",
+      "version": "1.1.3",
+      "digest": "bbf70769f154dd89c6c650a3c553858b0df067aad222259f758b6c2284fe09c9"
+    },
+    "plan": {
+      "kind": "workflow",
+      "id": "ergora-optimization-plan",
+      "version": "1.1.3",
+      "digest": "f30edfea8bf549e91d4eab27a19f75d5f956a1f784aee66cdf4b7024eadfe824"
+    },
+    "preparation": {
+      "kind": "workflow",
+      "id": "ergora-development-preparation",
+      "version": "1.4.3",
+      "digest": "de0fe06b06717f404343575ec9f0562ccc82a2933aec6b78a6e06c8c807076f1"
+    },
+    "review": {
+      "kind": "workflow",
+      "id": "ergora-delivery-review",
+      "version": "1.3.8",
+      "digest": "b78fe6ba3bd23796e91d1db1e1f04d67125177bea412e6f75297ddcb75e9758f"
+    },
+    "delivery": {
+      "kind": "workflow",
+      "id": "ergora-large-change-delivery",
+      "version": "1.6.14",
+      "digest": "f7a310c74453c465970f126370a26810d13707b453b7d6dcc60bec7dcaeb0ac4"
+    },
+    "root": {
+      "kind": "workflow",
+      "id": "ergora-selected-moe-development",
+      "version": "1.1.14",
+      "digest": "2e9993641fd7d8a904e4b1f464fd291f544a684d7f9b1cb1562ff081e03982a9"
+    }
+  }
+}

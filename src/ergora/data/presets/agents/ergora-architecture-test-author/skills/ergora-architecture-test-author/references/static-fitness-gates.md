@@ -1,0 +1,6 @@
+# Deterministic architecture fitness gates (Python reference patterns)
+
+1. **Module & package acyclicity**: Enforce zero module cycles (`TopologicalSorter`) and zero new top-level package 2-cycles or SCC entries. Keep foundation modules stdlib-only and block dynamic `importlib.import_module` smuggling from `runtime` or `storage`.
+2. **AST authoritative write-ownership gates**: Guard single-owner mutating entrypoints (workflow updates, tracker writebacks, registrations, workspace writes, backups, service control) with AST checks. Add positive and negative controls for direct, relative, aliased, `getattr`, dynamic, and wildcard `*` imports. Inspect both module functions and class methods.
+3. **Monotonic quality ratchets**: Run whole-repo Ruff (`ruff check src tests == 0`) instead of redundant manual file lists. Lock cleaned modules into monotonic complexity targets (for example `C901` and `PLR0911–0915`) and static type targets (for example Pyright `basic` and `standard`). Enforce zero `from test_* import` cross-test imports, CLI parser-handler parity, CI test-shard registration parity, and compact active-doc size caps.
+4. **No test-of-the-past clutter**: Prefer invariant parity checks (such as matching `pyproject.toml` pins to CI YAML). Avoid hardcoding exact tool versions or asserting deleted legacy keys stay absent.

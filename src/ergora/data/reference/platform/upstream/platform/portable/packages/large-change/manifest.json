@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "package_id": "large-change-v1",
+  "task_type": "large-change",
+  "task_version": 1,
+  "title": "大型变更",
+  "legacy_profile_sha256": "c4e3a9384df16585e6981d54a72b3d779690a7c5648ace43d5b05b7bfb0def34",
+  "components": {
+    "workflow": {
+      "path": "workflow.json",
+      "sha256": "e0b9539dffc8d88d20a587e47b83bd91aa651672a08787e689f2e93899c14a67"
+    },
+    "roles": {
+      "path": "roles.json",
+      "sha256": "cca2f89fc0c98e763cfae28553602b2dd429569bed2d0326b507c469af8f70ea"
+    },
+    "evidence": {
+      "path": "evidence.json",
+      "sha256": "f3a5561aa7b8a5f9edd1f30ca4ed64d296aa5f510e68c384cc66c0a015b17660"
+    },
+    "README.md": {
+      "path": "README.md",
+      "sha256": "86ae3442c40fef4f1cdf7160223ffea561ccacbae33fc6a5276d3ac0019fd102"
+    },
+    "instructions.md": {
+      "path": "instructions.md",
+      "sha256": "4eef59605f5819a05e89d19fc5437009c81c397229e7f2a39c4f4cab7082e054"
+    },
+    "input.schema.json": {
+      "path": "input.schema.json",
+      "sha256": "0221f76400bdc57102828ea90226d5dfa37124e17a1a6878121a25fa817b84cd"
+    },
+    "output.schema.json": {
+      "path": "output.schema.json",
+      "sha256": "d8d6877950d4ba034167f32b35d0b0c8925da86e7b9951e596e5956c246e3588"
+    }
+  }
+}

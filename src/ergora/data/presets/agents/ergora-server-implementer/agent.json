@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-server-implementer",
+  "version": "2.0.3",
+  "description": "Inspect, plan or implement the server owners of the approved current interface.",
+  "roles": [
+    "inspector",
+    "planner",
+    "implementer"
+  ],
+  "specialties": [
+    "server-api",
+    "domain-and-storage-ownership",
+    "input-and-failure-boundaries"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-server-implementer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "8cde0e793d22795fdbbbd57a033239f745d0c7544b45300d636fec91435b46ff"
+    },
+    {
+      "id": "ergora-server-implementer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-server-implementer",
+      "digest": "6bf4dcd32dd894045fc9f88c25e572b124add0441e36a2b02b3858d6ca86be6a"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

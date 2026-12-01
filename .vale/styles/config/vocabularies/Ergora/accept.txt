@@ -1,0 +1,16 @@
+Ergora
+Temporal
+Readback
+Rollover
+Playwright
+Pyright
+Contextive
+Worktree
+Subagent
+SO_PEERCRED
+cProfile
+FastAPI
+SQLite
+Ruff
+JSONSchema
+Mermaid

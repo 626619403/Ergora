@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "repository": "ergora",
+  "purpose": "Declarative repository skill, glossary, and deterministic quality-gate manifest (ERG-OPS-04).",
+  "local_skills": [
+    {
+      "name": "ergora-development-delivery",
+      "path": ".agents/skills/ergora-development-delivery/SKILL.md",
+      "required": true,
+      "when": "Any feature, bugfix, or structural slice in Ergora"
+    },
+    {
+      "name": "ergora-task-acceptance",
+      "path": ".agents/skills/ergora-task-acceptance/SKILL.md",
+      "required": false,
+      "when": "Completing, reviewing, or triaging a Work Unit under ERG-REL-07 Task Contract acceptance and durable continuation"
+    }
+  ],
+  "recommended_global_skills": [
+    {
+      "name": "asd-ste100",
+      "required": false,
+      "when": "Technical status reports, error messages, inter-agent instructions, and Chinese reports routed through EN -> STE100 -> ZH"
+    }
+  ],
+  "recommended_mcp_template": ".mcp.json.example",
+  "glossary": {
+    "human_doc": "docs/GLOSSARY.md",
+    "contextive_yaml": ".contextive/definitions.glossary.yml",
+    "vale_config": ".vale.ini"
+  },
+  "deterministic_gates": {
+    "architecture_boundaries": "pytest tests/test_architecture_boundaries.py -q",
+    "repo_governance_and_ruff_ratchet": "pytest tests/test_repo_governance.py -q",
+    "ruff_cli_complexity": "ruff check --extend-select C901,PLR0911,PLR0912,PLR0913,PLR0915 src/ergora/interfaces/cli.py",
+    "pyright_clean_targets": "pytest tests/test_repo_governance.py -k pyright -q",
+    "pre_commit_config": ".pre-commit-config.yaml",
+    "ci_workflow": ".github/workflows/quality-gates.yml"
+  }
+}

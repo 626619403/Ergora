@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "ergora-structure-reviewer",
+  "version": "1.0.3",
+  "description": "Review module boundaries and change ownership for the exact supplied candidate.",
+  "roles": [
+    "reviewer"
+  ],
+  "specialties": [
+    "architecture-review",
+    "module-ownership"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  },
+  "resources": [
+    {
+      "id": "ergora-structure-reviewer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "3cc9c450f0c03da5ea4a1434ac6182d50df6a4985cffdee2a59fe9fe477c6b43"
+    },
+    {
+      "id": "ergora-structure-reviewer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-structure-reviewer",
+      "digest": "86510d14321367a082aa2501f6db3e7ad9c6f60f6b7fcab13742f53fc2bba27b"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  }
+}

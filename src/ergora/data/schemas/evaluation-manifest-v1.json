@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ergora:evaluation-manifest:v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "$comment": "evaluation.register preserves the legacy equality-to-1 version rule."
+    },
+    "evaluator_argv": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1, "not": {"pattern": "\u0000"}}
+    },
+    "evaluator_files": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300},
+    "minimum_gain": {"type": "number", "minimum": 0, "maximum": 1},
+    "max_reported_cost": {"type": "number", "minimum": 0},
+    "execution_identity": {
+      "type": "object",
+      "properties": {
+        "provider": {"type": "string", "maxLength": 128, "pattern": "\\S"},
+        "model": {"type": "string", "maxLength": 128, "pattern": "\\S"},
+        "cost_unit": {"type": "string", "maxLength": 32, "pattern": "\\S"}
+      },
+      "required": ["provider", "model", "cost_unit"],
+      "additionalProperties": false
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "split": {"enum": ["train", "validation", "holdout"]},
+          "lineage": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9]",
+            "not": {"pattern": "[^A-Za-z0-9._:-]"}
+          },
+          "input": {}
+        },
+        "required": ["id", "split", "input"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schema_version", "evaluator_argv", "evaluator_files", "timeout_seconds", "cases", "minimum_gain", "max_reported_cost"],
+  "additionalProperties": false
+}

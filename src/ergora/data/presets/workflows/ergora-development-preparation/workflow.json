@@ -1,0 +1,70 @@
+{
+  "schema_version": 2,
+  "id": "ergora-development-preparation",
+  "version": "1.3.3",
+  "description": "Read-only inventory and plan stage DAG selections for the original six-stage development owner.",
+  "resources": [
+    {
+      "id": "ergora-development-preparation-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "11383e806fd0418bc37fb12c1137ead76b66faf2dca364285f12645f5952f7fd"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "plan",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "inventory",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-development-inventory",
+        "version": "1.1.3",
+        "digest": "f283e1f5664f1ff04e8c46ae6bf7e87aa365363ebe06195195a279f6d4581bc9"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "plan",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-development-plan",
+        "version": "1.1.3",
+        "digest": "d7526d16d6c0b922dd36e2bfcb40a8800bb77c8346cf9ee0682362b6eff43b36"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    }
+  ]
+}

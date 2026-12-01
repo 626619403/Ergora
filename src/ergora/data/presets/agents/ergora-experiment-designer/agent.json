@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-experiment-designer",
+  "version": "2.1.1",
+  "description": "Design bounded cross-domain optimization experiments from a fixed workload, baseline and quality contract.",
+  "roles": [
+    "experiment-planner",
+    "planner"
+  ],
+  "specialties": [
+    "experiment-design",
+    "cross-domain-interventions",
+    "quality-contracts",
+    "budgeted-candidate-comparison"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-experiment-designer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "c0a0d87f5f50d61ae3fe9fb68c34518554421192873ecf66a6db402a4d061bf5"
+    },
+    {
+      "id": "ergora-experiment-designer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-experiment-designer",
+      "digest": "7d5eab705ee222c5d3ef2d063cbb0804d7ff336b7b76b759cfb141a8bafb796e"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

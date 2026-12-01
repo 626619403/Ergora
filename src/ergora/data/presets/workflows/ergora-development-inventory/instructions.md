@@ -1,0 +1,7 @@
+Run the read-only inventory stage from the original task, exact repository materials, and inherited resources. Default members are module and validation specialists before the development-preparer coordinator. Explicit task revisions may select other specialists before freeze. Every specialist covers its bounded method before the coordinator reads all complete expert-results.
+
+Map real callers, current interfaces, module and storage owners, persisted formats, and canonical `GLOSSARY.md` terms. Map active static gates (Ruff, Pyright, package cycles, write ownership), existing checks, and evidence gaps. Return inventory evidence. The coordinator also supplies behavior-baseline grounded strictly in supplied trusted baseline artifacts. State evidenced no-impact conclusions for unrelated obligations.
+
+The expert-results all-join supplies complete producer results to the coordinator. The done all-join keeps every specialist and the coordinator. Keep original request, claim, receipt, actor, session, ref, artifact bytes, and hashes intact. Missing, mismatched, unknown, or incomplete required results block the coordinator.
+
+Read-only inventory allows no writes, shell, network, checks, installs, or process control. Bind every claim to exact source and evidence. Keep the original clock, finite slots, cleanup reserve, and unique process owner. Reconcile unknown outcomes only by original job or run ID without resubmission.

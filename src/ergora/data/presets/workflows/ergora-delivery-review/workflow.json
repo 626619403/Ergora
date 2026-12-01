@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "id": "ergora-delivery-review",
+  "version": "1.2.8",
+  "description": "Gather complementary reviews of the same exact verified candidate.",
+  "resources": [
+    {
+      "id": "ergora-delivery-review-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "fd762aa3341b60386616d7d099ecffa7a604b58ca9045a7d1982d7c111e995a1"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "structure",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-structure-review",
+        "version": "1.0.3",
+        "digest": "a14d343691153bfadf8a6071eb01dfe6485f9e793ef741fe43a3250c75d2e974"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "correctness",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-correctness-review",
+        "version": "1.0.3",
+        "digest": "7b365ce7d61396440e9845db29bb941185d19d3ae90eba3d9cdf7b6637c85244"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "test-value",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-test-value-review",
+        "version": "1.0.3",
+        "digest": "f57b4582947fcd777b10f97870f2962786c7e9785141221c6447d83bef6473cb"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "structure",
+        "correctness",
+        "test-value"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-refactoring-engineer",
+  "version": "2.0.2",
+  "description": "Inspect module ownership, plan a current interface migration or implement the approved refactor.",
+  "roles": [
+    "inspector",
+    "planner",
+    "implementer"
+  ],
+  "specialties": [
+    "module-and-architecture-boundaries",
+    "caller-migration",
+    "behavior-and-recovery-preservation"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-refactoring-engineer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "5fd0c09db1b5e6460b4bbd3021ae1f26c5cbd724c738165dca74c75c33c5fa1e"
+    },
+    {
+      "id": "ergora-refactoring-engineer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-refactoring-engineer",
+      "digest": "de9cc336ee885eb3efce38c52057c7e42accadb1c6ca3fc8e3221db54dbf322d"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

@@ -1,0 +1,175 @@
+# 调用并汇总冻结的审查者
+
+[English](../../review/invoke-and-aggregate.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
+
+## 选择审查范围与粒度
+
+只审查当前阶段和目标真正需要的内容。日常工作依赖所分派专家与其任务相称的自查和实际验证。仅当一批内聚变更已准备好集成或合并时，才启动独立的代码质量审查；不要常驻审查者，也不要为每一次准备步骤、环境绑定、文档修改或小型修复单独发起审查。一旦当前目标的证据已经充分，就应避免重复举证、重复测试与重复审查。
+
+| 当前阶段 / 目标 | 必要检查与审查范围 |
+|---|---|
+| 优化试验 | 约定的模型 / 目标函数 / 精度不变量、数值与梯度正确性、可信 profile 及匹配口径的吞吐/显存证据、资源归属 / 预算 / STOP / 清理。除非直接影响当前正确性、性能或可靠性，否则推迟代码风格、目录整理与抽象打磨。 |
+| 功能开发 | 当前函数与接口合同、真实调用方以及必要的失败与恢复路径。 |
+| 环境准备 | 兼容性、可复现性与适用的冒烟检查，并如实给出当前可用性与未解决缺口。 |
+| 文档变更 | 自查实际声明、引用与链接；不需要单独的常规审查者。 |
+| 集成 / 合并 | 汇总后的当前目标 / 变更批次、语义所有权、最小必要 diff、必需的质量与测试检查以及精确的候选证据。 |
+
+审查单元是准备集成的目标/变更批次，而不是单个文件、单次提交或准备步骤。一项特性的准备、环境绑定、实现、测试与小修通常构成一个批次；合同、服务端、客户端变更连同端到端测试应一并审查。仅在存在确实需要单独集成的可独立交付目标或合同，或整批变更过大而无法充分审查时才做拆分；没有通用的文件数或行数阈值。传输容量上限仍然适用，且不能将部分覆盖当作已完成审查。
+
+集成审查时须提供原始需求、精确基线、完整变更以及实际验证结果。在同一批次内与同一位审查者闭环处理发现的问题和必要的复查，同时保留原始与最终候选及结果的身份。集成审查完成后释放审查者；状态登记与审查跟进本身不触发递归审查。当原正式多审查 FinalReviewDAG 已覆盖该批次时，它本身就是一次最终集成审查安排，不应再叠加一层同维度的外部审查。
+
+在选择或冻结审查者之前先确定范围。一旦选定正式审查图，就必须保留全部必选成员、覆盖范围及原六阶段顺序。与当前阶段无关的维度应记录为“延后”并说明原因，而不是凭空发明全维度门禁或删减已要求的合同。原有的确定性测试、数值 / 质量 / 性能 / 证据门禁、候选绑定、资源预算、STOP 与清理仍由各自原所有者负责。
+
+## 移交至领域或专项审查叶节点
+
+对于通用工程审查，可安装 `engineering-review`：它保留默认的结构 / 正确性 / 测试价值三个分支，并在冻结前根据原始需求和 diff 显式选择性能、资源生命周期、依赖、安全或度量维度。选择记录会以事实理由标明 `selected / not-applicable / blocked`，而不会自动全部运行。完整的五叶修订、只读授权、逐叶调用及精确报告清单请参阅 [PR 选择示例](../../../examples/composition/pr-review-selected/README.md)。性能审查复用现有专家且最低 effort 为 `max`；其余审查者最低要求为 `gpt-6.2-sol/high`。读取 Skill 附件请使用实际受支持的 `task-mcp`；`text-only` 不提供完整附件访问能力。
+
+先按[领域审查手册](training.md)安装 `pretraining-review` 或 `posttraining-review`，并准备所选的完整 manifest 与显式授权（grant）。自定义审查组合请按[定义手册](../definitions/workflows/compose.md)导入，无需修改 Python 代码。每个叶节点的专长、祖先 Skill、上下文、MCP 声明及逐级收窄的权限均来自该冻结组合；后端在调用时按叶节点选择。
+
+下面的示例使用本地材料包和预训练根 `ergora-pretraining-review@1.1.8`。`review-grant.json` 应包含所选根的 `permissions` 和 `limits`，格式请参阅[组合分享](../definitions/workflows/compose.md)。从 prepare-manifest 回执的 `digest` 获取 `MANIFEST_DIGEST`，从原始材料回执获取 `PACKET_SHA256`，并显式核对两者。
+
+```bash
+ergora composition install-preset pretraining-review
+ergora composition prepare-manifest ergora-pretraining-review 1.1.8 \
+  --grant ./review-grant.json --directory ./reviews/pretraining-manifest
+
+ergora review prepare-input ./reviews/candidate-01 \
+  --source-kind local --source-sha256 PACKET_SHA256 \
+  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --instance root/domain/review --max-prompt-bytes 1000000 \
+  --directory ./reviews/domain-input > ./input-receipt.json
+
+ergora review verify-input ./reviews/candidate-01 \
+  --source-kind local --source-sha256 PACKET_SHA256 \
+  --manifest-digest MANIFEST_DIGEST \
+  --input ./reviews/domain-input --input-digest INPUT_DIGEST
+```
+
+对于外部 PR / MR，将材料目录替换为完整的外部来源目录并使用 `--source-kind external --source-sha256 SOURCE_SHA256`，以保留完整平台观察及其内部来源材料包。后训练根为 `ergora-posttraining-review@1.1.8`，领域路径同样为 `root/domain/review`；两个根中的通用叶节点均为 `root/general/structure/review`、`root/general/correctness/review` 和 `root/general/test-value/review`。一次 prepare 操作仅准备选定的单个叶节点，不会运行其他分支或 `all-join`。
+
+新生成的目录是原格式的完整组合输入。`task.txt` 包含原始需求、全部源码 / 显式上下文 / 祖先规范 / 检查、外部观察以及选定的来源与 manifest 身份；`prompt.txt` 附加完整的祖先模板材料。从新回执中获取 `input_digest`；完整 prompt（包含 JSON 编码与材料）上限为 1,000,000B，可通过 `--max-prompt-bytes` 设定更小的上限。超出上限会显式失败，绝不截断材料。需要未运行前驱节点、拥有写 / shell / 网络权限，或缺少材料包中任意源文件读取权限的叶节点也会被拒绝。
+
+`verify-input` 会使用独立来源摘要重新读取完整材料，再与固定输入中的任务和 `input_digest` 核对。`manifest_digest` 保留任务中的原始选择声明；该命令不重新读取原始 manifest，也不独立认证其来源。首次 prepare 会直接检查原始 manifest 和编译后的图；共享时请提供可信的输入摘要。如果仅剩输入目录，可使用 `ergora composition verify-input` 校验其自身完整性，而无需复核原始来源材料包。
+
+实际调用前，请先按[单叶调用](../definitions/workflows/leaf-calls.md)登记项目并配置可用后端，再运行原 `composition check-input` / `run-input`。例如，已登记项目 `demo` 可以显式选择 Codex：
+
+```bash
+ergora composition check-input demo ./reviews/domain-input \
+  --mode text-only \
+  --backend codex --backend-reason "操作者选择了可用的审查后端"
+ergora composition run-input demo ./reviews/domain-input \
+  --mode text-only \
+  --backend codex --backend-reason "操作者选择了可用的审查后端" --timeout 240
+```
+
+后端认证、受支持模式与实际能力仍遵循原有的准入检查。运行回执中的 `input_digest` 应与所选输入回执一致。执行者与审查者优先使用不同后端；回退至同一后端时须记录实际原因，不得将同后端调用称为异构审查。结果与完整冻结输入保留在原运行记录中；发生失败或未知结果时应先读取该原运行，不要自动重复调用。此入口仅处理单叶审查输入，不授予任何正式候选或平台批准。
+
+调用完成后，使用 `ergora composition inspect-run demo RUN_ID > ./original-run.json` [按精确 ID 读取](../definitions/workflows/leaf-calls.md)完整的原始输入与结果，核对 `run.input_digest` 与所选回执以及各项 `available` / 原始状态。它不会补跑缺失分支，也不会自动再次调用模型。
+
+## 汇总完整的多分支审查
+
+使用同一份来源材料包与 manifest，按上述步骤分别为每个必选叶节点执行 prepare / check / run-input。将原始回执中的精确 run ID 写入 `review-runs.json`；预训练和后训练根都可使用以下四条路径：
+
+```json
+{
+  "root/domain/review": "DOMAIN_RUN_ID",
+  "root/general/structure/review": "STRUCTURE_RUN_ID",
+  "root/general/correctness/review": "CORRECTNESS_RUN_ID",
+  "root/general/test-value/review": "TEST_VALUE_RUN_ID"
+}
+```
+
+然后生成完整的 JSON 报告，或基于同一观察生成 Markdown 报告：
+
+```bash
+ergora review report demo ./reviews/candidate-01 \
+  --source-kind local --source-sha256 PACKET_SHA256 \
+  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --runs ./review-runs.json > ./review-report.json
+
+ergora review report demo ./reviews/candidate-01 \
+  --source-kind local --source-sha256 PACKET_SHA256 \
+  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --runs ./review-runs.json --format markdown > ./review-report.md
+```
+
+对于外部 PR / MR，同样选择完整的来源目录、`--source-kind external` 和 `SOURCE_SHA256`。报告会根据显式 manifest 中的全部 Agent 叶节点列出预期成员，校验每条原始输入的实例路径、完整编译图与来源任务、原始 prompt 及结果 SHA，再按可信审查者结果合同解析意见。同时支持单叶与自定义嵌套只读审查模板；每个叶节点都必须直接读取根任务，不能跳过顺序前驱。定义中的专长/后端与原运行中的实际绑定/选择原因分别保留；读取历史记录不需要当前后端、认证、Git 或网络。
+
+`coverage` 分别报告 `expected`、`selected`、`verified` 和 `completed`；`complete` 要求每个预期叶节点都具备可核验的证据且原始状态为成功（`succeeded`）。整体 `approve` 要求覆盖完整且所有叶节点均给出 `approve`；任何 `request-changes` 都会被保留，并使完整报告的结论成为 `request-changes`。缺失选择、未知运行、失败或运行中的记录、错误来源或损坏的原件都会使整体结果处于未完成（incomplete）；此时 `request_changes` 仍会列出已核验的反对分支，完整回复和错误保留在各分支中。未知实例或重复的运行映射会被直接拒绝；一次运行不能充当多个专家席位。
+
+协调者还必须阅读每位审查者的完整回复，将原始工具决定/覆盖度与文本合同是否完整分开记录：输入身份/覆盖情况、当前阶段/目标与必要需求/规范范围、证据缺口、带理由的延后标准以及后续任务。预训练和后训练的领域分支与通用分支均从各自外层根继承这份共享合同。缺失项须显式标记为合同缺口并要求补齐；非空 schema、`approve` 决定或成功的进程退出都不能推断当前阶段的全部必要义务均已覆盖，且原始工具决定保持不变。后续提案可能分批到达，或在前一批排队/运行期间到达；监督者将其登记为带有依赖、资源与验收标准的显式后续任务，并保持当前冻结图、槽位、原始时钟、余额与清理预留不变。未知结果只能针对原作业/原运行对账，不能重发。未执行的提案没有作业 ID；[两批交接示例](../../../examples/composition/pr-review-selected/supervisor-handoff.example.md)不提供队列后端或执行授权。
+
+只要成功返回观察结果，报告命令就返回退出码 0；脚本必须检查 `coverage.complete`、`decision` 和各分支的原始状态。单份结果默认上限为 8,388,608B；如需重新读取更大的结果，请显式调大 `--max-result-bytes`。超限分支会被标记为不可校验，绝不截断。重新生成报告只读取原始运行：不补齐缺失叶节点、不重发失败或未知调用、不回写平台、也不授予正式批准；正式六阶段任务仍使用原运行时。Markdown 报告包含每一条已核验的回复以及完整的 JSON 观察；共享时请保持项目原有的源码访问边界。
+
+对原始运行记录与结果的 JSON 观察同样要求所有数值为有限数，并遵循定义文档既有的结构容量上限（64 层嵌套 / 100,000 个值）。`NaN` / `Infinity`、指数溢出或超出结构容量上限会显式令该分支不可校验，而不会导致单个分支破坏整份导出。结构容量与结果字节上限分别检查；调大字节上限不会放宽结构容量。原始文件与摘要保持不变，不做截断、改写或自动重调。
+
+## 独立校验单条发现
+
+当需要独立意见来消除某项具体不确定性时，可从一次已成功的来源绑定审查运行中选出单条发现。使用一份独立的组合定义，其中包含一个只读 `inspector` 节点，其 `task` 直接来自根输入，且冻结的 Agent 定义与原审查者不同。在该 Agent 包中声明 `roles: ["inspector"]`、一个受支持的 `text-only` 后端，以及一条包含“仅基于所提供的任务独立校验选定的发现。”的指令文件。使用 `ergora agent definition import ./finding-inspector` 导入，并用返回的摘要固定其 Workflow 引用。[自定义组合](../definitions/workflows/compose.md) · [Agent 定义包](../definitions/agents.md)
+
+将以下内容保存为 `./finding-validation/workflow.json`，并填入已导入包的 Agent ID、版本与摘要。
+
+```json
+{
+  "schema_version": 2,
+  "id": "finding-validation",
+  "version": "1.0.0",
+  "description": "独立核查单条原始发现",
+  "resources": [],
+  "permissions": {"read": ["workspace", "definitions"], "write": [], "shell": false, "network": []},
+  "limits": {"depth": 2, "instances": 4, "concurrency": 1, "material_bytes": 8192},
+  "inputs": ["task"],
+  "outputs": {"result": {"node": "inspect", "output": "result"}},
+  "nodes": [{
+    "id": "inspect",
+    "ref": {"kind": "agent", "id": "finding-inspector", "version": "1.0.0", "digest": "AGENT_DIGEST"},
+    "role": "inspector",
+    "depends_on": [],
+    "inputs": {"task": {"input": "task"}},
+    "permissions": {"read": ["workspace", "definitions"], "write": [], "shell": false, "network": []}
+  }]
+}
+```
+
+使用 `ergora composition import ./finding-validation` 导入工作流，再通过 `ergora composition prepare-manifest finding-validation 1.0.0 --grant ./validator-grant.json --directory ./reviews/validator-manifest` 冻结它。授权文件中填入相同的权限与限额并加上 `schema_version: 1`，从返回的 `digest` 获取 `VALIDATOR_MANIFEST_DIGEST`。
+
+使用 `composition inspect-run` 获取原始结果 SHA256 与完整的 `result.document.artifacts.response`。将选中的实例路径、运行 ID、结果 SHA256 以及从 0 开始的左闭右开 UTF-8 字节区间保存到 `finding.json` 中。对于字符位置 `start` 和 `end`，其字节偏移量分别为 `len(response[:start].encode("utf-8"))` 和 `len(response[:end].encode("utf-8"))`。
+
+```json
+{
+  "instance": "root/domain/review",
+  "run_id": "ORIGINAL_RUN_ID",
+  "result_sha256": "ORIGINAL_RESULT_SHA256",
+  "response_span": [25, 100]
+}
+```
+
+```bash
+ergora review prepare-finding demo ./reviews/candidate-01 \
+  --source-kind local --source-sha256 PACKET_SHA256 \
+  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --finding ./finding.json --validator-manifest ./reviews/validator-manifest \
+  --validator-manifest-digest VALIDATOR_MANIFEST_DIGEST --max-prompt-bytes 1000000 \
+  --directory ./reviews/finding-input
+
+ergora composition check-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST
+ergora composition run-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST --timeout 240
+```
+
+上述两条命令均需使用准备回执中的 `input_digest`。校验者会收到原文主张、其完整身份以及完整的原始来源材料包。准备好的任务要求在常规 `inspector` 回复字符串中返回一个 JSON 对象，须包含 `verdict`（`confirmed`、`disproved` 或 `inconclusive`）、非空 `reason` 以及 `evidence` 数组。给出明确结论（`confirmed` 或 `disproved`）的回复须至少引用一处已包含的文件，指明 `side`（`base`、`diff_base` 或 `head`）、`path` 以及从 1 开始的闭区间 `start_line` 和 `end_line`。若结论为 `inconclusive`，请在 `reason` 中说明缺口，无法给出源码引用时使用空数组。
+
+如需将该观察纳入完整报告，在常规的来源、manifest 和原始运行选择之外提供 `--finding-validation ./validation.json`。在 `validation.json` 中填入完整的 `finding.json` 对象作为 `finding`，以及目录路径 `validator_manifest`、`validator_manifest_digest`、准备得到的 `input_digest` 和校验者的原始 `run_id`。同时在 `--runs` 中保留被选中的原审查者运行。
+
+请分别检查 `finding_validation.status` 和 `verdict`。已完成的 `inconclusive` 观察会记录源码缺口；未完成的观察会给出错误原因，并保留任何已核验的引文或可读的原始结果。若已保存的校验节中包含非法 UTF-8 文本，会被标记为不可用并以转义 JSON 展示。报告会核验精确的来源与 blob 引用；在采信该建议意见前，请先判断这些引用是否真正支持其结论。无论单条发现的校验结论如何，原始决定、反对意见、覆盖度与完整回复都会保留在报告中。对于显式保存的外部来源，配合 `--source-kind external` 同样适用此路径。
+
+## 覆盖范围、限制与进一步审查
+
+- Git 读取会禁用 replace objects、hooks、textconv、外部 diff 和隐式延迟 fetch，清除继承的 `GIT_*` 环境变量，且不会检出或执行目标脚本。文件文本及其中包含的指令仅作为审查材料，不授予任何权限。
+- 初始版本仅采集常规 UTF-8 Git 文件与可移植的相对路径。二进制或非法 UTF-8 文件、符号链接、gitlink / 子模块、LFS 指针以及缺失对象会导致整个材料包被拒绝；不会自动读取它们引用的工作区或远端内容。
+- 完整 Git 材料默认上限为 1,000,000B，可通过 `--max-source-bytes` 调整至最高 10,000,000B；该上限同时限制每项 Git 输出及去重后 blob 批次（含批处理头部）的总字节数。需求与全部证据共享 10,000,000B 读取预算，最多包含 500 个证据文件。最终 JSON（含 diff、需求与证据）另有 10,000,000B 独立上限，且最多可选择 500 条路径。超限输入不会被截断，也不会以部分成功形式发布；在清单可用时，错误信息会列出本次尝试无法保证覆盖的全部选择项。请调整选择项、容量或候选提交后生成新的材料包。
+- 证据由操作者提供的原件组成。本命令不执行检查，也不确认其绑定的提交、执行环境、签名或真实性；未提供证据则为空。后续审查与既有的可信验证流程负责判定检查可信度、必需材料是否齐全以及尚缺哪些运行。
+- 材料采集与输入准备本身不提供模型审查、正式候选批准或平台 approve。领域专长可通过上文入口显式调用，随后基于原运行汇总跨分支的建议报告；源码材料与模型意见不能证明预训练或后训练的语义验收。
+
+Linux 支持原子目录发布；原生 Windows 实现随同一 CLI 提供，平台边界详见 [Windows 指南](../install/windows.md)。此独立入口不改变完整正式开发执行对 Linux / WSL2 的约束。材料包含完整的项目源码与检查信息；仅应通过该项目授权的存储与审查渠道共享。
+
+继续阅读：[准备并校验精确的审查材料](materials.md) · [从原证据生成报告](evidence-reports.md)。

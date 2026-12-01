@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "ergora-performance-analyst",
+  "version": "2.3.1",
+  "description": "Diagnose a supplied critical path across traces, memory, ranks, communication and data flow without inventing a profile.",
+  "roles": [
+    "performance-analyst",
+    "inspector",
+    "planner",
+    "reviewer"
+  ],
+  "specialties": [
+    "critical-path-diagnosis",
+    "memory-and-rank-analysis",
+    "communication-overlap",
+    "measurement-uncertainty"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-performance-analyst-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "10409ed43b44f643b0b5178f0dc7ee931786501e75d3d1a62a6a850773d4471e"
+    },
+    {
+      "id": "ergora-performance-analyst-skill",
+      "kind": "skill",
+      "path": "skills/ergora-performance-analyst",
+      "digest": "d158fcac4b2cdb0b5a9424c76830fe0080f48992bcad6263a21ed7f2f688082e"
+    },
+    {
+      "id": "ergora-opt-profiling-proposal-context",
+      "kind": "context",
+      "path": "context/profiling.md",
+      "sha256": "dfdc2690efaaa3c1be24ed2224a96c698102fabbffd6a4bfa360fbf9a1f3089b"
+    },
+    {
+      "id": "ergora-performance-diagnosis-skill",
+      "kind": "skill",
+      "path": "skills/ergora-performance-diagnosis",
+      "digest": "88017dbf291214dcfe387603038b9ad3282184a7dc6fe02593d3c1abb838f5e1"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

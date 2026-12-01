@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-client-implementer",
+  "version": "2.0.2",
+  "description": "Inspect, plan or implement real frontend, CLI or SDK consumers of one current interface.",
+  "roles": [
+    "inspector",
+    "planner",
+    "implementer"
+  ],
+  "specialties": [
+    "client-consumers",
+    "transport-and-serialization",
+    "async-selection-lifecycle"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-client-implementer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "b42a91ce7465f16f9bef04656d0ee77edd99ce6bf83cfb9063a84f2745d721fe"
+    },
+    {
+      "id": "ergora-client-implementer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-client-implementer",
+      "digest": "f1241760cb9a96e7d22e12830b95cf3ccc813577ea4ddf17931ab90b9ebbc84e"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "description": "Explicit core engineering, performance and resource-lifecycle review of the same exact candidate.",
+  "id": "ergora-selected-engineering-review",
+  "inputs": [
+    "task"
+  ],
+  "limits": {
+    "concurrency": 4,
+    "depth": 8,
+    "instances": 128,
+    "material_bytes": 262144
+  },
+  "nodes": [
+    {
+      "depends_on": [],
+      "id": "structure",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "ref": {
+        "digest": "a14d343691153bfadf8a6071eb01dfe6485f9e793ef741fe43a3250c75d2e974",
+        "id": "ergora-structure-review",
+        "kind": "workflow",
+        "version": "1.0.3"
+      }
+    },
+    {
+      "depends_on": [],
+      "id": "correctness",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "ref": {
+        "digest": "7b365ce7d61396440e9845db29bb941185d19d3ae90eba3d9cdf7b6637c85244",
+        "id": "ergora-correctness-review",
+        "kind": "workflow",
+        "version": "1.0.3"
+      }
+    },
+    {
+      "depends_on": [],
+      "id": "test-value",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "ref": {
+        "digest": "f57b4582947fcd777b10f97870f2962786c7e9785141221c6447d83bef6473cb",
+        "id": "ergora-test-value-review",
+        "kind": "workflow",
+        "version": "1.0.3"
+      }
+    },
+    {
+      "depends_on": [],
+      "id": "performance",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "network": [],
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "shell": false,
+        "write": []
+      },
+      "ref": {
+        "digest": "a71aee4a0a46e2dd4090cc6e078e92e814ae3a0143c3db6b1c5a7fc5f4ccd577",
+        "id": "ergora-performance-analyst",
+        "kind": "agent",
+        "version": "2.3.1"
+      },
+      "review_requirement": "required",
+      "role": "reviewer"
+    },
+    {
+      "depends_on": [],
+      "id": "resource-lifecycle",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "network": [],
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "shell": false,
+        "write": []
+      },
+      "ref": {
+        "digest": "46dff2824274c26af7e9f43c2d3165f3dc80e624b7316044903b89f52affb6da",
+        "id": "ergora-resource-lifecycle-reviewer",
+        "kind": "agent",
+        "version": "1.0.2"
+      },
+      "review_requirement": "required",
+      "role": "reviewer"
+    },
+    {
+      "depends_on": [
+        "structure",
+        "correctness",
+        "test-value",
+        "performance",
+        "resource-lifecycle"
+      ],
+      "id": "gather",
+      "join": "all"
+    }
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "permissions": {
+    "network": [],
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "shell": false,
+    "write": []
+  },
+  "resources": [
+    {
+      "id": "ergora-delivery-review-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "fd762aa3341b60386616d7d099ecffa7a604b58ca9045a7d1982d7c111e995a1"
+    }
+  ],
+  "schema_version": 2,
+  "version": "1.0.8"
+}

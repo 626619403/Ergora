@@ -1,0 +1,174 @@
+{
+  "schema_version": 2,
+  "id": "ergora-large-change-work",
+  "version": "1.1.3",
+  "description": "Project the original large-change unit dependencies onto specialized instances.",
+  "resources": [
+    {
+      "id": "ergora-large-change-work-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "5e8e7ce5979ca2e15da090090f675bf448fecdbdff28fa5c4dcf1df8cfdecff4"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [
+      "workspace"
+    ],
+    "shell": true,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "done",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "contract",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-api-contract-author",
+        "version": "2.0.3",
+        "digest": "38f6bb458b172a61935895b11ad713523cf7b5b8667a5c462ffd42ca88527b7a"
+      },
+      "role": "implementer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [
+          "workspace"
+        ],
+        "shell": true,
+        "network": []
+      }
+    },
+    {
+      "id": "server",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-server-implementer",
+        "version": "2.0.3",
+        "digest": "0081ffd4de67b3a1f80f10f7ce49f23e9c875a301d8206504e47dbee87f75692"
+      },
+      "role": "implementer",
+      "depends_on": [
+        "contract"
+      ],
+      "inputs": {
+        "task": {
+          "node": "contract",
+          "output": "result"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [
+          "workspace"
+        ],
+        "shell": true,
+        "network": []
+      }
+    },
+    {
+      "id": "client",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-client-implementer",
+        "version": "2.0.2",
+        "digest": "1c60c3ddb5e9ba1ee5843147058d350f77c566e0eae7754e90daf4ecf5347d87"
+      },
+      "role": "implementer",
+      "depends_on": [
+        "contract"
+      ],
+      "inputs": {
+        "task": {
+          "node": "contract",
+          "output": "result"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [
+          "workspace"
+        ],
+        "shell": true,
+        "network": []
+      }
+    },
+    {
+      "id": "implementations",
+      "join": "all",
+      "depends_on": [
+        "server",
+        "client"
+      ]
+    },
+    {
+      "id": "integration-tests",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-compatibility-validator",
+        "version": "3.0.3",
+        "digest": "e606fa1aef762afd3672c515453296a24b595e69020d99d3d845cde8802f524f"
+      },
+      "role": "implementer",
+      "depends_on": [
+        "implementations"
+      ],
+      "inputs": {
+        "task": {
+          "node": "implementations",
+          "output": "result"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [
+          "workspace"
+        ],
+        "shell": true,
+        "network": []
+      }
+    },
+    {
+      "id": "done",
+      "join": "all",
+      "depends_on": [
+        "integration-tests"
+      ]
+    }
+  ]
+}

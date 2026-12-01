@@ -1,0 +1,135 @@
+{
+  "schema_version": 2,
+  "id": "ergora-development-plan",
+  "version": "1.1.3",
+  "description": "Readonly plan specialists for module boundaries and current-contract validation, with one canonical coordinator.",
+  "resources": [
+    {
+      "id": "ergora-development-plan-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "08fde076a27916695d83c573c46d8b8421e273ac6ed0fee7f600ac3f0e14c127"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "done",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "module",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-refactoring-engineer",
+        "version": "2.0.2",
+        "digest": "41589887045da34d582d1cec1e43569c3364d029528dba3fe665e5467346c9a7"
+      },
+      "role": "planner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "validation",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-compatibility-validator",
+        "version": "3.0.3",
+        "digest": "e606fa1aef762afd3672c515453296a24b595e69020d99d3d845cde8802f524f"
+      },
+      "role": "planner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "expert-results",
+      "join": "all",
+      "depends_on": [
+        "module",
+        "validation"
+      ]
+    },
+    {
+      "id": "coordinator",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-development-preparer",
+        "version": "1.1.3",
+        "digest": "a1a2e50ff40e68fb1fb768a4e26e0b6e3d5d5741274ed3fc64a9b1a891e66c41"
+      },
+      "role": "planner",
+      "depends_on": [
+        "expert-results"
+      ],
+      "inputs": {
+        "task": {
+          "node": "expert-results",
+          "output": "result"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "done",
+      "join": "all",
+      "depends_on": [
+        "module",
+        "validation",
+        "coordinator"
+      ]
+    }
+  ]
+}

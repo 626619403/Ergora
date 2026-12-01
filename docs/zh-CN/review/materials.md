@@ -1,0 +1,70 @@
+# 准备并校验精确的审查材料
+
+[English](../../review/materials.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
+
+`ergora review` 会将精确的本地 Git 变更保存为完整、可离线读取的材料包（packet）。它还可以读取显式指定的 GitHub / GitLab PR / MR 来源，并将其绑定到同一个来源材料包中。材料采集和审查输入准备不需要 Agent 登录、项目登记、数据库或 Temporal；实际的模型调用通过现有的组合入口执行。有关完整报告以及远端评论的适用范围，请参阅[调用并汇总冻结的审查者](invoke-and-aggregate.md)。
+
+## 准备材料
+
+首先按照[安装手册](../install/linux.md)安装包含此命令的版本，并确认 `ergora review --help` 可用。需要 Python 3.11+ 和 Git 2.43+，且源仓库必须已包含所有必需的本地对象；此命令不会执行 fetch。需求文档与可选的原始检查文件必须是不含 NUL 字节的 UTF-8 文件，原始换行符会被保留。
+
+将原始需求保存为持久目录中的 `request.md`，写明目标、语义不变量与预期检查。显式选择与实际变更相关的调用方、配置和本地规范；该命令不会自动推断所有依赖。下面命令中的 `BASE_FULL_SHA` 是目标分支提交，`HEAD_FULL_SHA` 是候选提交，两者都必须是完整的小写对象 ID。`--repository-id` 是操作者声明的标识（例如 `github.com/org/project`），既不会从远端自动推断，也不会进行身份认证。
+
+```bash
+ergora review prepare /path/to/project \
+  --repository-id github.com/org/project \
+  --base BASE_FULL_SHA --head HEAD_FULL_SHA \
+  --requirements ./request.md \
+  --context src/caller.py --context config/training.toml \
+  --evidence ./baseline-check.txt --evidence ./candidate-check.txt \
+  --directory ./reviews/candidate-01 > ./reviews-receipt.json
+```
+
+`--context` 和 `--evidence` 可以重复指定，也可以省略。上下文必须是相对于仓库的**精确常规文件**，且至少存在于 base、比较起点或 head 之一中；不支持选择目录。材料包会自动包含每个发生变更的路径以及这些路径的所有祖先 `AGENTS.md` 文件，并从三个提交中读取完整内容。工作区、暂存区和未跟踪文件不会被采集；需求与证据是从上述显式指定的本地文件读取的，切勿将其误认为 Git 中的版本。
+
+默认情况下，系统会计算唯一的 merge-base 并保存为 `diff_base`；`base` 保留原始目标分支顶端提交，`head` 保留候选提交。分叉后这三个 ID 可能各不相同。显式使用 `--comparison base` 可直接比较两个提交。存在多个 merge-base 时不会静默任选其一；若没有共同祖先，默认模式会失败，核对需求后可显式改用直接比较。重命名会被显式表示为“删除加新增”，不做相似度推断，并保留两侧的原始内容。
+
+标准输出为回执，材料目录中仅包含 `packet.json`。`packet_sha256` 是该文件的**字节摘要**；共享材料时请通过另一条可信通道提供该摘要。目标目录必须是全新目录；即使已存在空目录也不会被覆盖。新的 head、选择项或需求应放入新材料包，旧材料包保持不变。
+
+## 离线校验与读取
+
+将整个材料目录复制到另一台已安装 Ergora 的机器上，无需源仓库、Git 命令、模型服务或控制状态，即可运行以下命令：
+
+```bash
+ergora review verify ./reviews/candidate-01 --sha256 PACKET_SHA256
+ergora review read ./reviews/candidate-01 --sha256 PACKET_SHA256 > ./review-material.json
+```
+
+`verify` 输出提交身份、文件数量、显式上下文与覆盖边界；`read` 输出相同的摘要与完整材料包。应用的 JSON Schema 为 `data/schemas/local-review-packet-v1.json`。文本和 Git blob 采用内容寻址，不重复存储相同内容；`source` 中的 `base / diff_base / head` 通过 `git_object` 引用完整的 `blobs` 表。`requirements`、每份 `evidence`、diff 以及每个 blob 都保留 SHA256 值；blob 还会校验该仓库对象格式对应的 Git ID。
+
+校验会检查内容摘要、来源引用，以及变更清单与所选前后文件之间的一致性。它能证明收到的字节在内部是一致的；结合独立获得的整包摘要，还能确认这是同一个材料包。但它不能证明仓库来源、提交祖先关系、采集者身份、未遗漏任何仓库路径，或已选全所有调用方。diff 正文摘要能检测未同步更新摘要的字节改动；该命令不会离线重放 Git diff，也不会用正文摘要来证明 diff 与树成员的实际对应关系。相同的提交标签必须拥有相同的文件表，但提交内的源路径成员资格仍由原始采集与独立整包摘要绑定。没有独立摘要的内部自洽文件可以被重新构造，不能用于认证来源。
+
+## 采集外部 PR / MR
+
+将显式的来源绑定保存为 `tracker.json`，以下为 GitHub 配置示例。对于 GitLab，使用 `"tool": "gitlab"` 和完整的 namespace/project；自托管实例可通过可选的 `api_url` 指向 `https://host/api/v4`。`token_env` 仅填写运行环境中已存在的凭据环境变量名；公开来源可以省略。凭据不会写入材料中。
+
+```json
+{"tool": "github", "project": "org/project", "token_env": "GITHUB_TOKEN"}
+```
+
+```bash
+ergora review collect /path/to/project \
+  --binding ./tracker.json --number 42 \
+  --requirements ./request.md \
+  --context src/caller.py --context config/training.toml \
+  --evidence ./candidate-check.txt \
+  --directory ./reviews/pr-42-observation-01 > ./source-receipt.json
+
+ergora review read-source ./reviews/pr-42-observation-01 \
+  --sha256 SOURCE_SHA256 > ./complete-review-source.json
+```
+
+`--number` 是该 GitHub 仓库中的 PR 编号或该 GitLab 项目中的 MR iid。采集会向平台发起两次 GET 请求（仓库元数据以及选中的 PR / MR），保存规范化后的原生观察结果、完整正文、真实原生 ID、原始响应摘要与观察时间。它不会搜索列表、查询当前分支、读取平台 diff 或全部评论，也不会自动拉取 CI 日志。源码仍来自已包含所需对象的本地 Git 仓库；同名工作区不能替代完整对象。如果缺少对象，操作者必须先显式获取后再重新采集。
+
+GitHub 使用响应中的 base / head SHA 计算唯一 merge-base；初始版本拒绝已合并的 GitHub PR，因为当前 base 无法可靠地还原合并前的历史比较基准。GitLab 使用 `diff_refs.start_sha` 作为目标提交，检查其 head 与原始 `sha` 一致，且本地唯一 merge-base 等于 `diff_refs.base_sha`。缺少 `diff_refs` 或观察不一致时直接拒绝，不自动重试，也不拼接不同时间观察到的字段。初始版本在两个平台上均仅支持同仓库端点；来自 fork 或源仓库已删除的情况会显式失败。
+
+目标目录包含 `source.json` 和 `material/packet.json`。回执字段 `source_sha256` 是来源信封（source envelope）的字节摘要；信封通过 `packet_sha256` 固定原始本地材料包。`read-source` 会校验这两层摘要、来源、原生仓库 ID、请求地址以及精确比较关系，并返回完整的两层数据。本地材料包的 repository id 为 `native-repository-sha256:` 后接包含来源与原生仓库身份的规范 JSON 的 SHA256；完整身份保留在来源信封中。合法的长平台地址与项目路径不会被截断，归属关系也不会从本地 remote 推断。你还可以单独使用 `review read` / `verify` 读取 `material` 子目录，并提供回执中的 `packet_sha256`。
+
+新的 head 或需求应使用新目录；旧观察保持不变。共享时请提供整个来源目录以及独立获取的 `source_sha256`；读取不需要 Git、凭据、网络、State 或 SDK。来源元数据与 PR / MR 是顺序观察的结果，并非跨请求的原子快照。缺失本地对象、来源容量上限与不支持的文件类型规则同上；完整来源信封另有独立的 2,000,000B 上限。来源 GET 响应摘要是采集时的观察回执；材料包不存储全部原始 HTTP 响应，也不离线重新认证这些响应。离线一致性不能证明平台来源、当前 head、目标本地仓库的远端归属，或原始检查的真实性，也不具备任何正式候选或批准效力。
+
+继续阅读：[调用并汇总冻结的审查者](invoke-and-aggregate.md) · [审查预训练与后训练代码](training.md)。

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "ergora-governance-mapper",
+  "version": "1.1.3",
+  "description": "Inspect repository navigation and ownership or document the approved knowledge-map unit.",
+  "roles": [
+    "inspector",
+    "implementer"
+  ],
+  "specialties": [
+    "repository-cartography",
+    "component-and-rule-ownership",
+    "evidence-based-navigation"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  },
+  "resources": [
+    {
+      "id": "ergora-governance-mapper-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "3d304223f7406c868cb568371a18b3fb16343f735f3881687486fd0d08707498"
+    },
+    {
+      "id": "ergora-governance-mapper-skill",
+      "kind": "skill",
+      "path": "skills/ergora-governance-mapper",
+      "digest": "db5064f4cc42506fc63ffeb9fb19d2f4c9d670d7268cd3ab41f880a617e8f11a"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  }
+}

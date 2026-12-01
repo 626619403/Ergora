@@ -1,0 +1,125 @@
+{
+  "schema_version": 2,
+  "id": "ergora-opt-cpu-offloading-proposal",
+  "version": "1.2.1",
+  "description": "Limited readonly cpu offloading proposal; complete optimization requires a shared training-proposal ancestor.",
+  "resources": [
+    {
+      "id": "ergora-opt-cpu-offloading-proposal-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "56c37359cbcbeaba1e5ba1f8f9000c82517b7543e39e6831d8f1b70a1fda6ff4"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "specialist",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-opt-cpu-offloading-expert",
+        "version": "1.1.1",
+        "digest": "ac30bd56f2e00e33de54549eec6f2421acb216b8556752005b33281e8c31b63d"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "design",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-experiment-designer",
+        "version": "2.1.1",
+        "digest": "90cca8c6d2b453518007043ef3fb0475b0bc62a405badcdb4cd440f6daecb3af"
+      },
+      "role": "experiment-planner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "analysis-results",
+      "join": "all",
+      "depends_on": [
+        "specialist",
+        "design"
+      ]
+    },
+    {
+      "id": "measurement",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-measurement-review",
+        "version": "2.0.2",
+        "digest": "5042a91a1a214930935c1d5df5cdf0b1d8bebe092136f3fbc9346980976ea688"
+      },
+      "depends_on": [
+        "analysis-results"
+      ],
+      "inputs": {
+        "task": {
+          "node": "analysis-results",
+          "output": "result"
+        }
+      }
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "specialist",
+        "design",
+        "measurement"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+# 从原始证据撰写报告
+
+[English](../../review/evidence-reports.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
+
+`evidence-report` preset 提供只读报告作者 `ergora-evidence-report-author@1.0.2`、工作流根 `ergora-evidence-report@1.0.2` 及独立叶 `root/author`。它将操作员完整提供的工程、研究或实验材料整理为 Markdown 与静态自包含 HTML，附带来源、实际覆盖范围与未验证范围。与不调用 LLM、直接读取原审查运行的程序化命令 [`review report`](materials.md) 不同，该叶是一次显式的报告作者调用，不签发正式批准。
+
+## 优化报告
+
+显式选择 `optimization-report` 可使用作者与根的 `@2.0.2` 版本，保持相同的 `root/author`、只读上限与四字段响应。它完整保留通用证据报告 Skill，并新增专用的[优化报告 Skill](../../../src/ergora/data/presets/agents/ergora-evidence-report-author-v2/skills/ergora-optimization-report/SKILL.md)与[占位结构模板](../../../src/ergora/data/presets/agents/ergora-evidence-report-author-v2/skills/ergora-optimization-report/assets/optimization-report-template.md)（模板全文作为上下文资源进入冻结 prompt）。既有的 `evidence-report` 选择仍为 `@1.0.2`。
+
+请提供完整原任务、算法/计算/数据流分析（例如原 `training-flow-map` 结果）、冗余证据、基线以及每次保留试次的完整配置、实际输出路径、原始测量与质量检查。报告依次涵盖范围/目标、源码流与冗余假设、可比基线/候选表格、诊断、决策与剩余瓶颈，完整保留组合配置、负结果、缺失证据以及实测/估算/未验证区分。不同阶段、硬件或有效工作量分表呈现，MFU 按需选用。该作者既不运行流图前驱，也不执行性能测量。
+
+```bash
+ergora composition install-preset optimization-report
+ergora composition show ergora-evidence-report 2.0.2 --material
+```
+
+随后沿用下文的授权与显式调用流程，将 `prepare-manifest` 版本替换为 `2.0.2` 并使用新的 manifest/输入/输出目录。原证据、静态 HTML 检查与显式导出义务保持不变。报告既不校验工作负载，也不构成性能验收。
+
+## 准备原始材料
+
+先通过原所有者读取机器可核验的证据，例如 [`composition inspect-run`](../definitions/workflows/leaf-calls.md#按精确-id-读取原组合运行) 返回的完整输入/prompt/结果、`review report --format json` 的完整覆盖观察、交接包中显式选中的完整材料，或[训练原实验与归档](../training/overview.md)。请保留原始 JSON/Markdown/日志，不要用报告替代它们；列表、摘要与有界窗口仅证明实际读取到的覆盖范围。
+
+在 UTF-8 `report-task.md` 中写明受众、问题、报告范围、来源身份/时间以及全文或明确选段。为每项来源提供路径/URL/原 run ID、已核验 SHA256/Git OID 及核验原始字节的责任方；仅提供身份字符串时，作者须将其标注为操作员提供（字符串不能自证匹配）。将缺失附件、失败尝试、少数反对意见、未完成成员与未运行检查一并交予作者。性能与质量主张还须提供真实基线/候选、固定工作负载/配置/环境、原始数据、单位、样本/窗口以及独立正确性/质量覆盖。
+
+任务末尾可附如下要求：
+
+```text
+请根据以下材料为维护者撰写一份证据报告。先直接回答问题，为每条主张引用来源 ID，
+区分原始记录、推论、建议与未验证范围。保留失败、反对意见与缺失覆盖。
+同时返回 Markdown 与完整静态 HTML；缺少测量数据时使用说明图或表格。
+仅使用下方实际提供的材料，不得编造未读来源或实测数字。
+```
+
+若输出面向公开，请先准备可公开的来源内容与逻辑标识，私密原件保持原有访问边界。该只读叶不会自动读取仓库、抓取网页、执行解析器/profiler 或运行工作流前驱。
+
+## 固定定义并显式调用
+
+复用[完整 manifest 与单叶输入](../definitions/workflows/leaf-calls.md#准备完整的单叶输入)。先完成[项目登记](../projects/registration.md)与实际后端认证；导入定义仅发布到本地定义库，不安装 CLI、不改项目绑定也不授予执行权限。
+
+```bash
+ergora composition install-preset evidence-report
+ergora composition show ergora-evidence-report 1.0.2 --material
+```
+
+按新根的精确只读上限保存 `report-grant.json`：
+
+```json
+{
+  "schema_version": 1,
+  "permissions": {"read": ["definitions"], "write": [], "shell": false, "network": []},
+  "limits": {"depth": 4, "instances": 8, "concurrency": 1, "material_bytes": 131072}
+}
+```
+
+```bash
+ergora composition prepare-manifest ergora-evidence-report 1.0.2 \
+  --grant ./report-grant.json --directory ./report-manifest
+ergora composition prepare-from-manifest ./report-manifest root/author \
+  --task ./report-task.md --directory ./report-input --max-prompt-bytes 250000
+ergora composition verify-input ./report-input --material
+ergora composition check-input my-project ./report-input --mode text-only --backend codex
+ergora composition run-input my-project ./report-input --mode text-only --backend codex \
+  --backend-reason "Explicit report author selection" --timeout 300
+ergora composition inspect-run my-project RUN_ID > ./report-observation.json
+```
+
+完整 Skill 自包含，在 `text-only` 模式下直接内联即可，无需 MCP 附件或新工具授权。`max-prompt-bytes` 约束完整 UTF-8 prompt 长度，不承诺模型上下文容量。内置作者要求 Codex `gpt-6.2-sol` 且思考强度至少 `high`，覆盖须满足该定义下限；其他后端示例仅适用于未声明此下限的自定义定义且仍须通过角色/模式准入。必要时通过 `--codex-config` 提供操作员既有 provider 配置，模板不存 provider 凭据。准入检查不调用模型，也不证明安装或认证。失败不自动回退或隐式重发；失败、未知或超时的原运行须保留并沿原所有者对账。
+
+## 检查原结果并导出阅读视图
+
+核对观察结果中的 `run.status` 以及 `input.available`、`prompt.available` 和 `result.available`；仅凭 CLI 退出码 0 不能认定报告成功。完整原结果位于 `result.document`，外层沿用 `summary` 与 `artifacts.response`，其中 `response` 为编写提示约定的 JSON 字符串：
+
+|字段|作者输出|
+|---|---|
+|`markdown`|含来源与限制的完整 Markdown 报告|
+|`html`|结论、数值、来源与限制一致的完整静态 HTML；仅在明确只请求 Markdown 时可为空|
+|`sources`|包含 `id`/`reference`/`identity`/`coverage` 字符串字段的对象数组，记录实际读取与身份核验覆盖|
+|`limitations`|缺失、未读、未验证或不适用范围的字符串数组|
+
+这是提示词约定，并非额外的可信运行时 schema。外层结果信封有效不证明内层 JSON 合法、事实准确、双视图一致、CSP 有效或浏览器布局已检查。请先审阅原结果、保留观察记录与全部原始机器可读材料，再显式导出到新目录，例如：
+
+```bash
+python - ./report-observation.json ./report-views <<'PY'
+import json
+from pathlib import Path
+import sys
+
+observation = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if observation["run"]["status"] != "succeeded" or not all(
+        observation[name]["available"] for name in ("input", "prompt", "result")):
+    raise SystemExit("原报告运行或材料不完整，请保留并核查")
+response = observation["result"]["document"]["artifacts"]["response"]
+report = json.loads(response)
+destination = Path(sys.argv[2])
+destination.mkdir()
+(destination / "report.json").write_bytes(response.encode("utf-8"))
+(destination / "report.md").write_bytes(report["markdown"].encode("utf-8"))
+if report["html"]:
+    (destination / "report.html").write_bytes(report["html"].encode("utf-8"))
+PY
+```
+
+导出仅解码原模型字符串，既不覆盖原件，也不手工改写 HTML 冒充 Agent 输出。打开 HTML 前须检查来源与摘录均已转义，不含脚本、事件处理器、远端样式/图片/字体、iframe 或表单；完整自包含页面应包含严格的 meta CSP。Markdown、来源表与 HTML 必须在结论、失败与限制上保持一致，量化图表须引用真实原始数据。若输出不合适，保留首次结果并显式发起新调用另存新版本；导出不是自动批准或重试机制。
+
+HTML 导航、表格、内联 SVG 与原生折叠元素仅为阅读辅助，页面本身不具执行、批准、采用或发布效力。静态检查、模型建议与实际证据验收须分开记录；对外发布、训练、候选采用与人工放行沿用各自既有授权与所有者。
+
+随包[证据报告 Skill](../../../src/ergora/data/presets/agents/ergora-evidence-report-author/skills/ergora-evidence-report/SKILL.md) 定义了作者方法与输出义务。
+
+继续阅读：[读取原始证据与导出候选](../development/evidence-and-export.md) · [读取训练证据与精确批准](../training/evidence-and-approval.md)。

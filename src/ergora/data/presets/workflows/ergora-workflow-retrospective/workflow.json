@@ -1,0 +1,107 @@
+{
+  "schema_version": 2,
+  "id": "ergora-workflow-retrospective",
+  "version": "1.0.2",
+  "description": "Source-bound root workflow proposal and complementary readonly review; original import and manifest selection remain separate.",
+  "resources": [
+    {
+      "id": "ergora-workflow-retrospective-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "bc1b85ffe2d57fe9859f0d6920a4dc320a0b8d90023035752e78a4d282ea5935"
+    },
+    {
+      "id": "ergora-workflow-retrospective-evidence-skill",
+      "kind": "skill",
+      "path": "skills/ergora-workflow-retrospective",
+      "digest": "7403b8797b815d7fafb8f23ab0c2fcc70d39ad9d164c44dbf503ebca01f977e1"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "propose",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-workflow-retrospective-author",
+        "version": "1.0.2",
+        "digest": "449931355938b767db245f1ed49d7500399a8b249a10d6bbeba2bc44402e07a7"
+      },
+      "role": "implementer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "review",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-workflow-retrospective-reviewer",
+        "version": "1.0.2",
+        "digest": "1fd38588e9099160db65c2461d1fab3041edf3c48c03224c452ba801ddec5f4a"
+      },
+      "role": "reviewer",
+      "depends_on": [
+        "propose"
+      ],
+      "inputs": {
+        "task": {
+          "node": "propose",
+          "output": "result"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      },
+      "review_requirement": "required"
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "review"
+      ]
+    }
+  ]
+}

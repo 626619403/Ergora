@@ -1,0 +1,164 @@
+{
+  "schema_version": 2,
+  "id": "ergora-training-proposal",
+  "version": "4.2.17",
+  "description": "Readonly shared optimization policy and explicit stage handoffs; selected topic descendants inherit complete methods and environment records. Independent leaves require caller-supplied predecessors.",
+  "resources": [
+    {
+      "id": "ergora-training-proposal-v4-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "c3f1b485543f15c0f38b7d682e356fcc7294e3e435d82469361eedae99d64c00"
+    },
+    {
+      "id": "ergora-bottleneck-optimization-skill",
+      "kind": "skill",
+      "path": "skills/ergora-bottleneck-optimization",
+      "digest": "e51c17e9f6e4e496638d4cf2558e438b3c41c35198cfc1e101d0c5394f460cb7"
+    },
+    {
+      "id": "ergora-library-environment-optimization-skill",
+      "kind": "skill",
+      "path": "skills/ergora-library-environment-optimization",
+      "digest": "bae9642f0bd4b86aafa1aef4bdf786eecdcc08d2856485c0a8c20e60a1c2dc4e"
+    },
+    {
+      "id": "ergora-environment-change-record",
+      "kind": "context",
+      "path": "context/environment-change-record.md",
+      "sha256": "d6f2e8f05a4ce52fddaa2fe42240df374c387eb164c6979e77684cc44d7936a9"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "flow",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-training-flow-map",
+        "version": "1.1.1",
+        "digest": "275742951ec2c6aaacbe985824c8bf3c9b996f3e6302e6d8e641bdaae84aa8b5"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "analysis",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-training-analysis",
+        "version": "2.2.3",
+        "digest": "d342f9b9b99f343819fd574be6318cda53621a99e3107bf53a8a960d81688952"
+      },
+      "depends_on": [
+        "flow"
+      ],
+      "inputs": {
+        "task": {
+          "input": "task"
+        },
+        "flow": {
+          "node": "flow",
+          "output": "result"
+        }
+      }
+    },
+    {
+      "id": "kernel",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-kernel-assessment",
+        "version": "1.2.1",
+        "digest": "1eb98e56e7b09b5f36881ed09d8a7dae3897347b7e5cf585e691280dc1a48035"
+      },
+      "depends_on": [
+        "analysis"
+      ],
+      "inputs": {
+        "task": {
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "analysis": {
+              "node": "analysis",
+              "output": "result"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "measurement",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-measurement-review",
+        "version": "2.0.2",
+        "digest": "5042a91a1a214930935c1d5df5cdf0b1d8bebe092136f3fbc9346980976ea688"
+      },
+      "depends_on": [
+        "flow",
+        "analysis",
+        "kernel"
+      ],
+      "inputs": {
+        "task": {
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "flow": {
+              "node": "flow",
+              "output": "result"
+            },
+            "analysis": {
+              "node": "analysis",
+              "output": "result"
+            },
+            "kernel": {
+              "node": "kernel",
+              "output": "result"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "flow",
+        "analysis",
+        "kernel",
+        "measurement"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "schema_version": 2,
+  "id": "ergora-refactoring-delivery",
+  "version": "1.2.9",
+  "description": "Use the original large-change six-stage owner with preparation, scoped refactoring and independent review.",
+  "resources": [
+    {
+      "id": "ergora-refactoring-delivery-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "c02e13d5d3813c1a01319070f7de0bf5b2da8966c392f0dd7645f69db9bbbff7"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [
+      "workspace"
+    ],
+    "shell": true,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "review",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "preparation",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-development-preparation",
+        "version": "1.3.3",
+        "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "work",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-refactoring-work",
+        "version": "1.1.3",
+        "digest": "7929a2debd2d05f2048929305d3c80cf666d5e38b9adb459f7f17c6c0cf95c9f"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "review",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-delivery-review",
+        "version": "1.2.8",
+        "digest": "5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40"
+      },
+      "depends_on": [
+        "work"
+      ],
+      "inputs": {
+        "task": {
+          "node": "work",
+          "output": "result"
+        }
+      }
+    }
+  ]
+}

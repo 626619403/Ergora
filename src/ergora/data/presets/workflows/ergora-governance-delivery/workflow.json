@@ -1,0 +1,90 @@
+{
+  "schema_version": 2,
+  "id": "ergora-governance-delivery",
+  "version": "1.2.9",
+  "description": "Govern an existing repository while preserving its accepted behavior and boundary policy.",
+  "resources": [
+    {
+      "id": "ergora-governance-delivery-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "f2f8e08889d97ff4575d8a709330241bc6f685729995d8a2522a19a844fe1135"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [
+      "workspace"
+    ],
+    "shell": true,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "review",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "preparation",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-development-preparation",
+        "version": "1.3.3",
+        "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "work",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-governance-work",
+        "version": "1.1.3",
+        "digest": "54c1c107ba60b4beaf535d179f0ed1c897a3f52c19f6e5c69494060993ee6c62"
+      },
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      }
+    },
+    {
+      "id": "review",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-delivery-review",
+        "version": "1.2.8",
+        "digest": "5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40"
+      },
+      "depends_on": [
+        "work"
+      ],
+      "inputs": {
+        "task": {
+          "node": "work",
+          "output": "result"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "ergora-opt-megatron-fsdp-expert",
+  "version": "1.1.1",
+  "description": "Readonly megatron fsdp specialist: Inspect parameter/optimizer sharding, actual state ownership, checkpoint format and restored next-update equivalence.",
+  "roles": [
+    "performance-analyst",
+    "planner"
+  ],
+  "specialties": [
+    "megatron-fsdp",
+    "source-bound-optimization"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-opt-megatron-fsdp-expert-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "aa8146171fc7e972a4b4b337295669c7d9ef4304e3890e252aa40a8f59fde67e"
+    },
+    {
+      "id": "ergora-opt-megatron-fsdp-proposal-context",
+      "kind": "context",
+      "path": "context/megatron-fsdp.md",
+      "sha256": "a0d3762f3cb21570bfc04b4f51f91ab6da22b35134374acb220dc429d78dd6ea"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

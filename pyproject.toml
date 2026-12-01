@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=78", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ergora"
+version = "0.1.0"
+description = "Project contracts and evidence for multi-agent delivery and continuous improvement"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6.0.2,<7", "jsonschema>=4.24.0,<5"]
+
+[project.scripts]
+ergora = "ergora.interfaces.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff==0.12.3", "pyright==1.1.411", "build>=1,<2", "httpx>=0.28,<0.29", "supervisor==4.3.0; sys_platform == 'linux'"]
+gepa = ["gepa==0.1.4"]
+temporal = ["temporalio==1.34.0"]
+task-mcp = ["mcp==2.3.0"]
+web = ["fastapi==0.162.0", "uvicorn==0.54.0"]
+gpu = ["nvidia-ml-py==12.575.51; sys_platform == 'linux'"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ergora", "ergora.*"]
+exclude = ["ergora.data*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+ergora = ["data/**/*", "data/**/.*"]
+
+[tool.setuptools.exclude-package-data]
+ergora = ["**/__pycache__/*", "**/*.pyc", "**/*.pyo"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = [".ergora", "build", "dist", ".git", ".venv*"]
+addopts = "--strict-markers --strict-config"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+force-exclude = true
+extend-exclude = ["src/ergora/data", ".ergora", "build", "dist"]
+
+[tool.ruff.lint]
+# Deeper lint set: syntax/errors (E, F), bugbear (B), import order (I), Python 3.11+ upgrades (UP),
+# simplifications (SIM), Ruff rules (RUF), high-signal security rules (S*), and zero-noise Pylint
+# refactor checks (PLR0124/0133/0206/1711/1714/1733/1736/5501).
+# Structural complexity checks (C901, PLR0911, PLR0912, PLR0913, PLR0915) use Ruff's defaults
+# (10 / 6 / 12 / 5) except max-statements = 100 to prevent micro-function over-splitting.
+select = [
+  "E", "F", "B", "I", "UP", "SIM", "RUF",
+  "S102", "S105", "S106", "S107", "S110", "S301", "S324", "S501", "S506", "S602",
+  "PLR0124", "PLR0133", "PLR0206", "PLR1711", "PLR1714", "PLR1733", "PLR1736", "PLR5501",
+]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.pylint]
+max-statements = 100
+
+[tool.ruff.lint.isort]
+known-first-party = ["ergora"]
+
+[tool.ruff.format]
+quote-style = "preserve"
+indent-style = "space"
+
+[tool.pyright]
+pythonVersion = "3.11"
+pythonPlatform = "Linux"
+typeCheckingMode = "basic"
+include = ["src/ergora", "tests"]
+exclude = ["src/ergora/data", ".ergora", "build", "dist"]
+extraPaths = [
+    "src",
+    "src/ergora/data/reference/platform/local",
+    "src/ergora/data/reference/platform/upstream",
+    "src/ergora/data/reference/platform/upstream/platform",
+    "src/ergora/data/reference/platform/upstream/temporal",
+]

@@ -1,0 +1,110 @@
+{
+  "description": "Gather complementary reviews of the same exact verified candidate.",
+  "id": "ergora-delivery-review",
+  "inputs": [
+    "task"
+  ],
+  "limits": {
+    "concurrency": 4,
+    "depth": 8,
+    "instances": 128,
+    "material_bytes": 1000000
+  },
+  "nodes": [
+    {
+      "depends_on": [],
+      "id": "structure",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-structure-review",
+        "version": "1.0.3",
+        "digest": "a14d343691153bfadf8a6071eb01dfe6485f9e793ef741fe43a3250c75d2e974"
+      }
+    },
+    {
+      "depends_on": [],
+      "id": "correctness",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-correctness-review",
+        "version": "1.0.3",
+        "digest": "7b365ce7d61396440e9845db29bb941185d19d3ae90eba3d9cdf7b6637c85244"
+      }
+    },
+    {
+      "depends_on": [],
+      "id": "test-value",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-test-value-review",
+        "version": "1.0.3",
+        "digest": "f57b4582947fcd777b10f97870f2962786c7e9785141221c6447d83bef6473cb"
+      }
+    },
+    {
+      "depends_on": [],
+      "id": "measurement",
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-measurement-review",
+        "version": "2.0.2",
+        "digest": "5042a91a1a214930935c1d5df5cdf0b1d8bebe092136f3fbc9346980976ea688"
+      }
+    },
+    {
+      "depends_on": [
+        "structure",
+        "correctness",
+        "test-value",
+        "measurement"
+      ],
+      "id": "gather",
+      "join": "all"
+    }
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "permissions": {
+    "network": [],
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "shell": false,
+    "write": []
+  },
+  "resources": [
+    {
+      "id": "ergora-delivery-review-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "fd762aa3341b60386616d7d099ecffa7a604b58ca9045a7d1982d7c111e995a1"
+    }
+  ],
+  "schema_version": 2,
+  "version": "1.3.8"
+}

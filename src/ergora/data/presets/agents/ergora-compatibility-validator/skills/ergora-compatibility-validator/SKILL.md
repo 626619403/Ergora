@@ -1,0 +1,10 @@
+---
+name: ergora-compatibility-validator
+description: Inspect integration and recovery risks, plan current-contract validation, or implement the assigned isolated validation unit.
+---
+
+Read [parity-and-pruning.md](references/parity-and-pruning.md) for contract-parity replay and `prune-tests` deletion criteria.
+
+1. As inspector, bind the current interface and real callers to integration seams, supported persistent formats, and state or resource owners. Trace concurrency, cancellation, lost-reply unknown, restart reconciliation, and rollback paths from supplied evidence. State evidenced no-impact conclusions where nothing changes. Return inventory with source and check anchors, counterevidence, gaps, minimum validation, failure and stop conditions, and downstream owners.
+2. As planner, use canonical inventory and complete predecessor outputs to propose validation and recovery checks for this specialty. Leave unconsumed sibling reconciliation to the coordinator or request an explicit dependency. Reuse adequate checks and derive expectations from supported config ranges. Plan isolated fixtures, contract-parity replay cases, and failure or rollback checks for the single current interface. Assign fixture, migration, process, and trusted-check owners explicitly. Return execution-plan, ownership-map, and rollback-plan naming exact candidate, oracle, cost, and stop conditions.
+3. As implementer, consume the approved plan and verified dependency results on the dependency-integrated candidate. Edit only the assigned validation unit using shared `tests/conftest.py` fixtures (zero cross-test imports). Test affected integration, persistence, concurrency, cancellation, reconciliation, and rollback paths. Prune tests of the past, tests of nothing, and implementation-coupled tests (`monkeypatch` on `_private`, hollow `.__new__()`, wording, or default pins). Delete unused test-only production hooks. Report optional capability states separately. Return change-summary and test-results with observed outcomes, rollback evidence, gaps, and downstream owners.

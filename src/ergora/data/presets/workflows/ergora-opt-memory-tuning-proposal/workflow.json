@@ -1,0 +1,125 @@
+{
+  "schema_version": 2,
+  "id": "ergora-opt-memory-tuning-proposal",
+  "version": "1.2.2",
+  "description": "Limited readonly memory tuning proposal; complete optimization requires a shared training-proposal ancestor.",
+  "resources": [
+    {
+      "id": "ergora-opt-memory-tuning-proposal-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "1e1ab4735a10b995e27aedbf22ff6231cf57ac28341235002f4cbf4df66246bd"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "specialist",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-opt-memory-tuning-expert",
+        "version": "1.1.2",
+        "digest": "2e70ba5f90f00987fc050787a1cf68bfb0b3bc3a32e9c314c674880b3c18a13e"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "design",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-experiment-designer",
+        "version": "2.1.1",
+        "digest": "90cca8c6d2b453518007043ef3fb0475b0bc62a405badcdb4cd440f6daecb3af"
+      },
+      "role": "experiment-planner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "analysis-results",
+      "join": "all",
+      "depends_on": [
+        "specialist",
+        "design"
+      ]
+    },
+    {
+      "id": "measurement",
+      "ref": {
+        "kind": "workflow",
+        "id": "ergora-measurement-review",
+        "version": "2.0.2",
+        "digest": "5042a91a1a214930935c1d5df5cdf0b1d8bebe092136f3fbc9346980976ea688"
+      },
+      "depends_on": [
+        "analysis-results"
+      ],
+      "inputs": {
+        "task": {
+          "node": "analysis-results",
+          "output": "result"
+        }
+      }
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "specialist",
+        "design",
+        "measurement"
+      ]
+    }
+  ]
+}

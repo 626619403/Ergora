@@ -1,0 +1,295 @@
+"""Immutable record decoding and bounded file trees with original content identity."""
+
+import ctypes
+import errno
+import hashlib
+import json
+import math
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+INPUT_LIMIT = 1_048_576
+
+
+def canonical_json_bytes(value: object) -> bytes:
+    """Encode structured JSON deterministically without NaN/Infinity."""
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')
+
+
+def canonical_sha256(value: object) -> str:
+    """Compute the canonical SHA-256 digest of a JSON-compatible value."""
+    return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
+
+
+def check_document_tree(value: Any, label: str) -> None:
+    """Apply the standard depth and element bound to a decoded document tree."""
+    pending, values = [(value, 1)], 0
+    while pending:
+        item, depth = pending.pop()
+        values += 1
+        if depth > 64 or values > 100_000:
+            raise ValueError(f"{label} exceeds 64 levels / 100000 values")
+        if isinstance(item, dict):
+            pending.extend((child, depth + 1) for pair in item.items() for child in pair)
+        elif isinstance(item, list):
+            pending.extend((child, depth + 1) for child in item)
+
+
+def parse_json(text: str, label: str, *, finite: bool = False, bounded: bool = False) -> Any:
+    """Decode JSON; observation callers can require finite and bounded data trees."""
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError(f"Duplicate JSON key in {label}: {key}")
+            value[key] = item
+        return value
+
+    def number(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite JSON number in {label}: {token}")
+        return value
+
+    value = json.loads(text, object_pairs_hook=unique, parse_float=number if finite else None,
+                       parse_constant=number if finite else None)
+    if bounded:
+        check_document_tree(value, label)
+    return value
+
+
+def observation_bytes(value: Any, limit: int = INPUT_LIMIT) -> bytes:
+    """Encode a bounded finite JSON observation and enforce its complete byte limit."""
+    pending, count = [(value, 0)], 0
+    while pending:
+        item, depth = pending.pop()
+        count += 1
+        if depth > 64 or count > 100_000:
+            raise ValueError('Configuration observation exceeds its complete bounds')
+        if isinstance(item, dict):
+            if not all(isinstance(key, str) for key in item):
+                raise ValueError('Configuration observation keys must be strings')
+            pending.extend((child, depth + 1) for child in item.values())
+        elif isinstance(item, list):
+            pending.extend((child, depth + 1) for child in item)
+        elif item is not None and type(item) not in (str, bool, int, float):
+            raise ValueError('Configuration observations must be finite JSON values')
+    try:
+        raw = json.dumps(value, sort_keys=True, ensure_ascii=False,
+                         separators=(',', ':'), allow_nan=False).encode('utf-8')
+    except (ValueError, UnicodeError, RecursionError) as error:
+        raise ValueError('Configuration observations must be finite bounded JSON') from error
+    if len(raw) > limit:
+        raise ValueError('Configuration observation exceeds its complete read capacity')
+    return raw
+
+
+def relative_input_path(value: Any) -> str:
+    """Validate an ordinary normalized POSIX relative path without traversal segments."""
+    if (not isinstance(value, str) or not value or '\\' in value or '\x00' in value
+            or PurePosixPath(value).is_absolute() or str(PurePosixPath(value)) != value
+            or any(part in ('.', '..') for part in value.split('/'))):
+        raise ValueError('Configuration input paths must be ordinary relative paths')
+    return value
+
+
+def check_input_path(path: Path | str, root: Path | str) -> Path:
+    """Ensure a relative path beneath root contains no symlinks or reparse points."""
+    selected_path, selected_root = Path(path), Path(root)
+    relative_input_path(selected_path.relative_to(selected_root).as_posix())
+    for candidate in (selected_path, *selected_path.parents):
+        try:
+            linked = is_link(candidate)
+        except FileNotFoundError:
+            continue
+        if linked:
+            raise ValueError('Configuration input publications cannot use symlinks or reparse points')
+    return selected_path
+
+
+def read_raw(path: Path | str, limit: int = INPUT_LIMIT) -> bytes:
+    """Read an ordinary bounded file without waiting on a FIFO or following links."""
+    selected = Path(path)
+    check_input_path(selected, selected.parent)
+    descriptor = os.open(selected, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+                         | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
+    with os.fdopen(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('Configuration inputs require ordinary files')
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError('Complete configuration publication exceeds its read capacity')
+    return raw
+
+
+def fsync_directory(directory: Path) -> None:
+    """Flush directory entry updates on POSIX filesystems that support O_DIRECTORY."""
+    if not hasattr(os, 'O_DIRECTORY'):
+        return
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0))
+    try:
+        try:
+            os.fsync(descriptor)
+        except InterruptedError:
+            os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write_atomic_bytes(path: Path, data: bytes, *, mode: int = 0o600, exclusive: bool = False) -> None:
+    """Durably write bytes via a sibling temp file, fsync, atomic link/replace, and parent fsync."""
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.pending-')
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            if os.name != 'nt':
+                os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if exclusive:
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
+        fsync_directory(path.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def write_atomic_text(path: Path, content: str, *, mode: int = 0o600, exclusive: bool = False) -> None:
+    """Durably write UTF-8 text with LF newlines via write_atomic_bytes."""
+    write_atomic_bytes(path, content.encode('utf-8'), mode=mode, exclusive=exclusive)
+
+
+def read_regular_bytes(path: Path, *, max_bytes: int | None = None) -> bytes:
+    """Read a regular non-symlink file using O_NOFOLLOW, O_NONBLOCK and fstat verification."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f'Refusing symlink path: {path.name}') from error
+        raise
+    with os.fdopen(descriptor, 'rb') as stream:
+        details = os.fstat(stream.fileno())
+        if not stat.S_ISREG(details.st_mode):
+            raise ValueError(f'Expected a regular file: {path.name}')
+        if max_bytes is not None:
+            if details.st_size > max_bytes:
+                raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
+            raw = stream.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
+            return raw
+        return stream.read()
+
+
+def decode_record(raw: bytes) -> dict:
+    def pairs(items):
+        value = {}
+        for key, item in items:
+            if key in value:
+                raise ValueError('Duplicate execution record key: ' + key)
+            value[key] = item
+        return value
+
+    def number(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError('Execution records require finite JSON numbers')
+        return value
+
+    try:
+        value = json.loads(raw.decode('utf-8'), object_pairs_hook=pairs,
+                           parse_constant=number, parse_float=number)
+    except (UnicodeError, RecursionError) as error:
+        raise ValueError('Execution record is not complete UTF-8 JSON') from error
+    if not isinstance(value, dict):
+        raise ValueError('Execution record must be a JSON object')
+    return value
+
+
+def manifest_digest(files: dict) -> str:
+    """Original Skill identity, shared by on-disk and proposed file manifests."""
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def is_link(path: Path) -> bool:
+    details = path.lstat()
+    return stat.S_ISLNK(details.st_mode) or bool(
+        getattr(details, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _hash_regular_entry(path: Path, *, label: str) -> tuple[int, str, int]:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f"{label} bundles cannot contain symlinks, reparse points or .git") from error
+        raise
+    with os.fdopen(descriptor, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError(f"{label} bundles cannot contain special files: {path.name}")
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        return opened.st_size, digest, stat.S_IMODE(opened.st_mode) & 0o111
+
+
+def inventory_tree(directory: Path, *, label: str = "Skill", max_directories: int | None = None,
+                   max_depth: int | None = None) -> tuple[str, dict, list[str]]:
+    if is_link(directory) or not directory.is_dir():
+        raise ValueError(f"{label} bundles require a real directory without symlinks or reparse points")
+    files, total, directories = {}, 0, []
+    pending = [(directory, 0)]
+    while pending:
+        parent, depth = pending.pop()
+        for path in parent.iterdir():
+            if is_link(path) or path.name == ".git":
+                raise ValueError(f"{label} bundles cannot contain symlinks, reparse points or .git")
+            details = path.lstat()
+            if stat.S_ISDIR(details.st_mode):
+                directories.append(path.relative_to(directory).as_posix())
+                if ((max_directories is not None and len(directories) > max_directories) or
+                        (max_depth is not None and depth >= max_depth)):
+                    raise ValueError(f"{label} bundle exceeds directory count or depth limit")
+                pending.append((path, depth + 1))
+            elif stat.S_ISREG(details.st_mode):
+                size, digest, executable_bits = _hash_regular_entry(path, label=label)
+                total += size
+                if total > 10_000_000 or len(files) >= 500:
+                    raise ValueError(f"{label} bundle exceeds 10 MB / 500 files")
+                files[path.relative_to(directory).as_posix()] = {
+                    "sha256": digest, "executable_bits": executable_bits}
+            else:
+                raise ValueError(f"{label} bundles cannot contain special files: {path.name}")
+    files = dict(sorted(files.items()))
+    digest = manifest_digest(files)
+    return digest, files, sorted(directories)
+
+
+def digest_tree(directory: Path) -> tuple[str, dict]:
+    """Keep the established Skill interface, identity and directory acceptance."""
+    digest, files, _ = inventory_tree(directory)
+    return digest, files
+
+
+def publish_directory(staged: Path, destination: Path) -> None:
+    """Publish once without replacing even a concurrently created empty directory."""
+    if os.name == "nt":
+        staged.rename(destination)
+    elif sys.platform == "linux":
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        if rename is None:
+            raise ValueError("Atomic directory publication requires Linux renameat2 or Windows")
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        if rename(-100, os.fsencode(staged), -100, os.fsencode(destination), 1) != 0:  # AT_FDCWD, RENAME_NOREPLACE
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), str(destination))
+        fsync_directory(destination.parent)
+    else:
+        raise ValueError("Atomic directory publication is supported on Linux and Windows")

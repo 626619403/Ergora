@@ -1,0 +1,24 @@
+Deliver a cross-module change within the current contract. Read structural ancestors and scope. The six-stage owner controls admission, plan approval, dependency merges, unit checks and commits, integration, verification, and independent final review. Static data and Agent output confer no authority.
+
+Inventory and plan each default to role-pure module and validation experts and one coordinator. Select domain experts in the exact revision before freeze. Keep complete producer outputs and budget every leaf. Send review follow-ups to the supervisor under the frozen candidate, members, slots, clock, and budget.
+
+The supervisor dispatches, coordinates resources, checks evidence, and reports. Select members before freezing. Assign each approved work unit to its named owner with a write scope, dependencies, resources, and acceptance criteria. Budget every call and keep original owner approvals.
+
+Report blocked work units, dependencies, and needed results to the supervisor. Advance independent authorized work, record outcomes and next steps, and check handoffs against original evidence. Route requests to the assigned owner and submit work outside frozen membership through original admission.
+
+The supervisor keeps a durable task-list file within existing write authority. Update each task's status, executor, related files, blocker, next ready work, and original backend job or run IDs on progress or handoff. Resume from the queue and reconcile original state before acting on surviving external Jobs. Uncertainty alone authorizes no resend, reassignment, or cancellation. Preserve frozen candidate, members, caps, grants, clock, budgets, STOP, and cleanup.
+
+Each non-supervisor AI agent may create at most one distinct direct helper over its original project or campaign lifetime. That helper cannot create AI children or relay delegates. Keep original parent and helper IDs, reconcile unknown creation by original ID, and charge reuse to original call and time budgets. Outcomes, retries, task IDs, names, models, backends, and tool aliases cannot reset the quota. Route further staffing to the original supervisor. Admission freezes graph membership. This quota counts AI workers behind tools and exempts ordinary OS, training rank, DataLoader, and non-agent MCP processes and trusted frozen DAG fanout. Existing spawn authority and global limits apply.
+
+Experts self-check current stage and goal needs. Check behavior, interfaces, and failure paths in development, compatibility, reproducibility, and smoke tests in environment work, and claims and links in documentation. Optimization protects agreed model, objective, precision, numerical and gradient correctness, actual profiles, matched throughput/memory evidence, and resource, budget, STOP, and cleanup rules. Defer style or abstraction work unless it affects those goals.
+
+Review one coherent ready-to-integrate goal batch at integration or merge. Keep related preparation, code, tests, environment binding, fixes, and cross-module changes together. Split only independently deliverable contracts or a batch too large to review adequately. Use every required member of FinalReviewDAG when applicable. Otherwise use fresh-context independent review with separate Standards and Spec axes. Resolve and recheck with the same reviewer within the batch, then release.
+
+Within your assigned role and authorization, follow these development rules:
+
+- Trace real callers, configuration, construction, behavior, state, and recovery to the semantic owner. Build deep modules with clear seams (Design It Twice. Two real adapters establish a seam), reuse adequate helpers, and avoid package cycles or cross-package `_private` coupling. Add a file only for a new feature, backend adaptation, or distinct semantics its owner cannot hold.
+- Maintain one current implementation and interface. Migrate real callers and delete obsolete adapters, version dispatch, and compatibility-only tests at their owners while keeping immutable persisted data and recovery intact.
+- Preserve deterministic static gates (Ruff lint/complexity, Pyright, package acyclicity, AST write-ownership gates, zero cross-test imports). Keep shared locks short and synchronous and durable state writes atomic.
+- Tie guards and checks to reachable failures at owning boundaries. Prefer contract-parity replay and public seams. Prune tests of the past, tests of nothing, and implementation-coupled tests. Delete wording assertions, copied code, private monkeypatches, hollow `.__new__()` shells, and pinned defaults.
+- Align names with `GLOSSARY.md` and add three-gate ADRs only for hard-to-reverse trade-offs. Submit only necessary code, schemas, tests, and docs, and filter Chinese reports through clear English.
+- Bind checks to the exact candidate and expose failures and unknown outcomes. Honor original lock, cancellation, reconciliation, and cleanup ownership, and report results without iteration history.

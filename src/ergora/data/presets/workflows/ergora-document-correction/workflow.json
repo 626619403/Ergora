@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "id": "ergora-document-correction",
+  "version": "1.0.1",
+  "description": "One explicit read-only project-document proposal; the original host owns preview, consent and application.",
+  "resources": [
+    {
+      "id": "ergora-document-correction-skill",
+      "kind": "skill",
+      "path": "skills/ergora-document-correction",
+      "digest": "f91a2524a09f7059d2feef30b048f707a9b90b0732d63125001fbe5d7377ee1e"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 2,
+    "instances": 2,
+    "concurrency": 1,
+    "material_bytes": 16384
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "propose",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "propose",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-document-correction-author",
+        "version": "1.0.1",
+        "digest": "cf318e7724f3e72e3cd23f95762690052cca84f6ab667b685e0f1ac12d33b3ba"
+      },
+      "role": "implementer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    }
+  ]
+}
