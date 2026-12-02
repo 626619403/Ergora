@@ -164,7 +164,7 @@ def test_cli_http_and_application_share_the_same_offline_observation(experiments
                                       training.inspect(state, 'demo', 'alpha'))]:
             response = client.get(path)
             assert response.status_code == 200 and response.json() == expected
-            cli = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(state.root), 'training', *args],
+            cli = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(state.root), 'run', 'training', *args],
                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
             assert cli.returncode == 0, cli.stderr
             assert json.loads(cli.stdout) == expected

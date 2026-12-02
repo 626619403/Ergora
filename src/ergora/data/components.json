@@ -715,6 +715,17 @@
     "forgekernel": {
       "kind": "support",
       "implementation": "forgekernel",
+      "workflow_nodes": [
+        {
+          "capability": "kernel.generate",
+          "label": "Generate kernel candidate",
+          "label_zh": "生成内核候选",
+          "input": "request",
+          "output": "result",
+          "authorization": "prepared_campaign",
+          "stop": "local_process_only"
+        }
+      ],
       "layers": [
         "kernel"
       ],

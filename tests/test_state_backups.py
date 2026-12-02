@@ -302,7 +302,7 @@ def test_cli_maintenance_does_not_create_or_migrate_state_implicitly(archive_sta
     state, _, _ = archive_state
 
     def cli(home, *arguments):
-        return subprocess.run([sys.executable, "-m", "ergora", "--home", str(home), "state", *arguments],
+        return subprocess.run([sys.executable, "-m", "ergora", "--home", str(home), "ops", "state", *arguments],
                               capture_output=True, text=True, encoding="utf-8", timeout=20)
 
     absent = tmp_path / "absent"
@@ -333,7 +333,7 @@ def test_recovery_scope_rejects_omitted_or_replaced_temporal_target(registration
     expected = tmp_path / "scope.json"
 
     def inspect(*arguments):
-        return subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "state",
+        return subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "ops", "state",
                                "recovery-scope", project["id"], *arguments], capture_output=True,
                               text=True, encoding="utf-8", timeout=20)
 
@@ -409,7 +409,7 @@ def test_recovery_scope_verifies_shared_git_object_directories(registration, tmp
         db.execute("CREATE TABLE original (identity TEXT)")
 
     def inspect(*arguments):
-        return subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "state",
+        return subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "ops", "state",
                                "recovery-scope", project["id"], *arguments], capture_output=True,
                               text=True, encoding="utf-8", timeout=20)
 
@@ -481,7 +481,7 @@ def test_recovery_scope_reads_control_wal_without_writing_original(registration,
 
     inputs = original_inputs()
     assert set(inputs) == {database.name + suffix for suffix in ("", *sidecars)}
-    result = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "state",
+    result = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "ops", "state",
                              "recovery-scope", project["id"]], capture_output=True, text=True,
                             encoding="utf-8", timeout=20)
     assert result.returncode == 0, result.stderr

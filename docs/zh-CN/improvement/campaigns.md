@@ -24,20 +24,20 @@
 确认计划即可创建。`create` 命令会重新校验准入条件，并返回原 Workflow、首个 Run、计划 SHA-256 及已保存的调度器。所有 campaign 命令都必须使用相同的 `--home`。
 
 ```bash
-ergora campaign preview my-project first-plan campaign.json \
+ergora run campaign preview my-project first-plan campaign.json \
   --revision PROJECT_REVISION --plan-sha256 PLAN_FILE_SHA256
 
-ergora campaign create my-project first-plan campaign.json \
+ergora run campaign create my-project first-plan campaign.json \
   --revision PROJECT_REVISION --plan-sha256 PLAN_FILE_SHA256 --confirm
 
-ergora campaign worker my-project first-plan
+ergora run campaign worker my-project first-plan
 ```
 
 Worker 在前台监听该 Campaign 的专用队列。它会在同一队列上跟进经校验且已启用的 rollover（续跑），并在 Campaign 关闭时退出。如果被中断，重新运行 `worker` 命令即可继续处理原工作流。当 Temporal 在 Worker 就绪前就接受了启动请求，首个启动的 Worker 会处理原截止时间；即便截止时间已过，它也可以关闭原 Run。
 
 ```bash
-ergora campaign status my-project first-plan
-ergora campaign status my-project first-plan --online
+ergora run campaign status my-project first-plan
+ergora run campaign status my-project first-plan --online
 ```
 
 离线 `status` 无需 Temporal SDK，仅读取已保存的启动、停止与任务尝试记录。已保存的任务条目包含其本地 Run ID 与 Update ID，并报告 `status: not_requested`。在线 `status` 会校验原始启动 History，并分别报告 Temporal Run 状态以及任何观察到的工作流状态。当 Worker 离线时，运行中的工作流可能无法返回工作流状态。仅当能够校验原始完成记录时，才会报告到期阶段。
@@ -49,9 +49,9 @@ ergora campaign status my-project first-plan --online
 在 Linux / WSL2 上，请使用该 Campaign 原始登记参考安装中的 Supervisor。在 `campaign create` 保存并校验首个 Run 之后，通过同一控制主目录管理其 Worker。
 
 ```bash
-ergora campaign worker-service my-project first-plan start
-ergora campaign worker-service my-project first-plan status
-ergora campaign worker-service my-project first-plan stop --confirm
+ergora run campaign worker-service my-project first-plan start
+ergora run campaign worker-service my-project first-plan status
+ergora run campaign worker-service my-project first-plan stop --confirm
 ```
 
 该服务在已保存的 Campaign 队列上独占运行一个 Worker，启动命令退出后服务仍保持活动。若 Worker 在成功启动后意外退出，Supervisor 会自动拉起替代进程，且每次替换均受相同的 Campaign 与进程归属检查约束。在托管守护进程持有该队列期间，竞争性的前台 `worker` 调用会被拒绝。
@@ -75,8 +75,8 @@ Worker 会在启动窗口内重试瞬态连接失败与原 Run 校验读取；�
 在 Campaign 尚未关闭期间，同一本地操作者可在原队列上提交一次 Continue-As-New：
 
 ```bash
-ergora campaign rollover my-project first-plan --confirm
-ergora campaign status my-project first-plan --online --task-id verify-candidate
+ergora run campaign rollover my-project first-plan --confirm
+ergora run campaign status my-project first-plan --online --task-id verify-candidate
 ```
 
 续跑会保留原始目标、绝对截止时间、等待回执以及原生 Job 定位符。在线状态保持不可变的首个 `run_id`，并在核对两段 Temporal Run 历史及原等待与续跑 Update 决定后，暴露 `current_run_id` 与 `rollover.status: verified`。即使 Worker 暂不可用，经校验的续跑依然可以观察到。重启前台 Worker 或其既有服务所有者即可在同一队列上继续处理。
@@ -91,11 +91,11 @@ ergora campaign status my-project first-plan --online --task-id verify-candidate
 
 请使用同一本地 Unix 操作者与控制主目录。确认停止会将单次请求绑定到已保存的调度器以及原始首个 Run（或其经校验的已启用续跑后继）。
 
-请在原 Campaign 队列上运行当前版本的 `ergora campaign worker`，以便向 Temporal 投递 STOP。如果旧版 Worker 缺少 STOP 处理器，请先正常关闭旧 Worker，再启动当前版本 Worker。若配置了已授权的 Codex 接手方并绑定了首个 Run，即使 Temporal 或其 Worker 暂时无法接收该 Update，同一确认操作也会保存本地原生 STOP 屏障。
+请在原 Campaign 队列上运行当前版本的 `ergora run campaign worker`，以便向 Temporal 投递 STOP。如果旧版 Worker 缺少 STOP 处理器，请先正常关闭旧 Worker，再启动当前版本 Worker。若配置了已授权的 Codex 接手方并绑定了首个 Run，即使 Temporal 或其 Worker 暂时无法接收该 Update，同一确认操作也会保存本地原生 STOP 屏障。
 
 ```bash
-ergora campaign stop my-project first-plan --confirm
-ergora campaign status my-project first-plan --online
+ergora run campaign stop my-project first-plan --confirm
+ergora run campaign status my-project first-plan --online
 ```
 
 当 Worker 不可用时，预检返回退出码 1，且包含 `stop.remote_status: worker_unavailable` 与 `stop.retryable: true`。record-only Campaign 此时不会记录停止意图；启用了原生接手方的 Campaign 则可能显示 `stop.local_fence_saved: true`，表示已准备好意图但尚未发起 Update 尝试。待当前 Worker 运行起来后，重试同一命令即可发送该原意图。
@@ -139,14 +139,14 @@ PY
 使用上文的 `create` 命令，搭配新的 Campaign ID `fixed-check-plan`、当前项目修订版本以及 `campaign-with-checks.json` 精确字节的 SHA-256 进行创建，并在该 Campaign 的原队列上运行当前 Worker。
 
 ```bash
-ergora campaign observe-check my-project fixed-check-plan verify-baseline --confirm
-ergora campaign status my-project fixed-check-plan --online
+ergora run campaign observe-check my-project fixed-check-plan verify-baseline --confirm
+ergora run campaign status my-project fixed-check-plan --online
 ```
 
 在线状态会按 ID 报告 `tasks`。先确认 `verify-baseline` 为 `observed`，且 `verify-candidate` 为 `status: ready`、`eligible: true`，再提交依赖任务的观察：
 
 ```bash
-ergora campaign observe-check my-project fixed-check-plan verify-candidate --confirm
+ergora run campaign observe-check my-project fixed-check-plan verify-candidate --confirm
 ```
 
 `observe-check` 在记录观察之前会校验原 Job 的通过结果、清理状态与来源身份，并在返回结果中分别报告 `campaign_project_revision` 和 `job_project_revision`。遇到不确定的回复后，请读取在线状态并查找已保存的 `update_id`。当任务状态可用时，已保存但未解决的尝试会显示 `attempt_status: unknown` 且 `eligible: false`。STOP 与到期会关闭新观察的准入，而原有回执（包括对已保存尝试的对账）仍保持可读。固定检查执行器始终保留 Job 的所有权与执行权限。
@@ -158,7 +158,7 @@ ergora campaign observe-check my-project fixed-check-plan verify-candidate --con
 若在回复丢失后需要同时核对 Update 与原 Job，请显式指定冻结的任务 ID：
 
 ```bash
-ergora campaign status my-project fixed-check-plan --online --task-id verify-baseline
+ergora run campaign status my-project fixed-check-plan --online --task-id verify-baseline
 ```
 
 `task_observation_history` 标识原 Update 及其经校验的完成状态。`task_evidence.native_job` 携带已保存登记记录上原 Job 的状态、结果与清理字段，其 `native_observation_sha256` 是完整当前载荷的哈希。`correlation: matched` 要求该摘要等于经核验终态 Update 回执的 `observation_sha256`，且原 Job 身份与终态字段一致；`different_observation` 表示这些字段一致但完整载荷摘要不同；`pending` 表示 Job 可读但一致性尚未确立；`unavailable` 表示原 Job 证据缺失或未知；`contradictory` 表示原所有者拒绝了精确 Job 摘要，或原身份/终态字段不一致。
@@ -218,7 +218,7 @@ ergora campaign status my-project fixed-check-plan --online --task-id verify-bas
 在 Campaign 关闭后或 Worker 不可用时，使用在线状态读取原 History：
 
 ```bash
-ergora campaign status my-project fixed-check-plan --online --task-id verify-baseline
+ergora run campaign status my-project fixed-check-plan --online --task-id verify-baseline
 ```
 
 在 `readback_completion` 中读取经校验的受保护结果。如果同一任务的手动 Update 在竞态中落败，其在 `task_observation_history` 中的终态条目会保留原 Run ID 与 Update ID、已接受和已完成事件 ID、`status: failed`、`reason: readback_already_admitted` 及 `receipt: null`，原结果仍由该 Activity 提供。无论是读取状态还是重复观察，都不会投递第二次续跑。
@@ -261,7 +261,7 @@ ergora campaign status my-project fixed-check-plan --online --task-id verify-bas
 发布方中继服务须提供一次成功且已完成的 `workflow_run` 原始 JSON 正文、`X-GitHub-Delivery` 和 `X-Hub-Signature-256`。CLI 最多接受 131,072 字节正文，并针对精确字节校验签名。接收端通过指定的环境变量引用获取匹配密钥。
 
 ```bash
-ergora campaign receive-notice PROJECT CAMPAIGN --payload BODY.json \
+ergora run campaign receive-notice PROJECT CAMPAIGN --payload BODY.json \
   --delivery-id "$GITHUB_DELIVERY_ID" --signature "$GITHUB_SIGNATURE_256"
 ```
 
@@ -304,7 +304,7 @@ ergora campaign receive-notice PROJECT CAMPAIGN --payload BODY.json \
 
 对于托管训练任务指派，将 `assignment.waiting_task_id` 设为启用了 `wait_for_live: true` 且声明了接手方的 `training_full_result` 根任务。两个独立授权的原生会话须使用相同的已登记角色及权限代次，并选用原门禁来源与所选运行时匹配的待完成训练尝试。在首次 Temporal Start 之前，`campaign create` 会冻结并复核该精确已登记待完成尝试及其持久启动确认。Worker 会校验首个 `WorkflowExecutionStarted` 历史事件与原 A2 调度，并在 A2 认领前、拿到 A2 会话锁准备原生预留后以及载荷启动前一刻再次核查该待完成尝试。若待完成证明在预留前失效，将返回 `training_pending_unavailable`；预留后发生则由原原生所有者记录失败启动并确认清理。当共享槽位可用且原结果经核验通过时，A1 才会续跑。训练结果、槽位释放、进程清理与资源所有者的租约观察各自保留独立证据，原截止点与 STOP 屏障照常生效。在选中的 A1 时间线上，只要 A1 的唤醒调度、回读来源、已停止父轮次与角色权限仍全部核验通过且尚无 A1 预留，一条只读提示就会报告 A2 槽位释放尚未确认并建议重读原证据；当确认所有者释放、触发 STOP 或任一已核验证据失效时，该提示自动清除。[托管训练完整结果回读](#读取单次托管训练完整结果)
 
-如需并行运行两个独立授权的角色，请将各自的原验证来源与回读窗口分别冻结在各自的计划中，为每个接手方绑定该角色独立授权的原生会话及精确已停止父轮次，以互异的 Campaign ID 确认创建，并在各自的专用队列上分别运行 `ergora campaign worker PROJECT CAMPAIGN`。每个可选 `assignment` 在其所属 Campaign 内仅使用单一已登记角色与权限代次。对每个 Campaign 分别运行 `ergora campaign status PROJECT CAMPAIGN --online --task-id TASK` 核验原 Run、回读与原生回执，选中等待任务查看指派证据。如需停止某个 Campaign，在其 Worker 可用时针对目标 Campaign 执行 `ergora campaign stop PROJECT CAMPAIGN --confirm`，并在在线状态中核验其原 STOP 回执与关闭状态。[创建并运行 Campaign](#记录有限优化-campaign) · [停止原 Campaign](#停止原-campaign-计划)
+如需并行运行两个独立授权的角色，请将各自的原验证来源与回读窗口分别冻结在各自的计划中，为每个接手方绑定该角色独立授权的原生会话及精确已停止父轮次，以互异的 Campaign ID 确认创建，并在各自的专用队列上分别运行 `ergora run campaign worker PROJECT CAMPAIGN`。每个可选 `assignment` 在其所属 Campaign 内仅使用单一已登记角色与权限代次。对每个 Campaign 分别运行 `ergora run campaign status PROJECT CAMPAIGN --online --task-id TASK` 核验原 Run、回读与原生回执，选中等待任务查看指派证据。如需停止某个 Campaign，在其 Worker 可用时针对目标 Campaign 执行 `ergora run campaign stop PROJECT CAMPAIGN --confirm`，并在在线状态中核验其原 STOP 回执与关闭状态。[创建并运行 Campaign](#记录有限优化-campaign) · [停止原 Campaign](#停止原-campaign-计划)
 
 ### 读取单次托管训练完整结果
 
@@ -358,9 +358,31 @@ record-only 计划可包含一个根任务，其来源为 `{"kind":"training_ful
 2. 运行现有 `campaign preview`。随后使用相同的修订号和计划摘要运行 `campaign create --confirm`。
 3. 使用 `campaign observe-check --confirm` 记录原始检查。
 4. 记录已批准的决策 JSON。
-   `ergora campaign record-acceptance PROJECT CAMPAIGN decision.json --command-id DECISION_ID --confirm`
+   `ergora run campaign record-acceptance PROJECT CAMPAIGN decision.json --command-id DECISION_ID --confirm`
    同一决策须复用相同的命令 ID。命令使用 `unix:<effective-user-id>` 作为执行者 ID。将其填入 `authorized_deciders` 和 `decision.decided_by`。
 5. 运行 `campaign status --online`。读取 `goal_mode.status`。目标完成需要已接受的决策和匹配的原始检查回执。同一状态视图也会报告原 Campaign 的 STOP 或过期状态。
+
+### 发布固定检查验收
+
+在只要求通过一项固定检查的独立合同中设置 `fixed_check_publisher: {"name":"verify-candidate","secret_env":"CI_ACCEPTANCE_SECRET","task_id":"check"}`。签名端和接收进程共用该发布方的专用密钥。计划中只保存环境变量名称。发布方有专门权限，操作员使用 `authorized_deciders`。
+
+`observe-check` 返回 `observed` 后，准备包含以下字段的 UTF-8 JSON：
+
+| 字段 | 值 |
+|---|---|
+| `schema_version` | `1` |
+| `project`、`campaign`、`attempt_sha256`、`run_id` | 原 Campaign 启动响应中的值 |
+| `parent_task_id` | 冻结的验收合同 ID |
+| `command_id` | 此次发布使用的稳定 ID |
+| `check_update_id`、`receipt_sha256` | 原检查响应的 `update_id` 和 `receipt` 的规范 JSON SHA-256 |
+
+计算回执摘要时，对 JSON 键排序，使用紧凑分隔符，直接保留 UTF-8 字符。将 `sha256=<小写十六进制>` 写入签名文件。HMAC-SHA256 的密钥使用 UTF-8 编码，签名内容为 `b"ergora:fixed-check-acceptance:v1\n"` 后接 JSON 文件的原始字节。
+
+```bash
+ergora run campaign publish-acceptance PROJECT CAMPAIGN publication.json --signature-file publication.sig
+```
+
+Campaign 核对原 Run 和固定检查的终态 Update。发布方可以验收尚无裁决的父任务。需要人工批准、CI 评审证据或验收后继的合同由操作员处理。需要恢复已记录的裁决时，复用同一请求和命令 ID。STOP 后拒绝新增验收写入。
 
 ## 在正式任务中检查直属依赖
 

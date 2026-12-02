@@ -380,7 +380,7 @@ class _Compilation:
                 continue
             self.path = f"{path}/{node['id']}"
             if "operation" in node:
-                expected = ["source"]
+                expected = ["request"] if node["operation"] == "tool" else ["source"]
             elif node["ref"]["kind"] == "agent":
                 expected = ["task"]
             else:
@@ -460,6 +460,7 @@ class _Compilation:
                     self.instances.append({"path": child_path, "parent": path, "kind": node["operation"],
                                            "depends_on": dependencies, "inputs": node["inputs"],
                                            "outputs": ["result"], "permissions": permissions,
+                                           **({"capability": node["capability"]} if node["operation"] == "tool" else {}),
                                            **({"branches": [f"{path}/{branch}" for branch in node["branches"]]}
                                               if node["operation"] == "choose-agent" else {})})
                 elif node["ref"]["kind"] == "workflow":
@@ -846,7 +847,8 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include
               for item in composition["instances"] if "ref" in item}
     actual = set()
     for store in (agent_definitions.library(assets), library(assets)):
-        required.add((store.store / "index.json").relative_to(source).as_posix())
+        if any(kind == store.kind for kind, *_ in wanted):
+            required.add((store.store / "index.json").relative_to(source).as_posix())
         for item in store.documents():
             actual.add((store.kind, item["definition"]["id"], item["definition"]["version"], item["digest"]))
             for name, details in item["files"].items():

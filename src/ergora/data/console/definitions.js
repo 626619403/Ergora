@@ -31,8 +31,10 @@ const referenceText = ({ kind, id, version, digest }) => JSON.stringify({ kind, 
 const verifyEvidence = "verify-evidence";
 const chooseAgent = "choose-agent";
 const verifyFixedCheck = "verify-fixed-check";
+const toolOperation = "tool";
 const standaloneOperations = new Map([
   [verifyEvidence, "证据验证"], [chooseAgent, "条件分派"], [verifyFixedCheck, "固定检查凭证核验"],
+  [toolOperation, "第三方工具"],
 ]);
 const editorKey = (home, kind, base, starter) => JSON.stringify(["ergora-definition-editor-v1", home, kind, base.id, base.version,
   base.digest, ...(starter ? [starter.id, starter.version] : [])]);
@@ -840,6 +842,8 @@ function definitionForm(current, render, action, updateControls) {
     }
     if (selected.ref || standaloneOperations.has(selected.operation))
       fields.append(field("实例输入绑定 JSON", "nodeInputs", values.nodeInputs, "textarea", { spellcheck: "false" }));
+    if (selected.operation === toolOperation)
+      fields.append(node("p", {}, `工具能力 · ${selected.capability}`));
     if (selected.operation === verifyEvidence)
       fields.append(node("p", {}, "source 绑定须追溯到操作者提供的根输入端口，输出端口为 result。"));
     if (selected.operation === verifyFixedCheck)
@@ -876,13 +880,26 @@ function definitionForm(current, render, action, updateControls) {
   picker.setAttribute("aria-label", "编辑实例");
   picker.disabled = pending(current) || Boolean(current.request);
   picker.addEventListener("change", () => { current.selectedNode = Number(picker.value); rememberEditor(current); redraw(render); });
-  const add = (kind) => {
+  const toolNodes = new Map();
+  for (const choices of Object.values(app.bootstrap?.tools || {})) {
+    for (const provider of choices) {
+      for (const item of provider.workflow_nodes || []) toolNodes.set(item.capability, item);
+    }
+  }
+  const add = (kind, capability) => {
     const next = structuredClone(current.definition);
     let index = 1;
-    while (next.nodes.some((item) => item.id === `${kind}-${index}`)) index++;
+    while (next.nodes.some((item) => item.id === `${kind}-${index}`) ||
+        (kind === toolOperation && next.inputs.includes(`${kind}-${index}`))) index++;
     const item = { id: `${kind}-${index}`, depends_on: [] };
     if (kind === "join") item.join = "all";
-    else if (kind === verifyEvidence) {
+    else if (kind === toolOperation) {
+      const port = item.id;
+      next.inputs.push(port);
+      item.operation = toolOperation;
+      item.capability = capability;
+      item.inputs = { request: { input: port } };
+    } else if (kind === verifyEvidence) {
       if (!next.inputs.includes("source")) next.inputs.push("source");
       item.operation = verifyEvidence;
       item.inputs = { source: { input: "source" } };
@@ -909,7 +926,10 @@ function definitionForm(current, render, action, updateControls) {
     nodeTypes.push([verifyEvidence, "增加证据验证实例"], [chooseAgent, "增加条件分派实例"]);
   return node("div", {}, row(node("label", {}, "编辑实例", picker),
     ...nodeTypes.map(([kind, label]) =>
-      action(label, () => add(kind), () => pending(current) || Boolean(current.request)))), fields,
+      action(label, () => add(kind), () => pending(current) || Boolean(current.request))),
+    ...(current.definition.schema_version === 2 ? [...toolNodes.values()].map((item) =>
+      action(`增加 ${item.label_zh || item.label}`, () => add(toolOperation, item.capability),
+        () => pending(current) || Boolean(current.request))) : [])), fields,
     action("删除当前实例", () => {
       const next = structuredClone(current.definition), id = nodes[current.selectedNode].id;
       next.nodes.splice(current.selectedNode, 1);

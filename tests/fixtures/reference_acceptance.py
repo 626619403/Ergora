@@ -72,7 +72,8 @@ async def main():
     wrong_codex.chmod(0o700)
     os.environ["PATH"] = str(programs) + os.pathsep + os.environ["PATH"]
     write(config / "platform.json", {"current_container_trust_acknowledged": True,
-        "container_boundary": identity, "stage_walltime_seconds": 20, "max_parallel_jobs": 2,
+        "container_boundary": identity, "stage_walltime_seconds": 20,
+        "max_parallel_jobs": 4 if mode == 'composition-work-materials-development-specialists' else 2,
         "codex_bin": str(codex), "reviewer": "codex"})
     (config / "codex.toml").write_text("")
     if mode == 'command-invalid-codex-config':
@@ -438,7 +439,7 @@ if (document["subject"]["check_id"] == "configuration-integrity"
                 second = Executor(read(request), state.root).execute()
                 assert first == second and first['state'] == 'FAILED'
         if mode in ("unified-registration", "imported-registration") and stage == "inventory":
-            result = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "reference", "executor",
+            result = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "ops", "reference", "executor",
                                      "--project", "demo", "--request", str(request)], capture_output=True, text=True, timeout=30)
             assert result.returncode == 0, result.stdout + result.stderr
             receipt = json.loads(result.stdout)
@@ -477,6 +478,13 @@ if (document["subject"]["check_id"] == "configuration-integrity"
             assert receipt["state"] == "FAILED", receipt
             assert not (runtime / "tasks/task-1/agent-bindings.json").exists()
             print(json.dumps({"rejected": mode, "detail": receipt["detail"]}))
+            return
+        if stage == 'verify' and mode in (
+                'verify-scope-mismatch', 'verify-scope-header', 'verify-baseline-drift',
+                'verify-command-failure', 'verify-scope-recovery'):
+            assert receipt['state'] == 'FAILED', receipt
+            assert await activities.poll(job) == receipt
+            print(json.dumps({'rejected': mode, 'detail': receipt['detail']}))
             return
         assert receipt["state"] == "SUCCEEDED", receipt
         assert await activities.poll(job) == receipt

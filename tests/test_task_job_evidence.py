@@ -275,7 +275,7 @@ def test_cli_and_http_forward_the_same_read_only_window(tmp_path, monkeypatch, c
         seen.append((project, home, payload, timeout))
         return {'read_only': True, **payload}
     monkeypatch.setattr(development_native, 'task_job', native)
-    args = ['--home', str(tmp_path), 'task', 'job', 'demo', 'task-one', '--run-id', 'original-run',
+    args = ['--home', str(tmp_path), 'run', 'development', 'job', 'demo', 'task-one', '--run-id', 'original-run',
             '--event-id', '5', '--artifact', 'model-log', '--receipt-sha256', 'a' * 64,
             '--offset', '7', '--limit', '3', '--timeout', '9']
     assert cli.main(args) == 0 and json.loads(capsys.readouterr().out)['read_only'] is True

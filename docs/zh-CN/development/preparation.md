@@ -32,8 +32,8 @@
 如需三专长并行审查，先按[工作流组合示例导入顺序](../definitions/workflows/compose.md#运行示例)导入三位专家与四个审查工作流，再准备总审查包：
 
 ```bash
-ergora composition prepare-manifest parallel-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./parallel-review-manifest
-ergora composition verify-manifest ./parallel-review-manifest
+ergora workflow prepare-manifest parallel-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./parallel-review-manifest
+ergora workflow verify-manifest ./parallel-review-manifest
 ```
 
 在任务的 `composition` 中使用该目录与返回摘要，`review_instance` 保持 `root`。成员路径为 `root/structure/review`（结构，默认 Codex）、`root/correctness/review`（正确性，默认 Claude Code）和 `root/test-value/review`（测试/CI 价值，默认 Codex）。若需覆盖后端，将上例 `backend_overrides` 的键换为对应路径，可同时覆盖多个成员。每份定义保留自身声明的 Skill 与初始指令，并完整继承根及所属子模板材料。
@@ -43,8 +43,8 @@ ergora composition verify-manifest ./parallel-review-manifest
 如需建议性审查，导入 [review-requirements 示例](../definitions/workflows/contracts.md#静态必需与建议审查声明)并准备其完整包：
 
 ```bash
-ergora composition prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
-ergora composition verify-manifest ./review-requirements-manifest
+ergora workflow prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
+ergora workflow verify-manifest ./review-requirements-manifest
 ```
 
 继续使用 `schema_version: 2` 任务定义，将 manifest 与摘要换成本次结果；成员路径为 `root/structure`（必需）和 `root/test-value`（建议）。职责由 WorkflowDefinition v2 节点实例声明且至少包含一名必需审查者，后端覆盖无法更改；混合树中的旧 v1 审查叶仍为必需。创建保存为正式信封 v3，该运行协议版本独立于用户任务定义和工作流定义版本管理。
@@ -80,12 +80,12 @@ ergora composition verify-manifest ./review-requirements-manifest
 在 Linux/WSL2 上使用 [task-definition schema8](../../../src/ergora/data/schemas/task-definition-v8.json) 配合显式 native 与 preparation-DAG 选择，为原六阶段赋予单次授权总预算。添加 `budget`，例如 `{"wall_seconds":3600,"cleanup_seconds":60,"model_invocations":16}`。清理预留包含在总时长内；调用次数上限覆盖盘点、规划、每个工作单元和每位审查者（含建议审查），至少应覆盖已知槽位；它计数的是模型启动槽位，而非后端内部 API 请求、token 或费用。
 
 ```bash
-ergora task preview my-project --definition task-definition.json --revision 1
+ergora run development preview my-project --definition task-definition.json --revision 1
 # 授权准备前先审阅静态路由检查结果。
-ergora task prepare my-project --definition task-definition.json --revision 1
-ergora task preparation my-project TASK_ID
-ergora task preview my-project --definition task-definition.json --revision 1
-ergora task create my-project --definition task-definition.json --revision 1 --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
+ergora run development prepare my-project --definition task-definition.json --revision 1
+ergora run development preparation my-project TASK_ID
+ergora run development preview my-project --definition task-definition.json --revision 1
+ergora run development create my-project --definition task-definition.json --revision 1 --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
 ```
 
 授权前预览返回 `status: route-preview`，绑定精确定义、项目修订与基础 manifest；它检查所选阶段并报告首个阻塞点，但不启动预算。准备阶段仍会检查工单来源、所选上下文与完整冻结输入。控制台在提供授权入口前调用同一预览。
@@ -123,7 +123,7 @@ task-definition schema8 / 正式 input12 在同一预算合同中纳入 `composi
 
 从复盘候选经独立采用到冻结新任务的完整串联流程，见[改进工作流](../improvement/workflow.md)。
 
-在 Linux/WSL2 上使用同一 [task-definition schema8](../../../src/ergora/data/schemas/task-definition-v8.json) / 正式 input12 并附带可选 `context`。先运行 `ergora memory catalog PROJECT` 查看当前有效记忆的 `id`/`revision`，运行 `ergora skill list PROJECT` 查看活动头的 `name`/`digest`/`revision`。保持 `schema_version: 8`，追加以下字段并替换为真实身份：
+在 Linux/WSL2 上使用同一 [task-definition schema8](../../../src/ergora/data/schemas/task-definition-v8.json) / 正式 input12 并附带可选 `context`。先运行 `ergora project memory catalog PROJECT` 查看当前有效记忆的 `id`/`revision`，运行 `ergora project skill list PROJECT` 查看活动头的 `name`/`digest`/`revision`。保持 `schema_version: 8`，追加以下字段并替换为真实身份：
 
 ```json
 {
@@ -170,8 +170,8 @@ task-definition schema8 / 正式 input12 在同一预算合同中纳入 `composi
 `refactoring` 将行为保持型重构委派给原 `large-change` 六阶段所有者。默认先执行资料盘点、规划与原所有者批准；重构实现者完成 `rewrite` 后，兼容性专家在集成了前驱的候选上完成 `compatibility`；经原可信集成/验证后，结构、正确性与测试价值三位必需审查者并行审查。
 
 ```bash
-ergora composition install-preset refactoring
-ergora composition prepare-manifest ergora-refactoring-template 1.3.9 \
+ergora workflow install-preset refactoring
+ergora workflow prepare-manifest ergora-refactoring-template 1.3.9 \
   --grant examples/composition/refactoring/grant.json \
   --directory ./refactoring-manifest
 ```
@@ -187,7 +187,7 @@ ergora composition prepare-manifest ergora-refactoring-template 1.3.9 \
 若仅需在独立项目调用中使用该 Skill，可在登记真实 `my-project` 后从本仓库 checkout 根目录运行：
 
 ```bash
-ergora skill import my-project \
+ergora project skill import my-project \
   src/ergora/data/presets/workflows/ergora-refactoring-template/skills/ergora-codebase-quality
 ```
 

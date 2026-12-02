@@ -14,7 +14,7 @@ def _path(value, name):
     return Path(value)
 
 
-def _standalone(composition, selection, result):
+def _standalone(state, project, composition, selection, result):
     from ergora.agents import graphs, native_sources
 
     recoverable = selection.get('recoverable', False)
@@ -41,6 +41,12 @@ def _standalone(composition, selection, result):
     encoded, _, options = graphs.preflight_graph(composition, selection['inputs'], capacity, manifest_digest=manifest_digest,
         recoverable=recoverable, pause_before_route=selection.get('pause_before_route'), codex_config=config,
         packaging_consultation=selection.get('packaging_consultation', False), fixed_follow_up=follow_up)
+    allowed = selection.get('allowed_tools', [])
+    if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
+        raise ValueError('Allowed workflow tools must be a list of capability IDs')
+    tools = graphs.admit_tools(state, project, composition, selection['inputs'], allowed)
+    if tools:
+        result['tool_bindings'] = tools
     result.update(capability={'route': 'standalone-graph', 'status': 'admitted'}, manifest_digest=manifest_digest,
         inputs_sha256=hashlib.sha256(encoded).hexdigest(),
         bindings=[{'instance': node['path'], 'role': node['role'], 'mode': 'text-only',
@@ -96,7 +102,7 @@ def preview(home: Path, identity: str, version: str, grant: dict, admission: dic
     if route == 'standalone-graph':
         required = ['project', 'inputs', 'max_prompt_bytes']
         optional = {'revision', 'manifest', 'manifest_digest', 'timeout', 'recoverable', 'pause_before_route',
-                    'codex_config', 'packaging_consultation', 'fixed_follow_up'}
+                    'codex_config', 'packaging_consultation', 'fixed_follow_up', 'allowed_tools'}
     elif route == 'formal-task':
         required = ['project', 'revision', 'definition']
         optional = set()
@@ -125,7 +131,7 @@ def preview(home: Path, identity: str, version: str, grant: dict, admission: dic
             if expected is not None and (type(expected) is not int or expected != project['revision']):
                 raise ValueError('Project revision differs from the selected execution preview')
             if route == 'standalone-graph':
-                _standalone(composition, admission, result)
+                _standalone(state, project, composition, admission, result)
             elif route == 'formal-task':
                 _formal(state, composition, admission, result)
             else:

@@ -8,10 +8,10 @@ After a source task reaches `REVIEW_READY`, follow [Candidate export](../develop
 
 ```bash
 ergora project show PROJECT
-ergora issue writeback-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA
+ergora project issue writeback-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA
 # Check the complete returned intent: source, actor_id, original task/run/candidate/export, body and intent_sha256.
-ergora issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
-ergora issue writeback-status PROJECT INTENT_SHA
+ergora project issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
+ergora project issue writeback-status PROJECT INTENT_SHA
 ```
 
 prepare only reads identities and saves locally; it does not post a comment. send posts only the saved body and cannot rewrite it at send time. The fixed body includes the candidate and local export branch, does not copy issue instructions, and does not claim a remote branch or merge is complete. A source/task/run/candidate operation has only one intent. Preparing again returns the original record; a new request ID cannot bypass it. After unrelated Agent configuration revisions, you may use the current revision, but the original tracker binding, source and export identity must remain unchanged. Changes to the binding or sending account reject unsent intents. If the project revision changes during sending, the final confirmation cannot be saved and the original attempt remains unknown; sending again with a new revision does not resend it.
@@ -21,8 +21,8 @@ prepare only reads identities and saves locally; it does not post a comment. sen
 If the remote result is unknown, explicitly observe a current comment or one list page:
 
 ```bash
-ergora issue writeback-observe PROJECT INTENT_SHA --comment-id COMMENT_ID
-ergora issue writeback-observe PROJECT INTENT_SHA --page 1
+ergora project issue writeback-observe PROJECT INTENT_SHA --comment-id COMMENT_ID
+ergora project issue writeback-observe PROJECT INTENT_SHA --page 1
 ```
 
 Each list page contains at most 100 entries. Continue manually using the returned `next_page`, at most one page per call. Matching the marker, complete body and author establishes only currently visible facts. Copying, editing, deletion or an empty page cannot prove that the original request succeeded or was never sent. Observation does not promote unknown to acknowledged, alter old receipts or open a retry slot. If manual handling is needed, check remote facts first and retain the original unknown record; do not create another task to disguise a retry of the same request.
@@ -43,13 +43,13 @@ Each HTTP request has a 20-second socket I/O timeout and a 1 MiB complete-respon
 After the same original v7 source task is exported, you can separately prepare one label that already exists in the repository. First create a suitable ordinary label, such as `candidate-exported`, in your own GitHub project, and give the tracker's external `token_env` account the corresponding read/label-write permissions. Preparation only reads and saves; it sends no mutation. The presence of credentials or a readable actor does not establish label-write permission.
 
 ```bash
-ergora issue writeback-label-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --label-name candidate-exported
+ergora project issue writeback-label-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --label-name candidate-exported
 # Check the returned label_name, native_target, complete operation and intent_sha256, then confirm this digest.
-ergora issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
-ergora issue writeback-status PROJECT INTENT_SHA
-ergora issue writeback-observe PROJECT INTENT_SHA
+ergora project issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
+ergora project issue writeback-status PROJECT INTENT_SHA
+ergora project issue writeback-observe PROJECT INTENT_SHA
 # For the next page, explicitly use the preceding page_info.end_cursor; fetch only one page at a time.
-ergora issue writeback-observe PROJECT INTENT_SHA --cursor OPAQUE_CURSOR
+ergora project issue writeback-observe PROJECT INTENT_SHA --cursor OPAQUE_CURSOR
 ```
 
 The original REST reads map the frozen issue number/native ID, repository and label to GraphQL IDs returned by the service. Sending includes only one `labelIds` and the original `labelableId`: it does not write by name, create a label, send the complete label set, or remove/replace other labels. Names containing spaces, commas, quotation marks or Unicode are saved unchanged without splitting or normalization. GitHub.com uses same-origin `/graphql`; Enterprise REST `/api/v3` maps to same-origin `/api/graphql`. Unknown paths or incompatible schemas/permissions fail visibly without falling back to name-based REST writes. This path derivation does not establish testing of arbitrary Enterprise versions.
@@ -79,7 +79,7 @@ In the retrieved record, explicitly choose the observation scope: one native com
 After exporting the original v7 source task, you can read the current head and base branches in the original source repository. The head name is fixed to the original export branch; specify base explicitly. The tool does not infer the original task baseline from the current default branch.
 
 ```bash
-ergora issue candidate-observe PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main
+ergora project issue candidate-observe PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main
 ```
 
 The output lists the original export receipt, current local ref/complete candidate and base commits, and the remote repository's native ID and two exact refs separately. Under `comparisons`, `local_export_ref_matches_candidate`, `head_matches_candidate` and `base_matches_task_base` represent these three comparisons. If the current local branch has moved or remote base has advanced, the original receipt and frozen base remain unchanged and the comparison returns false. If the local branch was deleted, its local comparison is null. If a remote ref returns 404, its comparison is null and `resolution` is `not_found_or_not_visible`. A 404 cannot distinguish nonexistence from lack of visibility and cannot authorize automatic creation.
@@ -99,8 +99,8 @@ Changing the target branch immediately invalidates the old observation. An old i
 After creating a PR/MR on your own project platform, you can link its explicit repository PR number/project MR iid to the complete exported candidate of the original v7 task. The first link requires the original local export ref, remote head ref and review head still to point to that candidate. The head name must be the original export branch, and the base name must be explicitly provided. Only the same source repository/project is supported; forks, other repositories, search-based guesses and arbitrary URLs are unsupported. The Linux/WSL2 Git checks from the preceding section apply, without requiring Temporal online.
 
 ```bash
-ergora issue review-link PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main --review-number 11 --reason 'This resource is used to review the original candidate'
-ergora issue review-link-show PROJECT SAVED_SHA256
+ergora project issue review-link PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main --review-number 11 --reason 'This resource is used to review the original candidate'
+ergora project issue review-link-show PROJECT SAVED_SHA256
 ```
 
 The first returned `record` contains immutable `sha256` and `scope_sha256`, complete source/task/run/candidate/export identities, current repository and review native IDs, complete title/body, author/state/draft, and each read's digest and time. It saves `operator_asserted_review_context`, with `context_only=true`, `execution_authorized=false` and `proves_original_attempt=false`. It neither confirms original comment/label attempts, clears unknown, grants approval nor proves Ergora created the resource. The original issue native ID must also match the source snapshot. The original snapshot did not freeze the historical repository ID, so not all cases of namespace reuse can be excluded.

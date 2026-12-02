@@ -161,7 +161,7 @@ def _prepare(state: State, execution: dict, folder: Path, identity: dict) -> Pat
         output[section]["autostart"] = "false"
         command = [str(Path(execution["installation"]) / ".venv/bin/python"), "-m", "agent_platform.service", name]
         if name == "executor":
-            command = [sys.executable, "-m", "ergora", "--home", str(state.root), "reference", "executor",
+            command = [sys.executable, "-m", "ergora", "--home", str(state.root), "ops", "reference", "executor",
                        "--installation", execution["installation"]]
         elif name == "worker":
             command = native_commands.worker_command(Path(execution["installation"]))
@@ -336,7 +336,7 @@ def control_campaign_worker(folder: Path, binding: dict, action: str, *, timeout
             "supervisor.rpcinterface_factory": "supervisor.rpcinterface:make_main_rpcinterface",
         }
         command = [sys.executable, "-P", "-m", "ergora", "--home", binding["control_home"],
-                   "campaign", "worker", binding["project"], binding["campaign"]]
+                   "run", "campaign", "worker", binding["project"], binding["campaign"]]
         configuration["program:" + CAMPAIGN_WORKER] = {
             "command": shlex.join(command).replace("%", "%%"), "autostart": "false",
             "autorestart": "unexpected", "exitcodes": "0,1,2,130", "startsecs": "1", "startretries": "0",

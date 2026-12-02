@@ -28,6 +28,12 @@ def installation_profiles() -> dict:
     return {"schema_version": 1, **deepcopy(components.INSTALLATION_PROFILES)}
 
 
+def describe(tool: str) -> dict:
+    if tool not in components.COMPONENTS:
+        raise ValueError(f"Unknown tool: {tool}")
+    return {"tool": tool, **deepcopy(components.COMPONENTS[tool])}
+
+
 def catalog() -> dict:
     result = {}
     for layer, choices in components.CATALOG.items():
@@ -55,6 +61,8 @@ def catalog() -> dict:
                      "requires": agents.ROLE_CAPABILITIES.get(layer, []),
                      "configuration": components.configuration(layer, tool, sys.platform),
                      "note": component["note"], "installation": component["installation"]}
+            if "workflow_nodes" in component:
+                entry["workflow_nodes"] = deepcopy(component["workflow_nodes"])
             if component["kind"] == "agent":
                 entry["invocation_modes"] = list(agent_backends.supported_modes(tool))
             result[layer].append(entry)
@@ -200,4 +208,4 @@ def doctor(state: State, project_id: str, *, project: dict | None = None,
             "configuration_sha256": configuration["sha256"], "checks": checks,
             "probe": {"requested": probe, "active_budget_seconds": timeout,
                       "scope": "local version/credential status and TCP only; no model, service protocol or task acceptance"},
-            "reference_runtime": "default agentflow unchanged; opt in with ergora reference executor for new tasks" if sys.platform == "linux" else "Formal reference execution requires Linux; use WSL2"}
+            "reference_runtime": "default agentflow unchanged; opt in with ergora ops reference executor for new tasks" if sys.platform == "linux" else "Formal reference execution requires Linux; use WSL2"}

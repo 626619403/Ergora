@@ -8,7 +8,7 @@ For internal storage schemas and versioning policies, read [Format schemas](../a
 
 ## 1. Permission Grant (`grant.json`)
 
-`ergora composition preview` and `ergora composition freeze-manifest` require a `schema_version: 1` grant file that sets the upper ceiling for permissions and static graph size.
+`ergora workflow preview` and `ergora workflow freeze-manifest` require a `schema_version: 1` grant file that sets the upper ceiling for permissions and static graph size.
 
 ```json
 {
@@ -90,7 +90,7 @@ For `root/flow/map`, parsing `result.document.artifacts.response` as JSON return
 
 ## 4. Training Optimization Template Bundle (11 Files)
 
-`ergora templates copy training-optimization <dir>` writes 11 contract files:
+`ergora workflow templates copy training-optimization <dir>` writes 11 contract files:
 
 | File | Contract Role |
 |---|---|

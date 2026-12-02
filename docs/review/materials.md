@@ -2,16 +2,16 @@
 
 English · [简体中文](../zh-CN/review/materials.md) · [Documentation](../README.md)
 
-`ergora review` saves exact local Git changes as a complete, offline-readable packet. It can also read an explicit GitHub / GitLab PR / MR source and bind it to the same source packet. Material collection and review input preparation require no Agent login, project registration, database, or Temporal; actual model calls use the existing composition entry point. See [coverage, limitations, and further review](invoke-and-aggregate.md#coverage-limitations-and-further-review) for complete reports and the scope of remote comments.
+`ergora run review` saves exact local Git changes as a complete, offline-readable packet. It can also read an explicit GitHub / GitLab PR / MR source and bind it to the same source packet. Material collection and review input preparation require no Agent login, project registration, database, or Temporal; actual model calls use the existing composition entry point. See [coverage, limitations, and further review](invoke-and-aggregate.md#coverage-limitations-and-further-review) for complete reports and the scope of remote comments.
 
 ## Prepare materials
 
-First install a version containing this command using the [installation manual](../install/linux.md), and confirm `ergora review --help` is available. Python 3.11+ and Git 2.43+ are required, and the source repository must already contain all required local objects; this command does not fetch. Requirements and optional original check files must be NUL-free UTF-8 files; original line endings are preserved.
+First install a version containing this command using the [installation manual](../install/linux.md), and confirm `ergora run review --help` is available. Python 3.11+ and Git 2.43+ are required, and the source repository must already contain all required local objects; this command does not fetch. Requirements and optional original check files must be NUL-free UTF-8 files; original line endings are preserved.
 
 Save the original requirements as `request.md` in a persistent directory, describing goals, semantic invariants, and expected checks. Explicitly select callers, configuration, and local standards relevant to the actual changes; the command does not infer all dependencies. Below, `BASE_FULL_SHA` is the target branch commit and `HEAD_FULL_SHA` is the candidate commit; both must be full lowercase IDs. `--repository-id` is an operator-declared identity such as `github.com/org/project`; it is neither inferred from a remote nor authenticated.
 
 ```bash
-ergora review prepare /path/to/project \
+ergora run review prepare /path/to/project \
   --repository-id github.com/org/project \
   --base BASE_FULL_SHA --head HEAD_FULL_SHA \
   --requirements ./request.md \
@@ -31,8 +31,8 @@ stdout is a receipt, and the material directory contains only `packet.json`. `pa
 Copy the entire material directory to another machine with Ergora installed to run the following without the source repository, Git command, model service, or control state:
 
 ```bash
-ergora review verify ./reviews/candidate-01 --sha256 PACKET_SHA256
-ergora review read ./reviews/candidate-01 --sha256 PACKET_SHA256 > ./review-material.json
+ergora run review verify ./reviews/candidate-01 --sha256 PACKET_SHA256
+ergora run review read ./reviews/candidate-01 --sha256 PACKET_SHA256 > ./review-material.json
 ```
 
 `verify` outputs commit identities, file count, explicit context, and coverage boundaries; `read` outputs the same digest and complete packet. The application's JSON Schema is `data/schemas/local-review-packet-v1.json`. Text and Git blobs are content-addressed without duplicate copies of identical content; `base / diff_base / head` in `source` reference the complete `blobs` table through `git_object`. `requirements`, each `evidence`, the diff, and every blob retain SHA256 values; blobs also verify Git IDs for the repository's object format.
@@ -48,14 +48,14 @@ Save an explicit source binding as `tracker.json`, for example this GitHub confi
 ```
 
 ```bash
-ergora review collect /path/to/project \
+ergora run review collect /path/to/project \
   --binding ./tracker.json --number 42 \
   --requirements ./request.md \
   --context src/caller.py --context config/training.toml \
   --evidence ./candidate-check.txt \
   --directory ./reviews/pr-42-observation-01 > ./source-receipt.json
 
-ergora review read-source ./reviews/pr-42-observation-01 \
+ergora run review read-source ./reviews/pr-42-observation-01 \
   --sha256 SOURCE_SHA256 > ./complete-review-source.json
 ```
 

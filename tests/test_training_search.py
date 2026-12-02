@@ -170,7 +170,7 @@ def test_cli_passes_exact_confirmation_and_directory_to_the_search_owner(tmp_pat
             ('read', ['search-read', str(directory), '--sha256', 'b' * 64])):
         output = io.StringIO()
         with redirect_stdout(output):
-            code = main(['--home', str(home), 'training', *args])
+            code = main(['--home', str(home), 'run', 'training', *args])
         assert code == 0 and json.loads(output.getvalue()) == {'transport': operation}
     assert calls == [('preview', home, 'demo', search_request),
                      ('prepare', home, 'demo', search_request, 7, 'a' * 64, directory),
@@ -368,7 +368,7 @@ def test_two_batch_configurations_prepare_real_native_bindings_and_read_offline(
     from ergora.interfaces.cli import main
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'search-read', str(directory), '--sha256', result['sha256']])
+        code = main(['--home', str(state.root), 'run', 'training', 'search-read', str(directory), '--sha256', result['sha256']])
     assert code == 0 and json.loads(output.getvalue()) == observed
     # A fresh interpreter also reads the same packet when all SDK imports are unavailable.
     program = '''import importlib.abc,json,sys

@@ -9,14 +9,14 @@ Before upgrading, stop the console, workers, executors and other CLI work, check
 If data already exists, stop the relevant work before running the following commands (see the [Windows guide](windows.md#upgrade-back-up-and-uninstall) for PowerShell path examples):
 
 ```bash
-ergora state info
-ergora state backup "$HOME/ergora-backups/snapshot-001" --offline
-ergora state verify-backup "$HOME/ergora-backups/snapshot-001"
+ergora ops state info
+ergora ops state backup "$HOME/ergora-backups/snapshot-001" --offline
+ergora ops state verify-backup "$HOME/ergora-backups/snapshot-001"
 ```
 
 The backup directory must be a new directory outside the data home. The tool saves a consistent database snapshot, regular files, file modes and empty directories, checks the domain identities of Skill/source snapshots, and returns a manifest SHA. It does not upgrade an old database first; `state info` also does not create a database when no data exists. `--offline` means that you have stopped writers; the tool does not stop services or external jobs for you.
 
-Before restoring, move the existing home elsewhere to retain it, then run `ergora state restore BACKUP_DIRECTORY --offline`; for a custom home, use the global option in `ergora --home ORIGINAL_HOME state restore ...`. The first version requires the same platform and original home, and the target must not exist. It publishes the directory only after verification, copying and a second successful check, without overwriting an existing target. It preserves absolute paths and evidence digests in JSON. Restore and reconcile business repositories and external services separately; ReMe can rebuild its retrieval projection with `ergora memory sync PROJECT --rebuild`.
+Before restoring, move the existing home elsewhere to retain it, then run `ergora ops state restore BACKUP_DIRECTORY --offline`; for a custom home, use the global option in `ergora --home ORIGINAL_HOME ops state restore ...`. The first version requires the same platform and original home, and the target must not exist. It publishes the directory only after verification, copying and a second successful check, without overwriting an existing target. It preserves absolute paths and evidence digests in JSON. Restore and reconcile business repositories and external services separately; ReMe can rebuild its retrieval projection with `ergora project memory sync PROJECT --rebuild`.
 
 Installation and data versions are managed separately. The current database schema is 6; even if two installations both report `0.1.0` (or pre-release legacy `0.2.0` builds), retain the full source commit, installation profile, interpreter and dependency versions. Keep a copy of both the application and data from before the upgrade: update the application by rerunning the original installer from the selected pinned source; for rollback, use a compatible old application and its corresponding complete state backup. If the new version has produced data, save that state separately first so the old snapshot is not the only copy. The complete application directory may contain interpreter links; a venv directory cannot simply be moved to a new path and reused.
 

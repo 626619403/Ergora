@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from pydantic import Field
 
+import ergora.agents.backends as agent_backends
 import ergora.agents.runs as agent_runs
 import ergora.improvement.kernel as kernel
 from ergora.interfaces.http_models import Payload
@@ -101,7 +102,9 @@ def build_sessions_router(state: State) -> APIRouter:
 
     @router.post("/api/projects/{project_id}/composition-inputs/check")
     def check_composition_input(project_id: str, body: CompositionInputPayload):
-        return agent_runs.check_input(state, project_id, mode="text-only", **body.arguments())
+        arguments = body.arguments()
+        admission = agent_runs.check_input(state, project_id, mode="text-only", **arguments)
+        return agent_backends.attach_inference_routing(admission, mode="text-only", codex_config=arguments["codex_config"])
 
     @router.post("/api/projects/{project_id}/composition-inputs/run")
     def run_composition_input(project_id: str, body: CompositionRunPayload):

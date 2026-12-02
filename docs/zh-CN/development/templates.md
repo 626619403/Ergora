@@ -15,7 +15,7 @@
 
 为每个获批工作单元指派具名负责人，明确写范围、依赖与验收标准；按工作与所需证据选择盘点、规划与审查成员。完成或受阻时记录下一步，并在既有阶段顺序、候选绑定与预算内重新评估就绪工作。详见[监督者派发与恢复规则](../definitions/workflows/compose.md#使用内置领域组合)。
 
-聚焦的训练方向选择见[优化专家指南](../training/specialists.md)。运行 `ergora composition presets` 可查看完整已安装目录及当前精确身份，版本由[随包目录](../../../src/ergora/data/presets/presets.json)维护。
+聚焦的训练方向选择见[优化专家指南](../training/specialists.md)。运行 `ergora workflow presets` 可查看完整已安装目录及当前精确身份，版本由[随包目录](../../../src/ergora/data/presets/presets.json)维护。
 
 每个 Agent 都是独立版本化的包，带有专长、初始指令、Skill 与后端。结构父链累积完整材料并收窄子权限；依赖边安排执行顺序；具名端口传递结果。可在“Agent 与组合库”中展开这三种关系，详见[组合与冻结工作流](../definitions/workflows/compose.md)。
 
@@ -38,13 +38,13 @@ export PATH="$HOME/.local/bin:$PATH"
 export ERGORA_HOME="${ERGORA_HOME:-$HOME/.local/share/ergora}"
 WALKTHROUGH_HOME="$HOME/.local/share/ergora-walkthrough"
 mkdir -p "$WALKTHROUGH_HOME"
-ergora composition presets
-ergora composition install-preset repository-governance
-ergora composition install-preset large-change
-ergora composition install-preset training-optimization
-ergora templates copy repository-governance "$WALKTHROUGH_HOME/governance-template"
-ergora templates copy large-change "$WALKTHROUGH_HOME/development-template"
-ergora templates copy training-optimization "$WALKTHROUGH_HOME/training-template"
+ergora workflow presets
+ergora workflow install-preset repository-governance
+ergora workflow install-preset large-change
+ergora workflow install-preset training-optimization
+ergora workflow templates copy repository-governance "$WALKTHROUGH_HOME/governance-template"
+ergora workflow templates copy large-change "$WALKTHROUGH_HOME/development-template"
+ergora workflow templates copy training-optimization "$WALKTHROUGH_HOME/training-template"
 ```
 
 复制目标必须是新目录；重复导入同身份 preset 保留原版本。模板复制与 preset 导入分别准备领域输入与专家定义，不授予模型、文件写入或批准权限。
@@ -52,7 +52,7 @@ ergora templates copy training-optimization "$WALKTHROUGH_HOME/training-template
 以治理组合为例，先读取原根声明，再将明确审阅后的权限与预算存为 grant：
 
 ```bash
-ergora composition show ergora-governance-template 1.1.9 --material > "$WALKTHROUGH_HOME/root.json"
+ergora workflow show ergora-governance-template 1.1.9 --material > "$WALKTHROUGH_HOME/root.json"
 python3 - "$WALKTHROUGH_HOME" <<'PY'
 import json, pathlib, sys
 directory = pathlib.Path(sys.argv[1])
@@ -60,16 +60,16 @@ definition = json.loads((directory / "root.json").read_text())["definition"]
 grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
 (directory / "grant.json").write_text(json.dumps(grant, indent=2) + "\n")
 PY
-ergora composition preview ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json"
+ergora workflow preview ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json"
 ```
 
 审阅完整预览中的实例、祖先材料与授权上限，将实际返回的 `preview_sha256` 填入下方 `PREVIEW_SHA256`：
 
 ```bash
-ergora composition freeze-manifest ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json" --preview-sha256 PREVIEW_SHA256
+ergora workflow freeze-manifest ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json" --preview-sha256 PREVIEW_SHA256
 ```
 
-保留返回的完整包 `path`、包 `digest` 与 `manifest.preview_sha256`，再执行 `ergora composition verify-manifest FULL_MANIFEST_DIRECTORY`。切换领域时使用上表对应根 ID 并重新获取审阅该根的 grant；训练根不请求 shell 或写权限。页面同样支持预览后“保存当前预览为完整 manifest”。下载的预览 JSON 仅供阅读，分享与备份须带上完整目录；详见[保存和分享完整组合](../definitions/workflows/compose.md#保存和分享完整组合)。
+保留返回的完整包 `path`、包 `digest` 与 `manifest.preview_sha256`，再执行 `ergora workflow verify-manifest FULL_MANIFEST_DIRECTORY`。切换领域时使用上表对应根 ID 并重新获取审阅该根的 grant；训练根不请求 shell 或写权限。页面同样支持预览后“保存当前预览为完整 manifest”。下载的预览 JSON 仅供阅读，分享与备份须带上完整目录；详见[保存和分享完整组合](../definitions/workflows/compose.md#保存和分享完整组合)。
 
 ## 2. 登记自己的项目
 
@@ -87,7 +87,7 @@ ergora composition freeze-manifest ergora-governance-template 1.1.9 --grant "$WA
 
 ## 3. 在页面创建开发任务
 
-运行 `ergora serve`，登录本地控制台并打开“正式任务”。见[控制台登录](../operations/services.md#登录本地控制台)。
+运行 `ergora ui web`，登录本地控制台并打开“正式任务”。见[控制台登录](../operations/services.md#登录本地控制台)。
 
 1. 打开“预览与创建”，选择已登记模板并点击“载入所选模板”，等待“模板输入已载入”后再输入任务 ID、工单与真实输入；切换模板会使旧预览失效。
 2. 选择“完整 manifest · 组合执行与审查”，输入第 1 步的 `manifest.preview_sha256` 并点击“读取完整 manifest”。审查选 `root/review`，执行选 `root/work`；在“盘点与规划”下选择 `root/preparation/inventory` 与 `root/preparation/plan`，填写覆盖工作单元的仓库读路径。两位准备专家默认使用 `gpt-6.2-sol` `max`。
@@ -117,9 +117,9 @@ ergora composition freeze-manifest ergora-governance-template 1.1.9 --grant "$WA
 完成所选后端支持的认证。Codex 可附带 `--codex-config ABSOLUTE_CONFIG_PATH`（其中引用外部凭据环境变量）；Claude bare 模式需受支持的 API 环境变量认证。在任务中明确要求通过固定任务 MCP 完整读取叶自身与全部结构祖先的 Skill/上下文，并将长 UTF-8 附件连续分页至 `next_offset: null`。依赖、认证与任务正文就绪后执行：
 
 ```bash
-ergora composition prepare-from-manifest TRAINING_MANIFEST_DIRECTORY root/analysis/design --task experiment-task.txt --directory ./prepared-design --max-prompt-bytes 50000
-ergora composition check-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend"
-ergora composition run-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend" --timeout 300
+ergora workflow prepare-from-manifest TRAINING_MANIFEST_DIRECTORY root/analysis/design --task experiment-task.txt --directory ./prepared-design --max-prompt-bytes 50000
+ergora workflow check-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend"
+ergora workflow run-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend" --timeout 300
 ```
 
 `check-input` 检查能力与输入而不调用模型。完整流程见[调用与检查冻结的工作流叶](../definitions/workflows/leaf-calls.md#调用准备好的叶)。
@@ -135,23 +135,23 @@ ergora composition run-input PROJECT_ID ./prepared-design --mode task-mcp --back
 ## 三个模板与正式任务
 
 ```bash
-ergora templates list
-ergora templates copy repository-governance ./governance-task
-ergora templates copy large-change ./development-task
-ergora templates copy training-optimization ./training-task
+ergora workflow templates list
+ergora workflow templates copy repository-governance ./governance-task
+ergora workflow templates copy large-change ./development-task
+ergora workflow templates copy training-optimization ./training-task
 ergora workflow --help
-ergora reference verify
-ergora reference info
+ergora ops reference verify
+ergora ops reference info
 ```
 
 复制目标必须是新目录。模板定义任务与证据要求；示例中的 PASS、SHA 与指标并非真实结果。治理与大型开发保留 `inventory → plan → work → integrate → verify → review`，计划批准与最终证据仍由完整参考运行时负责。
 
-需要 Temporal、MLflow、Symphony、A2A、Supervisor 与完整执行器时，使用随包参考入口提供的安装器（`ergora reference info` / `ergora reference prepare-training`）。该安装器面向 Ubuntu 24.04 / Linux x86_64，要求目标系统具备网络访问与包管理权限。
+需要 Temporal、MLflow、Symphony、A2A、Supervisor 与完整执行器时，使用随包参考入口提供的安装器（`ergora ops reference info` / `ergora ops reference prepare-training`）。该安装器面向 Ubuntu 24.04 / Linux x86_64，要求目标系统具备网络访问与包管理权限。
 
 - [完整部署与日常使用参考手册](../../../src/ergora/data/reference/platform/README.zh-CN.md)
 - [完整训练优化参考手册](../../../src/ergora/data/reference/platform/docs/TRAINING.md)
 - [新入口训练概览](../training/overview.md)
 
-随包参考文件通过 `ergora reference verify` 核验清单身份。使用本地参考任务 CLI 前请在当前 shell 配置 Temporal 连接，详见[创建正式开发任务](tasks.md)。
+随包参考文件通过 `ergora ops reference verify` 核验清单身份。使用本地参考任务 CLI 前请在当前 shell 配置 Temporal 连接，详见[创建正式开发任务](tasks.md)。
 
 继续阅读：[准备任务的冻结组合](preparation.md) · [创建正式开发任务](tasks.md)。

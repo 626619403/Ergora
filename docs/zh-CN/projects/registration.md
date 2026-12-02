@@ -87,10 +87,10 @@ ergora project resume-registration my-project --revision CURRENT_REVISION
 
 ## 正式任务与 API
 
-新任务通过统一 `ergora task` 入口完成创建、提交、批准、取消与导出，旧入口任务继续由 `agentflow task` 管理。执行器可直接选用统一项目保存的目录：
+新任务通过统一 `ergora run development` 入口完成创建、提交、批准、取消与导出，旧入口任务继续由 `agentflow task` 管理。执行器可直接选用统一项目保存的目录：
 
 ```bash
-ergora reference executor --project my-project
+ergora ops reference executor --project my-project
 ```
 
 仅对新任务启用选择式执行器，切勿与原执行器并行运行。新任务校验发布状态、目录与投影后冻结有效配置，既有任务保留原绑定快照。完整批准、六阶段与证据要求见[Agent 后端指南](../agents/backends.md)。统一入口支持[读取正式任务合同](../development/tasks.md#读取正式任务合同)与冻结绑定，经[预览与创建正式任务](../development/tasks.md#预览与创建正式任务)完成创建与恢复，用 `task status` [查询正式任务运行状态](../development/run-and-recover.md#查询正式任务运行状态)，并依次执行[提交与恢复](../development/run-and-recover.md#提交正式任务与恢复未知结果)、[批准精确计划](../development/design-and-approval.md#批准精确计划与恢复投递)、[请求取消](../development/run-and-recover.md#请求取消与恢复未知投递)与[导出精确候选](../development/evidence-and-export.md#导出精确候选与恢复回执)。闭合后可[核对外部作业证据](../development/evidence-and-export.md#核对闭合运行的外部作业证据)并以当前修订显式[终态对账与释放租约](../development/run-and-recover.md#显式终态对账与工单租约释放)。旧入口任务仍可使用参考命令管理。[正式任务页面](../development/tasks.md#正式任务页面)提供相同生命周期与按原 ID 恢复；闭合后可通过[网页证据、预算与交接](../development/evidence-and-export.md#网页证据预算与交接)按需查看并下载交接包。

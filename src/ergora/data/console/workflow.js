@@ -163,7 +163,7 @@ export function workflowView(data, base, { refresh, render }) {
       ? "提案与原生候选需要可信 runner 和独立测量后才能放行。" : "integrate / verify 由可信执行器运行；test-results 来自可信检查。")));
   if (current.kind === "training-optimization") return [...contents,
     panel("训练优化模板", "先固定 workload 合同与 baseline，再运行精确实验和证据门禁。",
-      pre("ergora templates copy training-optimization ./training-task"),
+      pre("ergora workflow templates copy training-optimization ./training-task"),
       Object.entries(current.files).map(([name, text]) => node("details", {}, node("summary", {}, name), pre(text), button("下载文件", () => download(name, text))))),
     kernelPanel(data, base, refresh)];
 

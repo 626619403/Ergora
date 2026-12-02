@@ -52,7 +52,7 @@ In `demo-opt`, `$WORK_DIR/grant.json` restricts `ergora-training-proposal@4.2.17
 
 Read paths in `grant.json` do not automatically expose host files to a model. In `text-only` mode, Ergora disables file, shell, web, and MCP tools, so you pass source text inside `task.json`. In `task-mcp` mode on Linux or WSL2, the model receives only fixed `list` and `read` tools over declared frozen attachments.
 
-Check `policy.capabilities` in `ergora composition check-input` output. It separates controls into three clear buckets:
+Check `policy.capabilities` in `ergora workflow check-input` output. It separates controls into three clear buckets:
 
 - **`enforced`**: Tool restrictions enforced by the CLI flags or fixed `task-mcp` server.
 - **`advisory`**: Prompt or model-level requests without host enforcement guarantees.

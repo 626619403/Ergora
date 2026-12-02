@@ -21,7 +21,7 @@ git clone --branch main https://github.com/inferiorMouse/Ergora.git
 cd Ergora
 bash scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
-ergora serve
+ergora ui web
 ```
 
 Sign in to the local console. Web assets and graph components ship in the Python package; Node, a runtime CDN and a frontend build are not required. The installer places the application in `~/.local/share/ergora-app/venv` and the command in `~/.local/bin/ergora`. Runtime data defaults to the separate `~/.local/share/ergora/` directory; use `ERGORA_HOME` or the global `--home` option to select a persistent directory. Containers should persist these directories and the business repository. [Console sign-in](../operations/services.md#sign-in-to-the-local-console)
@@ -31,7 +31,7 @@ If Python is already available, you can also install into your own environment:
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install '.[web]'
-.venv/bin/ergora serve
+.venv/bin/ergora ui web
 ```
 
 ### Choose an installation profile
@@ -44,7 +44,7 @@ The default profile is `control`. From the source directory, run `bash scripts/i
 |`development`|Web, Temporal|The complete six-stage flow requires the Linux/WSL2 reference runtime, services and Agents|
 |`research`|Web, Temporal, GEPA|Evaluators, proposers and selected source/experiment services; install GPU tools for the task as needed|
 
-After installation, run `ergora tools profiles` to view recipes from the same source; the local API is `GET /api/installation-profiles`. These descriptions are installation recipes. Check `ergora tools doctor PROJECT` and task acceptance separately for actual status. Installation profiles do not start services, log into models or run training. An installed SDK does not establish service connectivity, tool authentication or validated results.
+After installation, run `ergora tools profiles` to view recipes from the same source; the local API is `GET /api/installation-profiles`. These descriptions are installation recipes. Check `ergora tools check PROJECT` and task acceptance separately for actual status. Installation profiles do not start services, log into models or run training. An installed SDK does not establish service connectivity, tool authentication or validated results.
 
 The existing `--with-gepa` and `--with-temporal` options remain available and add dependencies to the selected profile as a set, for example `bash scripts/install.sh --profile development --with-gepa`. Rerun the installer in the same directory to upgrade or add packages; switching back to a smaller profile does not automatically uninstall SDKs. If a source feature has not been released, first switch to the feature branch supplied by the maintainer.
 
@@ -69,7 +69,7 @@ The control-plane installer does not provision the full native execution stack. 
 The supported current source-preparation command is:
 
 ```bash
-ergora reference prepare-training --directory "$HOME/ergora-native/current-source" \
+ergora ops reference prepare-training --directory "$HOME/ergora-native/current-source" \
   --protocol training-executor-admission-v3
 ```
 

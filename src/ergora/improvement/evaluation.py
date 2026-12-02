@@ -10,6 +10,7 @@ import time
 import uuid
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import ergora.definitions.skills as skill_assets
 from ergora.agents import native_sources
@@ -35,11 +36,15 @@ def _normalize_case_input(value):
     return value
 
 
+def case_input_sha256(case_input: Any) -> str:
+    return manifest_sha256({"input": _normalize_case_input(case_input)})
+
+
 def split_overlap(cases: list[dict]) -> str | None:
     """Return the first shared input or declared lineage across evaluation splits."""
     owners = {}
     for case in cases:
-        keys = [("input", manifest_sha256({"input": _normalize_case_input(case["input"])}))]
+        keys = [("input", case_input_sha256(case["input"]))]
         if "lineage" in case:
             keys.append(("lineage", case["lineage"]))
         for kind, identity in keys:

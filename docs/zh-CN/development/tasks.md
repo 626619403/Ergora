@@ -85,8 +85,8 @@ project register → 选择角色/核对修订 → services start 启动所选�
 先完成[统一项目登记](../projects/registration.md)，即可从主入口直接读取执行目录中已有的开发任务：
 
 ```bash
-ergora task list my-project --limit 50
-ergora task show my-project TASK_ID
+ergora run development list my-project --limit 50
+ergora run development show my-project TASK_ID
 ```
 
 同源 API 为 `GET /api/projects/ID/tasks?limit=50&after=CURSOR` 与 `GET /api/projects/ID/tasks/TASK_ID`。每页默认校验 50 个候选目录项（可设 1–100）；原样传入返回的不透明 ASCII 游标 `next_after` 续读直至 null（游标既非任务 ID 也非文件路径）。每页先流式枚举所有目录名再取窗口，枚举时间随任务数增长，`inspected_entries` 仅计本页校验数。其他项目或损坏目录可能导致空页，仍应沿游标前进。`items` 仅含匹配项目/Git 根/tracker 且通过合同结构与摘要校验的任务；归属确认但合同损坏的条目进入 `errors`，无法确定归属的条目计入 `unreadable_count`。
@@ -117,13 +117,13 @@ ergora task show my-project TASK_ID
 模板可选 `repository-governance` 或 `large-change`（须已在项目登记）；大型开发按原模板设置风险与输入。可选 `starting_sha` 为 40 位小写 Git 提交 SHA，默认使用已登记基线。将下方修订替换为 `project show` 的当前值：
 
 ```bash
-ergora task preview my-project --definition task-definition.json --revision 1
+ergora run development preview my-project --definition task-definition.json --revision 1
 # 审阅 files 中返回的完整 spec、可信策略、冻结项目与 agent-bindings。
 # 将本次输出的 preview_sha256 填入下方 PREVIEW_SHA：
-ergora task create my-project --definition task-definition.json --revision 1 --preview-sha256 PREVIEW_SHA
-ergora task creation my-project example-change
+ergora run development create my-project --definition task-definition.json --revision 1 --preview-sha256 PREVIEW_SHA
+ergora run development creation my-project example-change
 # 中断后用 creation 返回的 intent_sha256 与当前项目修订恢复：
-ergora task resume-create my-project example-change --revision 1 --intent-sha256 INTENT_SHA
+ergora run development resume-create my-project example-change --revision 1 --intent-sha256 INTENT_SHA
 ```
 
 `preview` 仅在自动清理的临时目录调用原编译器，不写入真实任务目录。摘要绑定控制目录、项目修订、登记身份、全部编译合同与角色快照；定义或绑定变动后须重新审阅预览。`create` 在发布任何原生任务文件前先保存完整意图，再发布七份不可变合同，最后保存结果回执；相同请求可幂等重试。任务 ID 在同一执行状态目录内全局唯一，`create` 与 `resume-create` 不能接管不含本工具意图的旧任务。

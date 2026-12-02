@@ -38,12 +38,12 @@ flowchart TD
 **Skill：** 导入后续版本只会新增一个候选，活动版本（head）保持不变。维护者需提前登记可信套件，固定评价器文件以及 `train` / `validation` / `holdout` 用例；生成器无法更改评价器，也无法访问隐藏的保留集用例。分别评价原基线与候选，审阅完整比较结果，再附带理由执行采用。在控制台中通过“Skill 演进”操作。核心 CLI 步骤如下；请使用每条命令实际返回的摘要与运行 ID。
 
 ```bash
-ergora skill import my-project ./candidates/my-skill
-ergora evaluation register my-project ./trusted-suite.json
-ergora evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
-ergora evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
-ergora evaluation compare my-project BASELINE_RUN CANDIDATE_RUN
-ergora skill adopt my-project --baseline-run BASELINE_RUN --candidate-run CANDIDATE_RUN --revision CURRENT_HEAD_REVISION --reason '已审阅完整评价与适用范围'
+ergora project skill import my-project ./candidates/my-skill
+ergora run evaluation register my-project ./trusted-suite.json
+ergora run evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation compare my-project BASELINE_RUN CANDIDATE_RUN
+ergora project skill adopt my-project --baseline-run BASELINE_RUN --candidate-run CANDIDATE_RUN --revision CURRENT_HEAD_REVISION --reason '已审阅完整评价与适用范围'
 ```
 
 **项目记忆：** 在“长期记忆”中显式新增或修订条目，选择导出的 UTF-8 文件，并在保存前核对 `receipt.json` 中的来源、ID、预期修订号和有效期。导出回执中的 `save.memory_id` / `save.expected_revision` 分别对应 CLI 的 `--id` / `--revision` 和 HTTP 的 `id` / `revision`；回执本身不是可直接原样提交的 HTTP 请求。新建条目时省略原 ID；修订操作会在原修订历史后追加新修订，不覆盖历史。修订时省略有效期会保留原截止时间；恢复已过期材料不会自动为其续期。
@@ -67,10 +67,10 @@ ergora skill adopt my-project --baseline-run BASELINE_RUN --candidate-run CANDID
 `composition.manifest` 与 `manifest_digest` 标识显式选择的完整工作流；`root_version` 是为这批材料派生的新根版本，必须与其基线根版本不同。记忆修订号以及 Skill 摘要 / 活动 head 修订号必须是精确、当前有效且处于活动状态的选择；首次导入的 Skill 基线也可以被选中，但这并不意味着已经测得改进。相关实例必须通过 `task-mcp` / `workspace-task-mcp` 投递 Skill 附件。所有父模板的材料都会累积到子实例中；选择材料不会扩大父级权限，容量不足时会拒绝整次准备。
 
 ```bash
-ergora task prepare my-project --definition ./task.json --revision PROJECT_REVISION
-ergora task preview my-project --definition ./task.json --revision PROJECT_REVISION
-ergora task create my-project --definition ./task.json --revision PROJECT_REVISION --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
-ergora task show my-project TASK_ID
+ergora run development prepare my-project --definition ./task.json --revision PROJECT_REVISION
+ergora run development preview my-project --definition ./task.json --revision PROJECT_REVISION
+ergora run development create my-project --definition ./task.json --revision PROJECT_REVISION --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
+ergora run development show my-project TASK_ID
 ```
 
 在“正式任务”中选中已创建的记录，展开“冻结项目资料与派生根来源”，即可查看原始记忆正文、来源、有效期以及精确的 Skill 身份。该区域读取的是任务归档，而不是当前活动材料。

@@ -6,7 +6,7 @@
 
 ## 可选的正式六阶段执行桥接
 
-默认 `agentflow` 执行器保持 v2.2 行为。要使项目角色选择作用于正式任务，先安装参考运行时并配置模型与可信执行边界，再通过[统一项目登记](../projects/registration.md)一次性登记 Git 根目录、角色、模板与可信检查，并运行 `ergora reference executor --project PROJECT_ID`。旧的两次登记方式继续兼容，同名项目必须指向同一 Git 根目录。仅对新任务启用，勿对已开始的参考任务中途切换。
+默认 `agentflow` 执行器保持 v2.2 行为。要使项目角色选择作用于正式任务，先安装参考运行时并配置模型与可信执行边界，再通过[统一项目登记](../projects/registration.md)一次性登记 Git 根目录、角色、模板与可信检查，并运行 `ergora ops reference executor --project PROJECT_ID`。旧的两次登记方式继续兼容，同名项目必须指向同一 Git 根目录。仅对新任务启用，勿对已开始的参考任务中途切换。
 
 已有参考项目可用 `ergora project import-reference import.json --revision N` 预览，审阅差异与文件身份后再加 `--apply --preview-sha256 SHA` 显式采用。兼容的旧文件保留原始字节，并保存前后项目与来源记录；该操作不迁移在途任务，也不导入模型密钥。完整规范与恢复命令见[项目登记](../projects/registration.md)。
 
@@ -15,7 +15,7 @@
 ```bash
 "$HOME/multi-agent-platform/.venv/bin/supervisorctl" \
   -c "$HOME/.config/multi-agent-platform/supervisord.ini" stop executor
-ergora reference executor --installation "$HOME/multi-agent-platform"
+ergora ops reference executor --installation "$HOME/multi-agent-platform"
 ```
 
 该命令在前台监听原 FileAdapter 队列，使用同一 executor 锁，保留原任务创建、审批、取消、恢复和导出命令。也可添加 `--request /ABSOLUTE/PATH/envelope.json` 精确处理一个已发布信封。执行器会校验参考 Python 源码身份，并拒绝未适配版本。
@@ -30,7 +30,7 @@ ergora reference executor --installation "$HOME/multi-agent-platform"
 
 新记录还会保存有效的 `configuration` 视图，包含每层来源、校验结果、项目修订与内容摘要；可通过 `ergora project config PROJECT_ID` 读取当前值。缺少该附加字段的旧任务继续沿用原绑定快照，不重建历史配置。该视图与独立调用上下文的范围区别见[有效绑定与运行快照](configuration.md#有效绑定与运行快照)。
 
-长期运行的统一注册项目优先使用 `ergora services start PROJECT temporal worker executor a2a --revision N` 管理所选服务栈，无需手改 ini。以下仅适用于保留原 Supervisor 的旧部署：在 `~/.config/multi-agent-platform/supervisor.d/executor.ini` 中将 program 的 `command` 改为 Ergora 可执行文件绝对路径加 `reference executor --installation ...`，保留 `stopasgroup`/`killasgroup`，然后执行 `supervisorctl reread` / `update`。初始化参考发行可能重新生成此文件，升级后请核对；切勿同时运行新旧 executor。
+长期运行的统一注册项目优先使用 `ergora ops services start PROJECT temporal worker executor a2a --revision N` 管理所选服务栈，无需手改 ini。以下仅适用于保留原 Supervisor 的旧部署：在 `~/.config/multi-agent-platform/supervisor.d/executor.ini` 中将 program 的 `command` 改为 Ergora 可执行文件绝对路径加 `reference executor --installation ...`，保留 `stopasgroup`/`killasgroup`，然后执行 `supervisorctl reread` / `update`。初始化参考发行可能重新生成此文件，升级后请核对；切勿同时运行新旧 executor。
 
 桥接沿用参考配置中的 Codex TOML 与 API 变量。参考监控的凭据白名单不会转发任意 shell 变量；其他 provider 可使用自身持久登录或参考 `credentials.json` 的 0600 凭据映射。模板、绑定与仓库中只保存凭据变量名与元数据。独立调用的活动 Skill/记忆选项不会自动改写正式任务上下文。
 

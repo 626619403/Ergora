@@ -512,7 +512,7 @@ async def _candidate_check(root, state, runtime, spec, candidate, records, *, ga
     source_path.write_bytes(source_raw)
     source_sha = hashlib.sha256(source_raw).hexdigest()
     cli = [sys.executable, '-P', '-c', 'from ergora.interfaces.cli import main;raise SystemExit(main())', '--home', str(state.root)]
-    command = ['task', 'candidate-check', 'demo']
+    command = ['run', 'development', 'candidate-check', 'demo']
     options = ['--request', str(source_path), '--revision', str(project['revision']), '--request-sha256', source_sha]
     original_approvals = {path.name: path.read_bytes() for path in (runtime / 'approvals').glob('*.json')}
     original_runs = agent_runs.runs(state, 'demo')
@@ -548,9 +548,9 @@ async def _candidate_check(root, state, runtime, spec, candidate, records, *, ga
     assert 'different original authorization' in await call(*command, 'pass-check', *changed_options, changed_sha, '--confirm', code=2)
     assert permit.read_bytes() == original_permit and request.read_bytes() == original_request
 
-    executor = ['reference', 'executor', '--project', 'demo', '--request']
+    executor = ['ops', 'reference', 'executor', '--project', 'demo', '--request']
     receipt = await call(*executor, str(request))
-    passed = await call('task', 'candidate-check-status', 'demo', 'pass-check', '--job-sha256', queued['job_sha256'])
+    passed = await call('run', 'development', 'candidate-check-status', 'demo', 'pass-check', '--job-sha256', queued['job_sha256'])
     assert receipt['state'] == 'SUCCEEDED' and passed['status'] == 'succeeded' and passed['cleanup_confirmed']
     assert passed['fixed_check_ids'] == ['configuration-integrity', 'follow-up']
     assert await call(*command, 'pass-check', *options, '--confirm') == passed
@@ -572,7 +572,7 @@ async def _candidate_check(root, state, runtime, spec, candidate, records, *, ga
     queued = await call(*command, 'stop-check', *options, '--confirm')
     request, _, workspace = locations(queued)
     (root / 'hold-candidate-check').write_text(queued['job_sha256'], encoding='utf-8')
-    stop = ['task', 'candidate-check-stop', 'demo', 'stop-check', '--job-sha256', queued['job_sha256'], '--confirm']
+    stop = ['run', 'development', 'candidate-check-stop', 'demo', 'stop-check', '--job-sha256', queued['job_sha256'], '--confirm']
     native = runtime / 'processes'
     owner = workspace / 'budget'
     with (root / 'live-check.stdout').open('wb') as out, (root / 'live-check.stderr').open('wb') as err:
@@ -604,7 +604,7 @@ async def _candidate_check(root, state, runtime, spec, candidate, records, *, ga
                 await call(*stop)
             await asyncio.to_thread(live.wait, 35)
 
-    finished = await call('task', 'candidate-check-status', 'demo', 'stop-check')
+    finished = await call('run', 'development', 'candidate-check-status', 'demo', 'stop-check')
     assert finished['stop_requested'] and finished['status'] in ('cancelled', 'unknown')
     assert finished['status'] == ('unknown' if live.returncode == 2 else 'cancelled') and live.returncode in (1, 2)
     stopped = read(owner / 'stopped.json')
@@ -664,7 +664,7 @@ async def _candidate_check_graph(root, state, runtime, packet, packet_digest, ma
     from ergora.interfaces.cli import main
     from ergora.runtime import processes
 
-    task = await call('review', 'prepare-graph-task', str(packet), '--source-sha256', packet_digest,
+    task = await call('run', 'review', 'prepare-graph-task', str(packet), '--source-sha256', packet_digest,
                       '--manifest', manifest['path'], '--manifest-digest', manifest['digest'])
     assert task['execution_authorized'] is False and task['instance'] == 'root/correctness/review'
     compiled = workflows.inspect_manifest(Path(manifest['path']), material=True)['composition']
@@ -676,7 +676,7 @@ async def _candidate_check_graph(root, state, runtime, packet, packet_digest, ma
         raise AssertionError('Formal route admitted a standalone review gate')
     direct_task = root / 'direct-review-task.txt'
     direct_task.write_text('Unbound review', encoding='utf-8')
-    assert 'gated graph' in await call('composition', 'prepare-from-manifest', manifest['path'], task['instance'],
+    assert 'gated graph' in await call('workflow', 'prepare-from-manifest', manifest['path'], task['instance'],
                                      '--task', str(direct_task), '--max-prompt-bytes', '30000',
                                      '--directory', str(root / 'direct-review'), code=2)
     keys = ('operation_id', 'request_file_sha256', 'job_sha256', 'candidate_sha', 'receipt_sha256', 'fixed_results_sha256')
@@ -758,7 +758,7 @@ candidate_checks.main()
 
         with redirect_stdout(stdout), redirect_stderr(stderr), patch.object(backends.CodexBackend, 'command', controlled_command), \
              patch.object(backends.CodexBackend, 'check_invocation', lambda self: None), patch.object(processes, 'run', observe_run):
-            status = main(['--home', str(state.root), 'composition', 'run-graph', 'demo', manifest['path'],
+            status = main(['--home', str(state.root), 'workflow', 'run', 'demo', manifest['path'],
                            '--inputs', str(serialized), '--manifest-digest', manifest['digest'],
                            '--directory', str(directory), '--max-prompt-bytes', '100000', '--timeout', '15'])
         assert status == expected, (stdout.getvalue(), stderr.getvalue())
@@ -779,10 +779,10 @@ candidate_checks.main()
     reviewed = agent_runs.inspect_run(state, 'demo', leaf['run_id'])['run']
     assert reviewed['role'] == 'reviewer' and reviewed['formal_execution_authorized'] is False
     for operation in ('check-input', 'run-input'):
-        refused = await call('composition', operation, 'demo', str(directory / 'input-1'),
+        refused = await call('workflow', operation, 'demo', str(directory / 'input-1'),
                              '--input-digest', leaf['input_digest'], code=2)
         assert 'requires its gated graph coordinator' in refused
-    inspect = ['composition', 'inspect-graph', 'demo', str(directory), '--manifest-digest', manifest['digest']]
+    inspect = ['run', 'graph', 'inspect', 'demo', str(directory), '--manifest-digest', manifest['digest']]
     inspected = await call(*inspect)
     assert inspected['verification_reads'][0]['recorded_evidence']['fixed_results_sha256'] == passed['fixed_results_sha256']
     saved_graph = directory / 'run.json'
@@ -891,7 +891,8 @@ candidate_checks.main()
         return receipt, check_records()
 
     waited, waiting_directory, (original_receipt, finished_records) = while_queued('wait-succeeded', 0, run_original_check)
-    status = await call('task', 'candidate-check-status', 'demo', queued['operation_id'], '--job-sha256', queued['job_sha256'])
+    status = await call('run', 'development', 'candidate-check-status', 'demo', queued['operation_id'],
+                        '--job-sha256', queued['job_sha256'])
     wait_proof = waited['outputs']['proof']
     assert waited['status'] == 'succeeded' and status['cleanup_confirmed'] is True and not status['stop_requested']
     assert all(wait_proof[key] == value for key, value in wait_inputs['check'].items())
@@ -901,7 +902,7 @@ candidate_checks.main()
     proof_read, = waited['verification_reads']
     assert proof_read['status'] == 'validated' and proof_read['source'] == wait_inputs['check'] and proof_read['evidence'] == wait_proof
     assert waited == json.loads((waiting_directory / 'run.json').read_bytes())
-    inspected_wait = await call('composition', 'inspect-graph', 'demo', str(waiting_directory),
+    inspected_wait = await call('run', 'graph', 'inspect', 'demo', str(waiting_directory),
                                 '--manifest-digest', manifest['digest'])
     recorded_wait, = inspected_wait['verification_reads']
     assert recorded_wait['locator'] == wait_inputs['check'] and recorded_wait['original_receipt']['state'] == 'not_queried'
@@ -924,7 +925,7 @@ candidate_checks.main()
                          '--revision', str(before_project['revision']))
     assert revised['revision'] == before_project['revision'] + 1
     assert revised['registration']['sha256'] == before_project['registration']['sha256']
-    historical = await call('task', 'candidate-check-status', 'demo', passed['operation_id'],
+    historical = await call('run', 'development', 'candidate-check-status', 'demo', passed['operation_id'],
                             '--job-sha256', passed['job_sha256'])
     assert historical == passed and historical['project_revision'] == before_project['revision']
     blocked('stale-project-revision', inputs, 'Graph project revision differs')
@@ -980,7 +981,7 @@ def original_read(argv, *args, **kwargs):
         request = json.loads(args[3])
         source = request['source']
         with transport.open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps({'deadline': kwargs['deadline'], 'operation': sys.argv[9],
+            stream.write(json.dumps({'deadline': kwargs['deadline'], 'launch': sys.argv[8:11],
                                      'at': time.monotonic(), 'source': source,
                                      'owner': [owner.st_dev, owner.st_ino]}) + '\n')
         if phase in ('complete', 'wait-active') and 'wait_seconds' in source:
@@ -1100,7 +1101,7 @@ raise SystemExit(main(sys.argv[6:]))
     def command(directory, phase, *args):
         return [sys.executable, '-P', '-c', coordinator, phase, str(ready_marker(directory, phase)),
                 str(directory.with_suffix('.native-reads')), str(model), str(calls),
-                '--home', str(state.root), 'composition', *args]
+                '--home', str(state.root), *args]
 
     def reads(directory):
         path = directory.with_suffix('.native-reads')
@@ -1111,11 +1112,11 @@ raise SystemExit(main(sys.argv[6:]))
         directory = root / name
         values = inputs if values is None else values
         if phase == 'review-complete':
-            argv = command(directory, phase, 'resume-graph', 'demo', str(directory), '--manifest-digest', manifest['digest'])
+            argv = command(directory, phase, 'run', 'graph', 'recover', 'demo', str(directory), '--manifest-digest', manifest['digest'])
         else:
             serialized = directory.with_suffix('.inputs.json')
             serialized.write_text(json.dumps(values), encoding='utf-8')
-            argv = command(directory, phase, 'run-graph', 'demo', manifest['path'], '--manifest-digest', manifest['digest'],
+            argv = command(directory, phase, 'workflow', 'run', 'demo', manifest['path'], '--manifest-digest', manifest['digest'],
                            '--inputs', str(serialized), '--directory', str(directory), '--max-prompt-bytes', '100000',
                            '--timeout', '55', '--recoverable')
         active_wait = phase == 'wait-active'
@@ -1177,7 +1178,7 @@ raise SystemExit(main(sys.argv[6:]))
         return directory, receipt
 
     async def resume(directory):
-        argv = command(directory, 'resume', 'resume-graph', 'demo', str(directory), '--manifest-digest', manifest['digest'])
+        argv = command(directory, 'resume', 'run', 'graph', 'recover', 'demo', str(directory), '--manifest-digest', manifest['digest'])
         return await asyncio.to_thread(subprocess.run, argv, capture_output=True, text=True, timeout=20)
 
     async def inspect(name, directory, *, earlier_receipt=False):
@@ -1190,7 +1191,7 @@ raise SystemExit(main(sys.argv[6:]))
 
         original = snapshots()
         phase = 'inspect-across-progress' if earlier_receipt else 'inspect'
-        argv = command(directory, phase, 'inspect-graph', 'demo', str(directory), '--manifest-digest', manifest['digest'])
+        argv = command(directory, phase, 'run', 'graph', 'inspect', 'demo', str(directory), '--manifest-digest', manifest['digest'])
         result = await asyncio.to_thread(subprocess.run, argv, capture_output=True, text=True, timeout=10)
         assert result.returncode == 0, result.stdout + result.stderr
         assert snapshots() == original
@@ -1353,7 +1354,8 @@ raise SystemExit(main(sys.argv[6:]))
                                                  'completion_sha256': native_sources.sha(completion), 'evidence': proof}]
         assert attempt_path.read_bytes() == attempt_bytes and (ready / 'recovery.json').read_bytes() == recovery_bytes
         initial, continued = reads(ready)
-        assert initial['operation'] == 'run-graph' and continued['operation'] == 'resume-graph'
+        assert initial['launch'] == ['workflow', 'run', 'demo']
+        assert continued['launch'] == ['run', 'graph', 'recover']
         assert initial['source'] == continued['source'] == inputs['check']
         assert initial['deadline'] == continued['deadline'] == deadline and initial['owner'] == continued['owner']
         assert continued['at'] < deadline

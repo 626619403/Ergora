@@ -52,7 +52,7 @@ flowchart TD
 
 `grant.json` 中的读取路径不会自动将宿主机文件暴露给模型。在 `text-only` 模式下，Ergora 禁用文件、Shell、Web 与 MCP 工具，因此需要把源码正文放入 `task.json`；在 Linux 或 WSL2 的 `task-mcp` 模式下，模型仅获得针对声明冻结附件的只读 `list` 与 `read` 工具。
 
-核查 `ergora composition check-input` 输出中的 `policy.capabilities`，它将能力清晰分为三类：
+核查 `ergora workflow check-input` 输出中的 `policy.capabilities`，它将能力清晰分为三类：
 
 - **`enforced`**：由 CLI 参数或固定 `task-mcp` 服务强制落地的工具限制。
 - **`advisory`**：仅停留在提示词或模型请求层面、无宿主机强制保证的约束。

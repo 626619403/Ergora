@@ -82,7 +82,7 @@ def test_powershell_utf8_bom_inputs_roundtrip(tmp_path, capsys):
     prefix = ['--home', str(state.root)]
     assert cli.main([*prefix, 'project', 'bind', 'demo', 'reviewer', '--binding', str(binding), '--revision', '1']) == 0
     capsys.readouterr()
-    assert cli.main([*prefix, 'agent', 'run', 'demo', 'reviewer', '--prompt', str(prompt)]) == 0
+    assert cli.main([*prefix, 'run', 'agent', 'run', 'demo', 'reviewer', '--prompt', str(prompt)]) == 0
     result = json.loads(capsys.readouterr().out)
     assert Path(result['output'], 'stdin.txt').read_text(encoding='utf-8') == '中文提示'
     bundle = tmp_path / 'bom-skill'
@@ -111,6 +111,59 @@ def test_command_completion_stops_descendants(tmp_path, finish):
     assert result['status'] == {'normal': 'succeeded', 'stop-request': 'cancelled'}.get(finish, 'timed_out')
     time.sleep(4.2)
     assert not late.exists()
+
+
+@pytest.mark.parametrize('activity', ['stdout', 'stderr', 'quiet', 'deadline'])
+def test_inactivity_window_tracks_progress_without_renewing_budget(tmp_path, activity):
+    interval = .6
+    process = 'import time, sys; '
+    if activity == 'quiet':
+        process += 'time.sleep(3)'
+    else:
+        stream = 'stderr' if activity == 'stderr' else 'stdout'
+        process += f'[ (print(i, file=sys.{stream}, flush=True), time.sleep(.08)) for i in range(12)]'
+    deadline = time.monotonic() + .75 if activity == 'deadline' else None
+    result = processes.run([sys.executable, '-c', process], tmp_path, tmp_path / 'output', 4,
+                           inactivity_timeout=interval, deadline=deadline)
+    if activity in ('quiet', 'deadline'):
+        assert result['status'] == 'timed_out'
+        assert result.get('timeout_reason') == ('inactivity' if activity == 'quiet' else None)
+    else:
+        assert result['status'] == 'succeeded'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX Popen/wait owner')
+@pytest.mark.parametrize('delay', ['activity-sample', 'child-wait'])
+def test_watchdog_cannot_accept_completion_past_the_absolute_deadline(tmp_path, monkeypatch, delay):
+    clock = [10.0]
+    monkeypatch.setattr(processes, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    sample = processes._InactivityClock.remaining
+    waits = []
+
+    def remaining(activity):
+        if delay == 'activity-sample':
+            clock[0] = 11.0
+        return sample(activity)
+
+    class Process:
+        pid = 123
+        returncode = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if timeout is not None:
+                clock[0] = 11.0
+            return self.returncode
+
+    monkeypatch.setattr(processes._InactivityClock, 'remaining', remaining)
+    monkeypatch.setattr(processes.subprocess, 'Popen', Process)
+    monkeypatch.setattr(processes.os, 'killpg', lambda *args: None)
+    result = processes.run(['fixture'], tmp_path, tmp_path / 'output', 10, deadline=11, inactivity_timeout=2)
+    assert result['status'] == 'timed_out' and 'timeout_reason' not in result
+    assert waits == ([None] if delay == 'activity-sample' else [.2, None])
 
 
 @pytest.mark.parametrize('setup_seconds', [.5, 1])
@@ -153,8 +206,9 @@ def test_absolute_deadline_covers_setup_and_post_spawn_wait(tmp_path, monkeypatc
 
 @pytest.mark.parametrize('setup_seconds,assignment_seconds,completion_seconds,returncode', [
     (0, .1, 0, 0), (1, 0, 0, 0), (0, 1, 0, 0), (0, .1, .5, 41), (0, .1, 0, 41)])
+@pytest.mark.parametrize('inactivity_timeout', [None, 2])
 def test_windows_deadline_is_not_renewed_at_the_command_gate(
-        tmp_path, monkeypatch, setup_seconds, assignment_seconds, completion_seconds, returncode):
+        tmp_path, monkeypatch, setup_seconds, assignment_seconds, completion_seconds, returncode, inactivity_timeout):
     clock = [10.0]
     monkeypatch.setattr(processes, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
     released, closed = [], []
@@ -189,7 +243,8 @@ def test_windows_deadline_is_not_renewed_at_the_command_gate(
     monkeypatch.setattr(processes.subprocess, 'CREATE_NEW_PROCESS_GROUP', 512, raising=False)
     output = tmp_path / 'output'
     output.mkdir()
-    result = processes._run_windows(['fixture'], tmp_path, output, 10, 'input', None, deadline=10.5)
+    result = processes._run_windows(['fixture'], tmp_path, output, 10, 'input', None, deadline=10.5,
+                                    inactivity_timeout=inactivity_timeout)
     expected = 'timed_out' if setup_seconds + assignment_seconds + completion_seconds >= .5 else 'failed' if returncode else 'succeeded'
     assert result['status'] == expected
     assert len(released) == (1 if setup_seconds + assignment_seconds < .5 else 0)

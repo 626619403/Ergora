@@ -20,7 +20,7 @@
 ```bash
 ergora project show PROJECT
 ergora project bind PROJECT tracker --binding tracker.json --revision 1
-ergora issue show PROJECT 7
+ergora project issue show PROJECT 7
 ```
 
 `--revision` 填写 `project show` 返回的当前值。GitHub 绑定使用 `"tool":"github"` 与 `"project":"owner/repository"`，默认 API 为 `https://api.github.com`，REST 版本默认固定为 `2022-11-28`（可用 `api_version` 显式选择受支持的日期版本）。GitLab 默认 API 为 `https://gitlab.com/api/v4` 并支持完整子组路径。自托管 API 必须使用 HTTPS（仅回环地址允许 HTTP）。公共工单可省略 `token_env` 匿名读取；若已配置变量名但环境中缺少值，操作会显式失败。未知字段与 URL 中的凭据会被拒绝，接口不跟随重定向。
@@ -36,9 +36,9 @@ HTTP 入口为 `GET /api/projects/PROJECT/issues/7`，与 CLI 共用用例。工
 `capture` 显式读取并保存一份完整、不可变的工单上下文。后续读取已保存快照不要求当前 tracker 或凭据可用，所有命令使用同一控制目录 `--home`。先查当前项目修订，再执行：
 
 ```bash
-ergora issue capture PROJECT 7 --revision 2
-ergora issue snapshots PROJECT --limit 20
-ergora issue snapshot PROJECT SNAPSHOT_SHA
+ergora project issue capture PROJECT 7 --revision 2
+ergora project issue snapshots PROJECT --limit 20
+ergora project issue snapshot PROJECT SNAPSHOT_SHA
 ```
 
 `capture` 返回 `snapshot.sha256`、`snapshot.first_observed_at` 与本次 `observed_at`。SHA 绑定完整观察与当次 tracker 配置（含 API 基地址、命名空间、工单 number/iid、native ID、正文、响应摘要与项目修订，配置仅保存凭据变量名），首次保存时间不参与内容 SHA。内容与配置相同时重读返回原快照，工单更新产生新快照。GET 期间修改配置仍会保存明确标注原修订的观察。原始 HTTP 响应体不保存，`response.sha256` 仅为其字节摘要。
@@ -46,9 +46,9 @@ ergora issue snapshot PROJECT SNAPSHOT_SHA
 要将快照关联到已有任务，先通过 `task preview → task create` 发布合同，再运行 `task creation PROJECT TASK` 获取其 `intent_sha256`，然后显式提供该 SHA、快照 SHA、任务 ID 与理由：
 
 ```bash
-ergora issue link-task PROJECT SNAPSHOT_SHA TASK --creation-sha256 CREATION_SHA --revision 2 --reason "本次工作参考的来源"
-ergora issue links PROJECT --snapshot SNAPSHOT_SHA --limit 20
-ergora issue links PROJECT --task TASK --limit 20
+ergora project issue link-task PROJECT SNAPSHOT_SHA TASK --creation-sha256 CREATION_SHA --revision 2 --reason "本次工作参考的来源"
+ergora project issue links PROJECT --snapshot SNAPSHOT_SHA --limit 20
+ergora project issue links PROJECT --task TASK --limit 20
 ```
 
 一份快照可关联多个任务，一个任务也可显式关联后续快照。重复同一关系会返回原理由与时间（即使原请求的项目修订已过期）；新增关系则要求当前项目修订、目标 creation 已 published 且 SHA 精确匹配（`pending` 先走 `resume-create`，`conflict` 先核原文件）。`created_revision` 为创建时的项目修订；新工作版本须沿原合同使用新任务 ID。旧任务输入与批准不会被改写，关联不启动任务，也不会自动让运行中的 Agent 读取材料。输出的 `operator_asserted_context` / `context_only` / `execution_authorized: false` 表明这是操作员声明的上下文关系；旧正式来源不含 API host，因此关联不能证明原生来源归属或替代派工准入。
@@ -84,7 +84,7 @@ HTTP 与 CLI 共用同一用例，POST 保留本地 Origin 与 `X-Ergora-Request
 为新任务冻结工单正文时使用 `task-definition-v3`：支持治理与大型变更模板，要求显式 `work-units-v2` 执行与审查组合。先按[专长写者与原工作单元](../definitions/workflows/contracts.md#专长写者与原工作单元)准备包含实际 manifest、摘要、工作分配与逐实例后端的 `task-definition.json`，再捕获快照并将下列命令中的项目、编号与修订替换为当前值：
 
 ```bash
-ergora issue capture my-project 7 --revision 2 > issue-capture.json
+ergora project issue capture my-project 7 --revision 2 > issue-capture.json
 python - <<'PY'
 import json
 from pathlib import Path
@@ -95,11 +95,11 @@ definition.update(schema_version=3, task_id='issue-7-r1',
     source={'snapshot_sha256': saved['sha256']})
 Path('issue-task.json').write_text(json.dumps(definition, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 PY
-ergora task preview my-project --definition issue-task.json --revision 2
+ergora run development preview my-project --definition issue-task.json --revision 2
 # 检查 files/task.spec.json 中的完整 issue_source、项目配置、专家与权限后，使用本次预览摘要：
-ergora task create my-project --definition issue-task.json --revision 2 --preview-sha256 PREVIEW_SHA
-ergora task creation my-project issue-7-r1
-ergora task show my-project issue-7-r1
+ergora run development create my-project --definition issue-task.json --revision 2 --preview-sha256 PREVIEW_SHA
+ergora run development creation my-project issue-7-r1
+ergora run development show my-project issue-7-r1
 ```
 
 快照与当前执行配置必须同属一个项目、provider、完整 API 地址与命名空间，且 number/iid 一致。只要来源未变，捕获后更换 Agent 或 token 变量引用不会强制重读工单，捕获修订与本次创建修订分开保存。读取快照与预览不要求 tracker 在线或提供 token，但仍要求已登记项目与所选完整组合。变更 API 主机/路径或项目后须重新捕获，不得从网页 URL 或无主机的旧登记推断来源身份。

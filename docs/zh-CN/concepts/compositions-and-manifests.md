@@ -27,9 +27,9 @@ flowchart LR
 
 Ergora 不会凭预设名直接执行未经审阅的图。静态组合始终遵循三步锁定流程：
 
-1. **预览（`ergora composition preview`）**：结合 `grant.json` 展开全部子节点，统计实例数与材料字节数，并输出 `preview_sha256`。
-2. **冻结（`ergora composition freeze-manifest`）**：要求传入 `--preview-sha256 "$PREVIEW_SHA"`，生成包含全部固定定义与资源的完整清单目录。
-3. **核验（`ergora composition verify-manifest`）**：离线重算清单摘要，确认磁盘内容未被修改。
+1. **预览（`ergora workflow preview`）**：结合 `grant.json` 展开全部子节点，统计实例数与材料字节数，并输出 `preview_sha256`。
+2. **冻结（`ergora workflow freeze-manifest`）**：要求传入 `--preview-sha256 "$PREVIEW_SHA"`，生成包含全部固定定义与资源的完整清单目录。
+3. **核验（`ergora workflow verify-manifest`）**：离线重算清单摘要，确认磁盘内容未被修改。
 
 ## `demo-opt` 实操示例
 

@@ -38,12 +38,12 @@ In the console's “Retrospective improvement”, select the project and candida
 **Skill:** Importing a later version only adds a candidate; the active head stays unchanged. A maintainer registers the trusted suite in advance, fixing evaluator files and train / validation / holdout cases; the generator cannot change the evaluator or access hidden holdout cases. Evaluate the original baseline and candidate separately, inspect the complete comparison, then adopt with a reason. Use “Skill evolution” in the console. The core CLI steps follow; use the digests and run IDs actually returned by each command.
 
 ```bash
-ergora skill import my-project ./candidates/my-skill
-ergora evaluation register my-project ./trusted-suite.json
-ergora evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
-ergora evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
-ergora evaluation compare my-project BASELINE_RUN CANDIDATE_RUN
-ergora skill adopt my-project --baseline-run BASELINE_RUN --candidate-run CANDIDATE_RUN --revision CURRENT_HEAD_REVISION --reason 'Reviewed complete evaluation and applicability scope'
+ergora project skill import my-project ./candidates/my-skill
+ergora run evaluation register my-project ./trusted-suite.json
+ergora run evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation compare my-project BASELINE_RUN CANDIDATE_RUN
+ergora project skill adopt my-project --baseline-run BASELINE_RUN --candidate-run CANDIDATE_RUN --revision CURRENT_HEAD_REVISION --reason 'Reviewed complete evaluation and applicability scope'
 ```
 
 **Memory:** Explicitly add or correct an entry in “Long-term memory”, select the exported UTF-8 file, and verify the source, ID, expected revision, and expiry in `receipt.json` before saving. `save.memory_id` / `save.expected_revision` in the export receipt map to CLI `--id` / `--revision` and HTTP `id` / `revision`; the receipt is not an HTTP request that can be submitted unchanged. Omit the original ID for a new entry; corrections append to its original revision history without overwriting it. Omitting expiry when correcting preserves the original deadline; restoring expired material does not renew it automatically.
@@ -67,10 +67,10 @@ On Linux / WSL2, use [formal task material selection](../development/preparation
 `composition.manifest` and `manifest_digest` identify the explicitly selected complete workflow; `root_version` is a new root version derived for these materials and must differ from its baseline root version. Memory revisions and Skill digests / head revisions must be exact, currently valid and active selections; the initially imported Skill baseline can also be selected, which does not mean an improvement has been measured. Relevant instances must deliver Skill attachments using `task-mcp` / `workspace-task-mcp`. Materials from every parent template accumulate in child instances; selecting materials does not expand parent permissions, and insufficient capacity rejects the complete preparation.
 
 ```bash
-ergora task prepare my-project --definition ./task.json --revision PROJECT_REVISION
-ergora task preview my-project --definition ./task.json --revision PROJECT_REVISION
-ergora task create my-project --definition ./task.json --revision PROJECT_REVISION --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
-ergora task show my-project TASK_ID
+ergora run development prepare my-project --definition ./task.json --revision PROJECT_REVISION
+ergora run development preview my-project --definition ./task.json --revision PROJECT_REVISION
+ergora run development create my-project --definition ./task.json --revision PROJECT_REVISION --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
+ergora run development show my-project TASK_ID
 ```
 
 In “Formal tasks”, select the created record and expand “Frozen project materials and derived root provenance” to see the original memory text, sources, expiry, and exact Skill identity. This section reads the task archive, not the currently active materials.

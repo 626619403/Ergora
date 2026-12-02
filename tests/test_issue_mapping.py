@@ -285,7 +285,7 @@ def test_cli_and_http_share_capture_link_and_offline_recovery(mapping_project, m
     target = _publish(state, task)
 
     def cli(*arguments):
-        result = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(state.root), 'issue', *arguments],
+        result = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(state.root), 'project', 'issue', *arguments],
                                 capture_output=True, text=True, encoding='utf-8', timeout=30)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)

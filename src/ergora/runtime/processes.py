@@ -2,9 +2,11 @@
 
 import ctypes
 import json
+import math
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 _cancel_requested = False
 
@@ -87,58 +90,198 @@ def resolve_program(program: str, cwd: Path) -> str:
     return resolved
 
 
-def _run_windows(argv, cwd, output, timeout, stdin, env, deadline=None, stop_requested=None):
+class _InactivityClock:
+    def __init__(self, seconds: float, stdout, stderr):
+        self.seconds = seconds
+        self.files = stdout.fileno(), stderr.fileno()
+        self.evidence = self._sizes()
+        self.last_activity = time.monotonic()
+
+    def _sizes(self):
+        return tuple(os.fstat(fd).st_size for fd in self.files)
+
+    def remaining(self) -> float:
+        current = self._sizes()
+        now = time.monotonic()
+        if current != self.evidence:
+            self.evidence, self.last_activity = current, now
+        return self.seconds - (now - self.last_activity)
+
+
+_LIVE_POLL_BYTES_PER_STREAM = 262_144
+_LIVE_POLL_TIME_BUDGET_SECONDS = 0.025
+_FINAL_DRAIN_BYTES_PER_STREAM = 16_777_216
+_FINAL_DRAIN_TIME_BUDGET_SECONDS = 0.25
+
+
+def _open_verified_readonly(path: Path, expected_stream: Any) -> Any:
+    if hasattr(os, "O_NOFOLLOW"):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        try:
+            observed = os.fstat(fd)
+            expected = os.fstat(expected_stream.fileno())
+            if not stat.S_ISREG(observed.st_mode) or (observed.st_dev, observed.st_ino) != (
+                expected.st_dev,
+                expected.st_ino,
+            ):
+                raise OSError("Output tailer target differs from original output stream")
+        except BaseException:
+            os.close(fd)
+            raise
+        return os.fdopen(fd, "rb")
+    return path.open("rb")
+
+
+class _OutputTailer:
+    """Read-only tail observer over existing stdout/stderr files without changing ownership."""
+
+    def __init__(self, output: Path, stdout: Any, stderr: Any, observer: Any):
+        self.observer = observer
+        self.streams: list[tuple[str, Any]] = []
+        self._disabled = False
+        try:
+            for name, handle in (("stdout", stdout), ("stderr", stderr)):
+                self.streams.append((name, _open_verified_readonly(output / f"{name}.txt", handle)))
+        except BaseException:
+            self.close()
+            raise
+
+    def _read_bounded(self, max_bytes_per_stream: int, *, time_budget: float | None = None) -> None:
+        if self._disabled:
+            return
+        deadline = None if time_budget is None else time.monotonic() + time_budget
+        try:
+            on_output = getattr(self.observer, "on_output", None)
+            if on_output is None:
+                return
+            for name, stream in self.streams:
+                remaining = max_bytes_per_stream
+                while remaining > 0:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return
+                    chunk = stream.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    on_output(name, chunk, time.monotonic())
+        except Exception:
+            self._disabled = True
+            self.close()
+
+    def poll(self) -> None:
+        """Read a bounded slice per stream so a noisy child cannot starve STOP or deadlines."""
+        self._read_bounded(_LIVE_POLL_BYTES_PER_STREAM, time_budget=_LIVE_POLL_TIME_BUDGET_SECONDS)
+
+    def drain(self) -> None:
+        """Drain trailing bytes after the child process has exited."""
+        self._read_bounded(_FINAL_DRAIN_BYTES_PER_STREAM, time_budget=_FINAL_DRAIN_TIME_BUDGET_SECONDS)
+
+    def close(self) -> None:
+        for _, stream in self.streams:
+            with suppress(OSError):
+                stream.close()
+        self.streams.clear()
+
+
+def _open_tailer(output: Path, stdout: Any, stderr: Any, observer: Any) -> _OutputTailer | None:
+    if observer is None:
+        return None
+    try:
+        return _OutputTailer(output, stdout, stderr, observer)
+    except Exception:
+        return None
+
+
+def _notify_observer(observer: Any, method: str) -> None:
+    if observer is None:
+        return
+    with suppress(Exception):
+        callback = getattr(observer, method, None)
+        if callback is not None:
+            callback(time.monotonic())
+
+
+def _run_windows(argv, cwd, output, timeout, stdin, env, deadline=None, stop_requested=None, *,
+                 inactivity_timeout=None, stream_observer=None):
     from ergora.runtime.windows_job import Job
 
     environment = dict(os.environ if env is None else env, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     request = json.dumps({"argv": argv, "stdin": stdin, "deadline_monotonic": deadline}, ensure_ascii=False)
     status = "succeeded"
+    inactivity_expired = False
     with (output / "stdout.txt").open("w", encoding="utf-8") as stdout, (output / "stderr.txt").open("w", encoding="utf-8") as stderr:
-        with Job() as job:
-            if deadline is not None and time.monotonic() >= deadline:
-                return {"status": "timed_out", "returncode": None, "output": str(output)}
-            if stop_requested is not None and stop_requested():
-                return {"status": "cancelled", "returncode": None, "output": str(output)}
-            process = subprocess.Popen([sys.executable, "-m", "ergora.runtime.processes", "--windows-child"],
-                                       cwd=cwd, env=environment, stdin=subprocess.PIPE, stdout=stdout,
-                                       stderr=stderr, text=True, encoding="utf-8",
-                                       creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-            try:
-                # Our child waits for stdin. No user program runs before assignment.
-                job.assign(process.pid)
-                wait_deadline = deadline if deadline is not None else time.monotonic() + timeout
-                payload = request
-                while True:
-                    if stop_requested is not None and stop_requested():
-                        status = "cancelled"
-                        break
-                    remaining = wait_deadline - time.monotonic()
-                    if remaining <= 0:
-                        status = "timed_out"
-                        break
-                    try:
-                        # Windows native waits can defer Python signal handlers.
-                        # Return to Python regularly so Ctrl+C can close the job.
-                        process.communicate(payload, timeout=min(.2, remaining))
-                        if deadline is not None and time.monotonic() >= deadline:
-                            status = "timed_out"
-                        break
-                    except subprocess.TimeoutExpired:
-                        payload = None  # communicate must receive stdin only once.
-                        if time.monotonic() >= wait_deadline:
+        tailer = _open_tailer(output, stdout, stderr, stream_observer)
+        try:
+            with Job() as job:
+                if deadline is not None and time.monotonic() >= deadline:
+                    return {"status": "timed_out", "returncode": None, "output": str(output)}
+                if stop_requested is not None and stop_requested():
+                    return {"status": "cancelled", "returncode": None, "output": str(output)}
+                process = subprocess.Popen([sys.executable, "-m", "ergora.runtime.processes", "--windows-child"],
+                                           cwd=cwd, env=environment, stdin=subprocess.PIPE, stdout=stdout,
+                                           stderr=stderr, text=True, encoding="utf-8",
+                                           creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                try:
+                    # Our child waits for stdin. No user program runs before assignment.
+                    job.assign(process.pid)
+                    if tailer is not None:
+                        _notify_observer(stream_observer, "on_launch")
+                    wait_deadline = deadline if deadline is not None else time.monotonic() + timeout
+                    activity = (None if inactivity_timeout is None
+                                else _InactivityClock(inactivity_timeout, stdout, stderr))
+                    poll_step = 0.05 if tailer is not None else 0.2
+                    payload = request
+                    while True:
+                        if tailer is not None:
+                            tailer.poll()
+                        idle_remaining = activity.remaining() if activity is not None else None
+                        if stop_requested is not None and stop_requested():
+                            status = "cancelled"
+                            break
+                        remaining = wait_deadline - time.monotonic()
+                        if remaining <= 0:
                             status = "timed_out"
                             break
-                    except KeyboardInterrupt:
-                        status = "cancelled"
-                        break
-            except BaseException:
-                process.kill()  # Also covers assignment failure before the gate opens.
-                process.wait()
-                raise
-        process.communicate()  # The entire job has stopped, including inherited descendants.
+                        if idle_remaining is not None:
+                            if idle_remaining <= 0:
+                                status, inactivity_expired = "timed_out", True
+                                break
+                            remaining = min(remaining, idle_remaining)
+                        try:
+                            # Windows native waits can defer Python signal handlers.
+                            # Return to Python regularly so Ctrl+C can close the job.
+                            process.communicate(payload, timeout=min(poll_step, remaining))
+                            if stop_requested is not None and stop_requested():
+                                status = "cancelled"
+                            elif (deadline is not None or activity is not None) and time.monotonic() >= wait_deadline:
+                                status = "timed_out"
+                            break
+                        except subprocess.TimeoutExpired:
+                            payload = None  # communicate must receive stdin only once.
+                            if time.monotonic() >= wait_deadline:
+                                status = "timed_out"
+                                break
+                        except KeyboardInterrupt:
+                            status = "cancelled"
+                            break
+                except BaseException:
+                    process.kill()  # Also covers assignment failure before the gate opens.
+                    process.wait()
+                    raise
+            process.communicate()  # The entire job has stopped, including inherited descendants.
+            if tailer is not None:
+                tailer.drain()
+                _notify_observer(stream_observer, "on_exit")
+        finally:
+            if tailer is not None:
+                tailer.close()
     if process.returncode and status == "succeeded":
         status = "failed"
-    return {"status": status, "returncode": process.returncode, "output": str(output)}
+    result = {"status": status, "returncode": process.returncode, "output": str(output)}
+    if inactivity_expired:
+        result["timeout_reason"] = "inactivity"
+    return result
 
 
 def cancel_supervised() -> None:
@@ -265,7 +408,15 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
         on_start: Callable[[dict], None] | None = None, observe_direct_child_start: bool = False,
         payload_executable: tuple[int, int] | None = None,
         on_supervised_stop: Callable[[int], None] | None = None,
-        stdio_exchange: Callable | None = None) -> dict:
+        stdio_exchange: Callable | None = None, inactivity_timeout: float | None = None,
+        stream_observer: Any = None) -> dict:
+    if inactivity_timeout is not None and (type(inactivity_timeout) not in (int, float)
+            or not math.isfinite(inactivity_timeout) or inactivity_timeout <= 0):
+        raise ValueError("Process inactivity timeout must be finite and positive")
+    if inactivity_timeout is not None and stdio_exchange is not None:
+        raise ValueError("The synchronous stdio exchange owns its activity and timeout")
+    if stream_observer is not None and stdio_exchange is not None:
+        raise ValueError("The synchronous stdio exchange owns its output stream")
     if (record_lifecycle or on_start is not None or on_supervised_stop is not None or stdio_exchange is not None) and not supervised:
         raise ValueError('Durable subtree receipts require the original supervised process owner')
     if payload_executable is not None and (sys.platform != 'linux' or on_start is None
@@ -291,8 +442,10 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
     if command_record is not None:
         command_record.write_text(json.dumps(argv), encoding="utf-8", newline="\n")
     if os.name == "nt":
-        return _run_windows(argv, cwd, output, timeout, stdin, env, deadline, stop_requested)
+        return _run_windows(argv, cwd, output, timeout, stdin, env, deadline, stop_requested,
+                            inactivity_timeout=inactivity_timeout, stream_observer=stream_observer)
     status = "succeeded"
+    inactivity_expired = False
     if supervised:
         _adopt_children()
     owner = identity(os.getpid()) if record_lifecycle else None
@@ -322,6 +475,7 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
     with ((output / "stdout.txt").open("w", encoding="utf-8") as stdout,
           (output / "stderr.txt").open("w", encoding="utf-8") as stderr,
           (output / "stdin.txt").open("rb") as recorded_input):
+        tailer = _open_tailer(output, stdout, stderr, stream_observer)
         process = None
         try:
             if deadline is not None and time.monotonic() >= deadline:
@@ -348,23 +502,38 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
                             leader_stamp = _process_stamp(process.pid)
                         except (OSError, IndexError, ValueError):
                             leader_stamp = None
+                if tailer is not None:
+                    _notify_observer(stream_observer, "on_launch")
                 if on_start is not None and payload_executable is None:
                     assert model is not None
                     on_start(model)
                 try:
                     if stdio_exchange is not None:
                         stdio_exchange(process, stdout)
-                    if supervised or stop_requested is not None:
+                    if supervised or stop_requested is not None or inactivity_timeout is not None or tailer is not None:
                         # TERM only requests cancellation, including during final cleanup.
                         wait_deadline = None if supervised else (deadline if deadline is not None else time.monotonic() + timeout)
+                        activity = (None if inactivity_timeout is None
+                                    else _InactivityClock(inactivity_timeout, stdout, stderr))
+                        poll_step = 0.05 if tailer is not None else 0.2
                         while not should_stop():
                             observe_payload_exec()
-                            interval = 0.2 if wait_deadline is None else min(0.2, wait_deadline - time.monotonic())
+                            if tailer is not None:
+                                tailer.poll()
+                            idle_remaining = activity.remaining() if activity is not None else None
+                            interval = poll_step if wait_deadline is None else min(poll_step, wait_deadline - time.monotonic())
                             if interval <= 0:
                                 status = "timed_out"
                                 break
+                            if idle_remaining is not None:
+                                if idle_remaining <= 0:
+                                    status, inactivity_expired = "timed_out", True
+                                    break
+                                interval = min(interval, idle_remaining)
                             try:
                                 process.wait(timeout=interval)
+                                if (activity is not None or deadline is not None) and wait_deadline is not None and time.monotonic() >= wait_deadline:
+                                    status = "timed_out"
                                 break
                             except subprocess.TimeoutExpired:
                                 pass
@@ -382,37 +551,45 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
                     status = "cancelled"
         finally:
             try:
-                if process is not None:
-                    try:
-                        if supervised:
-                            if process.poll() is None:
-                                process.kill()
-                        else:
-                            reaped = getattr(process, 'returncode', None) is not None
-                            if not (reaped and _leader_pid_recycled(process.pid, leader_stamp)):
-                                os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        process.wait()
-                    finally:
-                        if stdio_exchange is not None:
-                            for stream in (process.stdin, process.stdout):
-                                if stream is not None:
-                                    with suppress(OSError):
-                                        stream.close()
+                try:
+                    if process is not None:
+                        try:
+                            if supervised:
+                                if process.poll() is None:
+                                    process.kill()
+                            else:
+                                reaped = getattr(process, 'returncode', None) is not None
+                                if not (reaped and _leader_pid_recycled(process.pid, leader_stamp)):
+                                    os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            process.wait()
+                        finally:
+                            if stdio_exchange is not None:
+                                for stream in (process.stdin, process.stdout):
+                                    if stream is not None:
+                                        with suppress(OSError):
+                                            stream.close()
+                finally:
+                    if supervised:
+                        descendants = _reap_children()
+                        if payload_executable is not None:
+                            # Process termination precedes publishing its cleanup receipt, which may outlast a deadline.
+                            stopped_at_cleanup = should_stop()
+                        if record_lifecycle:
+                            _record_cleanup(output, {'schema_version': 1, 'kind': 'supervised-process-cleanup',
+                                'owner': owner, 'model': model, 'model_waited': process is not None,
+                                'returncode': process.returncode if process is not None else None,
+                                'descendants': descendants, 'remaining_children':
+                                [str(pid) for pid in _direct_children()]})
+                if tailer is not None:
+                    tailer.drain()
+                    if process is not None:
+                        _notify_observer(stream_observer, "on_exit")
             finally:
-                if supervised:
-                    descendants = _reap_children()
-                    if payload_executable is not None:
-                        # Process termination precedes publishing its cleanup receipt, which may outlast a deadline.
-                        stopped_at_cleanup = should_stop()
-                    if record_lifecycle:
-                        _record_cleanup(output, {'schema_version': 1, 'kind': 'supervised-process-cleanup',
-                            'owner': owner, 'model': model, 'model_waited': process is not None,
-                            'returncode': process.returncode if process is not None else None,
-                            'descendants': descendants, 'remaining_children':
-                            [str(pid) for pid in _direct_children()]})
+                if tailer is not None:
+                    tailer.close()
     code = process.returncode if process is not None else None
     stopped = should_stop() if stopped_at_cleanup is None else stopped_at_cleanup
     if stopped:
@@ -420,6 +597,8 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
     if code and status == "succeeded":
         status = "failed"
     result = {"status": status, "returncode": code, "output": str(output)}
+    if status == "timed_out" and inactivity_expired:
+        result["timeout_reason"] = "inactivity"
     if payload_executable is not None and model is not None:
         result['payload_exec'] = {'status': 'observed' if payload_exec_at is not None else 'unverified',
                                   'direct_child': model, 'observed_at_ns': payload_exec_at}

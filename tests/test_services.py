@@ -271,7 +271,7 @@ def test_managed_campaign_worker_uses_original_run_and_drains(stack, monkeypatch
     state, runtime, _ = stack
     directory = state.root / 'campaigns/demo/one'
     folder = directory / 'svc'
-    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'campaign']
+    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'run', 'campaign']
 
     async def cli(operation, *arguments, code=0):
         result = await asyncio.to_thread(subprocess.run, [*command, operation, 'demo', 'one', *map(str, arguments)],
@@ -655,7 +655,7 @@ def test_api_and_cli_share_status_and_protected_mutations(stack):
     assert result.status_code == 200 and result.json()["outcome"] == "confirmed"
     response = client.get(uri + "/temporal/logs?limit=1024")
     assert response.status_code == 200 and response.json()["requested_bytes"] == 1024
-    observed = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "services", "status", "demo"], capture_output=True, text=True, timeout=10)
+    observed = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "ops", "services", "status", "demo"], capture_output=True, text=True, timeout=10)
     assert observed.returncode == 0, observed.stderr
     assert json.loads(observed.stdout) == services.status(state, "demo")
 

@@ -69,7 +69,7 @@ SDK 父事件循环仅监督异步进程与管道；全部 `State`、文件锁�
 
 ## 原生训练源码与锁内准入接缝
 
-`native.resources.prepare_training` 与 `validate_installation` 共享当前本地源码校验。CLI 显式指定唯一协议 `training-executor-admission-v3` 与全新目录；准备过程直接复制当前 `data/reference/platform`，先同步空描述符，经完整随包清单校验后再同步最终声明。训练源码必须携带匹配的当前描述符，缺失或被篡改时显式失败。普通任务安装仍校验其实际 Python 源码契约。准备命令为 `ergora reference prepare-training --protocol training-executor-admission-v3 --directory NEW_DIRECTORY`。
+`native.resources.prepare_training` 与 `validate_installation` 共享当前本地源码校验。CLI 显式指定唯一协议 `training-executor-admission-v3` 与全新目录；准备过程直接复制当前 `data/reference/platform`，先同步空描述符，经完整随包清单校验后再同步最终声明。训练源码必须携带匹配的当前描述符，缺失或被篡改时显式失败。普通任务安装仍校验其实际 Python 源码契约。准备命令为 `ergora ops reference prepare-training --protocol training-executor-admission-v3 --directory NEW_DIRECTORY`。
 
 当前 `training_executor.process` 在原始 `executor.lock` 内部、进入 `started` / Git / 运行器之前调用收窄的 `admit` 钩子；拒绝无结果的旧 `started` 状态以及无钩子接管受管命名空间，已有结果保持只读返回。原所有者保留执行、归档、跟踪与结果算法。源码准备不安装原生依赖、不创建实验、不消费请求，也不赋予原始预算所有者新能力；同一预算下的显式托管执行见下文，全自动循环仍属独立范围。生命周期与源码流图见[原生参考访问边界](../reference-boundary.md)；内核专家继续沿既有 v3 提案路径评估。
 

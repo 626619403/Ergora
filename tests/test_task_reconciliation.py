@@ -365,7 +365,7 @@ def test_cli_and_api_use_the_same_recoverable_operation_and_readonly_status(clea
                               ({'run_id': 'another-run'}, 400)]:
         assert client.post(uri + 'reconcile', json={**body, **changes}).status_code == expected
         assert _files(_root(cleanup)) == before
-    args = ['--home', str(cleanup[0].root), 'task']
+    args = ['--home', str(cleanup[0].root), 'run', 'development']
     assert cli.main([*args, 'reconcile', 'demo', 'new-task', '--revision', '1', '--run-id', 'original-run', '--confirm']) == 0
     result = json.loads(capsys.readouterr().out)
     assert client.get(uri + 'reconciliation').json() == result

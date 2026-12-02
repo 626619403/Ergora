@@ -30,7 +30,7 @@ claude --version
 claude
 ```
 
-Complete [Claude authentication](https://code.claude.com/docs/en/authentication) during the first interactive session. The standalone installers above do not require Node.js; if you use npm or another installation method, follow its official dependency requirements. Confirm that the commands are available in the same shell that starts Ergora, then run `ergora tools doctor PROJECT` and execute an explicit small task. Installation/version checks do not establish authentication or acceptance of a model task. See the [Agent guide](backends.md) for the pinned-source installation, model and device requirements of mini-swe-agent and ForgeKernel.
+Complete [Claude authentication](https://code.claude.com/docs/en/authentication) during the first interactive session. The standalone installers above do not require Node.js; if you use npm or another installation method, follow its official dependency requirements. Confirm that the commands are available in the same shell that starts Ergora, then run `ergora tools check PROJECT` and execute an explicit small task. Installation/version checks do not establish authentication or acceptance of a model task. See the [Agent guide](backends.md) for the pinned-source installation, model and device requirements of mini-swe-agent and ForgeKernel.
 
 ## Configure formal reference execution
 

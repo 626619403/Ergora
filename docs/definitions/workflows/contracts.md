@@ -75,10 +75,10 @@ WorkflowDefinition v2 requires every Agent node with `role: reviewer` to explici
 For example, [review-requirements](../../../examples/composition/review-requirements/workflow.json) makes structure review required and test-value review advisory:
 
 ```bash
-ergora composition check examples/composition/review-requirements
-ergora composition import examples/composition/review-requirements
-ergora composition preview review-requirements 1.0.0 --grant examples/composition/preview-grant.json
-ergora composition prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
+ergora workflow check examples/composition/review-requirements
+ergora workflow import examples/composition/review-requirements
+ergora workflow preview review-requirements 1.0.0 --grant examples/composition/preview-grant.json
+ergora workflow prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
 ```
 
 First import the structure reviewer and test-value reviewer from the beginning of this guide. Preview displays each leaf's declaration; any recursively referenced v2 definition makes `composition-preview.schema_version` 2, and complete bundles/backups preserve the original identity. All-v1 compositions retain their preview version and bytes; active templates do not downgrade historical members.
@@ -90,9 +90,9 @@ Formal development supports this composition; see [freeze a review composition](
 [serial-review](../../../examples/composition/serial-review/workflow.json) reuses three independent subtemplates: structure review finishes first, then correctness and test-value reviews run in parallel, followed by explicit all-join. After importing the specialists and three subtemplates at the beginning of this guide:
 
 ```bash
-ergora composition import examples/composition/serial-review
-ergora composition prepare-manifest serial-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./serial-review-manifest
-ergora composition verify-manifest ./serial-review-manifest
+ergora workflow import examples/composition/serial-review
+ergora workflow prepare-manifest serial-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./serial-review-manifest
+ergora workflow verify-manifest ./serial-review-manifest
 ```
 
 Embed `serial-review` under the selected native six-stage instance. In a [definition8 task](../../development/preparation.md#prepare-under-a-single-budget-authorization), set `review_protocol` to `dag-v1` and select the full manifest and the review subtree's instance path. Review follows integration and verification of the original candidate.
@@ -110,12 +110,12 @@ Dynamic ports and complete predecessor bodies are inlined into the actual prompt
 Import the three reviewer specialists and subtemplates from the beginning of this guide, then the implementation specialists and new compositions:
 
 ```bash
-ergora agent definition import examples/agents/kernel-implementer
-ergora agent definition import examples/agents/validation-implementer
-ergora composition import examples/composition/specialist-work
-ergora composition import examples/composition/specialist-delivery
-ergora composition prepare-manifest specialist-delivery 1.0.0 --grant examples/composition/preview-grant.json --directory ./specialist-delivery-manifest
-ergora composition verify-manifest ./specialist-delivery-manifest
+ergora workflow agents import examples/agents/kernel-implementer
+ergora workflow agents import examples/agents/validation-implementer
+ergora workflow import examples/composition/specialist-work
+ergora workflow import examples/composition/specialist-delivery
+ergora workflow prepare-manifest specialist-delivery 1.0.0 --grant examples/composition/preview-grant.json --directory ./specialist-delivery-manifest
+ergora workflow verify-manifest ./specialist-delivery-manifest
 ```
 
 Use task-definition v8 and select the work and review subtrees under the native instance. The paths below apply when the selected native instance is the manifest root.
@@ -160,13 +160,13 @@ Use current [task-definition schema8](../../../src/ergora/data/schemas/task-defi
 After the specialist-work and parallel-review dependencies, import the preparation Agent, both current groups, their wrapper and native parent:
 
 ```bash
-ergora agent definition import examples/composition/agents/development-preparer
-ergora composition import examples/composition/preparation-inventory
-ergora composition import examples/composition/preparation-plan
-ergora composition import examples/composition/preparation-guide
-ergora composition import examples/composition/prepared-delivery
-ergora composition import examples/composition/native-development
-ergora composition prepare-manifest native-development 1.1.0 --grant examples/composition/preview-grant.json --directory ./native-development-manifest
+ergora workflow agents import examples/composition/agents/development-preparer
+ergora workflow import examples/composition/preparation-inventory
+ergora workflow import examples/composition/preparation-plan
+ergora workflow import examples/composition/preparation-guide
+ergora workflow import examples/composition/prepared-delivery
+ergora workflow import examples/composition/native-development
+ergora workflow prepare-manifest native-development 1.1.0 --grant examples/composition/preview-grant.json --directory ./native-development-manifest
 ```
 
 The complete schema8 definition includes `budget`, original work/review selections and a single native invocation. Its preparation selection is:

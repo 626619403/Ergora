@@ -6,7 +6,7 @@ Configure the [selected Agent backend](configuration.md) first. This optional br
 
 ## Optional formal six-stage execution bridge
 
-The default `agentflow` executor retains v2.2 behavior. To apply project-role selections to formal tasks, first install the reference runtime and configure models/trusted execution boundaries. Then [register a unified project](../projects/registration.md) with Git root, roles, templates and trusted checks together, and run `ergora reference executor --project PROJECT_ID`. The old two-registration approach remains compatible; identically named projects must use the same Git root. Enable this only for new tasks, without switching an already-started reference task midway.
+The default `agentflow` executor retains v2.2 behavior. To apply project-role selections to formal tasks, first install the reference runtime and configure models/trusted execution boundaries. Then [register a unified project](../projects/registration.md) with Git root, roles, templates and trusted checks together, and run `ergora ops reference executor --project PROJECT_ID`. The old two-registration approach remains compatible; identically named projects must use the same Git root. Enable this only for new tasks, without switching an already-started reference task midway.
 
 Preview an existing reference project with `ergora project import-reference import.json --revision N`, review differences/file identities, then explicitly adopt with `--apply --preview-sha256 SHA`. Compatible old files retain original bytes, with before/after project and provenance records saved. It neither migrates in-flight tasks nor imports model keys. See [project definitions](../projects/registration.md#explicit-import-of-an-existing-registration) for the complete spec and recovery commands.
 
@@ -15,7 +15,7 @@ Stop the original executor first, retaining Temporal, worker and other services:
 ```bash
 "$HOME/multi-agent-platform/.venv/bin/supervisorctl" \
   -c "$HOME/.config/multi-agent-platform/supervisord.ini" stop executor
-ergora reference executor --installation "$HOME/multi-agent-platform"
+ergora ops reference executor --installation "$HOME/multi-agent-platform"
 ```
 
 The command listens in the foreground to the original FileAdapter queue under the same executor lock, preserving original task creation, approval, cancellation, recovery and export commands. Add `--request /ABSOLUTE/PATH/envelope.json` to process exactly one published envelope. The executor verifies reference Python source identities and refuses unadapted versions.
@@ -30,7 +30,7 @@ After an original v7 provenance task exports its exact candidate, follow [candid
 
 New records also save the effective `configuration` view, including each layer's source, validation, project revision and content digest. Read current values through `ergora project config PROJECT_ID`. Older tasks without this extra field retain their original binding snapshot, without reconstructing historical configuration. See [effective bindings and run snapshots](configuration.md#effective-bindings-and-run-snapshots) for its scope versus standalone-call context.
 
-For long-running unified projects, prefer `ergora services start PROJECT temporal worker executor a2a --revision N` to manage the selected stack without hand-editing ini. The following applies only to legacy deployments retaining original Supervisor: in `~/.config/multi-agent-platform/supervisor.d/executor.ini`, change the program's `command` to the absolute Ergora executable plus `reference executor --installation ...`, retaining stopasgroup/killasgroup. Run supervisorctl `reread` / `update`. Reference-distribution initialization may regenerate this file; check after upgrading. Do not run old and new executors together.
+For long-running unified projects, prefer `ergora ops services start PROJECT temporal worker executor a2a --revision N` to manage the selected stack without hand-editing ini. The following applies only to legacy deployments retaining original Supervisor: in `~/.config/multi-agent-platform/supervisor.d/executor.ini`, change the program's `command` to the absolute Ergora executable plus `reference executor --installation ...`, retaining stopasgroup/killasgroup. Run supervisorctl `reread` / `update`. Reference-distribution initialization may regenerate this file; check after upgrading. Do not run old and new executors together.
 
 The bridge retains Codex TOML/API variables from reference configuration. The reference monitor's credential whitelist does not forward arbitrary shell variables. Other providers may use their own persistent login or the reference `credentials.json` 0600 credential mapping. Templates, bindings and repositories store only credential-variable names/metadata. Standalone active-Skill/memory options do not automatically rewrite formal-task context.
 

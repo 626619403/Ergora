@@ -10,7 +10,7 @@ The [source ownership map](module-map.md) locates current modules and their actu
 
 Ergora ships as package version `0.1.0` while managing control-plane SQLite schema (`v6`, preserving migration compatibility for legacy pre-release `0.2.0` databases) and structured format schemas independently; see [state migrations](state-migrations.md). Repository verification runs across three GitHub Actions workflows:
 
-- **Portability CI** (`.github/workflows/portability.yml`): builds and installs the wheel on Linux (sharded via `scripts/ci/linux-groups.json`) and Windows (`all`, plus PowerShell 5.1 installer/upgrade checks) and verifies bundled reference assets (`ergora reference verify`).
+- **Portability CI** (`.github/workflows/portability.yml`): builds and installs the wheel on Linux (sharded via `scripts/ci/linux-groups.json`) and Windows (`all`, plus PowerShell 5.1 installer/upgrade checks) and verifies bundled reference assets (`ergora ops reference verify`).
 - **Quality Gates** (`.github/workflows/quality-gates.yml`): runs fast static lint, complexity, Pyright, architecture boundary, and repository governance checks.
 - **Campaign Temporal CI** (`.github/workflows/campaign-temporal.yml`): runs the independent real Temporal Campaign Worker replacement regression suite against a SHA-256-verified pinned Temporal CLI binary.
 

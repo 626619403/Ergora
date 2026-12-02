@@ -26,8 +26,8 @@ Prepare a manifest with the complete `root` reference returned by the correspond
 First use the [local review packet manual](materials.md) to save original requirements, exact base / head, all changes, and explicit callers / configuration / original checks, then verify the packet. Prefer its [source-bound entry point](invoke-and-aggregate.md#hand-off-to-domain-or-specialist-review-leaves), binding complete local / external sources to the selected manifest and review leaf; it does not run the remaining branches automatically. The general composition input method remains below: pass the complete `review read` output as the task, not just a receipt, author summary, or diff.
 
 ```bash
-ergora review read ./candidate-packet --sha256 PACKET_SHA256 > ./review-task.json
-ergora composition install-preset pretraining-review
+ergora run review read ./candidate-packet --sha256 PACKET_SHA256 > ./review-task.json
+ergora workflow install-preset pretraining-review
 ```
 
 The Python below reads the original root's permissions / limits from the current library to generate a new manifest, without prefilled machine paths or credentials. For post-training, change the preset name to `posttraining-review`.
@@ -48,10 +48,10 @@ After registering a project for the repository, explicitly prepare and invoke on
 
 ```bash
 ergora project add training-review --repo /path/to/project
-ergora composition prepare-from-manifest ./pretraining-review-manifest root/domain/review \
+ergora workflow prepare-from-manifest ./pretraining-review-manifest root/domain/review \
   --task ./review-task.json --directory ./domain-review-input --max-prompt-bytes 1000000
-ergora composition check-input training-review ./domain-review-input --backend codex --mode text-only
-ergora composition run-input training-review ./domain-review-input --backend codex \
+ergora workflow check-input training-review ./domain-review-input --backend codex --mode text-only
+ergora workflow run-input training-review ./domain-review-input --backend codex \
   --backend-reason 'Use the configured review backend in an independent session' --mode text-only --timeout 600
 ```
 

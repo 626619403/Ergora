@@ -8,7 +8,7 @@ Ergora 通过显式 JSON 契约与内容寻址 SHA-256 回执协调多个 Agent 
 
 ## 1. 权限授权文件（`grant.json`）
 
-`ergora composition preview` 与 `ergora composition freeze-manifest` 需要一份 `schema_version: 1` 的授权文件，用来设定权限上限与静态展开预算。
+`ergora workflow preview` 与 `ergora workflow freeze-manifest` 需要一份 `schema_version: 1` 的授权文件，用来设定权限上限与静态展开预算。
 
 ```json
 {
@@ -90,7 +90,7 @@ flowchart LR
 
 ## 4. 训练优化模板包（11 个文件）
 
-`ergora templates copy training-optimization <dir>` 会写入 11 份契约文件：
+`ergora workflow templates copy training-optimization <dir>` 会写入 11 份契约文件：
 
 | 文件 | 契约职责 |
 |---|---|

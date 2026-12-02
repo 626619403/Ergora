@@ -681,12 +681,23 @@ def test_cross_test_import_ratchet_does_not_increase():
 def test_cli_parser_and_command_handlers_stay_in_sync():
     from ergora.interfaces import cli
 
-    subparsers = [a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction)]
-    assert len(subparsers) == 1
-    parser_commands = set(subparsers[0].choices.keys())
+    def routed_commands(parser, inherited=None):
+        command = parser.get_default("command") or inherited
+        subparsers = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+        if not subparsers:
+            assert command is not None, f"Missing handler for {parser.prog}"
+            return {command}
+        return {
+            handler
+            for action in subparsers
+            for name, child in action.choices.items()
+            for handler in routed_commands(child, name if action.dest == "command" else command)
+        }
+
+    parser_commands = routed_commands(cli.parser())
     handler_commands = set(cli._COMMAND_HANDLERS.keys())
-    assert parser_commands - {"workflow"} == handler_commands, (
-        f"Parser/handler drift: parser_only={sorted(parser_commands - {'workflow'} - handler_commands)}, "
+    assert parser_commands == handler_commands, (
+        f"Parser/handler drift: parser_only={sorted(parser_commands - handler_commands)}, "
         f"handler_only={sorted(handler_commands - parser_commands)}"
     )
     assert all(callable(handler) for handler in cli._COMMAND_HANDLERS.values())

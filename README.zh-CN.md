@@ -23,13 +23,13 @@ cd "$HOME/Ergora"
 bash scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
 
-ergora composition presets
-ergora composition install-preset repository-governance
-ergora composition install-preset refactoring
-ergora serve
+ergora workflow presets
+ergora workflow install-preset repository-governance
+ergora workflow install-preset refactoring
+ergora ui web
 ```
 
-从 `ergora serve` 显示的文件路径读取本地登录令牌，再打开控制台。随包控制台无需 Node 构建或运行时 CDN。完整正式执行需要 Linux/WSL2 和明确受信任的容器。[控制台登录](docs/zh-CN/operations/services.md#登录本地控制台) · [Windows 安装](docs/zh-CN/install/windows.md)
+从 `ergora ui web` 显示的文件路径读取本地登录令牌，再打开控制台。随包控制台无需 Node 构建或运行时 CDN。完整正式执行需要 Linux/WSL2 和明确受信任的容器。[控制台登录](docs/zh-CN/operations/services.md#登录本地控制台) · [Windows 安装](docs/zh-CN/install/windows.md)
 
 默认 `control` profile 安装 Web 控制平面。`development` 增加 Temporal SDK；`research` 还增加 GEPA。[安装指南](docs/zh-CN/install/linux.md)介绍各 profile 和离线 wheel。Profile 不会认证 Agent、启动服务或运行训练。复现验收记录时应固定完整 Git 提交；仅凭包版本不能确定源码等价。
 
@@ -69,6 +69,6 @@ ergora serve
 
 从[架构](docs/zh-CN/architecture/current.md)、[源码所有权地图](docs/zh-CN/architecture/module-map.md)和[组件变更协议](docs/zh-CN/architecture/component-change-protocols.md)开始。[格式合同](docs/zh-CN/architecture/contracts/formats.md)和[内容身份](docs/zh-CN/architecture/contracts/identities.md)描述各自独立的持久输入与摘要。贡献者应阅读根[协作规则](AGENTS.md)和[当前计划](docs/zh-CN/PLAN.md)。
 
-独立的[编辑器比较示例](examples/editor-comparison/README.md)有自己的 Node 构建要求。随包参考运行时资源可通过 `ergora reference verify` 核验。
+独立的[编辑器比较示例](examples/editor-comparison/README.md)有自己的 Node 构建要求。随包参考运行时资源可通过 `ergora ops reference verify` 核验。
 
 Apache-2.0。参见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 和[第三方声明](THIRD_PARTY_NOTICES.md)。

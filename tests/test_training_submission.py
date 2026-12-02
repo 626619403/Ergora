@@ -101,7 +101,7 @@ def test_execution_history_is_sdk_free_and_survives_missing_installation(histori
         database = list(db.iterdump())
     original.rename(moved)
     try:
-        assert main(['--home', str(state.root), 'training', 'execution', 'demo', 'alpha']) == 0
+        assert main(['--home', str(state.root), 'run', 'training', 'execution', 'demo', 'alpha']) == 0
         result = json.loads(capsys.readouterr().out)
     finally:
         moved.rename(original)
@@ -265,7 +265,7 @@ def test_original_prepared_start_is_readable_and_fenceable_but_cannot_dispatch(p
     training_native.training_submission(state.project('demo'), state.root, 'prepare',
                                   {'experiment_id': 'alpha', 'manifest_sha256': digest}, timeout=20)
     selected, current = move_registration(prepared)
-    args = ['--home', str(state.root), 'training', 'submission', 'demo', 'alpha',
+    args = ['--home', str(state.root), 'run', 'training', 'submission', 'demo', 'alpha',
             '--original-registration', selected['operation_id'], '--registration-intent-sha256', selected['intent_sha256']]
     assert main(args) == 2
     capsys.readouterr()
@@ -339,7 +339,7 @@ def test_start_check_is_sdk_free_and_cli_preserves_original_sources(prepared, mo
     assert checked['ready_for_new_start'] and checked['read_only'] and not checked['execution_authorized']
     assert checked['runtime_status'] == 'not_queried' and checked['submission'] is None
     assert checked['observation']['experiment']['binding']['manifest_sha'] == digest
-    assert main(['--home', str(state.root), 'training', 'check-start', 'demo', 'alpha', '--manifest-sha256', digest]) == 0
+    assert main(['--home', str(state.root), 'run', 'training', 'check-start', 'demo', 'alpha', '--manifest-sha256', digest]) == 0
     assert json.loads(capsys.readouterr().out) == checked
     with pytest.raises(ValueError, match='exact original manifest SHA'):
         training.check_start(state, 'demo', 'alpha', '0' * 64)
@@ -396,7 +396,7 @@ def test_local_fence_requires_confirmation_and_preserves_sources_without_loading
             training.fence_start(state, 'demo', 'alpha', revision, digest, confirm=True)
     fence = runtime / 'training/fences/alpha.json'
     assert not fence.exists()
-    args = ['--home', str(state.root), 'training', 'fence-start', 'demo', 'alpha',
+    args = ['--home', str(state.root), 'run', 'training', 'fence-start', 'demo', 'alpha',
             '--revision', str(revision), '--manifest-sha256', digest, '--confirm']
     assert main(args) == 0
     result = json.loads(capsys.readouterr().out)
@@ -1151,7 +1151,7 @@ def test_recover_original_profile_after_derived_publication_fails(configuration_
     assert recovered['approval_status'] == 'not_evaluated'
     page = training.evidence(state, 'demo', 'alpha', **selection, offset=4, limit=11)
     assert page['profile_recovery']['derived']['text'] == expected_text[4:15]
-    args = ['--home', str(state.root), 'training', 'evidence', 'demo', 'alpha',
+    args = ['--home', str(state.root), 'run', 'training', 'evidence', 'demo', 'alpha',
             '--profile-attempt-sha256', attempt_sha, '--profile-capture-sha256', capture_sha]
     for _ in range(2):
         cli = subprocess.run([sys.executable, '-c', 'from ergora.interfaces.cli import main; raise SystemExit(main())',
@@ -1573,14 +1573,14 @@ def test_training_evidence_verifies_retained_archive_after_tracking_failure(
 
         output = io.StringIO()
         with redirect_stdout(output):
-            assert main(['--home', str(state.root), 'training', 'evidence', 'demo', 'alpha', '--retained-archive',
+            assert main(['--home', str(state.root), 'run', 'training', 'evidence', 'demo', 'alpha', '--retained-archive',
                          '--artifact', artifact.name, '--evidence-sha256', gate['evidence_sha256'],
                          '--offset', '3', '--limit', '11']) == 0
         assert json.loads(output.getvalue()) == selected
         if sys.platform == 'linux':
             error = io.StringIO()
             with redirect_stderr(error), redirect_stdout(io.StringIO()):
-                assert main(['--home', str(state.root), 'training', 'tracking-observe', 'demo', 'alpha',
+                assert main(['--home', str(state.root), 'run', 'training', 'tracking-observe', 'demo', 'alpha',
                     '--artifact', artifact.name, '--metric', 'gate_passed', '--mlflow-run-id', 'a' * 32,
                     '--evidence-sha256', gate['evidence_sha256'], '--tracking-attempt-sha256', 'f' * 64]) == 2
             assert 'exact original tracking attempt SHA-256' in error.getvalue()
@@ -2641,7 +2641,7 @@ def test_cycle_freezes_full_admissions_and_reads_offline_without_touching_source
     monkeypatch.setattr(importlib.util, 'find_spec', lambda name: None if name == 'temporalio' else original(name))
     source, destination = tmp_path / 'selection.json', tmp_path / 'cycle'
     source.write_text(json.dumps(request), encoding='utf-8')
-    assert main(['--home', str(state.root), 'training', 'cycle-create', 'demo', '--definition', str(source),
+    assert main(['--home', str(state.root), 'run', 'training', 'cycle-create', 'demo', '--definition', str(source),
                  '--directory', str(destination)]) == 0
     created = json.loads(capsys.readouterr().out)
     observed = training_cycles.read(destination, sha256=created['sha256'])
@@ -2660,7 +2660,7 @@ def test_cycle_freezes_full_admissions_and_reads_offline_without_touching_source
 
     monkeypatch.setattr(training, '_project', no_admission)
     unused = tmp_path / 'unused-control'
-    assert main(['--home', str(unused), 'training', 'cycle-read', str(destination), '--sha256', created['sha256']]) == 0
+    assert main(['--home', str(unused), 'run', 'training', 'cycle-read', str(destination), '--sha256', created['sha256']]) == 0
     assert json.loads(capsys.readouterr().out) == observed and not unused.exists()
 
 
@@ -2791,7 +2791,7 @@ def test_cycle_authorization_cli_retains_complete_input_and_lost_reply(cycle_sel
               for p in root.rglob('*') if p.is_file()}
     with state.connect() as db:
         database = list(db.iterdump())
-    args = ['--home', str(state.root), 'training', 'cycle-authorize', 'demo', 'first', '--directory', str(source),
+    args = ['--home', str(state.root), 'run', 'training', 'cycle-authorize', 'demo', 'first', '--directory', str(source),
             '--sha256', selected['sha256'], '--revision', str(revision), '--confirm']
     assert main(args) == 0
     authorized = json.loads(capsys.readouterr().out)
@@ -2811,7 +2811,7 @@ def test_cycle_authorization_cli_retains_complete_input_and_lost_reply(cycle_sel
     again = json.loads(capsys.readouterr().out)
     assert again['authorization'] == authorized['authorization'] and again['ready'] == authorized['ready']
     assert again['work_remaining_seconds'] < authorized['work_remaining_seconds']
-    assert main(['--home', str(state.root), 'training', 'cycle-status', 'demo', 'first',
+    assert main(['--home', str(state.root), 'run', 'training', 'cycle-status', 'demo', 'first',
                  '--authorization-sha256', authorized['authorization_sha256']]) == 0
     assert json.loads(capsys.readouterr().out)['authorization'] == authorized['authorization']
     assert {p: p.read_bytes() for p in saved.iterdir()} == originals
@@ -3522,7 +3522,7 @@ def test_lost_reply_keeps_unknown_then_recovers_only_the_original_run(prepared, 
     select('not-found')
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'resume-start', 'demo', 'alpha',
+        code = main(['--home', str(state.root), 'run', 'training', 'resume-start', 'demo', 'alpha',
                      '--revision', str(revision), '--intent-sha256', unknown['intent_sha256']])
     absent = json.loads(output.getvalue())
     assert code == 1
@@ -3585,7 +3585,7 @@ def test_other_actor_start_is_rejected_without_adoption(prepared, service, scena
     assert training.resume_start(state, 'demo', 'alpha', revision, result['intent_sha256']) == result
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'start', 'demo', 'alpha',
+        code = main(['--home', str(state.root), 'run', 'training', 'start', 'demo', 'alpha',
                      '--revision', str(revision), '--manifest-sha256', digest])
     assert code == 1 and json.loads(output.getvalue()) == result
     assert json.loads(record.read_text())['starts'] == attempts
@@ -3644,7 +3644,7 @@ def test_cli_and_http_share_exact_start_and_recovery_contract(prepared, service)
     select('accepted')
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'resume-start', 'demo', 'alpha',
+        code = main(['--home', str(state.root), 'run', 'training', 'resume-start', 'demo', 'alpha',
                      '--revision', str(revision), '--intent-sha256', unknown['intent_sha256']])
     result = json.loads(output.getvalue())
     assert code == 0 and result['status'] == 'submitted'
@@ -6152,7 +6152,7 @@ def test_managed_training_reads_original_local_gpu_lease_without_advancing_admis
     assert pool.close()['mode'] == 'closed'
     owner.wait(timeout=5)
     archived = gpu_pool.observe_closed_release(configuration, session, lease['lease_id'])
-    command = ['--home', str(item['state'].root), 'training', 'execution', 'demo', 'alpha']
+    command = ['--home', str(item['state'].root), 'run', 'training', 'execution', 'demo', 'alpha']
     assert main(command) == 0
     offline = json.loads(capsys.readouterr().out)
     assert offline['local_gpu_lease'] == {**archived, 'read_only': True}

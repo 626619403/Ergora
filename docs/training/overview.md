@@ -30,7 +30,7 @@ Native Windows supports training-template design, ordinary proposal-role calls a
 ## Preparation
 
 ```bash
-ergora templates copy training-optimization ./training-task
+ergora workflow templates copy training-optimization ./training-task
 ergora project add my-project --repo "$HOME/projects/my-project"
 ```
 

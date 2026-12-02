@@ -291,7 +291,7 @@ def test_controller_cli_records_consent_then_reads_prepares_and_stops_without_sd
     def invoke(arguments):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = main(['--home', str(state.root), 'training', *arguments])
+            code = main(['--home', str(state.root), 'run', 'training', *arguments])
         return code, json.loads(out.getvalue()) if out.getvalue() else None, err.getvalue()
 
     args = ['cycle-authorize-controller', 'demo', 'cli-controller', '--directory', str(source),
@@ -1578,7 +1578,7 @@ def test_controller_cli_reconciles_only_its_original_lost_reply(controller_dispa
     from ergora.interfaces.cli import main
 
     state, admission, storage, _ = controller_dispatch
-    common = ['--home', str(state.root), 'training']
+    common = ['--home', str(state.root), 'run', 'training']
     target = ['demo', 'controller', '--authorization-sha256', admission.authorization['sha256']]
 
     def invoke(action):
@@ -1628,7 +1628,7 @@ def test_controller_cli_waits_for_original_ready_handoff(
 
     state, admission, storage, _ = controller_dispatch
     auth = admission.authorization['sha256']
-    arguments = ['--home', str(state.root), 'training', 'cycle-controller-submit',
+    arguments = ['--home', str(state.root), 'run', 'training', 'cycle-controller-submit',
                  'demo', 'controller', '--authorization-sha256', auth, '--wait-ready']
     ready_path = admission.directory / 'ready.json'
     ready = json.loads(ready_path.read_bytes())
@@ -1718,7 +1718,7 @@ def test_controller_cli_observes_readiness_again_during_preparation(
         if boundary == 'exhausted':
             monkeypatch.setattr(cycles, '_record', expire_after_intent)
         cycle_operation_fault('accepted')
-        assert main(['--home', str(state.root), 'training', 'cycle-controller-submit',
+        assert main(['--home', str(state.root), 'run', 'training', 'cycle-controller-submit',
                      'demo', 'controller', '--authorization-sha256', auth, '--wait-ready']) == 0
     outcome = json.loads(capsys.readouterr().out)
     if boundary == 'lock':

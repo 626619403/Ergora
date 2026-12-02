@@ -675,7 +675,7 @@ def test_cli_and_api_forward_the_exact_read_request_without_confirmation(tmp_pat
         return {'read_only': True, **payload}
 
     monkeypatch.setattr(development_native, 'task_plan', read)
-    args = ['--home', str(tmp_path), 'task', 'plan', 'demo', 'task-one', '--run-id', 'original-run',
+    args = ['--home', str(tmp_path), 'run', 'development', 'plan', 'demo', 'task-one', '--run-id', 'original-run',
             '--plan-sha256', 'a' * 64, '--timeout', '7']
     assert cli.main(args) == 0
     assert json.loads(capsys.readouterr().out)['read_only'] is True
@@ -851,7 +851,7 @@ adapter.publish = interrupted'''
         inject_source(fault, code)
         output = io.StringIO()
         with patch('sys.stdout', output):
-            assert cli.main(['--home', str(data['state'].root), 'task', 'design', 'publish', 'demo',
+            assert cli.main(['--home', str(data['state'].root), 'run', 'development', 'design', 'publish', 'demo',
                 data['task']['task_id'], '--operation-id', 'source-exit', '--revision', str(data['project']['revision']),
                 '--run-id', run['run_id'], '--plan-sha256', run['plan_sha256'],
                 '--parent-record-sha256', parent, '--body-file', str(body_file)]) != 0

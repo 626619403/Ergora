@@ -32,8 +32,8 @@ This example is for the `structure-review` bundle; use the actual member paths f
 For parallel review by three specialties, first import the three specialists and four review workflows in the [example import order](../definitions/workflows/compose.md#run-the-example), then prepare the overall review bundle:
 
 ```bash
-ergora composition prepare-manifest parallel-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./parallel-review-manifest
-ergora composition verify-manifest ./parallel-review-manifest
+ergora workflow prepare-manifest parallel-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./parallel-review-manifest
+ergora workflow verify-manifest ./parallel-review-manifest
 ```
 
 Use that directory and the returned digest in the task's `composition`; `review_instance` remains `root`. The member paths are `root/structure/review` (structure, Codex by default), `root/correctness/review` (correctness, Claude Code by default) and `root/test-value/review` (test/CI value, Codex by default). To override a backend, replace a `backend_overrides` key in the example above with the corresponding path. Multiple members can be overridden together. Each definition retains its own declared Skills and initial instructions and fully inherits materials from the root and its containing subtemplates.
@@ -43,8 +43,8 @@ The three reviewers inspect the same exact candidate, original validation report
 For advisory review, import the [review-requirements example](../definitions/workflows/contracts.md#static-required-and-advisory-review-declarations), then prepare its complete bundle:
 
 ```bash
-ergora composition prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
-ergora composition verify-manifest ./review-requirements-manifest
+ergora workflow prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
+ergora workflow verify-manifest ./review-requirements-manifest
 ```
 
 Continue using a `schema_version: 2` task definition, replacing the manifest and digest with these results. The member paths are `root/structure` (required) and `root/test-value` (advisory). Responsibilities are declared by node instances in WorkflowDefinition v2, with at least one required reviewer; backend overrides cannot change them. Old v1 review leaves in a mixed tree remain required. Creation saves a formal v3 envelope. This runtime protocol version is managed separately from the user task-definition and workflow-definition versions.
@@ -80,12 +80,12 @@ The current graphical wizard, CLI and HTTP share this contract. A one-member gro
 On Linux/WSL2, use [task-definition schema8](../../src/ergora/data/schemas/task-definition-v8.json) with explicit native and preparation-DAG selections to give the original six stages a single authorized total budget. Add `budget`, for example `{"wall_seconds":3600,"cleanup_seconds":60,"model_invocations":16}`. The cleanup reserve is included in the total. The invocation limit covers inventory, plan, each work unit and each reviewer (including advisory reviews), and should at least cover these known slots. It counts model-launch slots, not the backend's internal API requests, tokens or cost.
 
 ```bash
-ergora task preview my-project --definition task-definition.json --revision 1
+ergora run development preview my-project --definition task-definition.json --revision 1
 # Review the static route check before authorizing preparation.
-ergora task prepare my-project --definition task-definition.json --revision 1
-ergora task preparation my-project TASK_ID
-ergora task preview my-project --definition task-definition.json --revision 1
-ergora task create my-project --definition task-definition.json --revision 1 --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
+ergora run development prepare my-project --definition task-definition.json --revision 1
+ergora run development preparation my-project TASK_ID
+ergora run development preview my-project --definition task-definition.json --revision 1
+ergora run development create my-project --definition task-definition.json --revision 1 --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
 ```
 
 Before authorization, preview returns `status: route-preview` for the exact definition, project revision and base manifest. It checks the selected stages and reports the first blocker without starting the budget. Preparation still checks issue sources, selected context and the complete frozen inputs. The console uses this same preview before offering authorization.
@@ -123,7 +123,7 @@ The initial supported shape requires ancestors to contain only this invocation a
 
 For the combined sequence from retrospective candidates through separate adoption to freezing a new task, see the [complete improvement journey](../improvement/workflow.md).
 
-On Linux/WSL2, use the same [task-definition schema8](../../src/ergora/data/schemas/task-definition-v8.json)/formal input12 with optional context. First run `ergora memory catalog PROJECT` to inspect the `id`/`revision` of currently valid memories, and `ergora skill list PROJECT` for the `name`/`digest`/`revision` of active heads. Keep `schema_version: 8`, append the following field and replace the example identities:
+On Linux/WSL2, use the same [task-definition schema8](../../src/ergora/data/schemas/task-definition-v8.json)/formal input12 with optional context. First run `ergora project memory catalog PROJECT` to inspect the `id`/`revision` of currently valid memories, and `ergora project skill list PROJECT` for the `name`/`digest`/`revision` of active heads. Keep `schema_version: 8`, append the following field and replace the example identities:
 
 ```json
 {
@@ -170,8 +170,8 @@ The library path is host-side. The selected Agent receives the exact published M
 `refactoring` delegates behavior-preserving refactoring to the original `large-change` six-stage owner. By default, material inventory, planning and original owner approval run first. After the refactoring implementer finishes `rewrite`, the compatibility specialist performs `compatibility` on a candidate integrating its predecessor. After the original trusted integrate/verify stages, three required reviewers inspect structure, correctness and test value in parallel.
 
 ```bash
-ergora composition install-preset refactoring
-ergora composition prepare-manifest ergora-refactoring-template 1.3.9 \
+ergora workflow install-preset refactoring
+ergora workflow prepare-manifest ergora-refactoring-template 1.3.9 \
   --grant examples/composition/refactoring/grant.json \
   --directory ./refactoring-manifest
 ```
@@ -187,7 +187,7 @@ The definitions and compositions for the refactoring implementer, structure revi
 To use the Skill only in a standalone project invocation, run the following command from this repository's checkout root after registering the real `my-project`:
 
 ```bash
-ergora skill import my-project \
+ergora project skill import my-project \
   src/ergora/data/presets/workflows/ergora-refactoring-template/skills/ergora-codebase-quality
 ```
 

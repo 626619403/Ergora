@@ -30,7 +30,7 @@ claude --version
 claude
 ```
 
-在首次交互会话中完成 [Claude 认证](https://code.claude.com/docs/en/authentication)。上述独立安装器不要求 Node.js；若改用 npm 或其他安装方式，请遵循其官方依赖要求。确认命令在启动 Ergora 的同一 shell 中可用后，再执行 `ergora tools doctor PROJECT` 并运行一个明确的小任务。安装/版本检查不证明认证成功或模型任务验收；mini-swe-agent 与 ForgeKernel 的固定源码安装、模型与设备要求见[Agent 后端指南](backends.md)。
+在首次交互会话中完成 [Claude 认证](https://code.claude.com/docs/en/authentication)。上述独立安装器不要求 Node.js；若改用 npm 或其他安装方式，请遵循其官方依赖要求。确认命令在启动 Ergora 的同一 shell 中可用后，再执行 `ergora tools check PROJECT` 并运行一个明确的小任务。安装/版本检查不证明认证成功或模型任务验收；mini-swe-agent 与 ForgeKernel 的固定源码安装、模型与设备要求见[Agent 后端指南](backends.md)。
 
 ## 配置正式参考执行
 

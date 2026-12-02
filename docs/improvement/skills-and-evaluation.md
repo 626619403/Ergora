@@ -9,16 +9,16 @@ Import directories follow [Agent Skills](https://agentskills.io/specification): 
 Import verifies a complete copy before publishing and registering it; concurrent or interrupted retries for the same project and version remain idempotent. Unregistered partial trees can be recovered from verified sources. If a registered version is missing or modified, import and reads reject using or overwriting it; restore from a trusted backup and recheck evidence. Reimporting does not repair registered evidence.
 
 ```bash
-ergora skill import my-project ./my-skill
-ergora skill list my-project
+ergora project skill import my-project ./my-skill
+ergora project skill list my-project
 # Edit the independent source directory, then import the candidate
-ergora skill import my-project ./my-skill --hypothesis 'A testable improvement hypothesis'
-ergora evaluation register my-project evaluation.json
-ergora evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
-ergora evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
-ergora evaluation compare my-project BASELINE_RUN_ID CANDIDATE_RUN_ID
-ergora skill adopt my-project --baseline-run BASELINE_RUN_ID --candidate-run CANDIDATE_RUN_ID --revision 1 --reason 'Reviewed actual evaluation evidence'
-ergora skill rollback my-project my-skill BASELINE_DIGEST --revision 2 --reason 'Record rollback reason'
+ergora project skill import my-project ./my-skill --hypothesis 'A testable improvement hypothesis'
+ergora run evaluation register my-project evaluation.json
+ergora run evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation compare my-project BASELINE_RUN_ID CANDIDATE_RUN_ID
+ergora project skill adopt my-project --baseline-run BASELINE_RUN_ID --candidate-run CANDIDATE_RUN_ID --revision 1 --reason 'Reviewed actual evaluation evidence'
+ergora project skill rollback my-project my-skill BASELINE_DIGEST --revision 2 --reason 'Record rollback reason'
 ```
 
 The project maintainer supplies `evaluation.json`; the example structure follows. Fill in data, commands, and thresholds for the actual task:
@@ -81,21 +81,27 @@ Install `.[gepa]` to enable the pinned `gepa==0.1.4` engine; the default optimiz
 
 ```bash
 ergora project bind my-project optimizer --binding optimizer-binding.json --revision CURRENT_PROJECT_REVISION
-ergora skill optimize my-project --baseline BASELINE_DIGEST --suite SUITE_DIGEST --objective 'A measurable improvement objective' --max-evaluations 20 --max-proposals 5 --timeout 300
-ergora skill optimizations my-project
+ergora project skill optimize my-project --baseline BASELINE_DIGEST --suite SUITE_DIGEST --objective 'A measurable improvement objective' --max-evaluations 20 --max-proposals 5 --timeout 300
+ergora project skill optimizations my-project
 ```
 
 Proposal commands may connect any model / agent but must follow the JSON stdin/stdout protocol. stdin contains `candidate.skill` (complete SKILL.md), `feedback`, `components`, and `objective`; stdout is `{"skill":"<complete-new-SKILL.md>","cost":0.01}`. The real SDK performs GEPA search / selection; the command only generates text. Other files retain the baseline, and the project owns source and model configuration. Relative command paths resolve against the project root without a shell; authentication uses the command environment.
 
 For a suite with a pinned execution identity, the GEPA proposal request also provides `response.cost_unit`. The proposer includes that exact unit as `cost_unit` in its response so evaluation and proposal costs share one budget.
 
+A proposer stops after 300 seconds without new output or when the search deadline arrives. Send progress to stderr and reserve stdout for the JSON response. An inactivity timeout is recorded as `timeout_reason: inactivity`. The evaluator keeps the suite's configured per-case deadline.
+
 The search interface sends train and validation materials. Access to registered suites and archived data still follows filesystem permissions, including access by other processes under the same Unix user. Search reserves each batch's distinct metric cases before evaluation; a partially completed batch retains its complete reservation. Proposal attempts are counted before dispatch, and fractional remaining time is preserved. Search enforces these metric-call / proposal counts, per-call and total time limits, and reported-cost constraints. Internal errors and budget termination retain status; search does not adopt automatically, change scoring, or execute candidate-supplied scripts. Candidates still require complete evaluation and manual adoption. Current validation uses real GEPA with deterministic local subprocesses; it establishes no real model effect or generalization benefit.
+
+### Check RSI review and suite eligibility
+
+For an operator-managed RSI review, use `check_milestone_rsi_admission` with the original completed milestone IDs and existing review receipts. The default allows one review per completed milestone. For public suites, `validate_disjoint_public_suite` checks that repository, lineage and case inputs are disjoint across train, validation and holdout.
 
 ### Use in later tool calls
 
 ```bash
-ergora agent run my-project implementer --prompt task.md --skill my-skill --recall 'relevant project conventions'
-ergora skill export my-project ADOPTED_DIGEST ./export/my-skill
+ergora run agent run my-project implementer --prompt task.md --skill my-skill --recall 'relevant project conventions'
+ergora project skill export my-project ADOPTED_DIGEST ./export/my-skill
 ```
 
 `--skill` reads the complete currently adopted version of that name; `--recall` uses the current project memory backend. Run records save the actual skill digest, memory revisions, and prompt digest; archived inputs allow checking their actual consumption. After rollback, the next invocation reads the restored active version. Export chooses a new directory with the same name without overwriting existing project files; maintainers can install it into project `.agents/skills/` following host conventions. These operations change neither the reference six-stage executor nor global host configuration.

@@ -8,7 +8,7 @@ Use Python 3.11+ from the repository root (current initial open-source release `
 
 Repository CI consists of three independent GitHub Actions workflows:
 
-1. **Portability CI** (`.github/workflows/portability.yml`): builds and installs the wheel on Linux (matrix groups derived from `scripts/ci/linux-groups.json`, 20-minute limit per job) and Windows (`all`, 55-minute limit, plus native PowerShell 5.1 installer and upgrade checks), verifies packaged reference identity (`python -m ergora reference verify`), and uploads structured regression artifacts.
+1. **Portability CI** (`.github/workflows/portability.yml`): builds and installs the wheel on Linux (matrix groups derived from `scripts/ci/linux-groups.json`, 20-minute limit per job) and Windows (`all`, 55-minute limit, plus native PowerShell 5.1 installer and upgrade checks), verifies packaged reference identity (`python -m ergora ops reference verify`), and uploads structured regression artifacts.
 2. **Quality Gates** (`.github/workflows/quality-gates.yml`): runs fast lightweight lint, complexity, type-checking, architecture boundary, and repository governance verification on Ubuntu (`ruff`, `pyright`, `tests/test_architecture_boundaries.py`, and `tests/test_repo_governance.py`).
 3. **Campaign Temporal CI** (`.github/workflows/campaign-temporal.yml`): runs the independent real Temporal Campaign Worker replacement workflow on Linux, verifying the pinned Temporal CLI archive SHA-256 (`src/ergora/data/reference/platform/downloads/temporal-cli.json`) and executing live Temporal Campaign Worker replacement and History reconciliation checks.
 
@@ -34,7 +34,7 @@ These tests enforce the deterministic gates defined in [ADR 0007](decisions/0007
 `portability.yml` checks the installed wheel. To reproduce this boundary in an independent virtual environment, install `build`, run `python -m build --wheel`, then install the generated wheel from `dist/` with the `dev,web,gepa,temporal,task-mcp` extras. Use a non-editable installation and keep `src/` out of `PYTHONPATH`. Then run:
 
 ```bash
-python -m ergora reference verify
+python -m ergora ops reference verify
 python scripts/ci/run.py --collect-only --output .ergora/checks/collect-all
 python scripts/ci/run.py --group 0 --collect-only --output .ergora/checks/collect-group-0
 python scripts/ci/run.py --group 0 --output .ergora/checks/run-group-0

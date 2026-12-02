@@ -1070,7 +1070,7 @@ def test_continuation_cli_waits_for_original_slot_within_turn_timeout(
         session = runs.sessions(state, 'demo')['sessions'][0]
         root, parent = session['id'], session['latest_run']
         timeout = 1 if end == 'expiry' else 10
-        command = ['--home', str(state.root), 'agent', 'continue', 'demo', root, '--parent', parent,
+        command = ['--home', str(state.root), 'run', 'agent', 'continue', 'demo', root, '--parent', parent,
                    '--prompt', str(prompt), '--revision', str(revision), '--intent', 'slot-successor',
                    '--wait-for-slot', '--timeout', str(timeout)]
         result = pool.submit(cli.main, command)
@@ -2730,3 +2730,281 @@ def test_active_fixed_check_already_terminal_refuses_before_app_server_spawn(tmp
     assert result == {'status': 'failed', 'error': 'Original fixed-check must be pending at App Server preflight'}
     assert not (turn / 'active-owner').exists() and not (turn / 'active-intent').exists()
     assert not active._scope(state, document, locator).exists()
+
+
+def test_codex_restricted_options_preserve_transport_and_context_window_while_stripping_unsafe_keys(tmp_path):
+    from ergora.agents import backends as agent_backends
+
+    config_file = tmp_path / 'codex.toml'
+    config_file.write_text(
+        'model = "test-model"\n'
+        'model_provider = "custom_gw"\n'
+        'model_reasoning_effort = "high"\n'
+        'model_context_window = 262144\n'
+        'approval_policy = "never"\n'
+        'sandbox_mode = "danger-full-access"\n'
+        '\n'
+        '[model_providers.custom_gw]\n'
+        'name = "Custom Gateway"\n'
+        'base_url = "https://user:secret@gw.example.test:8443/v1?token=leak"\n'
+        'env_key = "TEST_CUSTOM_GW_KEY"\n'
+        'wire_api = "responses"\n'
+        'supports_websockets = false\n'
+        'requires_openai_auth = false\n'
+        'unsafe_provider_flag = true\n',
+        encoding='utf-8',
+    )
+    adapter = agent_backends.for_binding(
+        {'tool': 'codex', 'model': 'test-model', 'reasoning_effort': 'max'},
+        {'codex': {'config': config_file}},
+    )
+    assert isinstance(adapter, agent_backends.CodexBackend)
+    opts = adapter._options('task-mcp')
+    assert '--ignore-user-config' in opts
+    assert 'model_context_window=262144' in opts
+    assert 'model_providers.custom_gw.supports_websockets=false' in opts
+    assert 'model_providers.custom_gw.wire_api="responses"' in opts
+    assert 'model_reasoning_effort="max"' in opts
+    assert not any('approval_policy' in token for token in opts)
+    assert not any('sandbox_mode' in token for token in opts)
+    assert not any('unsafe_provider_flag' in token for token in opts)
+
+
+def test_codex_composition_policy_inference_routing_exposes_default_vs_explicit_without_leaking_secrets(
+    tmp_path, monkeypatch
+):
+    from ergora.agents import backends as agent_backends
+
+    ambient_dir = tmp_path / 'ambient-codex'
+    ambient_dir.mkdir()
+    (ambient_dir / 'config.toml').write_text(
+        'model_provider = "corp_proxy"\n'
+        '[model_providers.corp_proxy]\n'
+        'base_url = "https://proxy.example.test/v1"\n'
+        'env_key = "CORP_PROXY_KEY"\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setenv('CODEX_HOME', str(ambient_dir))
+    monkeypatch.delenv('TEST_CUSTOM_GW_KEY', raising=False)
+    monkeypatch.delenv('TEST_CUSTOM_HDR_KEY', raising=False)
+
+    # Without --codex-config: detects ambient provider without loading it into options or mutating canonical policy keys.
+    default_adapter = agent_backends.for_binding({'tool': 'codex', 'model': 'test-model', 'reasoning_effort': 'max'})
+    assert isinstance(default_adapter, agent_backends.CodexBackend)
+    default_policy = default_adapter.composition_policy('text-only')
+    assert 'inference_routing' not in default_policy
+    default_routing = default_adapter.inference_routing('text-only')
+    assert default_routing is not None
+    assert default_routing['source'] == 'default-ignore-user-config'
+    assert default_routing['user_config_ignored'] is True
+    assert default_routing['config_path'] is None
+    assert default_routing['model_provider'] is None
+    assert default_routing['ambient_user_config_detected'] is True
+    assert default_routing['ambient_model_provider'] == 'corp_proxy'
+    assert 'corp_proxy' in default_routing['warning']
+    assert '--codex-config' in default_routing['remediation']
+    assert not any('corp_proxy' in token for token in default_adapter._options('text-only'))
+    assert default_adapter.inference_routing('native') is None
+    with pytest.raises(ValueError, match='does not support'):
+        default_adapter.inference_routing('unsupported-mode')
+
+    # Symlinked ambient config file and symlinked CODEX_HOME directory are both ignored without dereferencing.
+    sym_dir = tmp_path / 'sym-codex'
+    sym_dir.mkdir()
+    (sym_dir / 'config.toml').symlink_to(ambient_dir / 'config.toml')
+    monkeypatch.setenv('CODEX_HOME', str(sym_dir))
+    sym_routing = default_adapter.inference_routing('text-only')
+    assert sym_routing is not None
+    assert sym_routing['ambient_user_config_detected'] is False
+    assert sym_routing['ambient_model_provider'] is None
+
+    sym_parent = tmp_path / 'sym-codex-dir'
+    sym_parent.symlink_to(ambient_dir, target_is_directory=True)
+    monkeypatch.setenv('CODEX_HOME', str(sym_parent))
+    sym_parent_routing = default_adapter.inference_routing('text-only')
+    assert sym_parent_routing is not None
+    assert sym_parent_routing['ambient_user_config_detected'] is False
+    assert sym_parent_routing['ambient_model_provider'] is None
+
+    # Missing HOME (RuntimeError from Path.home()) or unexpandable CODEX_HOME degrades safely.
+    monkeypatch.delenv('CODEX_HOME', raising=False)
+    monkeypatch.delenv('HOME', raising=False)
+    with monkeypatch.context() as no_home_ctx:
+        no_home_ctx.setattr(
+            agent_backends.Path,
+            'home',
+            classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError('Could not determine home directory.'))),
+        )
+        no_home_routing = default_adapter.inference_routing('text-only')
+    assert no_home_routing is not None
+    assert no_home_routing['ambient_user_config_detected'] is False
+    monkeypatch.setenv('CODEX_HOME', '~nonexistent_ergora_user_99999')
+    bad_tilde_routing = default_adapter.inference_routing('text-only')
+    assert bad_tilde_routing is not None
+    assert bad_tilde_routing['ambient_user_config_detected'] is False
+
+    # Explicit --codex-config: single-parse, tilde expansion, sanitized metadata, env_key + env_http_headers checks.
+    fake_home = tmp_path / 'fake-home'
+    fake_home.mkdir()
+    monkeypatch.setenv('HOME', str(fake_home))
+    explicit_cfg = fake_home / 'explicit.toml'
+    explicit_cfg.write_text(
+        'model_provider = "custom_gw"\n'
+        'model_context_window = 131072\n'
+        '[model_providers.custom_gw]\n'
+        'base_url = "https://alice:topsecret@gw.example.test:8443/v1;api_key=semileak?api_key=leak#frag"\n'
+        'env_key = "TEST_CUSTOM_GW_KEY"\n'
+        'wire_api = "responses"\n'
+        'supports_websockets = false\n'
+        '[model_providers.custom_gw.env_http_headers]\n'
+        'X-Gateway-Auth = "TEST_CUSTOM_HDR_KEY"\n',
+        encoding='utf-8',
+    )
+    explicit_adapter = agent_backends.for_binding(
+        {'tool': 'codex', 'model': 'test-model', 'reasoning_effort': 'high'},
+        {'codex': {'config': '~/explicit.toml'}},
+    )
+    assert isinstance(explicit_adapter, agent_backends.CodexBackend)
+    parse_calls = 0
+    original_parsed = explicit_adapter._parsed_config
+
+    def counting_parsed():
+        nonlocal parse_calls
+        parse_calls += 1
+        return original_parsed()
+
+    monkeypatch.setattr(explicit_adapter, '_parsed_config', counting_parsed)
+    unset_routing = explicit_adapter.inference_routing('task-mcp')
+    assert parse_calls == 1
+    assert unset_routing is not None
+    assert unset_routing['source'] == 'explicit-codex-config'
+    assert unset_routing['config_path'] == str(explicit_cfg)
+    assert unset_routing['model_provider'] == 'custom_gw'
+    assert unset_routing['provider_base_url'] == 'https://gw.example.test:8443/v1'
+    assert unset_routing['supports_websockets'] is False
+    assert unset_routing['model_context_window'] == 131072
+    assert unset_routing['env_key'] == 'TEST_CUSTOM_GW_KEY'
+    assert unset_routing['env_key_configured'] is False
+    assert unset_routing['env_http_headers_configured'] == {'TEST_CUSTOM_HDR_KEY': False}
+    assert 'TEST_CUSTOM_GW_KEY' in unset_routing['warning']
+    assert 'TEST_CUSTOM_HDR_KEY' in unset_routing['warning']
+    assert 'topsecret' not in json.dumps(unset_routing)
+    assert 'semileak' not in json.dumps(unset_routing)
+    assert 'leak' not in json.dumps(unset_routing)
+
+    monkeypatch.setenv('TEST_CUSTOM_GW_KEY', 'super-secret-token-value')
+    monkeypatch.setenv('TEST_CUSTOM_HDR_KEY', 'super-secret-header-value')
+    set_routing = explicit_adapter.inference_routing('task-mcp')
+    assert set_routing is not None
+    assert set_routing['env_key_configured'] is True
+    assert set_routing['env_http_headers_configured'] == {'TEST_CUSTOM_HDR_KEY': True}
+    assert set_routing['warning'] is None
+    assert set_routing['remediation'] is None
+    assert 'super-secret-token-value' not in json.dumps(set_routing)
+    assert 'super-secret-header-value' not in json.dumps(set_routing)
+
+    # Non-built-in provider missing its table warns; built-in provider without table does not.
+    missing_table_cfg = tmp_path / 'missing-table.toml'
+    missing_table_cfg.write_text('model_provider = "missing_gw"\n', encoding='utf-8')
+    missing_table_routing = agent_backends.for_binding(
+        {'tool': 'codex'}, {'codex': {'config': missing_table_cfg}}
+    ).inference_routing('text-only')
+    assert missing_table_routing is not None
+    assert 'model_providers.missing_gw' in missing_table_routing['warning']
+
+    builtin_cfg = tmp_path / 'builtin.toml'
+    builtin_cfg.write_text('model_provider = "openai"\n', encoding='utf-8')
+    builtin_routing = agent_backends.for_binding(
+        {'tool': 'codex'}, {'codex': {'config': builtin_cfg}}
+    ).inference_routing('text-only')
+    assert builtin_routing is not None and builtin_routing['warning'] is None
+
+    # Non-HTTP(S) scheme and malformed URL port both sanitize safely to None.
+    for raw_url in ('https://gw.example.test:notaport/v1', 'file:///etc/passwd', 'ftp://gw.example.test/v1'):
+        bad_url_cfg = tmp_path / 'bad-url.toml'
+        bad_url_cfg.write_text(
+            f'model_provider = "bad"\n[model_providers.bad]\nbase_url = "{raw_url}"\n',
+            encoding='utf-8',
+        )
+        bad_url_routing = agent_backends.for_binding(
+            {'tool': 'codex'}, {'codex': {'config': bad_url_cfg}}
+        ).inference_routing('text-only')
+        assert bad_url_routing is not None and bad_url_routing['provider_base_url'] is None
+
+
+@pytest.mark.parametrize(
+    ('toml_body', 'expected_error'),
+    [
+        ('model_context_window = true\n', 'positive integer'),
+        ('model_context_window = 0\n', 'positive integer'),
+        ('model_context_window = -64\n', 'positive integer'),
+        ('model_context_window = "262144"\n', 'positive integer'),
+        ('[model_context_window]\nnested = 1\n', 'positive integer'),
+        ('[model_providers.gw]\nsupports_websockets = "false"\n', 'boolean'),
+        ('[model_providers.gw]\nsupports_websockets = 0\n', 'boolean'),
+        ('[model_providers.gw]\nrequires_openai_auth = "false"\n', 'boolean'),
+        ('[model]\nnested = 1\n', 'must be a string'),
+        ('model = 123\n', 'must be a string'),
+        ('model = 2026-11-09\n', 'JSON-compatible'),
+        ('model = nan\n', 'JSON-compatible'),
+        ('[model_providers.gw]\nenv_key = "sk-live-secret-token"\n', 'environment variable names'),
+        ('[model_providers.gw.env_http_headers]\nAuthorization = "sk-live-header-secret"\n', 'environment variable names'),
+    ],
+)
+def test_codex_restricted_config_rejects_invalid_types_and_literal_credentials(tmp_path, toml_body, expected_error):
+    from ergora.agents import backends as agent_backends
+
+    cfg = tmp_path / 'invalid.toml'
+    cfg.write_text(toml_body, encoding='utf-8')
+    adapter = agent_backends.for_binding({'tool': 'codex'}, {'codex': {'config': cfg}})
+    with pytest.raises(ValueError, match=expected_error) as exc_info:
+        adapter.inference_routing('task-mcp')
+    assert 'sk-live-' not in str(exc_info.value)
+
+
+def test_codex_invalid_tilde_config_path_raises_value_error():
+    from ergora.agents import backends as agent_backends
+
+    adapter = agent_backends.for_binding(
+        {'tool': 'codex'}, {'codex': {'config': '~nonexistent_ergora_user_99999/codex.toml'}}
+    )
+    with pytest.raises(ValueError, match='Invalid Codex configuration path'):
+        adapter.inference_routing('text-only')
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Persistent native sessions require Linux/WSL2')
+def test_codex_session_configuration_admits_context_window_and_supports_websockets(tmp_path):
+    from ergora.agents import backends as agent_backends
+
+    fake_bin = tmp_path / 'fake-codex'
+    fake_bin.write_text('#!/bin/sh\necho "codex-cli 0.172.0"\n', encoding='utf-8')
+    fake_bin.chmod(0o755)
+    cfg = tmp_path / 'session-codex.toml'
+    cfg.write_text(
+        'model = "test-model"\n'
+        'model_provider = "gw"\n'
+        'model_reasoning_effort = "high"\n'
+        'model_context_window = 262144\n'
+        '[model_providers.gw]\n'
+        'base_url = "https://gw.example.test/v1"\n'
+        'env_key = "TEST_SESSION_GW_KEY"\n'
+        'wire_api = "responses"\n'
+        'supports_websockets = false\n',
+        encoding='utf-8',
+    )
+    adapter = agent_backends.for_binding(
+        {'tool': 'codex'}, {'codex': {'config': cfg, 'executable': str(fake_bin)}}
+    )
+    assert isinstance(adapter, agent_backends.CodexBackend)
+    frozen = adapter.session_configuration(tmp_path)
+    assert 'model_context_window=262144' in frozen['arguments']
+    assert 'model_providers.gw.supports_websockets=false' in frozen['arguments']
+
+    bad_cfg = tmp_path / 'bad-session-codex.toml'
+    bad_cfg.write_text('model = "test-model"\nmodel_reasoning_effort = "high"\nmodel_context_window = true\n', encoding='utf-8')
+    bad_adapter = agent_backends.for_binding(
+        {'tool': 'codex'}, {'codex': {'config': bad_cfg, 'executable': str(fake_bin)}}
+    )
+    assert isinstance(bad_adapter, agent_backends.CodexBackend)
+    with pytest.raises(ValueError, match='positive integer'):
+        bad_adapter.session_configuration(tmp_path)

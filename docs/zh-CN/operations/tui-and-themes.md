@@ -2,7 +2,7 @@
 
 [English](../../operations/tui-and-themes.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-Ergora 提供内联终端界面（`ergora tui`）、可自定义快捷键（`ergora keymap`）、单色极简主题与角色动画（`ergora theme` 与 `ergora pet`）以及 Obsidian 暗色 Web 控制台（`ergora serve` 或 `ergora console`）。所有界面资源均在本地离线运行。
+Ergora 提供全屏终端界面（`ergora ui terminal`）、可自定义快捷键（`ergora ui keymap`）、单色极简主题与角色动画（`ergora ui theme` 与 `ergora ui pet`）以及 Obsidian 暗色 Web 控制台（`ergora ui web`）。所有界面资源均在本地离线运行。
 
 ## 1. 安装可选 TUI 扩展
 
@@ -18,25 +18,25 @@ pip install '.[tui]'
 ergora doctor --json
 ```
 
-若未安装 `prompt_toolkit`，`ergora tui` 会平滑降级为标准行输入而不会报错。
+若未安装 `prompt_toolkit`，`ergora ui terminal` 会平滑降级为标准行输入而不会报错。
 
-## 2. 启动与使用内联 TUI
+## 2. 启动与使用终端界面
 
 ![Ergora 内联 TUI 会话示范](../../assets/demos/tui-inline-session.svg)
 
-在终端直接启动交互式会话：
+启动界面后在底部输入。Enter 提交，Esc+Enter 换行，Page Up 和 Page Down 滚动会话。可以先用 `/status`、`/backend` 或 `/help`。
 
 ```bash
-ergora tui
+ergora ui terminal
 ```
 
 你也可以在启动时绑定项目、指定模式、发送首条指令或恢复历史会话：
 
 ```bash
-ergora tui --project demo-opt --mode guided
-ergora tui -p "/status"
-ergora tui -c
-ergora tui -r SESSION_ID
+ergora ui terminal --project demo-opt --mode guided
+ergora ui terminal -p "/status"
+ergora ui terminal -c
+ergora ui terminal -r SESSION_ID
 ```
 
 常用启动参数：
@@ -68,6 +68,8 @@ TUI 输入框支持 5 种快捷前缀：
 
 ### 核心斜杠命令
 
+斜杠命令支持唯一前缀。例如，`/stat` 对应 `/status`。按 Enter 执行，按 Tab 补全。`/st` 等有歧义的前缀会显示匹配的命令。
+
 | 命令 | 用途 |
 |---|---|
 | `/status`、`/doctor`、`/config` | 查看项目状态、可选扩展、主题与当前配置 |
@@ -88,15 +90,15 @@ Ergora 内置 15 条与现代终端及编辑器一致的默认快捷键，自定
 查看当前生效的快捷键：
 
 ```bash
-ergora keymap
-ergora keymap --json
+ergora ui keymap
+ergora ui keymap --json
 ```
 
 覆盖单条快捷键或恢复默认配置：
 
 ```bash
-ergora keymap --set command.palette=Ctrl+Shift+P
-ergora keymap --reset
+ergora ui keymap --set command.palette=Ctrl+Shift+P
+ergora ui keymap --reset
 ```
 
 TUI 与 Web 控制台核心默认快捷键：
@@ -113,7 +115,7 @@ TUI 与 Web 控制台核心默认快捷键：
 | 切换工作区视图（任务、Agent、审查、证据） | `Ctrl+1` .. `Ctrl+4` | 工作区 |
 | 打开快捷键速查表 | `?` | 输入框 |
 
-当 `$ERGORA_HOME/keybindings.json` 内容损坏时，Ergora 会显式报错而不会静默忽略。运行 `ergora keymap --reset` 即可恢复干净的默认配置。
+当 `$ERGORA_HOME/keybindings.json` 内容损坏时，Ergora 会显式报错而不会静默忽略。运行 `ergora ui keymap --reset` 即可恢复干净的默认配置。
 
 ## 4. Obsidian 暗色主题与角色动画
 
@@ -122,9 +124,9 @@ Ergora 默认采用克制的 **Obsidian 暗色** 单色板（`#0D0F12` 画布、
 查看主题色板与内置动画：
 
 ```bash
-ergora theme show
-ergora theme animations
-ergora theme banner --scene startup --mode default
+ergora ui theme show
+ergora ui theme animations
+ergora ui theme banner --scene startup --mode default
 ```
 
 内置 26 套动画覆盖 6 个场景，并遵循双层加权策略：
@@ -139,17 +141,17 @@ ergora theme banner --scene startup --mode default
 浏览 23 只精选宠物目录（`awesome-codex-pet` 标识）：
 
 ```bash
-ergora pet catalog
+ergora ui pet catalog
 ```
 
 通过精选目录标识或本地 `pet.json` 目录安装宠物包，或将本地 GIF 转为动画包：
 
 ```bash
-ergora pet install codex-orb--legeling
-ergora pet install /path/to/pet-dir --from-dir --slug my-pet
-ergora theme import-gif /path/to/loop.gif --id custom-loop --scene idle
-ergora pet list
-ergora pet preview --id pet-codex-orb--legeling-startup
+ergora ui pet install codex-orb--legeling
+ergora ui pet install /path/to/pet-dir --from-dir --slug my-pet
+ergora ui theme import-gif /path/to/loop.gif --id custom-loop --scene idle
+ergora ui pet list
+ergora ui pet preview --id pet-codex-orb--legeling-startup
 ```
 
 自定义动画的安全与开源协议边界：
@@ -163,10 +165,10 @@ ergora pet preview --id pet-codex-orb--legeling-startup
 启动本地 Web 控制台（需要 `web` 扩展，`scripts/install.sh` 默认已安装）：
 
 ```bash
-ergora serve
+ergora ui web
 ```
 
-也可以使用别名 `ergora console --port 8977`。控制台仅监听本机回环地址（`127.0.0.1`），零外部 CDN 依赖，并默认启用 Obsidian 暗色主题。
+也可以使用别名 `ergora ui web --port 8977`。控制台仅监听本机回环地址（`127.0.0.1`），零外部 CDN 依赖，并默认启用 Obsidian 暗色主题。
 
 Web 控制台快捷交互：
 

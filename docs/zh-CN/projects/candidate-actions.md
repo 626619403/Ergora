@@ -8,10 +8,10 @@
 
 ```bash
 ergora project show PROJECT
-ergora issue writeback-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA
+ergora project issue writeback-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA
 # 检查返回的完整 intent：来源、actor_id、原 task/run/candidate/export、body 与 intent_sha256。
-ergora issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
-ergora issue writeback-status PROJECT INTENT_SHA
+ergora project issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
+ergora project issue writeback-status PROJECT INTENT_SHA
 ```
 
 `prepare` 仅读取身份并保存在本地，不发布评论。`send` 仅发送已保存正文，发送时无法改写；固定正文包含候选与本地导出分支，不复制工单指令，也不宣称远端分支或合并已完成。同一个来源/任务/运行/候选操作只有一个意图，重复 prepare 返回原记录，不能用新请求 ID 绕过。无关 Agent 配置修订后可使用当前修订，但原 tracker 绑定、来源与导出身份必须不变；绑定或发送账号变更会拒绝未发送意图。发送期间项目修订变化会使最终确认保存失败且原 attempt 保持 `unknown`，即使以新修订再次 send 也不会重发。
@@ -21,8 +21,8 @@ ergora issue writeback-status PROJECT INTENT_SHA
 若远端结果未知，显式观察某条当前评论或一页列表：
 
 ```bash
-ergora issue writeback-observe PROJECT INTENT_SHA --comment-id COMMENT_ID
-ergora issue writeback-observe PROJECT INTENT_SHA --page 1
+ergora project issue writeback-observe PROJECT INTENT_SHA --comment-id COMMENT_ID
+ergora project issue writeback-observe PROJECT INTENT_SHA --page 1
 ```
 
 每页列表最多 100 条，沿返回的 `next_page` 手动续读，每次至多一页。匹配标记、完整正文与作者仅证明当前可见事实；复制、编辑、删除或空页均不能证明原请求成功或从未发出。观察不会将 `unknown` 升级为 `acknowledged`、不会改写旧回执，也不会开放重试槽位。如需人工处理，先核查远端事实并保留原 `unknown` 记录，切勿新建任务伪装重试同一请求。
@@ -43,13 +43,13 @@ CLI 与 HTTP 共用同一用例，POST 保留 Origin 与 `X-Ergora-Request: 1` �
 同一原 v7 来源任务导出后，可单独准备追加一个仓库中已存在的标签。先在 GitHub 项目中创建合适的普通标签（如 `candidate-exported`），并确保 tracker 外部 `token_env` 账号具备对应读取与标签写权限。准备阶段仅读取与保存，不发变更请求；凭据存在或 actor 可读不证明具备标签写权限。
 
 ```bash
-ergora issue writeback-label-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --label-name candidate-exported
+ergora project issue writeback-label-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --label-name candidate-exported
 # 检查返回的 label_name、native_target、完整 operation 与 intent_sha256，再确认该摘要。
-ergora issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
-ergora issue writeback-status PROJECT INTENT_SHA
-ergora issue writeback-observe PROJECT INTENT_SHA
+ergora project issue writeback-send PROJECT INTENT_SHA --revision REVISION --confirm
+ergora project issue writeback-status PROJECT INTENT_SHA
+ergora project issue writeback-observe PROJECT INTENT_SHA
 # 下一页显式传入上一页的 page_info.end_cursor；每次只取一页。
-ergora issue writeback-observe PROJECT INTENT_SHA --cursor OPAQUE_CURSOR
+ergora project issue writeback-observe PROJECT INTENT_SHA --cursor OPAQUE_CURSOR
 ```
 
 原 REST 读取将冻结工单 number/native ID、仓库与标签映射为服务端返回的 GraphQL ID；发送仅提交单个 `labelIds` 与原 `labelableId`，不按名称写入、不新建标签、不发送全量标签集，也不移除或替换其他标签。含空格、逗号、引号或 Unicode 的名称原样保存，不拆分也不归一化。GitHub.com 使用同源 `/graphql`，Enterprise REST `/api/v3` 映射至同源 `/api/graphql`；未知路径或不兼容 schema/权限会显式失败，不会退回按名称 REST 写入。该路径推导不代表已测试任意 Enterprise 版本。
@@ -79,7 +79,7 @@ HTTP 准备接口为 `POST /api/projects/PROJECT/issue-label-writebacks`，正�
 原 v7 来源任务导出后，可读取原来源仓库当前的 head 与 base 分支。head 名称固定为原导出分支，base 须显式指定；工具不会从当前默认分支推断原任务基线。
 
 ```bash
-ergora issue candidate-observe PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main
+ergora project issue candidate-observe PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main
 ```
 
 输出分别列出原导出回执、当前本地引用/完整候选与基线提交，以及远端仓库原生 ID 与两条精确引用。`comparisons` 中的 `local_export_ref_matches_candidate`、`head_matches_candidate` 与 `base_matches_task_base` 对应三项比对。本地分支移动或远端 base 前进时，原回执与冻结基线不变，比对返回 false；本地分支已删时本地比对为 null；远端引用返回 404 时比对为 null 且 `resolution` 为 `not_found_or_not_visible`（404 无法区分不存在与无权限可见，不能据此自动创建）。
@@ -99,8 +99,8 @@ ergora issue candidate-observe PROJECT TASK --revision REVISION --run-id RUN_ID 
 在项目平台自行创建 PR/MR 后，可将其明确的仓库 PR number 或项目 MR iid 与原 v7 任务的完整已导出候选关联。首次关联要求原本地导出引用、远端 head 引用及审查 head 均仍指向该候选，head 名称为原导出分支，base 名称须显式指定。仅支持同一来源仓库/项目，不支持 fork、跨仓库、搜索猜测或任意 URL。沿用上节 Linux/WSL2 Git 检查，不要求 Temporal 在线。
 
 ```bash
-ergora issue review-link PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main --review-number 11 --reason '此资源用于审查原候选'
-ergora issue review-link-show PROJECT SAVED_SHA256
+ergora project issue review-link PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main --review-number 11 --reason '此资源用于审查原候选'
+ergora project issue review-link-show PROJECT SAVED_SHA256
 ```
 
 首次返回的 `record` 包含不可变 `sha256` 与 `scope_sha256`、完整来源/任务/运行/候选/导出身份、当前仓库与审查原生 ID、完整标题与正文、作者/状态/draft 以及每次读取的摘要与时间。保存类型为 `operator_asserted_review_context`，`context_only=true`、`execution_authorized=false`、`proves_original_attempt=false`；既不确认原评论/标签 attempt、不清除 unknown、不授予批准，也不证明该资源由 Ergora 创建。原工单原生 ID 也须与来源快照一致；原快照未冻结历史仓库 ID，无法排除所有命名空间重用情形。

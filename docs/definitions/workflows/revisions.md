@@ -7,8 +7,8 @@ English · [简体中文](../../zh-CN/definitions/workflows/revisions.md) · [Do
 To change only the standard workflow document, use `show` to obtain the exact original version's `digest` and `definition`, save `definition` alone as `new-workflow.json`, and change its version, nodes or dependency references. Replace `BASE_DIGEST` with the original package digest:
 
 ```bash
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --check
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --check
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json
 ```
 
 `--check` does not publish a version; omitting it publishes through the existing library. Both copy the complete original package; without resource arguments, only `workflow.json` is rewritten as UTF-8 with sorted keys, two-space indentation and a final newline. Responses include candidate identity, fixed `base` and `published`. Instructions, context, complete Skill trees, undeclared files and empty directories are retained. Change resources through resource revision below or export/edit/check/import. This entry accepts a complete JSON document or YAML with `--format yaml`; page operations follow below.
@@ -46,10 +46,10 @@ Use the normal accepted-candidate command to publish each desired version. The r
 Resource operations follow the same contract as [Agent resource revision](../resources.md#revise-complete-resource-files). Prepare `resource-changes/changes.json`, `files/<package-relative-path>`, and complete `new-workflow.json` (with valid placeholder digests for new declarations). Preview first, review and save the suggested response document as `new-workflow.json`, then explicitly accept, check and publish:
 
 ```bash
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --preview-resources > resource-preview.json
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json
-ergora composition file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --preview-resources > resource-preview.json
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json
+ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
 ```
 
 Explicit operations derive binary attachments, complete Skill trees, executable bits and empty directories within the same package; unchanged content is retained. Take filenames from the original package's `show` response `files`; windows are returned as base64, and you must follow `next_offset` and combine every byte. HTTP uses `POST /api/workflow-definitions/{id}/{version}/revisions/preview-resources` and `/files/read`; requests and final `resource_changes/accepted_candidate` fields match Agents. Preview, checking and publication all perform complete recursive admission; historical file reads do not require a currently available backend. Complete candidate acceptance binds ordinary attachments and every directory; changing documents or operations requires a new preview. Preview neither elevates permissions nor approves execution. The page's “Resource and attachment editing” can read/upload complete files, stage operations and explicitly accept resource digests; use the CLI or full export/edit for larger changes. See [revise workflow resources on the page](#revise-workflow-resources-on-the-page).
@@ -71,7 +71,7 @@ Resource revision does not automatically adopt definitions for projects, elevate
 
 ### Prepare parent drafts from published replacements
 
-Run `ergora composition plan-revisions selection.json` after publishing the edited Agent and Workflow definitions. Use `schema_version: 1`, `roots` with the same exact references and grants as impact preview, `replacements` with an exact `base` and `published` reference for each edited definition, and `versions` with an exact Workflow `base` and an explicit next `version` for each affected parent.
+Run `ergora workflow plan-revisions selection.json` after publishing the edited Agent and Workflow definitions. Use `schema_version: 1`, `roots` with the same exact references and grants as impact preview, `replacements` with an exact `base` and `published` reference for each edited definition, and `versions` with an exact Workflow `base` and an explicit next `version` for each affected parent.
 
 The plan checks complete parent drafts and the selected roots with their grants. It returns each parent once in dependency order with its original reference, complete new document and checked candidate digest. The plan is read-only and reserves no versions. Save each returned `definition` and use the existing `composition revise` command in the listed order. Check the published digest against the candidate before using its parent draft. If a document, receipt or grant changes, regenerate the plan from the intended exact inputs.
 

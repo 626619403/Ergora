@@ -236,7 +236,7 @@ def test_cli_and_api_return_the_same_readonly_facts(external_task, external_clie
     assert client.get(uri, params={'run_id': 'other'}).status_code == 400
     response = client.get(uri, params={'run_id': 'original-run'})
     assert response.status_code == 200
-    args = ['--home', str(external_task[0].root), 'task', 'external-status', 'demo', 'new-task', '--run-id', 'original-run']
+    args = ['--home', str(external_task[0].root), 'run', 'development', 'external-status', 'demo', 'new-task', '--run-id', 'original-run']
     assert cli.main(args) == 0 and json.loads(capsys.readouterr().out) == response.json()
     (_root(external_task) / 'fences/new-task.json').unlink()
     assert cli.main(args) == 0 and json.loads(capsys.readouterr().out)['external_confirmed'] is False

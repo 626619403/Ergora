@@ -4,21 +4,21 @@
 
 可分享的专家配方见[专长 Agent 定义库](../definitions/agents.md)，携带完整祖先材料的受限单叶调用见[工作流叶调用指南](../definitions/workflows/leaf-calls.md)。项目角色绑定和正式六阶段执行继续使用本指南的入口。
 
-模板保存目标、角色、能力、产物和验收要求；项目保存具体工具。`ergora templates copy` 会在原文件之外附带 `agent-contract.json`，不改变冻结参考合同。查看角色：
+模板保存目标、角色、能力、产物和验收要求；项目保存具体工具。`ergora workflow templates copy` 会在原文件之外附带 `agent-contract.json`，不改变冻结参考合同。查看角色：
 
 ```bash
-ergora templates agents repository-governance
-ergora templates agents large-change
-ergora templates agents training-optimization
+ergora workflow templates agents repository-governance
+ergora workflow templates agents large-change
+ergora workflow templates agents training-optimization
 ```
 
 治理和大型开发提供 inspector / planner / implementer / reviewer 角色。integrate、verify 和 work 的可信 test-results 仍由执行器负责。训练提供 experiment-planner / performance-analyst / kernel-tuner，分别输出提案、分析及候选说明；原生 kernel 生成工具在独立的 `kernel` 层选择。
 
 Codex / Claude Code 的首次安装、认证和官方入口见[安装与认证 Agent CLI](configuration.md#安装与认证-agent-cli)。以下步骤假定所选命令已在启动 Ergora 的 shell PATH 中可用。
 
-绑定后可运行 `ergora tools doctor PROJECT`；主动版本/凭据/TCP 探测使用 `--probe --timeout 5`。分项结果、预算和修复入口见[服务诊断与管理](../operations/services.md)。Codex 凭据存在与真实模型任务通过分别记录，不据此自动授予 Agent 验收。
+绑定后可运行 `ergora tools check PROJECT`；主动版本/凭据/TCP 探测使用 `--probe --timeout 5`。分项结果、预算和修复入口见[服务诊断与管理](../operations/services.md)。Codex 凭据存在与真实模型任务通过分别记录，不据此自动授予 Agent 验收。
 
-Linux 统一注册项目可通过[显式服务管理](../operations/services.md)启动所选 `temporal/worker/executor/a2a` 服务。服务只在明确选择后启动；停止需确认并等待真实状态观察，原运行栈不会自动接管。托管 executor 使用此控制目录中的冻结角色快照。已有正式开发任务可通过 `ergora task list PROJECT` / `task show PROJECT TASK_ID` [读取冻结合同](../development/tasks.md)，此查询不推断 Temporal 实时状态。主入口也支持[预览、创建和恢复任务](../development/tasks.md)，并在创建时冻结角色配置。`task status` 提供[原生运行状态观察](../development/run-and-recover.md)。提交使用[统一提交与恢复入口](../development/run-and-recover.md)，批准使用[精确计划批准入口](../development/design-and-approval.md)，取消使用[原运行取消入口](../development/run-and-recover.md)，导出使用[精确候选导出入口](../development/evidence-and-export.md)。通过旧入口创建的任务继续保留本指南的参考命令。
+Linux 统一注册项目可通过[显式服务管理](../operations/services.md)启动所选 `temporal/worker/executor/a2a` 服务。服务只在明确选择后启动；停止需确认并等待真实状态观察，原运行栈不会自动接管。托管 executor 使用此控制目录中的冻结角色快照。已有正式开发任务可通过 `ergora run development list PROJECT` / `task show PROJECT TASK_ID` [读取冻结合同](../development/tasks.md)，此查询不推断 Temporal 实时状态。主入口也支持[预览、创建和恢复任务](../development/tasks.md)，并在创建时冻结角色配置。`task status` 提供[原生运行状态观察](../development/run-and-recover.md)。提交使用[统一提交与恢复入口](../development/run-and-recover.md)，批准使用[精确计划批准入口](../development/design-and-approval.md)，取消使用[原运行取消入口](../development/run-and-recover.md)，导出使用[精确候选导出入口](../development/evidence-and-export.md)。通过旧入口创建的任务继续保留本指南的参考命令。
 
 `control`、`development` 和 `research` 是控制面 SDK 的[安装 profile](../install/linux.md)，不安装或选择特定 Agent。通过[Agent 配置](configuration.md)配置 Codex/Claude；[mini-swe-agent](#mini-swe-agent) 和 [ForgeKernel](forgekernel.md) 需要各自固定源码的环境。更换 profile 不会修改已有项目绑定。
 
@@ -35,9 +35,9 @@ Windows 原生的安装与认证见[Windows 指南](../install/windows.md)。原
 ```bash
 ergora project show my-project
 ergora project bind my-project planner --binding planner.json --revision CURRENT_REVISION
-ergora agent run my-project planner --prompt plan-request.md --template repository-governance
-ergora agent runs my-project
-ergora agent output my-project RUN_ID
+ergora run agent run my-project planner --prompt plan-request.md --template repository-governance
+ergora run agent runs my-project
+ergora run agent output my-project RUN_ID
 ```
 
 ![多提供商角色与模型路由预览及原子应用终端演示](../../assets/demos/role-model-routing.svg)
@@ -58,7 +58,7 @@ Codex 的 binding 可增加 `reasoning_effort`，Claude Code 可增加 `effort`�
 
 项目角色在“工具绑定”表单或 `project bind` 中设置；专长实例在各自的 `agent.json.backend` 或正式任务的 `composition.backend_overrides[实例路径].binding` 中设置。正式任务会冻结这份完整配置；修改项目绑定或发布新的 Agent 版本不会改写已有任务。并行审查分支可分别选择后端、模型和强度，沿原 DAG 与祖先并发配额调度。
 
-Codex 的可选值为 `low/medium/high/xhigh/max/ultra`，显式 binding 会覆盖 `--codex-config` 文件中的 `model_reasoning_effort`。Claude 的可选值为 `low/medium/high/xhigh/max/ultracode`，投影为原生 `--effort`。Antigravity CLI 的可选值为 `low/medium/high/xhigh`，投影为 `--effort`；其 `text-only` 调用会在隔离工作目录写入 `PreToolUse` 拒绝钩子、传入会话级 `--settings` `permissions.deny` 规则、原样保留冻结提示词并执行事后 fail-closed 流审计。省略字段时保留各 CLI 的原有设置；其他后端不暴露这些字段。等级是否可用取决于所选模型、CLI、账户和服务；Ergora 记录明确请求，不估算或承诺各后端使用相同计算量。Claude 的组织策略可能限制实际强度，JSON 模式的相关警告可能只出现在原生调试日志中，仅凭请求值不能认定实际强度。
+Codex 的可选值为 `low/medium/high/xhigh/max/ultra`，显式 binding 会覆盖 `--codex-config` 文件中的 `model_reasoning_effort`。Claude 的可选值为 `low/medium/high/xhigh/max/ultracode`，投影为原生 `--effort`。Antigravity CLI 的可选值为 `low/medium/high/xhigh`，投影为 `--effort`；其 `text-only` 调用会在隔离工作目录写入 `PreToolUse` 拒绝钩子、传入会话级 `--settings` `permissions.deny` 规则、原样保留冻结提示词并执行事后 fail-closed 流审计；其 `readonly-tools` 模式以隔离 Python（`-I`）启动 Landlock 包装器，通过 Linux Landlock LSM 将工作区锁定为只读（不隔离网络且零污染仓库）、清理继承的 `ANTIGRAVITY_*` 环境变量、在协议与状态目录之外的按次临时 `HOME`/`TMPDIR` 中仅以只读链接挂载最小凭据且绝不开放宿主 `~/.gemini` 写权限、固定并收窄可执行文件只读白名单至解析后的二进制文件本身、对工作区活跃 `config.json`/hooks/plugins/MCP/sidecars/settings 入口 fail-closed 拒跑、仅保留 `agy` `run_command` 所需的 `/dev/ptmx` 与 `/dev/pts`（存在同用户 PTY 可见边界）、经会话级 `--settings` 拒绝写入/MCP/URL 权限、放行只读读取与只读命令，并对工具步骤执行事后 fail-closed 审计。省略字段时保留各 CLI 的原有设置；其他后端不暴露这些字段。等级是否可用取决于所选模型、CLI、账户和服务；Ergora 记录明确请求，不估算或承诺各后端使用相同计算量。Claude 的组织策略可能限制实际强度，JSON 模式的相关警告可能只出现在原生调试日志中，仅凭请求值不能认定实际强度。
 
 参数说明见 [Codex 官方配置](https://developers.openai.com/codex/config-reference/)、[Claude CLI 参数](https://code.claude.com/docs/en/cli-reference#cli-flags) 和 [Claude 模型配置](https://code.claude.com/docs/en/model-config)。绑定校验会拒绝不支持的字段；已接受字段在模型端能否工作，仍需通过实际调用确认。
 
@@ -82,9 +82,9 @@ DeepSeek 当前的 `context_window`/`max_tokens` 填充 SDK 模型注册表的�
 ergora project add self-review --repo /PATH/TO/REPOSITORY
 ergora project show self-review
 ergora project bind self-review reviewer --binding reviewer.json --revision CURRENT_REVISION
-ergora agent run self-review reviewer --prompt review-request.md --template repository-governance --timeout 900
-ergora agent runs self-review
-ergora agent output self-review RUN_ID
+ergora run agent run self-review reviewer --prompt review-request.md --template repository-governance --timeout 900
+ergora run agent runs self-review
+ergora run agent output self-review RUN_ID
 ```
 
 在 `review-request.md` 中给出原始需求与精确候选 SHA；未提交工作另列完整差异、新文件及摘要。提供实际验证命令、结果和未验证范围，并指明只读检查边界。若需要专长说明，可从[定义库](../definitions/agents.md)用 `show --material` 取得正文并显式附入请求；此处不会自动加载定义或继承资源。后端保留各自登录与环境变量，不在请求中放入密钥。
@@ -134,15 +134,25 @@ bash scripts/install-agent.sh mini-swe-agent
 
 ```bash
 ergora project bind PROJECT implementer --binding implementer.json --revision CURRENT_REVISION
-ergora tools doctor PROJECT --probe --timeout 5
-ergora agent run PROJECT implementer --prompt task.md --timeout 300
+ergora tools check PROJECT --probe --timeout 5
+ergora run agent run PROJECT implementer --prompt task.md --timeout 300
 ```
 
 Antigravity 使用原生登录，可在绑定中设置可选的 `model` 和 `effort`。Ergora 通过 `--sandbox` 请求原生终端沙箱，实际效果取决于 Linux namespace 支持与原生权限。无头模式可能拒绝需要审批的工具请求后仍返回成功答复，须以实际 Git diff 和测试结果确认实现是否完成。[Antigravity 无头模式权限](https://antigravity.google/docs/cli/headless) · [沙箱要求](https://antigravity.google/docs/sandbox/)
 
 DeepSeek 使用原生配置的默认模型，通过 `headless` profile 和原生 `workspace-write` 预设运行。Ergora 从 stdin 提供任务，并用最终 CLI 叠加配置选择新会话与 JSON 输出。随附的 DeepSeek Harness CLI 0.2.2-rc.2 无头配置按启动环境变量、工作目录 `.env`、`DSH_HOME/.env` 的顺序解析 API key。使用 GUI 管理的密钥或登录状态需在原生配置中显式启用对应 provider。[DeepSeek 无头凭据](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.2/packages/bundle/headless/README.md#credentials)
 
-两个适配器均在受信任工作区中执行单次原生实现请求；并发实现任务请各自使用独立 worktree。Ergora 核对工作目录、原生标识与成功完成状态，并在存在阶段 schema 时校验结构化结果。运行记录保留原始 stdout 和 stderr。`ergora tools doctor PROJECT --probe` 可检查可执行文件版本，并将认证报告为 `not_checked`。受限只读叶继续支持 [DeepSeek Harness SDK 适配器](deepseek-harness.md)。
+两个适配器均在受信任工作区中执行单次原生实现请求；并发实现任务请各自使用独立 worktree。Ergora 核对工作目录、原生标识与成功完成状态，并在存在阶段 schema 时校验结构化结果。运行记录保留原始 stdout 和 stderr。`ergora tools check PROJECT --probe` 可检查可执行文件版本，并将认证报告为 `not_checked`。受限只读叶继续支持 [DeepSeek Harness SDK 适配器](deepseek-harness.md)。
+
+### 通过 A2A 调用本地 Codex
+
+在服务端和客户端环境中设置 `ERGORA_A2A_PEER_TOKEN`。在已授权工作区中使用已安装的 Codex CLI 启动服务端。
+
+```bash
+python -m ergora.agents.a2a_codex_peer --workspace "$PWD" --ready-file ./peer.json
+```
+
+用返回的服务地址创建 `ergora.agents.a2a_client.A2AClient`。调用 `send_message({"prompt": "Summarize the workspace README."})`，保留返回的任务 ID，以便调用 `get_task` 或 `cancel_task`。Linux 上可用 `--isolation-mode landlock-workspace` 限制文件系统访问。服务端监听回环地址。
 
 ## 维护内置组件描述
 
@@ -166,7 +176,7 @@ DeepSeek 使用原生配置的默认模型，通过 `headless` profile 和原生
 
 绑定 `{"tool":"codex","model":"MODEL_ID"}` 或 `{"tool":"claude-code","model":"MODEL_ID"}`。省略 `model` 字段则使用工具自身配置；认证沿用工具的环境或登录状态。对于自定义工具，使用 `{"tool":"command","argv":["/path/to/tool","arg"]}`：prompt 通过 stdin 传入，工作目录为已登记项目根目录，不进行 shell 拼接；相对可执行路径相对项目根目录解析。
 
-`ergora agent run` 每次启动独立进程。Codex 使用临时会话，审查者**默认**使用只读 sandbox；已保存绑定可显式覆盖为其他受支持的 sandbox。在 Linux 上，`current-container` 使用当前受信任容器与用户权限。调用前可通过 `ergora project config PROJECT` 查看审查者的有效绑定及其来源；调用记录也会保存该绑定与配置快照。Claude 审查者限制内置读取工具并使用严格空白的 MCP 配置。这些限制仍取决于工具实现与实际用户/容器环境，不能证明操作系统级隔离；新入口不会为求执行成功而自动移除 sandbox。
+`ergora run agent run` 每次启动独立进程。Codex 使用临时会话，审查者**默认**使用只读 sandbox；已保存绑定可显式覆盖为其他受支持的 sandbox。在 Linux 上，`current-container` 使用当前受信任容器与用户权限。调用前可通过 `ergora project config PROJECT` 查看审查者的有效绑定及其来源；调用记录也会保存该绑定与配置快照。Claude 审查者限制内置读取工具并使用严格空白的 MCP 配置。这些限制仍取决于工具实现与实际用户/容器环境，不能证明操作系统级隔离；新入口不会为求执行成功而自动移除 sandbox。
 
 普通 `agent run` 在已登记项目目录中调用工具，不具备正式工作流外层的 checkout 与前后 HEAD 监控。正式六阶段额外检查只读阶段未修改候选工作区，并核验候选与独立审查证据。独立进程、后端只读设置、正式候选门禁与操作系统隔离需分别评估，互不替代证明。
 

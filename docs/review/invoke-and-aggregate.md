@@ -29,17 +29,17 @@ First install `pretraining-review` or `posttraining-review` using the [domain re
 This example uses a local packet and the pretraining root `ergora-pretraining-review@1.1.8`. `review-grant.json` should contain the selected root's `permissions` and `limits`; see [composition sharing](../definitions/workflows/compose.md#save-and-share-a-complete-composition) for its format. Take `MANIFEST_DIGEST` from the prepare-manifest receipt's `digest`, and `PACKET_SHA256` from the original material receipt; verify both explicitly.
 
 ```bash
-ergora composition install-preset pretraining-review
-ergora composition prepare-manifest ergora-pretraining-review 1.1.8 \
+ergora workflow install-preset pretraining-review
+ergora workflow prepare-manifest ergora-pretraining-review 1.1.8 \
   --grant ./review-grant.json --directory ./reviews/pretraining-manifest
 
-ergora review prepare-input ./reviews/candidate-01 \
+ergora run review prepare-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --instance root/domain/review --max-prompt-bytes 1000000 \
   --directory ./reviews/domain-input > ./input-receipt.json
 
-ergora review verify-input ./reviews/candidate-01 \
+ergora run review verify-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest-digest MANIFEST_DIGEST \
   --input ./reviews/domain-input --input-digest INPUT_DIGEST
@@ -49,22 +49,22 @@ For external PRs / MRs, replace the material directory with the entire external 
 
 The new directory is a complete composition input in the original format. `task.txt` contains original requirements, all source / explicit context / ancestor standards / checks, external observations, and selected source and manifest identities; `prompt.txt` adds complete ancestor template materials. Take `input_digest` from the new receipt; the complete prompt (including JSON encoding and materials) is limited to 1,000,000B, and `--max-prompt-bytes` can set a smaller limit. Exceeding the limit fails visibly without truncating materials. Leaves requiring unrun predecessors, possessing write / shell / network permissions, or lacking permission to read any source file in the packet are also rejected.
 
-`verify-input` rereads complete materials using the independent source digest, then checks them against the fixed input's task and `input_digest`. `manifest_digest` preserves the original selection declaration in the task; this command does not reread the original manifest or independently authenticate its provenance. The first prepare directly checks the original manifest and compiled graph; provide a trusted input digest when sharing. If only the input directory remains, `ergora composition verify-input` can check its own integrity without rechecking the original source packet.
+`verify-input` rereads complete materials using the independent source digest, then checks them against the fixed input's task and `input_digest`. `manifest_digest` preserves the original selection declaration in the task; this command does not reread the original manifest or independently authenticate its provenance. The first prepare directly checks the original manifest and compiled graph; provide a trusted input digest when sharing. If only the input directory remains, `ergora workflow verify-input` can check its own integrity without rechecking the original source packet.
 
 For actual invocation, first register a project and configure an available backend using [single-leaf invocation](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf), then run the original `composition check-input` / `run-input`. For example, registered project `demo` can explicitly select Codex:
 
 ```bash
-ergora composition check-input demo ./reviews/domain-input \
+ergora workflow check-input demo ./reviews/domain-input \
   --mode text-only \
   --backend codex --backend-reason "Operator selected an available review backend"
-ergora composition run-input demo ./reviews/domain-input \
+ergora workflow run-input demo ./reviews/domain-input \
   --mode text-only \
   --backend codex --backend-reason "Operator selected an available review backend" --timeout 240
 ```
 
 Backend authentication, supported modes, and actual capabilities still follow the original admission checks. The run receipt's `input_digest` should match the selected input receipt. Prefer different backends for executor and reviewer; record actual reasons for fallback and do not call same-backend invocations heterogeneous review. Results and complete frozen inputs remain in the original run; on failure or unknown, read that run first rather than repeating the call automatically. This entry point handles single-leaf review input only and grants no formal candidate or platform approval.
 
-After invocation, use `ergora composition inspect-run demo RUN_ID > ./original-run.json` to [read by exact ID](../definitions/workflows/leaf-calls.md#read-an-original-composition-run-by-exact-id) the complete original input and result, checking `run.input_digest` against the selected receipt and each `available` / original status. It does not fill missing branches or call the model again automatically.
+After invocation, use `ergora run graph leaf demo RUN_ID > ./original-run.json` to [read by exact ID](../definitions/workflows/leaf-calls.md#read-an-original-composition-run-by-exact-id) the complete original input and result, checking `run.input_digest` against the selected receipt and each `available` / original status. It does not fill missing branches or call the model again automatically.
 
 ## Aggregate a complete multi-branch review
 
@@ -82,12 +82,12 @@ Using the same source packet and manifest, perform prepare / check / run-input a
 Then generate complete JSON, or Markdown from the same observation:
 
 ```bash
-ergora review report demo ./reviews/candidate-01 \
+ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json > ./review-report.json
 
-ergora review report demo ./reviews/candidate-01 \
+ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json --format markdown > ./review-report.md
@@ -105,7 +105,7 @@ JSON observations of original run records and results also require finite number
 
 ## Independently validate one finding
 
-Select one finding from a succeeded source-bound reviewer run when an independent opinion would resolve a specific uncertainty. Use a separate composition with one read-only `inspector` whose `task` comes directly from the root and whose frozen Agent definition differs from the original reviewer's. In the Agent bundle, declare `roles: ["inspector"]`, a supported text-only backend, and an instructions file containing “Independently validate the selected finding using only the supplied task.” Import it with `ergora agent definition import ./finding-inspector` and use the returned digest to pin its Workflow reference. [Custom compositions](../definitions/workflows/compose.md) · [Agent bundles](../definitions/agents.md)
+Select one finding from a succeeded source-bound reviewer run when an independent opinion would resolve a specific uncertainty. Use a separate composition with one read-only `inspector` whose `task` comes directly from the root and whose frozen Agent definition differs from the original reviewer's. In the Agent bundle, declare `roles: ["inspector"]`, a supported text-only backend, and an instructions file containing “Independently validate the selected finding using only the supplied task.” Import it with `ergora workflow agents import ./finding-inspector` and use the returned digest to pin its Workflow reference. [Custom compositions](../definitions/workflows/compose.md) · [Agent bundles](../definitions/agents.md)
 
 Save this as `./finding-validation/workflow.json` and set the Agent ID, version and digest from the imported bundle.
 
@@ -131,7 +131,7 @@ Save this as `./finding-validation/workflow.json` and set the Agent ID, version 
 }
 ```
 
-Import the Workflow with `ergora composition import ./finding-validation`. Freeze it with `ergora composition prepare-manifest finding-validation 1.0.0 --grant ./validator-grant.json --directory ./reviews/validator-manifest`. Use the same permissions and limits in the grant, with `schema_version: 1`, and take `VALIDATOR_MANIFEST_DIGEST` from the resulting `digest`.
+Import the Workflow with `ergora workflow import ./finding-validation`. Freeze it with `ergora workflow prepare-manifest finding-validation 1.0.0 --grant ./validator-grant.json --directory ./reviews/validator-manifest`. Use the same permissions and limits in the grant, with `schema_version: 1`, and take `VALIDATOR_MANIFEST_DIGEST` from the resulting `digest`.
 
 Use `composition inspect-run` to obtain the original result SHA256 and complete `result.document.artifacts.response`. Save the selected instance, run ID, result SHA256 and zero-based half-open UTF-8 byte range in `finding.json`. For character positions `start` and `end`, the offsets are `len(response[:start].encode("utf-8"))` and `len(response[:end].encode("utf-8"))`.
 
@@ -145,15 +145,15 @@ Use `composition inspect-run` to obtain the original result SHA256 and complete 
 ```
 
 ```bash
-ergora review prepare-finding demo ./reviews/candidate-01 \
+ergora run review prepare-finding demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --finding ./finding.json --validator-manifest ./reviews/validator-manifest \
   --validator-manifest-digest VALIDATOR_MANIFEST_DIGEST --max-prompt-bytes 1000000 \
   --directory ./reviews/finding-input
 
-ergora composition check-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST
-ergora composition run-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST --timeout 240
+ergora workflow check-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST
+ergora workflow run-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST --timeout 240
 ```
 
 Use the prepared receipt's `input_digest` for both commands. The validator receives the verbatim claim, its identities, and the complete original source packet. The prepared task asks for a JSON object in the normal inspector response string. It requires `verdict` (`confirmed`, `disproved` or `inconclusive`), nonempty `reason` and an `evidence` array. Decisive replies cite at least one included file with `side` (`base`, `diff_base` or `head`), `path`, and inclusive one-based `start_line` and `end_line`. For an inconclusive reply, explain the gap in `reason` and use an empty array when source citations are unavailable.

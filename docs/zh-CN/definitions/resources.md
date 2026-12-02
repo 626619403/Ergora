@@ -11,7 +11,7 @@ CLI 可在固定原包的基础上写入完整文件、显式删除文件或新�
 下列输出文件必须使用 UTF-8 编码。在 Windows PowerShell 5.1 中将 `> 文件.json` 替换为 `| Set-Content -Encoding UTF8 文件.json`；输入编码说明见[Windows 安装指南](../install/windows.md)。
 
 ```bash
-ergora agent definition show architecture-reviewer 1.0.0 > base-agent.json
+ergora workflow agents show architecture-reviewer 1.0.0 > base-agent.json
 ```
 
 运行以下 Python 保存原包摘要，并生成 `resource-changes/changes.json`、完整内容文件和新正文。若版本已存在，请改用未发布的新版本。资源路径相对整个定义包；新增资源声明先填写合法占位摘要，预览将返回实际摘要：
@@ -36,7 +36,7 @@ print(base["digest"])  # 替换下面的 BASE_DIGEST
 ```
 
 ```bash
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --preview-resources > resource-preview.json
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --preview-resources > resource-preview.json
 ```
 
 预览执行完整准入校验但不发布。检查响应中的 `changes`、`directory_changes`、建议 `definition` 与 `candidate`，并将建议正文写入 `new-agent.json`：
@@ -52,8 +52,8 @@ Path("new-agent.json").write_text(json.dumps(preview["definition"], ensure_ascii
 确认变更后，使用保存的预览显式接受候选，再执行检查与发布：
 
 ```bash
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json
 ```
 
 `candidate` 同时包含完整包 `digest` 和完整排序后的 `directories`。正文、普通附件、可执行位或目录发生任何变化都必须重新预览并接受；最终检查不会自动刷新资源摘要。预览既不预留版本也不授予项目批准。相同候选可显式重试；若同摘要已有对象的目录集合不同，资源发布会显式拒绝，须递增版本重新预览，不会为旧对象补写缺失目录。资源声明与权限分开管理，添加 Skill 不会授予工具或网络权限。
@@ -67,7 +67,7 @@ HTTP 等价入口为 `POST .../revisions/preview-resources`，请求体包含 `b
 ## 读取固定版本文件
 
 ```bash
-ergora agent definition file architecture-reviewer 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
+ergora workflow agents file architecture-reviewer 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
 ```
 
 文件路径取自该版本 `show` 响应的 `files`；历史读取不要求后端当前仍可调用。响应包含整文件 SHA、可执行位、大小、字节偏移、`content_base64`、`next_offset` 和 `complete`。按 `next_offset` 连续读取直至 null；仅当响应从偏移 0 起包含全部字节时 `complete:true`，后续窗口的最后一页不能单独替代完整文件。偏移按字节计算，UTF-8 字符可能跨页边界，须先合并全部字节再做严格解码。每页 1–65,536 字节，空文件同样支持完整读取；未声明的普通附件也可读取，包外或清单中不存在的路径会被拒绝。

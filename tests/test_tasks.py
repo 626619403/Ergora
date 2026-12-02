@@ -157,7 +157,7 @@ def test_cli_and_api_read_the_same_contracts(task_store):
     assert client.get(uri).json()==tasks.listing(state,'demo')
     assert client.get(uri+'/first').json()==tasks.show(state,'demo','first')
     for arguments,expected in [(['list','demo'],tasks.listing(state,'demo')),(['show','demo','first'],tasks.show(state,'demo','first'))]:
-        result=subprocess.run([sys.executable,'-m','ergora','--home',str(state.root),'task',*arguments],capture_output=True,text=True,encoding='utf-8',timeout=20)
+        result=subprocess.run([sys.executable,'-m','ergora','--home',str(state.root),'run', 'development',*arguments],capture_output=True,text=True,encoding='utf-8',timeout=20)
         assert result.returncode==0,result.stderr
         assert json.loads(result.stdout)==expected
 

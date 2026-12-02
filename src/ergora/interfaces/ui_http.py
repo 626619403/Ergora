@@ -55,7 +55,7 @@ def build_ui_router(state: State) -> APIRouter:
         return {
             "repository": DEFAULT_CODEX_PET_REPO,
             "license": DEFAULT_CODEX_PET_LICENSE,
-            "install_command": "ergora pet install awesome-codex-pet/<slug>",
+            "install_command": "ergora ui pet install awesome-codex-pet/<slug>",
             "pets": curated_pet_catalog(),
         }
 

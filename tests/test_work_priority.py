@@ -472,7 +472,7 @@ Client.start_workflow = start
                             return current['plan_sha256']
 
                     async def amend(exit_code, revision=1):
-                        args = ['--home', str(state.root), 'task', 'preview-amendment', 'demo', task_id,
+                        args = ['--home', str(state.root), 'run', 'development', 'preview-amendment', 'demo', task_id,
                             '--revision', str(revision), '--run-id', run_id, '--definition', str(proposed), '--change', change]
                         assert await asyncio.to_thread(cli.main, args) == exit_code
                         return json.loads(capsys.readouterr().out)
@@ -856,7 +856,7 @@ WorkflowHandle.signal = signal
                         methods = {'a': 'Reuse the original parser before allocating memory.\r\n完整原文。\n'}
                         method_file = tmp_path / 'methods.json'
                         method_file.write_text(json.dumps(methods), encoding='utf-8')
-                        task_args = ['--home', str(state.root), 'task']
+                        task_args = ['--home', str(state.root), 'run', 'development']
                         target = ['demo', definition['task_id'], '--run-id', run_id]
                         method_args = ['--method-addendum', str(method_file)]
                         assert await asyncio.to_thread(cli.main, [*task_args, 'plan', *target,
@@ -894,12 +894,12 @@ WorkflowHandle.signal = signal
                                     run_id=run_id, plan_sha256=plan, confirm=True))['status'] == 'requested'
 
                     async def prioritize(unit, decision, *, plan_sha256=plan, revision=1):
-                        return await asyncio.to_thread(cli.main, ['--home', str(state.root), 'task', 'prioritize-work',
+                        return await asyncio.to_thread(cli.main, ['--home', str(state.root), 'run', 'development', 'prioritize-work',
                             'demo', definition['task_id'], unit, '--revision', str(revision), '--run-id', run_id,
                             '--plan-sha256', plan_sha256, '--decision-id', decision, '--confirm'])
 
                     async def priority_outcome(decision, *, timeout=20):
-                        args = ['--home', str(state.root), 'task', 'work-priority', 'demo', definition['task_id'],
+                        args = ['--home', str(state.root), 'run', 'development', 'work-priority', 'demo', definition['task_id'],
                                 decision, '--run-id', run_id, '--timeout', str(timeout)]
                         assert await asyncio.to_thread(cli.main, args) == 0
                         return json.loads(capsys.readouterr().out)

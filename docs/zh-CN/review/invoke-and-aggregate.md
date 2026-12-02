@@ -29,17 +29,17 @@
 下面的示例使用本地材料包和预训练根 `ergora-pretraining-review@1.1.8`。`review-grant.json` 应包含所选根的 `permissions` 和 `limits`，格式请参阅[组合分享](../definitions/workflows/compose.md)。从 prepare-manifest 回执的 `digest` 获取 `MANIFEST_DIGEST`，从原始材料回执获取 `PACKET_SHA256`，并显式核对两者。
 
 ```bash
-ergora composition install-preset pretraining-review
-ergora composition prepare-manifest ergora-pretraining-review 1.1.8 \
+ergora workflow install-preset pretraining-review
+ergora workflow prepare-manifest ergora-pretraining-review 1.1.8 \
   --grant ./review-grant.json --directory ./reviews/pretraining-manifest
 
-ergora review prepare-input ./reviews/candidate-01 \
+ergora run review prepare-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --instance root/domain/review --max-prompt-bytes 1000000 \
   --directory ./reviews/domain-input > ./input-receipt.json
 
-ergora review verify-input ./reviews/candidate-01 \
+ergora run review verify-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest-digest MANIFEST_DIGEST \
   --input ./reviews/domain-input --input-digest INPUT_DIGEST
@@ -49,22 +49,22 @@ ergora review verify-input ./reviews/candidate-01 \
 
 新生成的目录是原格式的完整组合输入。`task.txt` 包含原始需求、全部源码 / 显式上下文 / 祖先规范 / 检查、外部观察以及选定的来源与 manifest 身份；`prompt.txt` 附加完整的祖先模板材料。从新回执中获取 `input_digest`；完整 prompt（包含 JSON 编码与材料）上限为 1,000,000B，可通过 `--max-prompt-bytes` 设定更小的上限。超出上限会显式失败，绝不截断材料。需要未运行前驱节点、拥有写 / shell / 网络权限，或缺少材料包中任意源文件读取权限的叶节点也会被拒绝。
 
-`verify-input` 会使用独立来源摘要重新读取完整材料，再与固定输入中的任务和 `input_digest` 核对。`manifest_digest` 保留任务中的原始选择声明；该命令不重新读取原始 manifest，也不独立认证其来源。首次 prepare 会直接检查原始 manifest 和编译后的图；共享时请提供可信的输入摘要。如果仅剩输入目录，可使用 `ergora composition verify-input` 校验其自身完整性，而无需复核原始来源材料包。
+`verify-input` 会使用独立来源摘要重新读取完整材料，再与固定输入中的任务和 `input_digest` 核对。`manifest_digest` 保留任务中的原始选择声明；该命令不重新读取原始 manifest，也不独立认证其来源。首次 prepare 会直接检查原始 manifest 和编译后的图；共享时请提供可信的输入摘要。如果仅剩输入目录，可使用 `ergora workflow verify-input` 校验其自身完整性，而无需复核原始来源材料包。
 
 实际调用前，请先按[单叶调用](../definitions/workflows/leaf-calls.md)登记项目并配置可用后端，再运行原 `composition check-input` / `run-input`。例如，已登记项目 `demo` 可以显式选择 Codex：
 
 ```bash
-ergora composition check-input demo ./reviews/domain-input \
+ergora workflow check-input demo ./reviews/domain-input \
   --mode text-only \
   --backend codex --backend-reason "操作者选择了可用的审查后端"
-ergora composition run-input demo ./reviews/domain-input \
+ergora workflow run-input demo ./reviews/domain-input \
   --mode text-only \
   --backend codex --backend-reason "操作者选择了可用的审查后端" --timeout 240
 ```
 
 后端认证、受支持模式与实际能力仍遵循原有的准入检查。运行回执中的 `input_digest` 应与所选输入回执一致。执行者与审查者优先使用不同后端；回退至同一后端时须记录实际原因，不得将同后端调用称为异构审查。结果与完整冻结输入保留在原运行记录中；发生失败或未知结果时应先读取该原运行，不要自动重复调用。此入口仅处理单叶审查输入，不授予任何正式候选或平台批准。
 
-调用完成后，使用 `ergora composition inspect-run demo RUN_ID > ./original-run.json` [按精确 ID 读取](../definitions/workflows/leaf-calls.md)完整的原始输入与结果，核对 `run.input_digest` 与所选回执以及各项 `available` / 原始状态。它不会补跑缺失分支，也不会自动再次调用模型。
+调用完成后，使用 `ergora run graph leaf demo RUN_ID > ./original-run.json` [按精确 ID 读取](../definitions/workflows/leaf-calls.md)完整的原始输入与结果，核对 `run.input_digest` 与所选回执以及各项 `available` / 原始状态。它不会补跑缺失分支，也不会自动再次调用模型。
 
 ## 汇总完整的多分支审查
 
@@ -82,12 +82,12 @@ ergora composition run-input demo ./reviews/domain-input \
 然后生成完整的 JSON 报告，或基于同一观察生成 Markdown 报告：
 
 ```bash
-ergora review report demo ./reviews/candidate-01 \
+ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json > ./review-report.json
 
-ergora review report demo ./reviews/candidate-01 \
+ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json --format markdown > ./review-report.md
@@ -105,7 +105,7 @@ ergora review report demo ./reviews/candidate-01 \
 
 ## 独立校验单条发现
 
-当需要独立意见来消除某项具体不确定性时，可从一次已成功的来源绑定审查运行中选出单条发现。使用一份独立的组合定义，其中包含一个只读 `inspector` 节点，其 `task` 直接来自根输入，且冻结的 Agent 定义与原审查者不同。在该 Agent 包中声明 `roles: ["inspector"]`、一个受支持的 `text-only` 后端，以及一条包含“仅基于所提供的任务独立校验选定的发现。”的指令文件。使用 `ergora agent definition import ./finding-inspector` 导入，并用返回的摘要固定其 Workflow 引用。[自定义组合](../definitions/workflows/compose.md) · [Agent 定义包](../definitions/agents.md)
+当需要独立意见来消除某项具体不确定性时，可从一次已成功的来源绑定审查运行中选出单条发现。使用一份独立的组合定义，其中包含一个只读 `inspector` 节点，其 `task` 直接来自根输入，且冻结的 Agent 定义与原审查者不同。在该 Agent 包中声明 `roles: ["inspector"]`、一个受支持的 `text-only` 后端，以及一条包含“仅基于所提供的任务独立校验选定的发现。”的指令文件。使用 `ergora workflow agents import ./finding-inspector` 导入，并用返回的摘要固定其 Workflow 引用。[自定义组合](../definitions/workflows/compose.md) · [Agent 定义包](../definitions/agents.md)
 
 将以下内容保存为 `./finding-validation/workflow.json`，并填入已导入包的 Agent ID、版本与摘要。
 
@@ -131,7 +131,7 @@ ergora review report demo ./reviews/candidate-01 \
 }
 ```
 
-使用 `ergora composition import ./finding-validation` 导入工作流，再通过 `ergora composition prepare-manifest finding-validation 1.0.0 --grant ./validator-grant.json --directory ./reviews/validator-manifest` 冻结它。授权文件中填入相同的权限与限额并加上 `schema_version: 1`，从返回的 `digest` 获取 `VALIDATOR_MANIFEST_DIGEST`。
+使用 `ergora workflow import ./finding-validation` 导入工作流，再通过 `ergora workflow prepare-manifest finding-validation 1.0.0 --grant ./validator-grant.json --directory ./reviews/validator-manifest` 冻结它。授权文件中填入相同的权限与限额并加上 `schema_version: 1`，从返回的 `digest` 获取 `VALIDATOR_MANIFEST_DIGEST`。
 
 使用 `composition inspect-run` 获取原始结果 SHA256 与完整的 `result.document.artifacts.response`。将选中的实例路径、运行 ID、结果 SHA256 以及从 0 开始的左闭右开 UTF-8 字节区间保存到 `finding.json` 中。对于字符位置 `start` 和 `end`，其字节偏移量分别为 `len(response[:start].encode("utf-8"))` 和 `len(response[:end].encode("utf-8"))`。
 
@@ -145,15 +145,15 @@ ergora review report demo ./reviews/candidate-01 \
 ```
 
 ```bash
-ergora review prepare-finding demo ./reviews/candidate-01 \
+ergora run review prepare-finding demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
   --finding ./finding.json --validator-manifest ./reviews/validator-manifest \
   --validator-manifest-digest VALIDATOR_MANIFEST_DIGEST --max-prompt-bytes 1000000 \
   --directory ./reviews/finding-input
 
-ergora composition check-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST
-ergora composition run-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST --timeout 240
+ergora workflow check-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST
+ergora workflow run-input demo ./reviews/finding-input --mode text-only --input-digest INPUT_DIGEST --timeout 240
 ```
 
 上述两条命令均需使用准备回执中的 `input_digest`。校验者会收到原文主张、其完整身份以及完整的原始来源材料包。准备好的任务要求在常规 `inspector` 回复字符串中返回一个 JSON 对象，须包含 `verdict`（`confirmed`、`disproved` 或 `inconclusive`）、非空 `reason` 以及 `evidence` 数组。给出明确结论（`confirmed` 或 `disproved`）的回复须至少引用一处已包含的文件，指明 `side`（`base`、`diff_base` 或 `head`）、`path` 以及从 1 开始的闭区间 `start_line` 和 `end_line`。若结论为 `inconclusive`，请在 `reason` 中说明缺口，无法给出源码引用时使用空数组。

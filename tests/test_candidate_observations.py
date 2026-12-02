@@ -105,7 +105,7 @@ def test_cli_and_protected_http_use_the_same_read_only_observation(remote, capsy
     from ergora.interfaces.web import create_app
 
     before = logical_state(remote.state)
-    argv = ['--home', str(remote.state.root), 'issue', 'candidate-observe', 'demo', 'task',
+    argv = ['--home', str(remote.state.root), 'project', 'issue', 'candidate-observe', 'demo', 'task',
             '--revision', str(remote.revision), '--run-id', 'original-run',
             '--candidate-sha', remote.exported['candidate_sha'], '--base-branch', remote.remote_base_branch]
     assert cli.main(argv) == 0

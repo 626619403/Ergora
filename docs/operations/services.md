@@ -4,7 +4,7 @@ English · [简体中文](../zh-CN/operations/services.md) · [Documentation](..
 
 ## Diagnose and repair
 
-`ergora tools doctor PROJECT` uses effective bindings to show installation, version, authentication, connectivity, task prerequisites and repair guidance, with the project revision and configuration digest. By default, it checks local installation only, without connecting to external services or calling models. `ergora tools doctor PROJECT --probe --timeout 5` actively checks native CLI versions, Codex credential status and ReMe/Temporal TCP reachability. `--timeout` is a shared 1–30 second budget for all active probes; local installation checks and process cleanup are counted separately. The tool bindings page provides the same active probe entry. Its API is `POST /api/projects/PROJECT/doctor`, with body `{"timeout":5}` and the existing local write-request header `X-Ergora-Request: 1`.
+`ergora tools check PROJECT` uses effective bindings to show installation, version, authentication, connectivity, task prerequisites and repair guidance, with the project revision and configuration digest. By default, it checks local installation only, without connecting to external services or calling models. `ergora tools check PROJECT --probe --timeout 5` actively checks native CLI versions, Codex credential status and ReMe/Temporal TCP reachability. `--timeout` is a shared 1–30 second budget for all active probes; local installation checks and process cleanup are counted separately. The tool bindings page provides the same active probe entry. Its API is `POST /api/projects/PROJECT/doctor`, with body `{"timeout":5}` and the existing local write-request header `X-Ergora-Request: 1`.
 
 `credentials_present` means only that credentials exist in the CLI/environment; it does not establish account, quota or model availability. `tcp_reachable` establishes only transport reachability, not service protocol, authorization, namespace or worker readiness. `not_checked`, `not_confirmed`, timeouts and exhausted budgets cannot count as passing. doctor does not execute custom commands. Claude/mini/GEPA/Forge authentication and real tasks still need explicit acceptance according to the repair guidance; the Forge version must match the pinned commit. `task_availability: available` means only that local prerequisites such as SQLite/manual operations are available, rather than formal six-stage acceptance. Raw probe output is neither returned nor persisted; only version numbers or status are returned.
 
@@ -26,7 +26,7 @@ After closing the browser or restarting HTTP, select the original project/task a
 
 ## Legacy reference CLI and unified entry
 
-The unified `ergora task` reads Temporal configuration from the registered reference environment; legacy `agentflow task` reads its connection from the current shell. For a loopback development service on the local machine, explicitly set the following for legacy commands:
+The unified `ergora run development` reads Temporal configuration from the registered reference environment; legacy `agentflow task` reads its connection from the current shell. For a loopback development service on the local machine, explicitly set the following for legacy commands:
 
 ```bash
 export TEMPORAL_ADDRESS=127.0.0.1:7233
@@ -38,17 +38,17 @@ LOCAL_DEV applies only to loopback development services; connect to other servic
 
 ## Manage services explicitly
 
-On Linux/WSL2, first install and initialize the reference runtime and complete [unified project registration](../projects/registration.md). `ergora services` uses registered execution directories and Supervisor in the reference environment without system-service privileges. One execution-state directory is a shared service stack that may serve multiple projects; stopping it affects that stack's in-flight tasks. Replace `--revision 1` below with the current revision from `project show`:
+On Linux/WSL2, first install and initialize the reference runtime and complete [unified project registration](../projects/registration.md). `ergora ops services` uses registered execution directories and Supervisor in the reference environment without system-service privileges. One execution-state directory is a shared service stack that may serve multiple projects; stopping it affects that stack's in-flight tasks. Replace `--revision 1` below with the current revision from `project show`:
 
 ```bash
-ergora services status my-project
-ergora services start my-project temporal worker --revision 1 --timeout 30
-ergora services logs my-project worker --bytes 8192
-ergora services stop my-project worker temporal --revision 1 --confirm --timeout 30
-ergora services shutdown my-project --revision 1 --confirm --timeout 30
+ergora ops services status my-project
+ergora ops services start my-project temporal worker --revision 1 --timeout 30
+ergora ops services logs my-project worker --bytes 8192
+ergora ops services stop my-project worker temporal --revision 1 --confirm --timeout 30
+ergora ops services shutdown my-project --revision 1 --confirm --timeout 30
 ```
 
-The selectable services are `temporal`, `mlflow`, `worker`, `executor`, `a2a`, `training-worker`, `training-budget-worker` and `training-cycle-worker`. Only listed services start; dependencies or research do not start automatically. For a v7 provenance task, explicitly start the original six-stage services with `ergora services start my-project temporal worker executor --revision 1 --timeout 30`. Older v1–v6 installation-level doctor checks additionally require a local A2A listener, so explicitly add `a2a` when needed. Start MLflow separately for observation. The managed executor uses this same Ergora control directory's selective executor. Supervisor `RUNNING` is only process status; service protocols, worker/queues, models and tasks have separate acceptance. stop and shutdown require confirmation. Their 1–60-second control-wait budget starts after registration preflight. `outcome: unconfirmed` means the operation may continue; query status and reconcile. Do not restart until STOPPED is confirmed. Failed/unconfirmed operations return a nonzero CLI status.
+The selectable services are `temporal`, `mlflow`, `worker`, `executor`, `a2a`, `training-worker`, `training-budget-worker` and `training-cycle-worker`. Only listed services start; dependencies or research do not start automatically. For a v7 provenance task, explicitly start the original six-stage services with `ergora ops services start my-project temporal worker executor --revision 1 --timeout 30`. Older v1–v6 installation-level doctor checks additionally require a local A2A listener, so explicitly add `a2a` when needed. Start MLflow separately for observation. The managed executor uses this same Ergora control directory's selective executor. Supervisor `RUNNING` is only process status; service protocols, worker/queues, models and tasks have separate acceptance. stop and shutdown require confirmation. Their 1–60-second control-wait budget starts after registration preflight. `outcome: unconfirmed` means the operation may continue; query status and reconcile. Do not restart until STOPPED is confirmed. Failed/unconfirmed operations return a nonzero CLI status.
 
 The first start creates `ergora-services/` under execution state, recording control-directory ownership, a separate socket and configuration. It copies the original Supervisor program definitions with all autostart disabled; the original ini remains unchanged. An existing original Supervisor socket prevents takeover. First stop and check the original stack with `agentflow services stop`, then use the new entry point. Stale sockets/PIDs also require reconciliation. Registration-projection drift and conflicting control-directory ownership cause explicit failures. If a new Supervisor daemon's temporary Unix socket path leaves too little room for its PID suffix, choose a shorter persistent execution-state directory. Before upgrading software, shutdown the managed stack; explicitly restart it with original arguments after upgrading.
 
@@ -67,12 +67,12 @@ ergora project add my-project --repo "$HOME/projects/my-project"
 ergora project show my-project
 ergora project config my-project
 ergora tools list
-ergora tools doctor my-project
+ergora tools check my-project
 # JSON example:{"tool":"codex","model":"YOUR_MODEL_ID"}
 ergora project bind my-project reviewer --binding reviewer.json --revision CURRENT_REVISION
-ergora agent run my-project reviewer --prompt review-request.md --timeout 300
-ergora agent runs my-project
-ergora agent output my-project RUN_ID
+ergora run agent run my-project reviewer --prompt review-request.md --timeout 300
+ergora run agent runs my-project
+ergora run agent output my-project RUN_ID
 ```
 
 
@@ -80,13 +80,13 @@ ergora agent output my-project RUN_ID
 To keep an ordinary native development conversation, open “Project Sessions / Run Agent” on the project overview. Select a historical session and enter the next prompt. The view shows the original role, repository, backend, sandbox, model and continuation availability. A new session chooses its role, optional template artifacts, Skills, memory query and trusted native configuration once. Subsequent turns use the frozen settings and materials. This path retains the role's native workspace permissions and does not create a formal Task or candidate approval. The persistent interface selects Codex on Linux/WSL2; unsupported configurations fail visibly. Actual native execution and resume must be validated with the selected CLI and provider.
 
 ```bash
-ergora agent run my-project implementer --prompt develop.md --session-intent BIRTH_INTENT --revision CURRENT_REVISION --codex-config native.toml
-ergora agent sessions my-project
-ergora agent sessions my-project --intent BIRTH_INTENT
-ergora agent session my-project SESSION_ID
-ergora agent continue my-project SESSION_ID --parent LATEST_RUN_ID --prompt next.md --revision CURRENT_REVISION --intent TURN_INTENT
-ergora agent continuation-receipt my-project SESSION_ID --parent LATEST_RUN_ID --intent TURN_INTENT
-ergora agent stop my-project SESSION_ID --run EXACT_RUN_ID --intent STOP_INTENT
+ergora run agent run my-project implementer --prompt develop.md --session-intent BIRTH_INTENT --revision CURRENT_REVISION --codex-config native.toml
+ergora run agent sessions my-project
+ergora run agent sessions my-project --intent BIRTH_INTENT
+ergora run agent session my-project SESSION_ID
+ergora run agent continue my-project SESSION_ID --parent LATEST_RUN_ID --prompt next.md --revision CURRENT_REVISION --intent TURN_INTENT
+ergora run agent continuation-receipt my-project SESSION_ID --parent LATEST_RUN_ID --intent TURN_INTENT
+ergora run agent stop my-project SESSION_ID --run EXACT_RUN_ID --intent STOP_INTENT
 ```
 
 Choose a stable, unique intent for each explicit operation. List and inspect pages accept `--after` and `--limit`; follow their `next_after` manually. After a lost response, retain the original intent and inspect the exact original session/turn before submitting any new work. `agent sessions --intent` observes the original birth intent without invoking an Agent. The console retains unresolved requests in this browser tab's session storage and offers “Inspect original operation”; it never automatically resends them. `stop_requested`, notification delivery and confirmed process cleanup are separate facts. A turn can continue only when the domain reports `can_continue`; changed configuration or missing cleanup evidence remains visibly blocked. Normal source and HEAD edits are part of development.
@@ -101,14 +101,14 @@ The same HTTP operations are `GET /api/projects/ID/agent-sessions` (optional `in
 
 To deliver one fixed-check result to a new plain-text reviewer session on Linux/WSL2, select a `codex` reviewer binding with a read-only sandbox and Codex CLI `0.172.0`. Freeze an authorized provider in `--codex-config` with `wire_api = "responses"` and `requires_openai_auth = false`. The App Server starts in a fresh private native home and receives any credentials through the selected provider's environment references. The installed validation used a controlled local loopback provider.
 
-Save a JSON locator with exactly `operation_id`, `request_file_sha256`, `job_sha256` and `candidate_sha` from `ergora task candidate-check-status PROJECT OPERATION_ID` in the same control home. Before session birth, Ergora verifies that the existing original Job is still `queued` or `attempted` and has no STOP fence. Its passing result and confirmed cleanup can supply one notice to the original active thread and turn. The session's original deadline and STOP fence the notice. The Job retains its own executor and STOP. [Original fixed-check status](../development/run-and-recover.md#run-registered-fixed-checks-on-an-exported-candidate)
+Save a JSON locator with exactly `operation_id`, `request_file_sha256`, `job_sha256` and `candidate_sha` from `ergora run development candidate-check-status PROJECT OPERATION_ID` in the same control home. Before session birth, Ergora verifies that the existing original Job is still `queued` or `attempted` and has no STOP fence. Its passing result and confirmed cleanup can supply one notice to the original active thread and turn. The session's original deadline and STOP fence the notice. The Job retains its own executor and STOP. [Original fixed-check status](../development/run-and-recover.md#run-registered-fixed-checks-on-an-exported-candidate)
 
 ```bash
-ergora agent run PROJECT reviewer --prompt FILE --session-intent INTENT \
+ergora run agent run PROJECT reviewer --prompt FILE --session-intent INTENT \
   --revision REV --codex-config FILE --active-fixed-check LOCATOR
 ```
 
-Use `ergora agent sessions PROJECT --intent INTENT` to locate the original session and `ergora agent session PROJECT SESSION_ID` to read `active_fixed_check` on its original turn. `status: delivered` with `native_item_id` verifies the original native item against the frozen thread, turn, client ID and payload. `rpc_acknowledged: true` can still accompany `status: unresolved`. For an unresolved notice, keep the original intent and reread that turn. A second submission cannot send the same attempted notice again. To stop the active turn from another shell, use `ergora agent stop PROJECT SESSION_ID --run EXACT_RUN_ID --intent STOP_INTENT`.
+Use `ergora run agent sessions PROJECT --intent INTENT` to locate the original session and `ergora run agent session PROJECT SESSION_ID` to read `active_fixed_check` on its original turn. `status: delivered` with `native_item_id` verifies the original native item against the frozen thread, turn, client ID and payload. `rpc_acknowledged: true` can still accompany `status: unresolved`. For an unresolved notice, keep the original intent and reread that turn. A second submission cannot send the same attempted notice again. To stop the active turn from another shell, use `ergora run agent stop PROJECT SESSION_ID --run EXACT_RUN_ID --intent STOP_INTENT`.
 
 New eligible plain-text native sessions suggest reusable corrections by default. The console shows the effective project preference, whether it comes from the default or an explicit setting, and each original turn's actual availability or unsupported reason. Suggestions use the existing project `AGENTS.md` and the original model turn; template and six-stage outputs retain their own contracts and use the [manual document-correction workflow](../improvement/retrospectives.md). Native workspace permissions still apply; this feature does not isolate arbitrary file writes or grant approval for other document changes.
 
@@ -131,7 +131,7 @@ Pages and CLI share persistent business state. Refresh before saving after revis
 
 ## Sign in to the local console
 
-`ergora serve` displays the path to the login token file in the selected control home. Read the token on the serving machine and open `http://127.0.0.1:8977/?token=TOKEN`, substituting its value for `TOKEN`. The browser receives a session cookie and returns to the plain console URL. For API clients send the value as an `Authorization: Bearer TOKEN` header.
+`ergora ui web` displays the path to the login token file in the selected control home. Read the token on the serving machine and open `http://127.0.0.1:8977/?token=TOKEN`, substituting its value for `TOKEN`. The browser receives a session cookie and returns to the plain console URL. For API clients send the value as an `Authorization: Bearer TOKEN` header.
 
 ## Remote access, recovery and maintenance
 
@@ -143,7 +143,7 @@ ssh -L 8977:127.0.0.1:8977 user@server
 
 Local interfaces require the same origin and custom request header and validate Host. They operate with current-user permissions for trusted projects. Team identity, public hosting and per-Agent OS isolation require separate integrations. If a container cannot provide a namespace sandbox, the application does not automatically disable an Agent's sandbox to make invocation succeed.
 
-The application runs in the foreground. On Linux/WSL2, Supervisor can manage `ergora serve` and each project's `ergora research worker PROJECT`; start with foreground terminals on native Windows. Installation does not automatically execute background tasks, invoke models or start research. After stopping writers, back up complete `ERGORA_HOME` and business Git repositories. During restoration, check actual repository paths and tool logins. Deleting memory does not clear independent backups or past archived invocation inputs.
+The application runs in the foreground. On Linux/WSL2, Supervisor can manage `ergora ui web` and each project's `ergora project research worker PROJECT`; start with foreground terminals on native Windows. Installation does not automatically execute background tasks, invoke models or start research. After stopping writers, back up complete `ERGORA_HOME` and business Git repositories. During restoration, check actual repository paths and tool logins. Deleting memory does not clear independent backups or past archived invocation inputs.
 
 When developing or resuming on another machine, read [PLAN.md](../PLAN.md) and the active slice's `docs/delivery/` record, then check branch, `git status` and recent commits. Default tests do not call paid models; acceptance of external services and GPU results is recorded separately.
 

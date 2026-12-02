@@ -74,7 +74,7 @@ def test_handoff_cli_keeps_explicit_run_output_and_read_only_error_handling(tmp_
         return {'status': 'exported'}
     monkeypatch.setattr(development_native, 'task_handoff', native)
     path = tmp_path / 'explicit.zip'
-    args = ['--home', str(tmp_path / 'control'), 'task', 'handoff', 'demo', 'task-one',
+    args = ['--home', str(tmp_path / 'control'), 'run', 'development', 'handoff', 'demo', 'task-one',
             '--run-id', 'original-run', '--output', str(path), '--timeout', '9']
     assert cli.main(args) == 0
     assert json.loads(capsys.readouterr().out)['status'] == 'exported'
@@ -297,7 +297,7 @@ def test_cli_and_api_forward_one_read_only_index_request(tmp_path, monkeypatch, 
         seen.append((project, home, payload, timeout))
         return {'read_only': True, **payload}
     monkeypatch.setattr(development_native, 'task_evidence', native)
-    assert cli.main(['--home', str(tmp_path), 'task', 'evidence', 'demo', 'task-one',
+    assert cli.main(['--home', str(tmp_path), 'run', 'development', 'evidence', 'demo', 'task-one',
                      '--run-id', 'original-run', '--timeout', '9']) == 0
     assert json.loads(capsys.readouterr().out)['read_only'] is True
     client = TestClient(create_app(tmp_path), base_url='http://127.0.0.1')

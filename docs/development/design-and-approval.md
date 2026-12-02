@@ -7,8 +7,8 @@ English · [简体中文](../zh-CN/development/design-and-approval.md) · [Docum
 This applies only to tasks created through the unified entry point with their original submission receipt saved, using the same runtime environment as submission. First query the original state with `task status --run-id RUN_ID`, obtain the actual plan SHA from `AWAITING_PLAN_APPROVAL`, then read its materials:
 
 ```bash
-ergora task status my-project TASK_ID --run-id RUN_ID
-ergora task plan my-project TASK_ID --run-id RUN_ID --plan-sha256 PLAN_SHA --timeout 20
+ergora run development status my-project TASK_ID --run-id RUN_ID
+ergora run development plan my-project TASK_ID --run-id RUN_ID --plan-sha256 PLAN_SHA --timeout 20
 ```
 
 `plan` checks the original submission run/spec/memo, the current awaiting-approval phase and selected plan SHA. It locates the plan job in the original history and checks the request envelope and accepted receipt. The plan SHA is the canonical JSON digest of the entire receipt, not the execution-plan file digest. `materials` returns complete UTF-8 text and each material's `name/sha256/bytes` according to the frozen profile. Both development templates provide execution-plan, ownership-map and rollback-plan. The response also retains the original run, request, profile, receipt and history-event identities for reviewing work units, scope, risks and rollback measures.
@@ -22,9 +22,9 @@ API: GET `.../tasks/TASK_ID/plan?run_id=RUN_ID&plan_sha256=PLAN_SHA&timeout=20`.
 For a current budgeted native run, the owner can include implementation guidance for named, frozen work units in the initial Plan approval. Use a JSON object such as `{"parse":"Reuse the existing parser before allocating memory."}`, where each key is an original unit ID. Each UTF-8 text value is at most 2,048 bytes and the complete canonical map is at most 8,192 bytes. The guidance shares the original objective, acceptance, checks, assignments, permissions, scopes and budget. Substantive changes to those fields use the linked-successor workflow.
 
 ```bash
-ergora task plan my-project TASK_ID --run-id RUN_ID --plan-sha256 ORIGINAL_PLAN_SHA \
+ergora run development plan my-project TASK_ID --run-id RUN_ID --plan-sha256 ORIGINAL_PLAN_SHA \
   --method-addendum methods.json
-ergora task approve my-project TASK_ID --decision-id owner-method --revision REVISION --run-id RUN_ID \
+ergora run development approve my-project TASK_ID --decision-id owner-method --revision REVISION --run-id RUN_ID \
   --original-plan-sha256 ORIGINAL_PLAN_SHA --plan-sha256 APPROVAL_PLAN_SHA \
   --method-addendum methods.json --confirm
 ```
@@ -40,7 +40,7 @@ Use the same decision ID and `task approval` or `task resume-approve` when deliv
 Use Linux/WSL2 and the project's original registered native interpreter/runtime, matching SDK and original creation/submission/state files. The unified-entry task must already be verifiably submitted, with a real pending plan whose accepted original receipt contains a valid `design-packet` artifact. **No default seed producer was added here**; ordinary template creation alone does not supply one. If the original packet is absent, stop: do not forge an artifact, edit an old receipt or downgrade registration to bypass admission. First inspection/anchor creation checks the actual original online run, history and receipt; callers cannot supply a trusted preflight.
 
 ```bash
-ergora task design inspect my-project TASK_ID --run-id RUN_ID --plan-sha256 SEED_PLAN_SHA --timeout 20 > design-current.json
+ergora run development design inspect my-project TASK_ID --run-id RUN_ID --plan-sha256 SEED_PLAN_SHA --timeout 20 > design-current.json
 ergora project show my-project
 ```
 
@@ -49,7 +49,7 @@ ergora project show my-project
 Create `publish-round-1.json` with `schema_version:1`, the **whole** next `packet` object and `bodies`, containing a complete descriptor for every `access:full` source. Each descriptor has `path`, `sha256`, `bytes`, `media_type`, `text`; SHA/bytes describe `text` encoded as exact UTF-8, without trimming or newline/BOM normalization. JSON paths are relative to artifacts: `TASK_ID/design/RAW_BODY_SHA/body.SUFFIX`, with plain text→`txt`, Markdown→`md`, HTML→`html`, JSON→`json`. The server publishes them beneath the execution state's `artifacts/`; arbitrary host paths are refused. Every packet body reference must match its descriptor; reference-only sources have no body and are not fetched. `report_ref` names a complete full Markdown report, and a declared `html_ref` names a complete HTML report. Include all full bodies, not summaries or local filenames; publish permits at most32 body entries and rejects duplicate source IDs or unreferenced bodies. The body-file is the closed submission shape, not a native envelope, saved intent or recorder metadata.
 
 ```bash
-ergora task design publish my-project TASK_ID --run-id RUN_ID --plan-sha256 SEED_PLAN_SHA --operation-id design-round-1 --parent-record-sha256 PARENT_SHA --revision CURRENT_PROJECT_REVISION --body-file publish-round-1.json --timeout 20
+ergora run development design publish my-project TASK_ID --run-id RUN_ID --plan-sha256 SEED_PLAN_SHA --operation-id design-round-1 --parent-record-sha256 PARENT_SHA --revision CURRENT_PROJECT_REVISION --body-file publish-round-1.json --timeout 20
 ```
 
 Reread inspection and the current project revision before the next operation. For `respond`, fill this complete outer shape from the **current** packet's actual IDs and your exact answer; the uppercase SHA/ID/text values below are user placeholders:
@@ -61,9 +61,9 @@ Reread inspection and the current project revision before the next operation. Fo
 `origin` is only `agent` or `reported-human`; `authored_by` is reported metadata. Choose valid question/choice/source IDs from that current packet. The packet SHA hashes UTF-8 JSON with Unicode unescaped (`ensure_ascii=False`), sorted keys, `separators=(',', ':')`, `allow_nan=False` and no trailing newline; it is not the indented file's byte SHA or the seed packet SHA after revision advances. Do not submit owner-channel, recorder, actor, role, attestation or server-time fields: trusted human assurance is unavailable and the server records only its local process identity. Response bodies allow plain text/Markdown. Save the filled object as `answer-round-1.json`:
 
 ```bash
-ergora task design respond my-project TASK_ID --run-id RUN_ID --plan-sha256 SEED_PLAN_SHA --operation-id answer-round-1 --parent-record-sha256 CURRENT_PARENT_SHA --revision CURRENT_PROJECT_REVISION --body-file answer-round-1.json --timeout 20
-ergora task design operation my-project TASK_ID answer-round-1 --timeout 20
-ergora task design resume my-project TASK_ID answer-round-1 --revision CURRENT_PROJECT_REVISION --intent-sha256 ORIGINAL_INTENT_SHA --timeout 20
+ergora run development design respond my-project TASK_ID --run-id RUN_ID --plan-sha256 SEED_PLAN_SHA --operation-id answer-round-1 --parent-record-sha256 CURRENT_PARENT_SHA --revision CURRENT_PROJECT_REVISION --body-file answer-round-1.json --timeout 20
+ergora run development design operation my-project TASK_ID answer-round-1 --timeout 20
+ergora run development design resume my-project TASK_ID answer-round-1 --revision CURRENT_PROJECT_REVISION --intent-sha256 ORIGINAL_INTENT_SHA --timeout 20
 ```
 
 `resume` is only for explicit recovery after inspecting the saved original operation; a successful write does not need another resume. Keep task/run/operation ID, original intent SHA and recorder identity. On timeout/lost reply, inspect before recovering that same ID; do not choose another ID, change submitted content or resend an unknown operation. Resume reads complete saved intent/body bytes and needs no original body-file. A pending tail blocks new IDs until the exact pending operation is recovered. Existing schema1 approval and source operations share the same ID namespace. Missing managed bodies can be restored only by explicit recovery; conflicting bytes/bad chains block, and GET never repairs them.
@@ -79,10 +79,10 @@ Q/K owner resolution, seal/withdraw, trusted design approval and execution are n
 First read and review the complete materials as described above, then explicitly approve using the current project revision, original run ID and that plan SHA:
 
 ```bash
-ergora task approve my-project TASK_ID --decision-id owner-one --revision 1 --run-id RUN_ID --plan-sha256 PLAN_SHA --confirm --timeout 20
-ergora task approval my-project TASK_ID owner-one
+ergora run development approve my-project TASK_ID --decision-id owner-one --revision 1 --run-id RUN_ID --plan-sha256 PLAN_SHA --confirm --timeout 20
+ergora run development approval my-project TASK_ID owner-one
 # After an interruption, read approval first, then recover with the original intent_sha256 and current project revision:
-ergora task resume-approve my-project TASK_ID owner-one --revision 1 --intent-sha256 APPROVAL_SHA --confirm --timeout 20
+ergora run development resume-approve my-project TASK_ID owner-one --revision 1 --intent-sha256 APPROVAL_SHA --confirm --timeout 20
 ```
 
 The decision ID is the stable identifier for this owner decision. Repeating the same ID only reads the original record; it does not resend, change the plan or extend the 24-hour validity period. After a plan update, expiry or revocation of the original decision, review the current plan and explicitly make a new decision with a new decision ID. Project binding changes do not alter the original role snapshot. This local entry point uses the current Linux user as the owner actor and does not provide team authentication.

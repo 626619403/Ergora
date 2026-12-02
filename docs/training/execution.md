@@ -9,9 +9,9 @@ Use an [already prepared experiment](prepare-experiments.md) and its original re
 First use `project register` as described in [project registration](../projects/registration.md) to register an existing Git project, select `training-optimization`, and specify native reference installation, configuration and execution-state directories. Existing original experiments retain their directories and identities; no second experiment database needs importing. Base-installation list/details require no running Temporal, MLflow or GPU. Configure [current native sources](prepare-experiments.md#prepare-versioned-native-sources) first; live queries and explicit execution use their separate operations on this page.
 
 ```bash
-ergora training list my-project --limit 20
-ergora training list my-project --limit 20 --after CURSOR_FROM_PREVIOUS_PAGE
-ergora training show my-project EXPERIMENT_ID
+ergora run training list my-project --limit 20
+ergora run training list my-project --limit 20 --after CURSOR_FROM_PREVIOUS_PAGE
+ergora run training show my-project EXPERIMENT_ID
 ```
 
 Open “Training experiments” in the console to view the current baseline, paginated original experiments, complete manifests/specs, current runner and frozen job requests, execution results, gate-report summaries, cancellation fences, negative results and existing MLflow run IDs. Complete originals include file SHAs; current-baseline mismatches are explicit. The page also lists this project's existing Forge candidate records; native candidate actions remain in the workflow designer's training template.
@@ -27,8 +27,8 @@ These offline lists/details retain `runtime_status: not_queried`. A start file d
 Install the `temporal` extra in the environment running Ergora (`python -m pip install ".[web,temporal]"` when installing from the repository), then start the same native Temporal service and training-control worker using the complete reference guide. Existing experiments need no resubmission; connection settings follow the registered reference installation.
 
 ```bash
-ergora training status my-project EXPERIMENT_ID --timeout 20
-ergora training status my-project EXPERIMENT_ID --run-id ORIGINAL_RUN_ID
+ergora run training status my-project EXPERIMENT_ID --timeout 20
+ergora run training status my-project EXPERIMENT_ID --run-id ORIGINAL_RUN_ID
 ```
 
 Select an experiment on the page, then click “Query original runtime status”. `GET /api/projects/{project}/training/{experiment_id}/status` has the same semantics, with optional `run_id` and 1–60 second `timeout`. There is no automatic polling. Queries first check original manifest/spec and repository ownership, then the complete Experiment input in the original workflow's first history event. They pin the actual run ID to read original Status or Outcome. The SDK and newly used native sources must match supported versions.
@@ -37,15 +37,15 @@ Select an experiment on the page, then click “Query original runtime status”
 
 ### Submit prepared experiments and reconcile by original ID
 
-First freeze a real experiment using original `init / runner-add / prepare`, and start the same native Temporal/training-control worker. `ergora training show` returns current `project_revision` and `experiment.binding.manifest_sha`. After confirming the complete original manifest and trusted runner, submit their exact identities:
+First freeze a real experiment using original `init / runner-add / prepare`, and start the same native Temporal/training-control worker. `ergora run training show` returns current `project_revision` and `experiment.binding.manifest_sha`. After confirming the complete original manifest and trusted runner, submit their exact identities:
 
 ```bash
-ergora training submission my-project EXPERIMENT_ID
-ergora training check-start my-project EXPERIMENT_ID --manifest-sha256 EXACT_MANIFEST_SHA256
-ergora training start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256
-ergora training submission my-project EXPERIMENT_ID
+ergora run training submission my-project EXPERIMENT_ID
+ergora run training check-start my-project EXPERIMENT_ID --manifest-sha256 EXACT_MANIFEST_SHA256
+ergora run training start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256
+ergora run training submission my-project EXPERIMENT_ID
 # Existing intent: use the complete intent_sha256 returned in the previous step
-ergora training resume-start my-project EXPERIMENT_ID --revision REVISION --intent-sha256 ORIGINAL_INTENT_SHA256
+ergora run training resume-start my-project EXPERIMENT_ID --revision REVISION --intent-sha256 ORIGINAL_INTENT_SHA256
 ```
 
 `check-start` read-only reuses original Linux/WSL2 startup preflight, checking current baseline, runner/time limits, Git root and complete commit, comparator and original job/fence records. It requires no Temporal SDK/service or keys, writes no submission intent and starts no training. With no original intent and passing local checks, `ready_for_new_start=true`/exit0; with an existing prepared/unknown/submitted/rejected intent it is false/exit1, `submission` retains original state and `observation` is null, without readmission or resend. Wrong SHAs or original admission failures follow error exit2. This is neither a reservation nor execution authorization, nor proof the service has no old run; actual subsequent start still queries the service by original identity and repeats original checks.
@@ -66,17 +66,17 @@ Submission preflight requires a prepared contract, currently matching baseline, 
 
 After a lost reply, timeout or process stop, first read `submission`. Do not change experiment IDs, repeat `prepare` or call original start directly to bypass records. Post-attempt reconciliation follows the intent's original spec; subsequent baseline/runner changes do not reinterpret it as new send permission. Input/memo conflicts, missing history and RPC errors retain unknown and fail explicitly. If registration/execution directories change, explicitly select the original published record through [original-registration recovery](#recover-in-the-original-registration-context); do not move old records into a new home to claim them.
 
-Submission only queues the original control workflow. Actual runners execute explicitly through managed execute below or old `agentflow training run-local EXPERIMENT_ID --confirm-manifest-sha ...`. Original evidence SHA approval and integration tickets continue through the original training protocol; `ergora task` manages development Tasks only.
+Submission only queues the original control workflow. Actual runners execute explicitly through managed execute below or old `agentflow training run-local EXPERIMENT_ID --confirm-manifest-sha ...`. Original evidence SHA approval and integration tickets continue through the original training protocol; `ergora run development` manages development Tasks only.
 
 ### Explicit managed execution and offline stop observation
 
 Use the [current native sources](prepare-experiments.md#prepare-versioned-native-sources), their separate complete dependencies and a trusted Linux container. Configure explicit trusted execution for the [separately provisioned current installation](../install/linux.md#prepare-the-formal-reference-runtime); a frozen original installer or source-preparation receipt does not establish that environment. This allows same-user Agents access to current-user files; it provides no OS isolation between Agents. Start original `temporal`, `training-budget-worker` and required `mlflow` services. After the separate [original budget authorization and start](controllers.md#start-a-local-training-budget-and-recover-original-authorization), wait until the original run is `QUEUED` and same-job `request.json` exists. The owner freezes current `ergora-training-execution-v1` capability, complete sources and context at creation. Missing/drifted sources reject execution; sources cannot be resampled or the owner restarted/renewed for takeover.
 
 ```bash
-ergora training execute my-project trial-a --revision REVISION \
+ergora run training execute my-project trial-a --revision REVISION \
   --intent-sha256 EXACT_START_INTENT_SHA256 --run-id EXACT_ORIGINAL_RUN_ID \
   --request-sha256 EXACT_NATIVE_REQUEST_BYTES_SHA256 --confirm
-ergora training execution my-project trial-a
+ergora run training execution my-project trial-a
 ```
 
 `run-id` and start intent SHA come from original `submission`. Request SHA is the complete file byte SHA of `training/jobs/trial-a/request.json` under registered native state, obtainable with `sha256sum`; manifest SHA or canonical content SHA cannot replace it. The command checks complete initial history/memo for the same run, same-job state, current original sources and remaining compute, then saves one explicit request. `requested` only means that request was saved. Ordinary start, status, resume-start, execution and worker restarts never create it.
@@ -98,7 +98,7 @@ Compute expiry or explicit original cancel notifies the execution subtree to sto
 
 ### Observe the local GPU lease of a managed run
 
-Use the same `ergora training execution PROJECT EXPERIMENT_ID` command for a runner with a [reviewed local GPU selection](prepare-experiments.md#preview-and-register-a-trusted-runner). The managed runner saves the exact resource request and lease binding before it asks the pool for admission. The `local_gpu_lease` field matches the pool evidence to the raw SHA-256 of the original managed attempt. It can read the original open owner without requesting or reconciling a lease, and it can recover the accepted receipt from the original closed journal after a successor takes over.
+Use the same `ergora run training execution PROJECT EXPERIMENT_ID` command for a runner with a [reviewed local GPU selection](prepare-experiments.md#preview-and-register-a-trusted-runner). The managed runner saves the exact resource request and lease binding before it asks the pool for admission. The `local_gpu_lease` field matches the pool evidence to the raw SHA-256 of the original managed attempt. It can read the original open owner without requesting or reconciling a lease, and it can recover the accepted receipt from the original closed journal after a successor takes over.
 
 |Resource observation|Meaning|
 |---|---|
@@ -116,7 +116,7 @@ Read the native result and quality through the existing training observation and
 Use the original pool configuration, session ID and lease ID to read a release after the pool closes and relinquishes its sentinel. The command checks the accepted release, the exact stopped proof and the assigned device observations. You can also read it when a successor session uses the same coordination directory and sentinel path with a different set of devices.
 
 ```bash
-ergora gpu-pool inspect --config POOL_CONFIG --session-id ORIGINAL_SESSION_ID --lease-id ORIGINAL_LEASE_ID
+ergora ops gpu-pool inspect --config POOL_CONFIG --session-id ORIGINAL_SESSION_ID --lease-id ORIGINAL_LEASE_ID
 ```
 
 The response includes the original attempt digest and release reference. Use the current resource owner for present device availability and new admission. Read experiment outcomes through the training evidence commands.
@@ -128,7 +128,7 @@ Previously recorded `release_ref.owner_decision_clock` samples remain readable. 
 When original start remains `prepared`/`unknown` without a complete cancellable run ID, or an experiment is prepared but not submitted, confirm its original local fence. This requires Linux/WSL2, the `temporal` extra and undrifted original registration. It requires no running Temporal service, reads no keys and starts no runner:
 
 ```bash
-ergora training fence-start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256 --confirm
+ergora run training fence-start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256 --confirm
 ```
 
 Before confirmation, check `training submission` and the original manifest. If a start intent exists, use its complete manifest SHA; a changed same-named current spec does not rebind it. Without an intent, verify identity through original preparation records without fabricating a start intent. `--confirm` authorizes the selected experiment's original local fence: blocking new local jobs, potentially exposing cancellation to runner/archive, and preventing release tickets not yet created. Existing tickets remain; this command does not handle human release for other completed experiments. This is no reversible pause; do not delete fences or change experiment IDs to bypass original records.
@@ -142,12 +142,12 @@ A timeout, interruption or lost reply may occur after fence persistence. Retain 
 First confirm `training submission` returns `submitted` and the complete original `run_id`. Unknown starts must first recover as described above. Actual cancellation and original-executor observation require Linux/WSL2, the `temporal` extra and the same original service/training-control worker. Cancellation requests use stable IDs; retain the ID and continue querying or recovering the same request after failure.
 
 ```bash
-ergora training cancellation my-project EXPERIMENT_ID stop-one
-ergora training cancel my-project EXPERIMENT_ID stop-one --revision REVISION --run-id ORIGINAL_RUN_ID --reason 'Stop this experiment'
-ergora training cancellation my-project EXPERIMENT_ID stop-one
+ergora run training cancellation my-project EXPERIMENT_ID stop-one
+ergora run training cancel my-project EXPERIMENT_ID stop-one --revision REVISION --run-id ORIGINAL_RUN_ID --reason 'Stop this experiment'
+ergora run training cancellation my-project EXPERIMENT_ID stop-one
 # Use the original intent_sha256 from the cancellation record; do not use the start intent SHA
-ergora training resume-cancel my-project EXPERIMENT_ID stop-one --revision REVISION --intent-sha256 ORIGINAL_CANCEL_INTENT_SHA256
-ergora training stop-status my-project EXPERIMENT_ID --timeout 20
+ergora run training resume-cancel my-project EXPERIMENT_ID stop-one --revision REVISION --intent-sha256 ORIGINAL_CANCEL_INTENT_SHA256
+ergora run training stop-status my-project EXPERIMENT_ID --timeout 20
 ```
 
 The page first reads the original submission receipt. Enter a request ID and click “Read local cancellation record”. First cancellation requires the complete original run ID and reason; existing intents require the original cancellation SHA. Cancellation and “Read stop facts” are explicit operations without automatic polling. Existing submissions/cancellations still recover from frozen original input when current manifest/baseline/runner/spec is missing. Failed detail reads do not hide these actions.
@@ -178,14 +178,14 @@ Read current revision using `project show`. The operation and SHA below come fro
 ergora project show my-project
 ERGORA_ORIGINAL_OPERATION=REPLACE_WITH_ORIGINAL_32_HEX_OPERATION_ID
 ERGORA_REGISTRATION_INTENT=REPLACE_WITH_ORIGINAL_64_HEX_INTENT_SHA256
-ergora training submission my-project EXPERIMENT_ID \
+ergora run training submission my-project EXPERIMENT_ID \
   --original-registration "$ERGORA_ORIGINAL_OPERATION" \
   --registration-intent-sha256 "$ERGORA_REGISTRATION_INTENT" --confirm
-ergora training resume-start my-project EXPERIMENT_ID \
+ergora run training resume-start my-project EXPERIMENT_ID \
   --revision CURRENT_REVISION --intent-sha256 ORIGINAL_START_INTENT_SHA256 \
   --original-registration "$ERGORA_ORIGINAL_OPERATION" \
   --registration-intent-sha256 "$ERGORA_REGISTRATION_INTENT" --confirm
-ergora training cancel my-project EXPERIMENT_ID stop-original \
+ergora run training cancel my-project EXPERIMENT_ID stop-original \
   --revision CURRENT_REVISION --run-id ORIGINAL_RUN_ID --reason 'Stop original run' \
   --original-registration "$ERGORA_ORIGINAL_OPERATION" \
   --registration-intent-sha256 "$ERGORA_REGISTRATION_INTENT" --confirm

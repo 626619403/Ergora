@@ -1434,7 +1434,7 @@ def _validate_human_approval_requirement(value: Any) -> None:
 def validate_acceptance_contracts(contracts: Any, tasks: Any = ()) -> None:
     if not isinstance(contracts, list) or not 1 <= len(contracts) <= MAX_ACCEPTANCE_CONTRACTS:
         raise ValueError(f'Campaign acceptance_contracts requires 1–{MAX_ACCEPTANCE_CONTRACTS} frozen contracts')
-    declared_tasks = {task['task_id'] for task in tasks if isinstance(task, dict) and 'task_id' in task}
+    declared_tasks = {task['task_id']: task for task in tasks if isinstance(task, dict) and 'task_id' in task}
     required = {
         'parent_task_id',
         'contract_revision',
@@ -1444,7 +1444,8 @@ def validate_acceptance_contracts(contracts: Any, tasks: Any = ()) -> None:
         'allow_negative_work_unit_closure',
         'allow_legitimate_negative_closure',
     }
-    optional = {'owner', 'paused', 'task_ids', 'required_work_units', 'target_head_sha', 'required_human_approval'}
+    optional = {'owner', 'paused', 'task_ids', 'required_work_units', 'target_head_sha', 'required_human_approval',
+                'fixed_check_publisher'}
     seen: set[str] = set()
     for contract in contracts:
         if not isinstance(contract, dict) or contract.keys() - optional != required:
@@ -1461,6 +1462,8 @@ def validate_acceptance_contracts(contracts: Any, tasks: Any = ()) -> None:
         if (not isinstance(deciders, list) or not deciders
                 or not all(_nonblank_text(item) for item in deciders) or len(set(deciders)) != len(deciders)):
             raise ValueError('Campaign acceptance authorized_deciders must be unique nonblank identifiers')
+        if any(item.startswith('publisher:') for item in deciders):
+            raise ValueError('Fixed-check publishers use their dedicated authority, outside authorized_deciders')
         obligations = contract['declared_obligations']
         if (not isinstance(obligations, list)
                 or not all(safe_id(item) for item in obligations) or len(set(obligations)) != len(obligations)):
@@ -1486,6 +1489,61 @@ def validate_acceptance_contracts(contracts: Any, tasks: Any = ()) -> None:
             raise ValueError('Campaign acceptance target_head_sha requires a full lowercase Git object ID')
         if 'required_human_approval' in contract:
             _validate_human_approval_requirement(contract['required_human_approval'])
+        if 'fixed_check_publisher' in contract:
+            _validate_fixed_check_publisher(contract, declared_tasks)
+
+
+def _validate_fixed_check_publisher(contract: dict, tasks: dict) -> None:
+    publisher = contract['fixed_check_publisher']
+    if (not isinstance(publisher, dict) or publisher.keys() != {'name', 'secret_env', 'task_id'}
+            or not safe_id(publisher['name']) or not safe_id(publisher['task_id'])
+            or not isinstance(publisher['secret_env'], str)
+            or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,63}', publisher['secret_env']) is None):
+        raise ValueError('Campaign fixed-check publisher requires a name, secret environment reference and task ID')
+    task_id = publisher['task_id']
+    task = tasks.get(task_id)
+    if (task is None or training_readback_task(task) or 'readback' in task
+            or task_id not in contract.get('task_ids', ())
+            or contract.get('required_work_units') != [task_id] or contract['declared_obligations']
+            or 'required_human_approval' in contract or 'target_head_sha' in contract):
+        raise ValueError('Campaign fixed-check publisher requires a standalone manually observed fixed-check contract')
+
+
+def fixed_check_publisher_actor(publisher: dict) -> str:
+    return 'publisher:' + publisher['name']
+
+
+def fixed_check_acceptance_decision(contract: dict, task: dict, *, update_id: str, receipt_sha256: str) -> dict:
+    parent_id, task_id = contract['parent_task_id'], task['task_id']
+    source = task['source']
+    return {
+        'parent_task_id': parent_id, 'contract_revision': contract['contract_revision'],
+        'authority_version': contract['authority_version'], 'work_unit_id': task_id,
+        'work_unit_disposition': 'accepted_work_unit', 'parent_outcome': 'accepted',
+        'decided_by': fixed_check_publisher_actor(contract['fixed_check_publisher']),
+        'evidence_refs': [{
+            'producer': source['operation_id'], 'producer_role': 'fixed_check_owner',
+            'task_id': parent_id, 'work_unit_id': task_id, 'attempt_id': update_id,
+            'receipt_sha256': receipt_sha256, 'scope': 'fixed_check',
+            'candidate_sha': source['candidate_sha'],
+        }],
+        'successor_intents': [], 'explicit_wait': None,
+    }
+
+
+def _require_fixed_check_publisher_decision(contract: dict, tasks: dict, decision: dict, observed_receipts) -> None:
+    task_id = contract['fixed_check_publisher']['task_id']
+    evidence = decision['evidence_refs'][0]
+    expected = fixed_check_acceptance_decision(
+        contract, tasks[task_id], update_id=evidence['attempt_id'], receipt_sha256=evidence['receipt_sha256'],
+    )
+    if decision != expected:
+        raise ValueError('Campaign fixed-check publisher can only accept its selected original fixed check')
+    if observed_receipts is not None:
+        receipt = observed_receipts.get(task_id)
+        if (receipt is None or receipt.get('decision') != 'observed' or receipt.get('task_id') != task_id
+                or receipt.get('update_id') != evidence['attempt_id']):
+            raise ValueError('Campaign fixed-check publication requires its verified original terminal Update')
 
 
 def acceptance_contracts_by_id(opening: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -1690,13 +1748,16 @@ def _validate_acceptance_decision(
         raise ValueError('Campaign acceptance contract_revision differs from the frozen contract')
     if decision['authority_version'] != contract['authority_version']:
         raise ValueError('Campaign acceptance authority_version differs from the frozen contract')
+    publisher = contract.get('fixed_check_publisher')
+    is_publisher = publisher is not None and decision['decided_by'] == fixed_check_publisher_actor(publisher)
+    authorized = is_publisher or decision['decided_by'] in contract['authorized_deciders']
     if authenticated_actor is not None and (
         not _nonblank_text(authenticated_actor)
-        or authenticated_actor not in contract['authorized_deciders']
         or decision['decided_by'] != authenticated_actor
+        or not authorized
     ):
         raise ValueError('Authenticated caller identity does not match authorized acceptance decider')
-    if decision['decided_by'] not in contract['authorized_deciders']:
+    if not authorized:
         raise ValueError('Campaign acceptance decider is not authorized by the frozen contract')
     work_unit_id = decision['work_unit_id']
     disposition = decision['work_unit_disposition']
@@ -1717,6 +1778,10 @@ def _validate_acceptance_decision(
                 raise ValueError('Campaign acceptance references a declared task without an original observed receipt')
             if ref['receipt_sha256'] != identity(observed):
                 raise ValueError('Campaign acceptance receipt_sha256 differs from the original observed task receipt')
+    if is_publisher:
+        if prior_evidence_refs:
+            raise ValueError('Campaign fixed-check publisher requires a parent with no prior decisions')
+        _require_fixed_check_publisher_decision(contract, declared_tasks, decision, observed_receipts)
     if disposition == 'rejected_variant_closed' and not contract['allow_negative_work_unit_closure']:
         raise ValueError('Campaign acceptance contract forbids negative Work Unit closure')
     if outcome == 'closed_legitimately' and not contract['allow_legitimate_negative_closure']:

@@ -337,7 +337,7 @@ local_gpu_pool._sync=fail_closed_sync
         assert release['status'] == 'released'
         original_config = tmp_path / 'original-config.json'
         original_config.write_bytes((directory / 'config.json').read_bytes())
-        command = ['gpu-pool', 'inspect', '--config', str(original_config),
+        command = ['ops', 'gpu-pool', 'inspect', '--config', str(original_config),
                    '--session-id', release['session_id'], '--lease-id', release['lease_id']]
 
         assert cli.main(command) == 2

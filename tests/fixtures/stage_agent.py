@@ -137,8 +137,10 @@ if '--model' in sys.argv and sys.argv[sys.argv.index('--model') + 1] in ('fixtur
     raise SystemExit(2)
 review_mcp = ('"kind": "formal-review-materials"' in prompt
               and any(value.startswith('mcp_servers.ergora_task.') for value in sys.argv))
-if ('"selected_context": {' in prompt or '"kind": "formal-preparation-materials"' in prompt or review_mcp
-        or ('decision' not in schema['required'] and '"kind": "formal-work-materials"' in prompt)):
+work_mcp = 'decision' not in schema['required'] and '"kind": "formal-work-materials"' in prompt
+preparation_mcp = '"kind": "formal-preparation-materials"' in prompt
+selected_context = '"selected_context": {' in prompt
+if selected_context or preparation_mcp or review_mcp or work_mcp:
     import asyncio
 
     import ergora.agents.mcp as task_mcp
@@ -148,7 +150,8 @@ if ('"selected_context": {' in prompt or '"kind": "formal-preparation-materials"
     server = {key.removeprefix('mcp_servers.ergora_task.'): value for key, value in settings.items()
               if key.startswith('mcp_servers.ergora_task.')}
     server = {key: value for key, value in server.items() if key in ('command', 'args', 'env')}
-    if review_mcp or '"selected_context": {' in prompt or ('"kind": "formal-preparation-materials"' in prompt and 'fixture-unread-inventory' not in sys.argv):
+    if (review_mcp or selected_context or (preparation_mcp and 'fixture-unread-inventory' not in sys.argv)
+            or (work_mcp and 'fixture-shared-contract' in prompt)):
         import runpy
 
         read_all = runpy.run_path(str(Path(__file__).with_name('full_stage_resources.py')))['read_all']

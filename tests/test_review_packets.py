@@ -64,7 +64,7 @@ def test_source_bound_domain_input_preserves_complete_material_and_frozen_ancest
     assert any(source["instance"] == "root" for resource in leaf["resources"] for source in resource["sources"])
     monkeypatch.setenv("PATH", "")
     unused_home = tmp_path / "unused-home"
-    assert cli.main(["--home", str(unused_home), "review", "verify-input", str(packet), "--source-kind", "local",
+    assert cli.main(["--home", str(unused_home), "run", "review", "verify-input", str(packet), "--source-kind", "local",
         "--source-sha256", receipt["packet_sha256"], "--input", str(destination),
         "--input-digest", selected["input_digest"], "--manifest-digest", manifest["digest"]]) == 0
     assert json.loads(capsys.readouterr().out)["input_digest"] == selected["input_digest"] and not unused_home.exists()
@@ -214,7 +214,7 @@ def test_complete_review_report_retains_each_original_and_minority_without_redis
         assert original["result"]["document"]["summary"] == branch["instance"]
     mapping = tmp_path / "runs.json"
     mapping.write_text(json.dumps(options["runs"]), encoding="utf-8")
-    argv = ["--home", str(state.root), "review", "report", "demo", str(packet), "--source-kind", "local",
+    argv = ["--home", str(state.root), "run", "review", "report", "demo", str(packet), "--source-kind", "local",
             "--source-sha256", options["source_sha256"], "--manifest", str(options["manifest"]),
             "--manifest-digest", options["manifest_digest"], "--runs", str(mapping)]
     assert cli.main(argv) == 0 and json.loads(capsys.readouterr().out) == observed
@@ -274,7 +274,7 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
         "description": "Check the selected finding", "roles": ["inspector", "reviewer"], "specialties": ["finding-validation"],
         "backend": {"tool": "codex"}, "resources": [{"id": "finding-instructions", "kind": "instructions",
             "path": "instructions.md", "sha256": hashlib.sha256(instructions).hexdigest()}]})
-    imported = call("agent", "definition", "import", agent)
+    imported = call("workflow", "agents", "import", agent)
     policy = {"read": ["workspace", "definitions"], "write": [], "shell": False, "network": []}
     limits = {"depth": 2, "instances": 4, "concurrency": 1, "material_bytes": 8192}
     workflow = tmp_path / "validator-workflow"
@@ -285,9 +285,9 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
         "nodes": [{"id": "inspect", "ref": {"kind": "agent", "id": "finding-inspector", "version": "1.0.0",
             "digest": imported["digest"]}, "role": "inspector", "depends_on": [],
             "inputs": {"task": {"input": "task"}}, "permissions": policy}]})
-    call("composition", "import", workflow)
+    call("workflow", "import", workflow)
     grant = save(tmp_path / "grant.json", {"schema_version": 1, "permissions": policy, "limits": limits})
-    validator = call("composition", "prepare-manifest", "finding-validation", "1.0.0",
+    validator = call("workflow", "prepare-manifest", "finding-validation", "1.0.0",
                      "--grant", grant, "--directory", tmp_path / "validator")
     validator_scope = ["--validator-manifest", validator["path"], "--validator-manifest-digest", validator["digest"]]
     if fault == "recipe":
@@ -295,8 +295,8 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
         recipe["id"] = "same-recipe-review"
         recipe["nodes"][0]["role"] = "reviewer"
         recipe["nodes"][0]["review_requirement"] = "required"
-        call("composition", "import", save(workflow / "workflow.json", recipe).parent)
-        manifest = call("composition", "prepare-manifest", recipe["id"], "1.0.0",
+        call("workflow", "import", save(workflow / "workflow.json", recipe).parent)
+        manifest = call("workflow", "prepare-manifest", recipe["id"], "1.0.0",
                         "--grant", grant, "--directory", tmp_path / "same-recipe-review")
         instance = "root/inspect"
     else:
@@ -346,13 +346,13 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
         return {"status": "succeeded", "returncode": 0, "output": str(output)}
 
     monkeypatch.setattr(processes, "run", native)
-    original = call("review", "prepare-input", source, *scope, "--instance", instance,
+    original = call("run", "review", "prepare-input", source, *scope, "--instance", instance,
                     "--directory", tmp_path / "original", "--max-prompt-bytes", 1000000)
-    review_run = call("composition", "run-input", "demo", original["path"], "--input-digest", original["input_digest"])
+    review_run = call("workflow", "run-input", "demo", original["path"], "--input-digest", original["input_digest"])
     selector = {"instance": instance, "run_id": review_run["id"], "result_sha256": review_run["result_sha256"],
                 "response_span": [len(prefix.encode()), len((prefix + quote).encode())]}
     finding = save(tmp_path / "finding.json", selector)
-    prepare_args = ["review", "prepare-finding", "demo", source, *scope, *validator_scope,
+    prepare_args = ["run", "review", "prepare-finding", "demo", source, *scope, *validator_scope,
                     "--directory", tmp_path / "prepared-validator", "--max-prompt-bytes", 1000000]
     if exercise_r1_controls:
         split = {**selector, "response_span": [selector["response_span"][0] + 1, selector["response_span"][1]]}
@@ -368,18 +368,18 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
         material = review_packets.read(Path(source), sha256=receipt["packet_sha256"])
         task = tmp_path / "same-recipe-task.json"
         task.write_bytes(review_requests._finding_task(material, target, validator["digest"]))
-        forced = call("composition", "prepare-from-manifest", validator["path"], "root/inspect", "--task", task,
+        forced = call("workflow", "prepare-from-manifest", validator["path"], "root/inspect", "--task", task,
                       "--directory", tmp_path / "forced-validator", "--max-prompt-bytes", 1000000)
         prepared = {"finding": target, "path": forced["path"], "input_digest": forced["digest"]}
     else:
         prepared = call(*prepare_args, "--finding", finding)
         assert prepared["finding"] == target
         assert prepared["execution_authorized"] is False and prepared["instance"] == "root/inspect"
-    validation_args = ["composition", "run-input", "demo", prepared["path"], "--model", "fixture-selected", "--input-digest"]
+    validation_args = ["workflow", "run-input", "demo", prepared["path"], "--model", "fixture-selected", "--input-digest"]
     if exercise_r1_controls:
         assert "explicitly selected digest" in call(*validation_args, "0" * 64, exit_code=2)
         assert len(calls) == 1 and len(agent_runs.runs(state, "demo")) == 1
-    admission = call("composition", "check-input", "demo", prepared["path"], "--input-digest", prepared["input_digest"])
+    admission = call("workflow", "check-input", "demo", prepared["path"], "--input-digest", prepared["input_digest"])
     assert admission["role"] == "inspector" and admission["policy"]["mode"] == "text-only"
     validation_run = call(*validation_args, prepared["input_digest"])
     assert validation_run["binding"] == {"tool": "codex", "model": "fixture-selected"}
@@ -393,9 +393,9 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
         another = example["packets"]["valid"]
         another_scope = scope.copy()
         another_scope[3] = another["packet_sha256"]
-        another_input = call("review", "prepare-input", another["directory"], *another_scope, "--instance", instance,
+        another_input = call("run", "review", "prepare-input", another["directory"], *another_scope, "--instance", instance,
                              "--directory", tmp_path / "another-original", "--max-prompt-bytes", 1000000)
-        another_run = call("composition", "run-input", "demo", another_input["path"])
+        another_run = call("workflow", "run-input", "demo", another_input["path"])
         assert another_run["result_sha256"] == review_run["result_sha256"]
     assert calls == ["source-bound-advisory-review", "source-bound-finding-validation"] + (
         ["source-bound-finding-validation", "source-bound-advisory-review"] if exercise_r1_controls else [])
@@ -406,7 +406,7 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
     monkeypatch.setattr(agent_backends, "for_binding", lambda *a, **k: pytest.fail("Report must not readmit a backend"))
     monkeypatch.setattr(processes, "run", lambda *a, **k: pytest.fail("Report must not invoke"))
     runs = save(tmp_path / "runs.json", {instance: review_run["id"]})
-    args = ["review", "report", "demo", source, *scope, "--runs", runs]
+    args = ["run", "review", "report", "demo", source, *scope, "--runs", runs]
     base = call(*args)
     assert base["decision"] == ("request-changes" if fault == "recipe" else "incomplete")
     assert base["request_changes"] == [instance]
@@ -505,7 +505,7 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
             assert invalid == base and finding_report["verdict"] is None
             assert finding_report["status"] == "incomplete" and error in finding_report["error"]
         other_selection = {**selected, "finding": {**selector, "run_id": another_run["id"]}}
-        moved = call("review", "report", "demo", another["directory"], *another_scope,
+        moved = call("run", "review", "report", "demo", another["directory"], *another_scope,
                      "--runs", save(tmp_path / "another-runs.json", {instance: another_run["id"]}),
                      "--finding-validation", save(selection, other_selection))
         assert moved["coverage"]["completed"] == 1 and moved["request_changes"] == [instance]
@@ -671,7 +671,7 @@ def test_complete_diverged_sources_ignore_worktree_and_survive_repository_remova
 def test_cli_is_state_free_and_publication_never_replaces_an_existing_directory(source, tmp_path):
     repository, _, options = source
     destination, home = tmp_path / "packet", tmp_path / "unused-home"
-    command = [sys.executable, "-m", "ergora", "--home", str(home), "review"]
+    command = [sys.executable, "-m", "ergora", "--home", str(home), "run", "review"]
     prepared = subprocess.run([*command, "prepare", str(repository), "--base", options["base"], "--head", options["head"],
         "--repository-id", options["repository_id"], "--requirements", str(options["requirements"]),
         "--directory", str(destination), "--context", "caller.py"], capture_output=True, text=True)

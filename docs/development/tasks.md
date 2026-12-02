@@ -85,8 +85,8 @@ Projects not registered through the unified entry point show registration guidan
 First complete [unified project registration](../projects/registration.md). You can read existing development tasks in the execution directory directly from the main entry point:
 
 ```bash
-ergora task list my-project --limit 50
-ergora task show my-project TASK_ID
+ergora run development list my-project --limit 50
+ergora run development show my-project TASK_ID
 ```
 
 The same-origin APIs are `GET /api/projects/ID/tasks?limit=50&after=CURSOR` and `GET /api/projects/ID/tasks/TASK_ID`. Each page validates 50 candidate directory entries by default, configurable from 1–100. Pass the returned opaque ASCII cursor `next_after` unchanged to continue until it is null; the cursor is neither a task ID nor a file path. Each page streams all directory names before selecting its candidate window, so enumeration time grows with the number of tasks. `inspected_entries` counts only the entries validated on that page. Other projects or damaged directories may produce empty pages; continue following the cursor. `items` contains only tasks matching the project/Git root/tracker and passing contract structure and digest checks. Entries with confirmed ownership but damaged contracts go into `errors`; entries whose ownership cannot be determined are counted only in `unreadable_count`.
@@ -117,13 +117,13 @@ Projects registered through the unified entry point can compile and save both de
 Choose `repository-governance` or `large-change`; the template must already be registered for the project. For large development tasks, set the risk and input according to the original template. The optional `starting_sha` is a 40-character lowercase Git commit SHA and defaults to the registered baseline. Replace the revision below with the current value from `project show`:
 
 ```bash
-ergora task preview my-project --definition task-definition.json --revision 1
+ergora run development preview my-project --definition task-definition.json --revision 1
 # Review the complete spec, trusted policy, frozen project and agent-bindings returned in files.
 # Replace PREVIEW_SHA with preview_sha256 from this output:
-ergora task create my-project --definition task-definition.json --revision 1 --preview-sha256 PREVIEW_SHA
-ergora task creation my-project example-change
+ergora run development create my-project --definition task-definition.json --revision 1 --preview-sha256 PREVIEW_SHA
+ergora run development creation my-project example-change
 # After an interruption, recover with intent_sha256 from creation and the current project revision:
-ergora task resume-create my-project example-change --revision 1 --intent-sha256 INTENT_SHA
+ergora run development resume-create my-project example-change --revision 1 --intent-sha256 INTENT_SHA
 ```
 
 preview invokes the original compiler only in an automatically cleaned temporary directory, without writing to the real task directory. The digest binds the control directory, project revision, registered identity, all compiled contracts and role snapshot. Review a new preview whenever the definition or bindings change. Before publishing any native task file, create saves the complete intent, then publishes seven immutable contracts and finally saves the result receipt. The same request can be retried idempotently. Task IDs are globally unique within an execution-state directory; create and resume-create cannot take over an old task without this tool's intent.

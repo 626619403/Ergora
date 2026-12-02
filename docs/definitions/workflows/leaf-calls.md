@@ -7,9 +7,9 @@ English · [简体中文](../../zh-CN/definitions/workflows/leaf-calls.md) · [D
 Use an exact instance path to prepare an independently verifiable input bundle. First complete the [kernel-delivery dependency imports](compose.md#run-the-example). Run these commands from the source checkout containing [the illustrative grant](../../../examples/composition/preview-grant.json), or replace that grant path with your own explicitly reviewed file. Create your UTF-8 task file `review-task.txt`, then run:
 
 ```bash
-ergora composition prepare kernel-delivery 1.0.0 root/review/structure/review --grant examples/composition/preview-grant.json --task review-task.txt --directory ./prepared-review --max-prompt-bytes 30000
-ergora composition verify-input ./prepared-review
-ergora composition verify-input ./prepared-review --material
+ergora workflow prepare kernel-delivery 1.0.0 root/review/structure/review --grant examples/composition/preview-grant.json --task review-task.txt --directory ./prepared-review --max-prompt-bytes 30000
+ergora workflow verify-input ./prepared-review
+ergora workflow verify-input ./prepared-review --material
 ```
 
 Preparation still checks current Agent admission. It neither calls models, executes predecessors/ports nor approves workflows. Operators explicitly supply the task; to send execution results to a reviewer, for example, supply the corresponding task materials yourself rather than treating this bundle as verified automatic data flow.
@@ -25,11 +25,11 @@ Input metadata uses [composition-input v1](../../../src/ergora/data/schemas/comp
 First [register the project](../../projects/registration.md) and install/authenticate the selected [Agent CLI](../../agents/configuration.md#install-and-authenticate-agent-clis). `prepared-review` is the complete input bundle prepared above:
 
 ```bash
-ergora composition run-input my-project ./prepared-review --timeout 300
-ergora composition run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --timeout 300
-ergora composition run-input my-project ./prepared-review --backend claude-code --timeout 300
-ergora agent runs my-project
-ergora agent output my-project RUN_ID
+ergora workflow run-input my-project ./prepared-review --timeout 300
+ergora workflow run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --timeout 300
+ergora workflow run-input my-project ./prepared-review --backend claude-code --timeout 300
+ergora run agent runs my-project
+ergora run agent output my-project RUN_ID
 ```
 
 The exact leaf definition supplies the default backend; `--backend` and `--model` override this call only. Choose a model again when switching backends rather than retaining another backend's model name. Prefer different execution/review backends; when Claude is unavailable, explicitly select Codex/ChatGPT and record why with `--backend-reason`. Failure does not silently retry another backend. Timeout is 1–3600 seconds; exit 0 means success, 1 means model failure/timeout/startup configuration or structural error, and 2 means input-bundle or mode-admission error.
@@ -38,7 +38,7 @@ Alternatively, configure the [DeepSeek Harness read-only backend](../../agents/d
 
 The default mode is `text-only`. Complete ancestor instructions, context, Skill `SKILL.md` bodies and the original task enter the model. Skill attachments remain in the snapshot, but this mode has no file/command/Web/MCP tools and cannot read other materials by path or edit the project. Include candidate code and required evidence in the task body for review. Leaves requesting write, shell or tool-network permissions are refused before invocation; the example implementation leaf, for instance, cannot run through this mode. Native structured-response or interactive tools may remain.
 
-Runs use a new empty cwd, native CLI rule/tool-disabling options and independent sessions. These constrain model tools without providing OS/network isolation; they do not isolate user processes or model-service communication itself. Backends lacking required options fail explicitly. Codex can receive explicit reasoning configuration through `--codex-config`: only model/provider/reasoning effort/service tier and provider fields such as URL and credential environment-variable references are consumed. Tool, MCP, Skill, approval and sandbox settings there do not override this mode. Omit the file when using native Codex login; Claude uses native authentication or corresponding environment variables. Do not put credentials in definitions or task bodies.
+Runs use a new empty cwd, native CLI rule/tool-disabling options and independent sessions. These constrain model tools without providing OS/network isolation; they do not isolate user processes or model-service communication itself. Backends lacking required options fail explicitly. Codex restricted calls always pass `--ignore-user-config`, so custom `model_provider` environments must pass explicit inference routing through `--codex-config`: only model, provider, reasoning effort, `model_context_window`, service tier, and provider transport fields (including `base_url`, `wire_api`, `supports_websockets`, and credential environment-variable references) are consumed. Tool, MCP, Skill, approval and sandbox settings there do not override this mode. Omit the file when using native Codex login; Claude uses native authentication or corresponding environment variables. Do not put credentials in definitions or task bodies.
 
 Each run saves a completely verified input copy, a new empty working directory, complete prompt, actual argv, stdout/stderr and structured results under State's `runs/`, reusing existing Agent run lists/output and complete backups. Records bind input digest, project revision, requested/actual binding and override reasons. Run lists include only resource identities/provenance; inspect complete bodies as needed against the returned `input_path` with `composition verify-input --material`. Read the returned `result` file for `summary` and `artifacts.response`; reviewers additionally provide `approve/request-changes`. Process success and review approval are evaluated separately.
 
@@ -49,8 +49,8 @@ Operators supply single-leaf tasks; graph predecessors and ports do not execute.
 `agent runs` lists only the latest 100 records; `agent output` provides bounded stdout/stderr. To obtain an original composition run's complete input and structured result, use its exact ID:
 
 ```bash
-ergora composition inspect-run my-project RUN_ID > ./original-run.json
-ergora --home /path/to/control-directory composition inspect-run my-project RUN_ID \
+ergora run graph leaf my-project RUN_ID > ./original-run.json
+ergora --home /path/to/control-directory run graph leaf my-project RUN_ID \
   --max-result-bytes 16777216 > ./original-run.json
 ```
 
@@ -69,17 +69,17 @@ Original invocation prompts come from shared backend storage at `protocol/prompt
 Before actually invoking a model, check the same input, backend and mode:
 
 ```bash
-ergora composition check-input my-project ./prepared-review
-ergora composition check-input my-project ./prepared-review --mode task-mcp --backend codex
-ergora composition check-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml
-ergora composition check-input my-project ./prepared-review --mode task-mcp --backend claude-code --backend-reason "Independent review backend"
+ergora workflow check-input my-project ./prepared-review
+ergora workflow check-input my-project ./prepared-review --mode task-mcp --backend codex
+ergora workflow check-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml
+ergora workflow check-input my-project ./prepared-review --mode task-mcp --backend claude-code --backend-reason "Independent review backend"
 ```
 
 This command shares current admission with `run-input`. The result's `policy.permission_ceilings` lists the complete structural permission chain from supplied grant through root to leaf; `requested_permissions` is the leaf request, and `context.resources` retains every ancestor/self resource source. Read paths are permission ceilings; listing workspace does not automatically supply project-file tools. Support for complete inline materials and fixed attachments is displayed separately; text-only does not claim readable attachments.
 
 `policy.capabilities` divides support into `enforced` (mechanisms implemented by trusted CLI/task-URI services), `advisory` (requests/prompts without enforcement guarantees) and `unsupported` (no corresponding capability). Codex actually sends a read-only request without claiming host isolation; Claude disables native tools without additionally requesting an OS sandbox. Task MCP provides only list/read for fixed declared materials; live workspace access, writes, shell, tool-network origins and external MCP remain unsupported. Infrastructure inference HTTP, stdio processes and log/state writes still exist.
 
-This is an implementation contract and current admission report; it starts no server/model, creates no run and checks neither CLI version nor authentication. With Codex's `--codex-config`, check/run share reasoning-field parsing; unreadable files, invalid TOML, invalid provider tables or unencodable fields are refused before run creation. It does not verify provider acceptance, model availability or adequate capacity; Claude ignores this Codex-specific option. Task-mcp checks only Linux and top-level SDK presence; actual SDK compatibility/connection is preflighted at runtime. A successful check is not formal approval, and `formal_execution_authorized` remains false. Actual execution reruns admission and saves the same `policy` structure rather than treating an earlier check as an authorization token.
+This is an implementation contract and current admission report; it starts no server/model, creates no run and checks neither CLI version nor authentication. For Codex calls, the `check-input` admission report adds `inference_routing` (not stored in `run-input` records or canonical `policy`), recording whether `--codex-config` was explicitly supplied or `--ignore-user-config` applies by default, exposing sanitized provider/transport metadata (without secret values) and detecting ambient `model_provider` entries in user Codex config when `--codex-config` is omitted without silently loading them. With Codex's `--codex-config`, check/run share inference-field parsing and validation; unreadable files, invalid TOML, invalid provider tables, invalid credential-variable names or unencodable fields are refused before run creation. It does not verify provider acceptance, model availability or adequate capacity; Claude ignores this Codex-specific option. Task-mcp checks only Linux and top-level SDK presence; actual SDK compatibility/connection is preflighted at runtime. A successful check is not formal approval, and `formal_execution_authorized` remains false. Actual execution reruns admission and saves the same `policy` structure rather than treating an earlier check as an authorization token.
 
 ## Read fixed attachments through task MCP
 
@@ -87,15 +87,15 @@ On Linux/WSL2, install the optional dependency in the same Python environment th
 
 ```bash
 python -m pip install '.[task-mcp]'
-ergora composition run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml --timeout 300
-ergora composition run-input my-project ./prepared-review --mode task-mcp --backend claude-code --timeout 300
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml --timeout 300
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend claude-code --timeout 300
 ```
 
 This mode retains complete inlining of ancestor instructions, context and Skill guidance, additionally providing the model with the `ergora_task` service's `list` and `read` tools. Use `list` to inspect virtual URIs, then `read` for this leaf's and all structural ancestors' declared materials/Skill attachments. Ordinary bodies expose only declared files; Skills expose their complete frozen directories. Sibling templates, undeclared neighboring files, the entire input asset library and live project files remain unavailable. Materials do not execute as programs; write, shell and tool-network requests are still refused before invocation.
 
 Each call produces a separate [task-mcp-scope v1](../../../src/ergora/data/schemas/task-mcp-scope-v1.json), retaining original bytes, digests and provenance. Limits are 10MB/500 files and 16MB for the complete serialized scope; excess is refused. After verifying scope, the service queries memory only and never treats model-supplied URIs as host paths. Fixed-resource reads on Linux use non-link-following file descriptors at every level, refusing symlinks/hardlinks/special files. On Windows, this new mode currently gives Linux/WSL2 guidance; existing Windows features remain available.
 
-`list(path="",offset=0,max_entries=100)` pages authorized URIs, with up to about 64KiB of entry metadata per page; `read(path,offset=0,max_bytes=65536)` pages bytes. Responses include file size, SHA256 and `next_offset`; decodable chunks use UTF-8, while binary chunks or encoding-boundary splits explicitly use base64. Follow `next_offset` for complete content instead of treating one tool response as a whole directory or file.
+`list(path="",offset=0,max_entries=100)` pages authorized URIs, with up to about 64KiB of entry metadata per page and an `inlined_in_prompt` boolean (`true` for instructions, context, and `SKILL.md` already verbatim in `prompt.txt`, `false` for additional Skill attachments); `read(path,offset=0,max_bytes=65536)` pages bytes. Responses include file size, SHA256 and `next_offset`; decodable chunks use UTF-8, while binary chunks or encoding-boundary splits explicitly use base64. Follow `next_offset` for complete content instead of treating one tool response as a whole directory or file, and keep each leaf's task scope and `reasoning_effort` sized to its `--timeout` budget.
 
 ### Verify complete attachment reads
 

@@ -74,7 +74,7 @@ export function toolsView(data, base, { refresh, render }) {
       "div",
       { className: "info-bar" },
       app.bootstrap.reference_supported
-        ? "独立调用使用当前项目绑定。正式六阶段需显式启用 ergora reference executor；它在新任务首次接入时冻结角色绑定，恢复不换 Agent。集成和可信验证仍由执行器负责。"
+        ? "独立调用使用当前项目绑定。正式六阶段需显式启用 ergora ops reference executor；它在新任务首次接入时冻结角色绑定，恢复不换 Agent。集成和可信验证仍由执行器负责。"
         : "当前系统不支持正式六阶段、mini-swe-agent 和 ForgeKernel；请在 WSL2/Linux 中安装运行。切换系统后重新注册项目与工具路径。",
     ),
     panel("检查详情", "已安装、凭据存在、TCP 可达与任务验收分别记录。主动探测共用 5 秒预算，不调用模型。",

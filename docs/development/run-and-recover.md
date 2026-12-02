@@ -7,9 +7,9 @@ English · [简体中文](../zh-CN/development/run-and-recover.md) · [Documenta
 Install the development profile or `ergora[temporal]`, and prepare the registered reference runtime. Use the CLI or `GET /api/projects/ID/tasks/TASK_ID/status?run_id=RUN_ID&timeout=20` for read-only native-run facts:
 
 ```bash
-ergora task status my-project TASK_ID --timeout 20
+ergora run development status my-project TASK_ID --timeout 20
 # Pin subsequent queries to the native run_id returned by the previous query:
-ergora task status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development status my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 This operation first validates the local task's project ownership and spec, then uses the original DevelopmentTransport in the registered installation to check Temporal's original start input. `runtime_status: queried` includes the native workflow/run ID, phase and status or outcome. If no run ID is supplied, it first resolves the current workflow and returns its concrete run ID, which can be pinned for subsequent queries. Only a native NOT_FOUND returns `runtime_status: not_found`, without an invented phase. Connection, authentication, timeout and original-input collision failures are errors and cannot be treated as “not started.” The query does not submit, approve, cancel or release an issue lease, and does not write task state.
@@ -23,10 +23,10 @@ During approved implementation, a supervisor can prefer a work unit from the ori
 On the formal task page, select “Read original run” and then “Prioritize a pending work unit.” Choose one of the reported pending units, enter a decision ID and check it. Review the original run, approved Plan digest and project revision before confirming. After an uncertain result, use “Read priority decision by original ID” on the same task. You can open that reader after the run closes and enter an ID recorded through the CLI or API.
 
 ```bash
-ergora task status my-project TASK_ID --run-id RUN_ID
-ergora task prioritize-work my-project TASK_ID UNIT_ID --revision REVISION \
+ergora run development status my-project TASK_ID --run-id RUN_ID
+ergora run development prioritize-work my-project TASK_ID UNIT_ID --revision REVISION \
   --run-id RUN_ID --plan-sha256 PLAN_SHA --decision-id DECISION_ID --confirm
-ergora task work-priority my-project TASK_ID DECISION_ID --run-id RUN_ID
+ergora run development work-priority my-project TASK_ID DECISION_ID --run-id RUN_ID
 ```
 
 The same-origin API uses `POST /api/projects/ID/tasks/TASK_ID/work-priority/DECISION_ID` with `X-Ergora-Request: 1` and a JSON body containing `revision`, `run_id`, `plan_sha256`, `work_unit_id`, `confirm: true` and optional `timeout`. Read the original result with `GET /api/projects/ID/tasks/TASK_ID/work-priority/DECISION_ID?run_id=RUN_ID&timeout=20`.
@@ -40,7 +40,7 @@ The task saves the exact attempt beside its submission records before sending on
 Use a new task ID and an edited schema-8 definition for the same registered project, repository and native issue. Include the revised requirements and the new budget policy in that file. Start with a comparison against the exact original budgeted run.
 
 ```bash
-ergora task preview-amendment my-project ORIGINAL_TASK --run-id ORIGINAL_RUN \
+ergora run development preview-amendment my-project ORIGINAL_TASK --run-id ORIGINAL_RUN \
   --revision REVISION --definition revised.json --change 'Describe the revised work' > amendment.json
 ```
 
@@ -50,7 +50,7 @@ When the preview returns `status: ready`, save the complete `successor_definitio
 
 ```bash
 jq -e '.successor_definition | select(. != null)' amendment.json > successor.json
-ergora task prepare my-project --revision REVISION --definition successor.json
+ergora run development prepare my-project --revision REVISION --definition successor.json
 ```
 
 The ordinary `prepare` command verifies the exact original closed run, matching fence and terminal job evidence, and the durable release in the original ingress ledger before it authorizes the successor. It recomputes the substantive difference from the original definition. A new ID or budget alone leaves the work definition unchanged. Run the preview again after editing the proposed work or changing the project revision. Continue with the ordinary `task preview`, `create` and `start`, then inspect and approve the successor's own exact Plan. `task creation` includes its pinned amendment link. The successor has its own clock, model slots and six-stage evidence. Earlier work remains readable by its original identity. An intervening task may still own the issue when the successor tries to start.
@@ -60,9 +60,9 @@ The ordinary `prepare` command verifies the exact original closed run, matching 
 For a task created through the unified entry point with its original submission receipt saved, pin that receipt's run ID and read event metadata:
 
 ```bash
-ergora task events my-project TASK_ID --run-id RUN_ID --limit 20 --timeout 20
+ergora run development events my-project TASK_ID --run-id RUN_ID --limit 20 --timeout 20
 # Only when continuing, pass the previously returned next_after unchanged:
-ergora task events my-project TASK_ID --run-id RUN_ID --limit 20 --after CURSOR --timeout 20
+ergora run development events my-project TASK_ID --run-id RUN_ID --limit 20 --after CURSOR --timeout 20
 ```
 
 The same-origin read-only API is `GET /api/projects/ID/tasks/TASK_ID/events?run_id=RUN_ID&limit=20&after=CURSOR&timeout=20`; omit after on the first call. This entry point uses the Linux/WSL2 reference runtime and original submission/spec/memo validation described above, without following another run. It returns event IDs, types, timestamps and applicable activity/scheduled_event/signal association fields, without original input, prompts, results or payloads. Event projection does not decode payloads, although original-identity validation still needs to decode the start spec. `read_only: true` and `execution_success: null` make clear that this is only a fragment of facts. If the native run does not exist, it returns `runtime_status: not_found`. Connection, timeout, wrong-ownership and cursor errors fail explicitly without automatic retries or task resubmission.
@@ -78,9 +78,9 @@ On the formal task page, first select “Read original run,” then “Read orig
 From the original events above, for Activity type `dev_submit`, select an `ACTIVITY_TASK_SCHEDULED` event ID (not an activity ID or completed-event ID), then read the job catalog first. 42 below is only an example; use the actual ID:
 
 ```bash
-ergora task job my-project TASK_ID --run-id RUN_ID --event-id 42 --timeout 20
+ergora run development job my-project TASK_ID --run-id RUN_ID --event-id 42 --timeout 20
 # Select a name from the returned receipt.artifacts and retain this receipt_sha256; do not pass a local path
-ergora task job my-project TASK_ID --run-id RUN_ID --event-id 42 --artifact model-log --receipt-sha256 RECEIPT_SHA --offset 0 --limit 8192 --timeout 20
+ergora run development job my-project TASK_ID --run-id RUN_ID --event-id 42 --artifact model-log --receipt-sha256 RECEIPT_SHA --offset 0 --limit 8192 --timeout 20
 ```
 
 The API is `GET /api/projects/ID/tasks/TASK_ID/jobs/42?run_id=RUN_ID&timeout=20`. Add `artifact=model-log&receipt_sha256=RECEIPT_SHA&offset=0&limit=8192` for a text window. Continue manually with the returned `artifact.next_offset`; null marks the end of that text. offset/limit count Unicode characters, not UTF-8 bytes. A window defaults to 8192 characters and allows at most 16384, retaining the SHA, byte count and character count of the complete original text. A changed receipt or changed artifact bytes causes an explicit failure, preventing fragments from being combined as one log. Artifact names match only entries in the selected original job receipt; user-supplied paths are not parsed.
@@ -99,10 +99,10 @@ On Linux/WSL2, install the reference runtime's required dependencies and initial
 
 ```bash
 # CREATION_SHA comes from task creation's intent_sha256; obtain the revision from project show.
-ergora task start my-project TASK_ID --revision 1 --creation-sha256 CREATION_SHA --timeout 20
-ergora task submission my-project TASK_ID
+ergora run development start my-project TASK_ID --revision 1 --creation-sha256 CREATION_SHA --timeout 20
+ergora run development submission my-project TASK_ID
 # After an interruption, read submission first, then explicitly recover with its original intent_sha256 and the current project revision:
-ergora task resume-start my-project TASK_ID --revision 1 --intent-sha256 SUBMISSION_SHA --timeout 20
+ergora run development resume-start my-project TASK_ID --revision 1 --intent-sha256 SUBMISSION_SHA --timeout 20
 ```
 
 On the formal task page, enter the original task ID to see its submission and next action. The initial view and `task submission` read local evidence without connecting to Temporal. They show the task and workflow IDs, a run ID when verified by the saved submission receipt, and canonical JSON SHA256 digests for each verified intent, attempt, result and rejection record. A null digest means that record was absent in the local read.
@@ -160,23 +160,23 @@ Review the exact request bytes. Hash that file and explicitly confirm one stable
 
 ```bash
 REQUEST_SHA256=$(sha256sum ./candidate-check.json | cut -d ' ' -f 1)
-ergora task candidate-check PROJECT OPERATION_ID --request ./candidate-check.json \
+ergora run development candidate-check PROJECT OPERATION_ID --request ./candidate-check.json \
   --request-sha256 "$REQUEST_SHA256" --revision CURRENT_REVISION --confirm
-ergora task candidate-check-status PROJECT OPERATION_ID
+ergora run development candidate-check-status PROJECT OPERATION_ID
 ```
 
 The registered executor watcher can consume the saved request. Direct execution uses the same executor lock. For single-request mode, set `JOB_ID` to the returned `job_id` and `EXECUTION_STATE` to `registration.definition.execution.state_directory` from `project show PROJECT`. Use the saved envelope in place.
 
 ```bash
-ergora reference executor --project PROJECT \
+ergora ops reference executor --project PROJECT \
   --request "$EXECUTION_STATE/requests/fixed-candidate-check/${JOB_ID%-*}/$JOB_ID.json"
 ```
 
 After a lost reply, use `candidate-check-status` with the same operation ID to read its original Job. Supply its returned SHA256 to pin subsequent reads or request a stop.
 
 ```bash
-ergora task candidate-check-status PROJECT OPERATION_ID --job-sha256 JOB_SHA256
-ergora task candidate-check-stop PROJECT OPERATION_ID --job-sha256 JOB_SHA256 --confirm
+ergora run development candidate-check-status PROJECT OPERATION_ID --job-sha256 JOB_SHA256
+ergora run development candidate-check-stop PROJECT OPERATION_ID --job-sha256 JOB_SHA256 --confirm
 ```
 
 A stop fences only that check Job. `stop_requested` records the fence. The final checker launch and successful terminal publication use the same scoped admission gate. When the original clock is unusable before work, a durable `body_started: false` observation supports finalizing that original refusal without resubmitting a checker or claiming descendant cleanup. If an original checker terminal is missing, the Job can remain `unknown` even with `outer_cleanup_confirmed: true`. Repeating an existing operation ID with the identical authorization only reads the original records, including `request_not_observed` if its saved permit has no visible request. The original attempt and clock still apply.
@@ -188,11 +188,11 @@ A verified terminal receipt supplies `receipt_sha256`. When present, `fixed_resu
 Tasks created through the unified entry point with their original submission receipt saved can request cooperative cancellation pinned to the original run. As with approval, use the current project revision, a stable request ID and explicit confirmation. The reason must be nonempty and at most 1000 characters:
 
 ```bash
-ergora task cancel my-project TASK_ID --request-id stop-one --revision 1 --run-id RUN_ID --reason 'Owner requested stop' --confirm --timeout 20
-ergora task cancellation my-project TASK_ID stop-one
+ergora run development cancel my-project TASK_ID --request-id stop-one --revision 1 --run-id RUN_ID --reason 'Owner requested stop' --confirm --timeout 20
+ergora run development cancellation my-project TASK_ID stop-one
 # After an interruption, read cancellation first and recover the same request with its original intent_sha256:
-ergora task resume-cancel my-project TASK_ID stop-one --revision 1 --intent-sha256 CANCELLATION_SHA --confirm --timeout 20
-ergora task status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development resume-cancel my-project TASK_ID stop-one --revision 1 --intent-sha256 CANCELLATION_SHA --confirm --timeout 20
+ergora run development status my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 `cancellation` checks only local records without connecting to Temporal. `prepared` has no dispatch checkpoint yet, so explicit recovery can continue the original cancel. `unknown` has a checkpoint but unconfirmed delivery; it can only check the complete signal containing this operation's SHA in the original run history. It cannot claim another request merely because the reason matches, and does not resend. Repeating the same ID retains the original reason/actor without generating a second request. Do not change the ID to bypass uncertainty; first check original-run and external-job facts.
@@ -208,9 +208,9 @@ The API is GET/POST `.../tasks/TASK_ID/cancellations/REQUEST_ID`. The POST body 
 `REVIEW_READY` means the original candidate passed the workflow's required validation and review. Closing a workflow does not automatically release an issue lease. To adopt the candidate, explicitly [export it](evidence-and-export.md#export-an-exact-candidate-and-recover-its-receipt) and check the receipt; that entry releases applicable leases under the original rules. If not exporting yet or only ending this task, first check evidence and explicitly reconcile:
 
 ```bash
-ergora task external-status my-project TASK_ID --run-id RUN_ID --timeout 20
-ergora task reconcile my-project TASK_ID --revision CURRENT_REVISION --run-id RUN_ID --confirm --timeout 20
-ergora task reconciliation my-project TASK_ID
+ergora run development external-status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development reconcile my-project TASK_ID --revision CURRENT_REVISION --run-id RUN_ID --confirm --timeout 20
+ergora run development reconciliation my-project TASK_ID
 ```
 
 First confirm that the original run is closed, original jobs and trusted terminal receipts/artifacts are complete, and no extra or unresolved job remains. Without the correct fence, an initial read-only external_confirmed check may still be false; it publishes no fence and releases no lease. Only explicit reconcile establishes the original execution fence, rechecks facts and releases the exact claim. Missing evidence remains unknown. Verify stopped external processes through the actual executor; trusted-file receipts cannot replace OS checks.
@@ -222,10 +222,10 @@ Reconciliation retains normal REVIEW_READY and the exact candidate, without merg
 After the original run closes, use the current project revision and fixed original run to explicitly authorize the fence and external-cleanup checks:
 
 ```bash
-ergora task reconcile my-project TASK_ID --revision 1 --run-id RUN_ID --confirm --timeout 20
-ergora task reconciliation my-project TASK_ID
+ergora run development reconcile my-project TASK_ID --revision 1 --run-id RUN_ID --confirm --timeout 20
+ergora run development reconciliation my-project TASK_ID
 # After interruption or completing original trusted receipts, resume with the original intent_sha256 returned above:
-ergora task resume-reconcile my-project TASK_ID --revision 1 --intent-sha256 RECONCILIATION_SHA --confirm --timeout 20
+ergora run development resume-reconcile my-project TASK_ID --revision 1 --intent-sha256 RECONCILIATION_SHA --confirm --timeout 20
 ```
 
 This only takes responsibility for tasks created through this control directory's unified entry point, with original submission receipts and original `local-cli` issue ownership retained. Before and after reconciliation, verify the original run is still current, complete original history and the registered adapter directory. Extra requests/orphan receipts block taking over that scope. After publishing the original immutable fence, confirm every historical job's original request, trusted terminal receipt and hashed artifacts. Missing/damaged evidence remains unknown and retains the lease. Trusted executors must still honor fences and independent walltime. This file-protocol evidence does not replace a system process scan. All coordinators must keep task IDs nonreusable and must not start a new run for the same task outside the protocol.

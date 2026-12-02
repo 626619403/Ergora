@@ -4,21 +4,21 @@ English · [简体中文](../zh-CN/agents/backends.md) · [Documentation](../REA
 
 See the [specialist Agent definition library](../definitions/agents.md) for shareable specialist recipes and the [workflow invocation guide](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf) for restricted single-leaf calls with complete ancestor materials. Project-role bindings and formal six-stage execution retain this guide's entry points.
 
-Templates save objectives, roles, capabilities, artifacts and acceptance requirements; projects save concrete tools. `ergora templates copy` adds `agent-contract.json` alongside the original files without changing frozen reference contracts. Inspect roles:
+Templates save objectives, roles, capabilities, artifacts and acceptance requirements; projects save concrete tools. `ergora workflow templates copy` adds `agent-contract.json` alongside the original files without changing frozen reference contracts. Inspect roles:
 
 ```bash
-ergora templates agents repository-governance
-ergora templates agents large-change
-ergora templates agents training-optimization
+ergora workflow templates agents repository-governance
+ergora workflow templates agents large-change
+ergora workflow templates agents training-optimization
 ```
 
 Governance and large development provide inspector / planner / implementer / reviewer roles. The executor still owns integrate, verify and trusted work test-results. Training provides experiment-planner / performance-analyst / kernel-tuner, producing proposals, analysis and candidate descriptions respectively. Select native kernel-generation tools in the separate `kernel` layer.
 
 See [Agent CLI installation](configuration.md#install-and-authenticate-agent-clis) for initial Codex / Claude Code installation, authentication and official entry points. These steps assume the selected command is available on the PATH of the shell starting Ergora.
 
-After binding, run `ergora tools doctor PROJECT`. Explicit version/credential/TCP probes use `--probe --timeout 5`; see [diagnostics](../operations/services.md#diagnose-and-repair) for each result, budgets and repair entry points. Existing Codex credentials and a successful actual model task are separate facts, neither automatically granting Agent acceptance.
+After binding, run `ergora tools check PROJECT`. Explicit version/credential/TCP probes use `--probe --timeout 5`; see [diagnostics](../operations/services.md#diagnose-and-repair) for each result, budgets and repair entry points. Existing Codex credentials and a successful actual model task are separate facts, neither automatically granting Agent acceptance.
 
-A Linux unified project can explicitly start selected `temporal/worker/executor/a2a` services through [service management](../operations/services.md#manage-services-explicitly). Services start only when selected. Stopping requires confirmation and actual status observation; the original running stack is not taken over automatically. The managed executor uses frozen role snapshots in this control directory. Use `ergora task list PROJECT` / `task show PROJECT TASK_ID` to [read existing formal tasks' frozen contracts](../development/tasks.md#read-formal-task-contracts), without inferring live Temporal state. The primary entry also [previews, creates and recovers tasks](../development/tasks.md#preview-and-create-formal-tasks), freezing role configuration at creation. `task status` provides [native runtime observations](../development/run-and-recover.md#query-formal-task-run-status). Use the [unified submission/recovery entry](../development/run-and-recover.md#submit-formal-tasks-and-recover-unknown-results), [exact-plan approval](../development/design-and-approval.md#approve-an-exact-plan-and-recover-delivery), [original-run cancellation](../development/run-and-recover.md#request-cancellation-and-recover-unknown-delivery) and [exact-candidate export](../development/evidence-and-export.md#export-an-exact-candidate-and-recover-its-receipt). Tasks born through the legacy entry retain this guide's reference commands.
+A Linux unified project can explicitly start selected `temporal/worker/executor/a2a` services through [service management](../operations/services.md#manage-services-explicitly). Services start only when selected. Stopping requires confirmation and actual status observation; the original running stack is not taken over automatically. The managed executor uses frozen role snapshots in this control directory. Use `ergora run development list PROJECT` / `task show PROJECT TASK_ID` to [read existing formal tasks' frozen contracts](../development/tasks.md#read-formal-task-contracts), without inferring live Temporal state. The primary entry also [previews, creates and recovers tasks](../development/tasks.md#preview-and-create-formal-tasks), freezing role configuration at creation. `task status` provides [native runtime observations](../development/run-and-recover.md#query-formal-task-run-status). Use the [unified submission/recovery entry](../development/run-and-recover.md#submit-formal-tasks-and-recover-unknown-results), [exact-plan approval](../development/design-and-approval.md#approve-an-exact-plan-and-recover-delivery), [original-run cancellation](../development/run-and-recover.md#request-cancellation-and-recover-unknown-delivery) and [exact-candidate export](../development/evidence-and-export.md#export-an-exact-candidate-and-recover-its-receipt). Tasks born through the legacy entry retain this guide's reference commands.
 
 `control`, `development` and `research` are control-plane SDK [installation profiles](../install/linux.md#choose-an-installation-profile), without installing or selecting a particular Agent. Configure Codex/Claude through [Agent configuration](configuration.md); [mini-swe-agent](#mini-swe-agent) and [ForgeKernel](forgekernel.md) require their own pinned-source environments. Changing profile does not modify existing project bindings.
 
@@ -35,9 +35,9 @@ Select a tool for each role in “Tool bindings”, or use JSON. Use the top Rol
 ```bash
 ergora project show my-project
 ergora project bind my-project planner --binding planner.json --revision CURRENT_REVISION
-ergora agent run my-project planner --prompt plan-request.md --template repository-governance
-ergora agent runs my-project
-ergora agent output my-project RUN_ID
+ergora run agent run my-project planner --prompt plan-request.md --template repository-governance
+ergora run agent runs my-project
+ergora run agent output my-project RUN_ID
 ```
 
 ![Terminal demonstration of multi-provider role and model routing preview and atomic apply](../assets/demos/role-model-routing.svg)
@@ -58,7 +58,7 @@ Add `reasoning_effort` to a Codex binding or `effort` to a Claude Code binding, 
 
 Set project roles in “Tool bindings” or `project bind`; set specialist instances in their `agent.json.backend` or the formal task's `composition.backend_overrides[<instance_path>].binding`. Formal tasks freeze the complete configuration. Changing project bindings or publishing an Agent version does not rewrite existing tasks. Parallel review branches can select separate backends, models and effort, following the original DAG and ancestor concurrency quotas.
 
-Codex choices are `low/medium/high/xhigh/max/ultra`; an explicit binding overrides `model_reasoning_effort` from `--codex-config`. Claude choices are `low/medium/high/xhigh/max/ultracode`, projected as native `--effort`. Antigravity CLI choices are `low/medium/high/xhigh`, projected as `--effort`. Its `text-only` calls install an isolated `PreToolUse` deny hook, pass session-only `--settings` `permissions.deny` rules, keep the prompt unchanged, and run a fail-closed post-run stream audit. Omitting a field retains the CLI's existing settings; other backends do not expose these fields. Availability depends on the selected model, CLI, account and service. Ergora records explicit requests without estimating or promising equal computation across backends. Claude organization policies may cap effective effort; in JSON mode, relevant warnings may appear only in native debug logs. Requested effort alone does not establish applied effort.
+Codex choices are `low/medium/high/xhigh/max/ultra`; an explicit binding overrides `model_reasoning_effort` from `--codex-config`. Claude choices are `low/medium/high/xhigh/max/ultracode`, projected as native `--effort`. Antigravity CLI choices are `low/medium/high/xhigh`, projected as `--effort`. Its `text-only` calls install an isolated `PreToolUse` deny hook, pass session-only `--settings` `permissions.deny` rules, keep the prompt unchanged, and run a fail-closed post-run stream audit. Its `readonly-tools` mode launches the Landlock wrapper under isolated Python (`-I`) to enforce a read-only workspace through Linux Landlock LSM (keeping networking unrestricted and leaving the repository untouched), strips inherited `ANTIGRAVITY_*` environment variables, stages read-only auth links into a temporary per-call `HOME`/`TMPDIR` outside protocol/state storage without granting write access to host `~/.gemini`, pins and restricts the executable allowlist to the resolved binary file, refuses active workspace `config.json`/hooks/plugins/MCP/sidecars/settings entries fail-closed, grants `/dev/ptmx` and `/dev/pts` needed by `agy` `run_command` (retaining same-user PTY visibility), denies write/MCP/URL permissions via session-only `--settings`, allows read-only inspection and read-only commands, and audits tool steps fail-closed. Omitting a field retains the CLI's existing settings; other backends do not expose these fields. Availability depends on the selected model, CLI, account and service. Ergora records explicit requests without estimating or promising equal computation across backends. Claude organization policies may cap effective effort; in JSON mode, relevant warnings may appear only in native debug logs. Requested effort alone does not establish applied effort.
 
 See [official Codex configuration](https://developers.openai.com/codex/config-reference/), [Claude CLI flags](https://code.claude.com/docs/en/cli-reference#cli-flags) and [Claude model configuration](https://code.claude.com/docs/en/model-config). Binding validation refuses unsupported fields. Whether an accepted field works at the model still needs an actual invocation.
 
@@ -82,9 +82,9 @@ Register this or another repository as a review project and select an available 
 ergora project add self-review --repo /PATH/TO/REPOSITORY
 ergora project show self-review
 ergora project bind self-review reviewer --binding reviewer.json --revision CURRENT_REVISION
-ergora agent run self-review reviewer --prompt review-request.md --template repository-governance --timeout 900
-ergora agent runs self-review
-ergora agent output self-review RUN_ID
+ergora run agent run self-review reviewer --prompt review-request.md --template repository-governance --timeout 900
+ergora run agent runs self-review
+ergora run agent output self-review RUN_ID
 ```
 
 In `review-request.md`, give original requirements and the exact candidate SHA. For uncommitted work, separately list complete changes, new files and digests. Supply actual validation commands/results and unverified scope, and specify read-only inspection boundaries. If specialist instructions are needed, obtain them with `show --material` in the [definition library](../definitions/agents.md) and explicitly include them. Definitions/inherited resources are not loaded automatically here. Backends retain their own login/environment; do not include keys in the request.
@@ -134,15 +134,25 @@ On Linux/WSL2, install and configure [Antigravity CLI](https://antigravity.googl
 
 ```bash
 ergora project bind PROJECT implementer --binding implementer.json --revision CURRENT_REVISION
-ergora tools doctor PROJECT --probe --timeout 5
-ergora agent run PROJECT implementer --prompt task.md --timeout 300
+ergora tools check PROJECT --probe --timeout 5
+ergora run agent run PROJECT implementer --prompt task.md --timeout 300
 ```
 
 Antigravity uses its native login. Its binding can set optional `model` and `effort`. Ergora requests the native terminal sandbox with `--sandbox`. Its effect depends on Linux namespace support and native permissions. Headless Antigravity can deny a tool request that needs approval and still return a successful answer. Check the actual Git diff and test results to confirm implementation. [Antigravity headless permissions](https://antigravity.google/docs/cli/headless) · [Sandbox requirements](https://antigravity.google/docs/sandbox/)
 
 DeepSeek uses the configured default model and the headless profile with the native `workspace-write` preset. Ergora supplies the task on stdin and uses a final CLI overlay to select a fresh session and JSON output. The shipped DeepSeek Harness CLI 0.2.2-rc.2 headless profile resolves API keys from the launch environment, the working directory's `.env`, then `DSH_HOME/.env`. Using GUI-managed keys or sign-ins requires explicitly enabling their providers in native configuration. [DeepSeek headless credentials](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.2/packages/bundle/headless/README.md#credentials)
 
-Both adapters run one native implementer request in a trusted workspace. Use a separate worktree for each concurrent implementation task. Ergora checks the working directory, native identity and successful completion, then validates the stage schema when present. The run retains raw stdout and stderr. `ergora tools doctor PROJECT --probe` can check the executable version and reports authentication as `not_checked`. The [DeepSeek Harness SDK adapter](deepseek-harness.md) remains available for restricted leaves.
+Both adapters run one native implementer request in a trusted workspace. Use a separate worktree for each concurrent implementation task. Ergora checks the working directory, native identity and successful completion, then validates the stage schema when present. The run retains raw stdout and stderr. `ergora tools check PROJECT --probe` can check the executable version and reports authentication as `not_checked`. The [DeepSeek Harness SDK adapter](deepseek-harness.md) remains available for restricted leaves.
+
+### Call a local Codex peer over A2A
+
+Set `ERGORA_A2A_PEER_TOKEN` in the peer and client environments. Start the peer in an authorized workspace with an installed Codex CLI.
+
+```bash
+python -m ergora.agents.a2a_codex_peer --workspace "$PWD" --ready-file ./peer.json
+```
+
+Use the reported origin with `ergora.agents.a2a_client.A2AClient`. Call `send_message({"prompt": "Summarize the workspace README."})` and retain the returned task ID for `get_task` or `cancel_task`. On Linux, select `--isolation-mode landlock-workspace` to restrict filesystem access. The peer listens on loopback.
 
 ## Maintain built-in component descriptions
 
@@ -166,7 +176,7 @@ Invocation evidence includes original formal-call, complete input snapshot/promp
 
 Bind `{"tool":"codex","model":"MODEL_ID"}` or `{"tool":"claude-code","model":"MODEL_ID"}`. Omit the model field to use the tool's own configuration; authentication uses the tool's environment / login. For a custom tool, use `{"tool":"command","argv":["/path/to/tool","arg"]}`: the prompt is stdin, the working directory is the registered project root, and no shell concatenation is used. Relative executable paths resolve against the project root.
 
-`ergora agent run` starts an independent process each time. Codex uses ephemeral sessions, and reviewers **default** to a read-only sandbox; saved bindings can explicitly override this with another supported sandbox. On Linux, `current-container` uses the current trusted container and user permissions. Before invocation, use `ergora project config PROJECT` to check the reviewer's effective binding and its source; invocation records also preserve that binding and a configuration snapshot. Claude reviewers restrict built-in read tools and use a strictly empty MCP configuration. These restrictions still depend on tool implementation and the actual user / container environment; they do not prove operating-system isolation. The new entry point does not automatically remove the sandbox to make execution succeed.
+`ergora run agent run` starts an independent process each time. Codex uses ephemeral sessions, and reviewers **default** to a read-only sandbox; saved bindings can explicitly override this with another supported sandbox. On Linux, `current-container` uses the current trusted container and user permissions. Before invocation, use `ergora project config PROJECT` to check the reviewer's effective binding and its source; invocation records also preserve that binding and a configuration snapshot. Claude reviewers restrict built-in read tools and use a strictly empty MCP configuration. These restrictions still depend on tool implementation and the actual user / container environment; they do not prove operating-system isolation. The new entry point does not automatically remove the sandbox to make execution succeed.
 
 Ordinary `agent run` invokes tools in the registered project directory without the formal workflow's outer checkout / before-and-after HEAD monitoring. The formal six stages additionally check that read-only stages did not modify the candidate workspace and verify candidate and independent review evidence. Assess independent processes, backend read-only settings, formal candidate gates, and operating-system isolation separately; none proves the others.
 

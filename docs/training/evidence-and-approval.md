@@ -9,13 +9,13 @@ Read original archives and observations with their exact digests. [Execution and
 `show` displays original job/gate; `evidence` additionally reads content-addressed archives bound to the same project and manifest, without Temporal SDK or running services:
 
 ```bash
-ergora training evidence my-project EXPERIMENT_ID
-ergora training evidence my-project EXPERIMENT_ID \
+ergora run training evidence my-project EXPERIMENT_ID
+ergora run training evidence my-project EXPERIMENT_ID \
   --artifact checks/forward.json --evidence-sha256 EVIDENCE_SHA256 \
   --offset 0 --limit 12000
 # For a screen, read the index first; take the path from report.artifacts and the digest from screen.result_sha256
-ergora training evidence my-project SCREEN_EXPERIMENT_ID
-ergora training evidence my-project SCREEN_EXPERIMENT_ID \
+ergora run training evidence my-project SCREEN_EXPERIMENT_ID
+ergora run training evidence my-project SCREEN_EXPERIMENT_ID \
   --artifact checks/finite.json --screen-result-sha256 SCREEN_RESULT_SHA256 \
   --offset 0 --limit 12000
 ```
@@ -34,7 +34,7 @@ To consume a reference in managed full, freeze the sole `baseline_reference={exp
 
 ### Read a retained local archive after unsuccessful execution
 
-Use `ergora training evidence my-project EXPERIMENT_ID --retained-archive` when the original managed full job wrote a passing local gate before later execution failed. The original Job request, start, managed attempt and saved reap record select the scope. The fixed report supplies the original manifest and content address. A saved `FAILED` or `CANCELLED` result keeps its original state. A missing native result stays null and requires an unsuccessful executor observation. The view reports the saved process status and return code without inferring the failure cause or live state.
+Use `ergora run training evidence my-project EXPERIMENT_ID --retained-archive` when the original managed full job wrote a passing local gate before later execution failed. The original Job request, start, managed attempt and saved reap record select the scope. The fixed report supplies the original manifest and content address. A saved `FAILED` or `CANCELLED` result keeps its original state. A missing native result stays null and requires an unsuccessful executor observation. The view reports the saved process status and return code without inferring the failure cause or live state.
 
 `retained_archive.status: verified` covers the archived evidence, gate report, original archive output, manifest, baseline and comparator bytes plus every original indexed artifact. The leading JSON in the original archive output must match the gate's complete archive report. The reader confirms the bound records and file bytes again before returning. Limits are 256 artifacts, 16 MiB per artifact and 64 MiB for the complete read. Incomplete ownership, missing material, capacity overflow or source drift return `unavailable` with the reason.
 
@@ -44,7 +44,7 @@ If MLflow reports an existing Run bound to the manifest, including a soft-delete
 
 A managed archive process must return a passing durable report or a matching evaluated negative comparator result before tracking can start. A timeout, signal or missing process outcome leaves the original archive failure for inspection. A verified negative result preserves its ordinary failed gate and tracking record, with no passing archive or tracking checkpoint.
 
-Once `retained_archive.status` is `verified`, rerun `ergora training evidence my-project EXPERIMENT_ID --retained-archive` with `--artifact INDEXED_PATH --evidence-sha256 RETAINED_EVIDENCE_SHA256`. Take the path from `retained_archive.archive.evidence.artifacts` and the digest from `retained_archive.archive.evidence_sha256`. Use the same UTF-8 text window rules with `--offset` and `--limit`, and continue at `artifact.next_offset`. The response adds the top-level `artifact` window and retains the original native result state, tracking status, fence observation and `archive_status: no_accepted_archive`. An unavailable archive, unindexed path, mismatched digest or corrupt artifact fails explicitly.
+Once `retained_archive.status` is `verified`, rerun `ergora run training evidence my-project EXPERIMENT_ID --retained-archive` with `--artifact INDEXED_PATH --evidence-sha256 RETAINED_EVIDENCE_SHA256`. Take the path from `retained_archive.archive.evidence.artifacts` and the digest from `retained_archive.archive.evidence_sha256`. Use the same UTF-8 text window rules with `--offset` and `--limit`, and continue at `artifact.next_offset`. The response adds the top-level `artifact` window and retains the original native result state, tracking status, fence observation and `archive_status: no_accepted_archive`. An unavailable archive, unindexed path, mismatched digest or corrupt artifact fails explicitly.
 
 On the same GET, combine `retained_archive=true` with `artifact`, `evidence_sha256`, `offset` and `limit`. Python `training.application.evidence` takes the same keywords with `retained_archive=True`. Retained archive observation reads only saved local files. Exporter calls, launch, retry and resource release remain with their original owners. The original accepted archive remains the input to baseline references, approval and round advancement.
 
@@ -53,7 +53,7 @@ On the same GET, combine `retained_archive=true` with `artifact`, `evidence_sha2
 For a verified retained archive with `tracking.status` equal to `raised` or `unknown`, use the original registered Linux environment and an independently observed original MLflow Run ID. Take both SHA-256 values from the retained archive response. A manifest match alone cannot supply the Run ID.
 
 ```bash
-ergora training tracking-observe my-project EXPERIMENT_ID \
+ergora run training tracking-observe my-project EXPERIMENT_ID \
   --evidence-sha256 RETAINED_EVIDENCE_SHA256 \
   --tracking-attempt-sha256 ORIGINAL_TRACKING_ATTEMPT_SHA256 \
   --mlflow-run-id ORIGINAL_MLFLOW_RUN_ID \
@@ -69,7 +69,7 @@ The metric rows and current artifact are separate observations. After verificati
 After the original managed executor is reaped, select the raw SHA-256 of its original `managed-execution/attempt.json` and the SHA-256 of one captured CPU profile. The attempt digest is available under `raw_sha256` in `training execution`. The original Job's `managed-execution/profile-captures` directory names each durable checkpoint by its capture digest.
 
 ```bash
-ergora training evidence my-project EXPERIMENT_ID \
+ergora run training evidence my-project EXPERIMENT_ID \
   --profile-attempt-sha256 ORIGINAL_RAW_ATTEMPT_SHA256 \
   --profile-capture-sha256 ORIGINAL_RAW_CAPTURE_SHA256
 ```
@@ -80,7 +80,7 @@ The local HTTP evidence endpoint accepts the same selection through `profile_att
 
 ## Multi-round evidence index
 
-First select this project's existing original experiments with `ergora training list my-project`. This entry point collects original records only; it neither runs experiments nor advances baselines. Collection uses the original training entry point, requiring a registered training project and `ergora[temporal]`; it connects to neither Temporal nor models. Offline index reads need only the core installation.
+First select this project's existing original experiments with `ergora run training list my-project`. This entry point collects original records only; it neither runs experiments nor advances baselines. Collection uses the original training entry point, requiring a registered training project and `ergora[temporal]`; it connects to neither Temporal nor models. Offline index reads need only the core installation.
 
 Write the first-round selection to `round-1.json`:
 
@@ -96,16 +96,16 @@ Write the first-round selection to `round-1.json`:
 ```
 
 ```bash
-ergora training rounds-create my-project --definition round-1.json --directory ./rounds-1
-ergora training rounds-read ./rounds-1
+ergora run training rounds-create my-project --definition round-1.json --directory ./rounds-1
+ergora run training rounds-read ./rounds-1
 ```
 
 Output `sha256` pins the complete `rounds.json`. Write the second selection in another same-format `round-2.json` using existing `exp-002`. Replace `PREVIOUS_INDEX_SHA256` below with the first step's actual output, then explicitly append in a new directory:
 
 ```bash
-ergora training rounds-create my-project --definition round-2.json --directory ./rounds-2 \
+ergora run training rounds-create my-project --definition round-2.json --directory ./rounds-2 \
   --previous ./rounds-1 --previous-sha256 PREVIOUS_INDEX_SHA256
-ergora training rounds-read ./rounds-2 --sha256 NEW_INDEX_SHA256
+ergora run training rounds-read ./rounds-2 --sha256 NEW_INDEX_SHA256
 ```
 
 Old rounds' original observations and predecessor identities remain complete, without recollection/overwrite. One original experiment cannot count twice as two rounds. Initial `initial_anchor` is separate from each round's `comparison`: its `baseline_commit` is the actual comparison reference and `candidate_commit` is this round's candidate, both from original manifests. The current original registry supports no implicit baseline advancement; the first index version accepts only the same original baseline/workload and registered project. Current baseline matching remains separately recorded through original observations; the index cannot turn historical mismatch into approval eligibility.
@@ -121,10 +121,10 @@ Kernel experts still assess through the common proposal path. The index neither 
 First read original archived evidence, explicitly confirming project revision, complete original `submission` run ID and complete evidence SHA:
 
 ```bash
-ergora training approve my-project EXPERIMENT_ID --revision REVISION \
+ergora run training approve my-project EXPERIMENT_ID --revision REVISION \
   --run-id RUN_ID --evidence-sha256 EVIDENCE_SHA256 --confirm
-ergora training approval my-project EXPERIMENT_ID
-ergora training resume-approve my-project EXPERIMENT_ID --revision REVISION \
+ergora run training approval my-project EXPERIMENT_ID
+ergora run training resume-approve my-project EXPERIMENT_ID --revision REVISION \
   --intent-sha256 ORIGINAL_INTENT_SHA256 --confirm
 ```
 

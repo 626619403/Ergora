@@ -504,6 +504,23 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["id", "depends_on", "operation", "capability", "inputs"],
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "depends_on": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 128,
+              "items": {"$ref": "#/$defs/id"}
+            },
+            "operation": {"const": "tool"},
+            "capability": {"type": "string", "maxLength": 96, "pattern": "^[a-z][a-z0-9-]*[.][a-z][a-z0-9-]*$"},
+            "inputs": {"$ref": "#/$defs/bindings"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["id", "depends_on", "operation", "inputs", "branches"],
           "properties": {
             "id": {"$ref": "#/$defs/id"},

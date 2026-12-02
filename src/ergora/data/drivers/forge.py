@@ -45,7 +45,10 @@ def main():
             run = open_run(campaign)
             result["campaign"] = str(run.dir)
             if action == "run":
-                code = drive(run, machine, resuming=run.record().get("status") != "created")
+                resuming = run.record().get("status") != "created"
+                if request.get("fresh_only") and resuming:
+                    raise ValueError("Workflow requires an unstarted original native campaign")
+                code = drive(run, machine, resuming=resuming)
                 result["native_returncode"] = code
             result["native_record"] = run.record()
             result["artifacts"] = {}

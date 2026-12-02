@@ -174,7 +174,7 @@ _Creation.publish = interrupt
         assert client.post(f'{base}/preview', json=body).json() == preview_http
         readiness = client.get(path, params=query).json()
         assert readiness['status'] == publication and readiness['next_action'] == 'read_original_creation'
-        argv = ['--home', str(state.root), 'task', 'preview', 'demo',
+        argv = ['--home', str(state.root), 'run', 'development', 'preview', 'demo',
                 '--definition', str(definition_file), '--revision', '1']
         assert cli.main(argv) == 0
         output = capsys.readouterr()

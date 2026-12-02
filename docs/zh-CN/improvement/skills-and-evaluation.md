@@ -9,16 +9,16 @@
 导入会在发布和登记之前校验完整副本；针对同一项目与版本的并发或中断重试保持幂等。未登记的不完整目录树可从已核验来源恢复。如果已登记版本缺失或被篡改，导入与读取均会拒绝使用或覆盖它；请从可信备份恢复并复核证据。重新导入不会修复已登记的证据。
 
 ```bash
-ergora skill import my-project ./my-skill
-ergora skill list my-project
+ergora project skill import my-project ./my-skill
+ergora project skill list my-project
 # 修改独立来源目录，再导入候选
-ergora skill import my-project ./my-skill --hypothesis '一个可检验的改进假设'
-ergora evaluation register my-project evaluation.json
-ergora evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
-ergora evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
-ergora evaluation compare my-project BASELINE_RUN_ID CANDIDATE_RUN_ID
-ergora skill adopt my-project --baseline-run BASELINE_RUN_ID --candidate-run CANDIDATE_RUN_ID --revision 1 --reason '已审阅实际证据'
-ergora skill rollback my-project my-skill BASELINE_DIGEST --revision 2 --reason '记录回退原因'
+ergora project skill import my-project ./my-skill --hypothesis '一个可检验的改进假设'
+ergora run evaluation register my-project evaluation.json
+ergora run evaluation run my-project BASELINE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation run my-project CANDIDATE_DIGEST --suite SUITE_DIGEST
+ergora run evaluation compare my-project BASELINE_RUN_ID CANDIDATE_RUN_ID
+ergora project skill adopt my-project --baseline-run BASELINE_RUN_ID --candidate-run CANDIDATE_RUN_ID --revision 1 --reason '已审阅实际证据'
+ergora project skill rollback my-project my-skill BASELINE_DIGEST --revision 2 --reason '记录回退原因'
 ```
 
 项目维护者需提供 `evaluation.json`，示例结构如下。请按实际任务填写数据、命令和阈值：
@@ -81,21 +81,27 @@ ergora skill rollback my-project my-skill BASELINE_DIGEST --revision 2 --reason 
 
 ```bash
 ergora project bind my-project optimizer --binding optimizer-binding.json --revision CURRENT_PROJECT_REVISION
-ergora skill optimize my-project --baseline BASELINE_DIGEST --suite SUITE_DIGEST --objective '一个可衡量的改进目标' --max-evaluations 20 --max-proposals 5 --timeout 300
-ergora skill optimizations my-project
+ergora project skill optimize my-project --baseline BASELINE_DIGEST --suite SUITE_DIGEST --objective '一个可衡量的改进目标' --max-evaluations 20 --max-proposals 5 --timeout 300
+ergora project skill optimizations my-project
 ```
 
 提案命令可以接入任意模型或 Agent，但必须遵守 JSON 标准输入/输出协议：标准输入包含 `candidate.skill`（完整的 `SKILL.md`）、`feedback`、`components` 和 `objective`；标准输出为 `{"skill":"完整新版 SKILL.md","cost":0.01}`。真正的 SDK 执行 GEPA 搜索与选择，提案命令只负责生成文本。其余文件保持基线内容，来源与模型配置由项目自行维护。相对命令路径在不经过 shell 的情况下相对项目根目录解析；认证沿用命令环境变量。
 
 对于固定了执行身份的套件，GEPA 提案请求还会提供 `response.cost_unit`。提案器须在响应中以 `cost_unit` 返回该精确单位，使评价与提案成本共享同一预算。
 
+提案进程连续 300 秒没有新输出或达到搜索截止时间时停止。将进度写到标准错误，标准输出留给 JSON 响应。因无响应超时会记录 `timeout_reason: inactivity`。评测器继续使用套件配置的单用例截止时间。
+
 搜索接口会发送 `train` 与 `validation` 材料。已登记套件和归档数据的访问仍遵循文件系统权限，包括同一 Unix 用户下其他进程的访问。搜索在评价前会为每批次的去重指标用例预留槽位；部分完成的批次保留其完整预留。提案尝试在分派前计数，并保留小数级剩余时间。搜索会强制执行指标调用数、提案数、单次与总时间上限以及上报成本约束。内部错误与预算耗尽会保留状态；搜索不会自动采用候选、修改评分或执行候选自带的脚本。产生的候选仍需完整评价与人工采用。当前验证使用的是真实 GEPA 搭配确定性本地子进程，不能证明真实模型效果或泛化收益。
+
+### 检查 RSI 回顾与评测套件
+
+手动运行 RSI 回顾时，将原始已完成里程碑的 ID 和已有回顾回执传给 `check_milestone_rsi_admission`。默认每个已完成里程碑允许一次回顾。公开评测套件用 `validate_disjoint_public_suite` 检查训练集、验证集和留出集的仓库、谱系和用例输入是否独立。
 
 ### 在后续工具调用中使用
 
 ```bash
-ergora agent run my-project implementer --prompt task.md --skill my-skill --recall '相关项目约定'
-ergora skill export my-project ADOPTED_DIGEST ./export/my-skill
+ergora run agent run my-project implementer --prompt task.md --skill my-skill --recall '相关项目约定'
+ergora project skill export my-project ADOPTED_DIGEST ./export/my-skill
 ```
 
 `--skill` 读取该名称当前已采用的完整版本；`--recall` 使用当前项目的记忆后端。运行记录会保存实际的 Skill 摘要、记忆修订版本与 prompt 摘要；归档输入可用于核对其实际消费情况。回退后，下一次调用将读取恢复后的活动版本。导出会选择一个同名的新目录，不会覆盖现有项目文件；维护者可按宿主约定将其安装到项目的 `.agents/skills/` 目录。这些操作既不改变参考六阶段执行器，也不修改全局宿主配置。

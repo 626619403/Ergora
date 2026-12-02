@@ -45,7 +45,7 @@ def test_candidate_comment_commits_attempt_before_post_and_retains_exact_receipt
         # This fresh CLI process can read the committed attempt while the server
         # is handling the first POST, before any native comment is created.
         process = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(state.root),
-            'issue', 'writeback-status', 'demo', digest], capture_output=True, text=True, check=True)
+            'project', 'issue', 'writeback-status', 'demo', digest], capture_output=True, text=True, check=True)
         checkpoint = json.loads(process.stdout)
         assert checkpoint['status'] == 'unknown' and checkpoint['attempt']['intent_sha256'] == digest
         assert candidate.notes == []
@@ -237,7 +237,7 @@ def test_cli_and_protected_http_share_the_same_saved_intent(candidate, capsys):
 
     from ergora.interfaces.web import create_app
 
-    command = ['--home', str(candidate.state.root), 'issue', 'writeback-prepare', 'demo', 'task',
+    command = ['--home', str(candidate.state.root), 'project', 'issue', 'writeback-prepare', 'demo', 'task',
                '--revision', str(candidate.revision), '--run-id', 'original-run', '--candidate-sha', '6' * 40]
     assert cli.main(command) == 0
     assert json.loads(capsys.readouterr().out)['intent_sha256'] == candidate.digest
@@ -288,7 +288,7 @@ def test_published_issue_export_is_consumed_by_a_fresh_cli(source_submission, na
                             candidate_sha=candidate_sha, branch='agent/__source-candidate__', confirm=True)
     assert exported['status'] == 'exported' and exported['lease_released'] is True
     assert git(Path(registered['repo']), 'rev-parse', exported['branch']) == candidate_sha
-    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'issue']
+    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'project', 'issue']
 
     def run(*args):
         process = subprocess.run([*command, *args], check=True, capture_output=True, text=True)

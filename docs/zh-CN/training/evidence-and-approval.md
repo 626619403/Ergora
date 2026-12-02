@@ -9,13 +9,13 @@
 `show` 展示原 job 与门禁；`evidence` 进一步读取绑定到同一项目和清单的内容寻址归档，无需 Temporal SDK 或运行中的服务：
 
 ```bash
-ergora training evidence my-project EXPERIMENT_ID
-ergora training evidence my-project EXPERIMENT_ID \
+ergora run training evidence my-project EXPERIMENT_ID
+ergora run training evidence my-project EXPERIMENT_ID \
   --artifact checks/forward.json --evidence-sha256 EVIDENCE_SHA256 \
   --offset 0 --limit 12000
 # screen 先读索引，路径取 report.artifacts，摘要取 screen.result_sha256
-ergora training evidence my-project SCREEN_EXPERIMENT_ID
-ergora training evidence my-project SCREEN_EXPERIMENT_ID \
+ergora run training evidence my-project SCREEN_EXPERIMENT_ID
+ergora run training evidence my-project SCREEN_EXPERIMENT_ID \
   --artifact checks/finite.json --screen-result-sha256 SCREEN_RESULT_SHA256 \
   --offset 0 --limit 12000
 ```
@@ -34,7 +34,7 @@ Python 的 `training.application.baseline_reference(state, project_id, experimen
 
 ### 在执行未成功后读取保留的本地归档
 
-当原托管完整作业在后续执行失败前已经写出通过的本地门禁时，可使用 `ergora training evidence my-project EXPERIMENT_ID --retained-archive`。作用域由原 job 请求、启动记录、托管尝试和已保存的回收记录确定；固定报告提供原清单与内容地址。已保存的 `FAILED` 或 `CANCELLED` 结果保留原状态；缺失的原生结果保持 `null` 并要求存在未成功的执行器观察记录。该视图报告已保存的进程状态与返回码，不推断失败原因或实时状态。
+当原托管完整作业在后续执行失败前已经写出通过的本地门禁时，可使用 `ergora run training evidence my-project EXPERIMENT_ID --retained-archive`。作用域由原 job 请求、启动记录、托管尝试和已保存的回收记录确定；固定报告提供原清单与内容地址。已保存的 `FAILED` 或 `CANCELLED` 结果保留原状态；缺失的原生结果保持 `null` 并要求存在未成功的执行器观察记录。该视图报告已保存的进程状态与返回码，不推断失败原因或实时状态。
 
 `retained_archive.status: verified` 覆盖已归档的证据、门禁报告、原归档输出、清单、基线、比较器字节以及全部原索引产物。原归档输出开头的 JSON 必须与门禁的完整归档报告匹配。读取器在返回前会再次确认绑定记录与文件字节。上限为 256 个产物、单产物 16 MiB、完整读取 64 MiB。归属不完整、材料缺失、容量超限或源码漂移均返回 `unavailable` 及原因。
 
@@ -44,7 +44,7 @@ Python 的 `training.application.baseline_reference(state, project_id, experimen
 
 托管归档进程必须返回通过的持久报告，或返回匹配的已评估负结果比较报告，追踪才能启动。超时、信号中断或进程结果缺失都会保留原归档失败以供检查。经校验的负结果保留其普通失败门禁与追踪记录，不生成通过归档或追踪检查点。
 
-一旦 `retained_archive.status` 为 `verified`，即可重新运行 `ergora training evidence my-project EXPERIMENT_ID --retained-archive` 并附加 `--artifact INDEXED_PATH --evidence-sha256 RETAINED_EVIDENCE_SHA256`。路径取自 `retained_archive.archive.evidence.artifacts`，摘要取自 `retained_archive.archive.evidence_sha256`。文本窗口继续遵循 `--offset` 与 `--limit` 的 UTF-8 规则，并从 `artifact.next_offset` 续读。响应会新增顶层 `artifact` 窗口，同时保留原原生结果状态、追踪状态、围栏观察和 `archive_status: no_accepted_archive`。不可用归档、未索引路径、摘要不匹配或损坏产物均显式失败。
+一旦 `retained_archive.status` 为 `verified`，即可重新运行 `ergora run training evidence my-project EXPERIMENT_ID --retained-archive` 并附加 `--artifact INDEXED_PATH --evidence-sha256 RETAINED_EVIDENCE_SHA256`。路径取自 `retained_archive.archive.evidence.artifacts`，摘要取自 `retained_archive.archive.evidence_sha256`。文本窗口继续遵循 `--offset` 与 `--limit` 的 UTF-8 规则，并从 `artifact.next_offset` 续读。响应会新增顶层 `artifact` 窗口，同时保留原原生结果状态、追踪状态、围栏观察和 `archive_status: no_accepted_archive`。不可用归档、未索引路径、摘要不匹配或损坏产物均显式失败。
 
 在同一 GET 接口上，可将 `retained_archive=true` 与 `artifact`、`evidence_sha256`、`offset`、`limit` 组合使用。Python 的 `training.application.evidence` 接受相同关键字并传入 `retained_archive=True`。保留归档观察只读取已保存的本地文件；导出器调用、启动、重试与资源释放仍归各自原 owner 管理。基线参考、批准和轮次推进的输入依然是原已接受归档。
 
@@ -53,7 +53,7 @@ Python 的 `training.application.baseline_reference(state, project_id, experimen
 当已校验的保留归档出现 `tracking.status` 为 `raised` 或 `unknown` 时，请使用原已登记 Linux 环境以及独立观察到的原 MLflow Run ID，并从保留归档响应中取出两个 SHA-256。仅凭清单匹配不能提供 Run ID。
 
 ```bash
-ergora training tracking-observe my-project EXPERIMENT_ID \
+ergora run training tracking-observe my-project EXPERIMENT_ID \
   --evidence-sha256 RETAINED_EVIDENCE_SHA256 \
   --tracking-attempt-sha256 ORIGINAL_TRACKING_ATTEMPT_SHA256 \
   --mlflow-run-id ORIGINAL_MLFLOW_RUN_ID \
@@ -69,7 +69,7 @@ ergora training tracking-observe my-project EXPERIMENT_ID \
 原托管执行器被回收后，可选取其原 `managed-execution/attempt.json` 的原始 SHA-256 以及某次已捕获 CPU 剖析的 SHA-256。尝试摘要可在 `training execution` 输出的 `raw_sha256` 下获取；原 Job 的 `managed-execution/profile-captures` 目录按捕获摘要命名每个持久检查点。
 
 ```bash
-ergora training evidence my-project EXPERIMENT_ID \
+ergora run training evidence my-project EXPERIMENT_ID \
   --profile-attempt-sha256 ORIGINAL_RAW_ATTEMPT_SHA256 \
   --profile-capture-sha256 ORIGINAL_RAW_CAPTURE_SHA256
 ```
@@ -80,7 +80,7 @@ ergora training evidence my-project EXPERIMENT_ID \
 
 ## 多轮证据索引
 
-先用 `ergora training list my-project` 选择本项目已有的原实验。本入口只汇总原记录，既不运行实验也不推进基线。收集步骤调用原训练入口，需要已登记的训练项目和 `ergora[temporal]`，但不连接 Temporal 或模型。离线读取索引仅需核心安装。
+先用 `ergora run training list my-project` 选择本项目已有的原实验。本入口只汇总原记录，既不运行实验也不推进基线。收集步骤调用原训练入口，需要已登记的训练项目和 `ergora[temporal]`，但不连接 Temporal 或模型。离线读取索引仅需核心安装。
 
 将第一轮选择写入 `round-1.json`：
 
@@ -96,16 +96,16 @@ ergora training evidence my-project EXPERIMENT_ID \
 ```
 
 ```bash
-ergora training rounds-create my-project --definition round-1.json --directory ./rounds-1
-ergora training rounds-read ./rounds-1
+ergora run training rounds-create my-project --definition round-1.json --directory ./rounds-1
+ergora run training rounds-read ./rounds-1
 ```
 
 输出的 `sha256` 锁定完整 `rounds.json`。再以同样格式在 `round-2.json` 中写入已有实验 `exp-002` 的第二轮选择，将下方的 `PREVIOUS_INDEX_SHA256` 替换为第一步的实际输出，然后在新目录中显式追加：
 
 ```bash
-ergora training rounds-create my-project --definition round-2.json --directory ./rounds-2 \
+ergora run training rounds-create my-project --definition round-2.json --directory ./rounds-2 \
   --previous ./rounds-1 --previous-sha256 PREVIOUS_INDEX_SHA256
-ergora training rounds-read ./rounds-2 --sha256 NEW_INDEX_SHA256
+ergora run training rounds-read ./rounds-2 --sha256 NEW_INDEX_SHA256
 ```
 
 旧轮次的原观察和前驱身份完整保留，不重采也不覆盖。同一个原实验不能重复计作两轮。初始 `initial_anchor` 与每轮 `comparison` 分开记录：其中 `baseline_commit` 是实际比较参考，`candidate_commit` 是本轮候选，均取自原清单。当前原注册表不支持隐式基线推进；第一版索引仅接受同一原基线、工作负载和已登记项目。当前基线是否匹配仍通过原观察单独记录；索引无法把历史不匹配变成批准资格。
@@ -121,10 +121,10 @@ ergora training rounds-read ./rounds-2 --sha256 NEW_INDEX_SHA256
 请先读取原归档证据，显式确认项目修订号、完整原 `submission` 的 `run_id` 以及完整证据 SHA：
 
 ```bash
-ergora training approve my-project EXPERIMENT_ID --revision REVISION \
+ergora run training approve my-project EXPERIMENT_ID --revision REVISION \
   --run-id RUN_ID --evidence-sha256 EVIDENCE_SHA256 --confirm
-ergora training approval my-project EXPERIMENT_ID
-ergora training resume-approve my-project EXPERIMENT_ID --revision REVISION \
+ergora run training approval my-project EXPERIMENT_ID
+ergora run training resume-approve my-project EXPERIMENT_ID --revision REVISION \
   --intent-sha256 ORIGINAL_INTENT_SHA256 --confirm
 ```
 

@@ -147,7 +147,7 @@ export function researchView(data, base, { refresh }) {
       "持久调度",
       `当前调度工具：${bindingFor(data, "scheduler").tool}`,
       pre(
-        `ergora research worker ${data.project.id}\nergora research schedule ${data.project.id} create docs-check --url https://example.com/official-doc --interval 86400\nergora research schedule ${data.project.id} trigger docs-check\nergora research schedule ${data.project.id} resume docs-check`,
+        `ergora project research worker ${data.project.id}\nergora project research schedule ${data.project.id} create docs-check --url https://example.com/official-doc --interval 86400\nergora project research schedule ${data.project.id} trigger docs-check\nergora project research schedule ${data.project.id} resume docs-check`,
       ),
       node(
         "p",

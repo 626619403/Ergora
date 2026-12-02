@@ -7,7 +7,7 @@
 Ergora 维护了性能分析、实验设计、算子设计与测量审查的定义和组合；参见[改进工作流指南](../improvement/workflow.md)和[Agent 定义](../definitions/agents.md#内置专家)。十九个方法入口保留十九个逻辑方法专家角色：[十六个优化方向专家与三个支持专家](../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#sixteen-optimization-directions-and-three-support-roles)。性能剖析（profiling）和性能诊断是复用 `ergora-performance-analyst@2.3.1` 的两个独立逻辑支持角色；算子专题复用 `kernel-designer`；公共实验设计与测量审查保持独立。引用论文或 Skill 不会导入完整的原生 Agent 工作流；Forge 等工具仍需单独适配与准入。
 
 ```bash
-ergora composition install-preset optimization-performance-diagnosis
+ergora workflow install-preset optimization-performance-diagnosis
 ```
 
 请使用安装返回的完整 `root` 引用准备清单。根为 `ergora-opt-performance-diagnosis-proposal@1.2.2`；`root/specialist` 绑定 `ergora-performance-analyst@2.3.1`，并配有 `root/design` 和 `root/measurement/review`。诊断专家附带标准 [`ergora-performance-diagnosis`](../../../src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis/SKILL.md)：先固定能够复现同一症状的反馈命令，再按实际格式、版本、阶段与硬件选用现有报告读取工具。缺少可比证据时保留 `unknown`，并向原 runner 请求有界补充测量。
@@ -17,7 +17,7 @@ ergora composition install-preset optimization-performance-diagnosis
 如果只需要导入项目级 Skill，可在登记真实项目后于本仓库检出根目录执行：
 
 ```bash
-ergora skill import my-project \
+ergora project skill import my-project \
   src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis
 ```
 
@@ -25,7 +25,7 @@ ergora skill import my-project \
 
 ## 独立优化方向子模板
 
-请将每项任务路由给对应的既有方向 owner，再选用适用的方法配方；专家无需加载所有方向的材料。三个支持角色分别是性能诊断、性能剖析和显存快照。TP/DP/PP 重叠、MoE 分发器（dispatcher）选择与 MoE 重叠仍是三个独立优化方向，各配一位专家。高效 SDPA 归属算子/注意力 owner。当某位 owner 繁忙时，应将相关任务排在其后，不要为同一任务、后端或方法另起一名专家。请通过 `ergora composition presets` 及所选根的发布回执查看当前实际版本，各方向根并不共用同一版本号。普通三叶根包含 `root/specialist`、`root/design` 与 `root/measurement/review`；专家方法与上下文归对应专家所有，设计与测量审查保持各自合同。低精度方向额外保留前驱 `root/kernel`；算子专题的 `root/specialist` 本身已是 `kernel-designer`，不额外增加该节点。这些裸方法根仅提供有界专题提案，不授予在已指派方向中再实例化额外专家的权限。完整优化会将选定方向作为公共根的实际后代纳入，同时继承完整的公共 Skill 和环境记录。
+请将每项任务路由给对应的既有方向 owner，再选用适用的方法配方；专家无需加载所有方向的材料。三个支持角色分别是性能诊断、性能剖析和显存快照。TP/DP/PP 重叠、MoE 分发器（dispatcher）选择与 MoE 重叠仍是三个独立优化方向，各配一位专家。高效 SDPA 归属算子/注意力 owner。当某位 owner 繁忙时，应将相关任务排在其后，不要为同一任务、后端或方法另起一名专家。请通过 `ergora workflow presets` 及所选根的发布回执查看当前实际版本，各方向根并不共用同一版本号。普通三叶根包含 `root/specialist`、`root/design` 与 `root/measurement/review`；专家方法与上下文归对应专家所有，设计与测量审查保持各自合同。低精度方向额外保留前驱 `root/kernel`；算子专题的 `root/specialist` 本身已是 `kernel-designer`，不额外增加该节点。这些裸方法根仅提供有界专题提案，不授予在已指派方向中再实例化额外专家的权限。完整优化会将选定方向作为公共根的实际后代纳入，同时继承完整的公共 Skill 和环境记录。
 
 每一轮都应依据当前可信剖析与源码流图瓶颈证据选择最需要的子集；目录并不要求同时启动全部十九个角色或填满无关方向。完成当前方向的约定任务、配对测量与清理后，再根据剩余证据决定下一优先级并交接给对应的既有或新方向 owner，同时让原专家保留在原方向。须保留必需阶段、质量门禁及原准入与预算；参见[完整交接策略](../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#profile-driven-direction-selection-and-handoff)。
 
@@ -55,12 +55,12 @@ ergora skill import my-project \
 以容量诊断为例，先准备好项目、后端、根授权文件和真实 UTF-8 任务正文，再运行原命令：
 
 ```bash
-ergora composition install-preset optimization-memory-tuning
-ergora composition show ergora-opt-memory-tuning-proposal 1.2.2
-ergora composition prepare-manifest ergora-opt-memory-tuning-proposal 1.2.2 --grant ./grant.json --directory ./memory-manifest
-ergora composition prepare-from-manifest ./memory-manifest root/specialist --task ./memory-task.txt --directory ./memory-specialist --max-prompt-bytes 100000
-ergora composition check-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "显式指定专家后端"
-ergora composition run-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "显式指定专家后端" --timeout 600
+ergora workflow install-preset optimization-memory-tuning
+ergora workflow show ergora-opt-memory-tuning-proposal 1.2.2
+ergora workflow prepare-manifest ergora-opt-memory-tuning-proposal 1.2.2 --grant ./grant.json --directory ./memory-manifest
+ergora workflow prepare-from-manifest ./memory-manifest root/specialist --task ./memory-task.txt --directory ./memory-specialist --max-prompt-bytes 100000
+ergora workflow check-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "显式指定专家后端"
+ergora workflow run-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "显式指定专家后端" --timeout 600
 ```
 
 请从精确根读取授权的 `permissions`/`limits`，并按[完整清单准备](../definitions/workflows/compose.md#保存和分享完整组合)完成配置。如需额外权限，必须先修订所有相关父级上限，再修订子模板；任务文本无法提权。请提供实际代码、配置与依赖版本、模型及 token/batch、精度/优化器/PEFT、网格/rank、失败阶段以及原 trace/快照/峰值、目标与独立数值/质量门禁、允许变更、资源/时间预算和恢复要求。缺口一律标为 `unknown`，切勿编造测量数据。

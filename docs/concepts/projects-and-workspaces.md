@@ -39,7 +39,7 @@ Every later receipt binds `project = "demo-opt"` and its revision number (`revis
 
 ## Candidate branches and backup boundaries
 
-Formal development tasks export reviewable changes to a separate local branch rather than pushing or merging upstream. Control-home backups (`ergora state backup --offline`) cover only `$ERGORA_HOME`. Complete disaster recovery requires backing up `$ERGORA_HOME`, external `STATE`, the Temporal database, and business Git repositories during the same offline window.
+Formal development tasks export reviewable changes to a separate local branch rather than pushing or merging upstream. Control-home backups (`ergora ops state backup --offline`) cover only `$ERGORA_HOME`. Complete disaster recovery requires backing up `$ERGORA_HOME`, external `STATE`, the Temporal database, and business Git repositories during the same offline window.
 
 ## Next reading
 

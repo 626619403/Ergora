@@ -9,14 +9,14 @@
 若已有持久数据，在停止相关工作后执行以下命令（Windows PowerShell 路径示例见[Windows 升级与备份](windows.md#升级备份与卸载)）：
 
 ```bash
-ergora state info
-ergora state backup "$HOME/ergora-backups/snapshot-001" --offline
-ergora state verify-backup "$HOME/ergora-backups/snapshot-001"
+ergora ops state info
+ergora ops state backup "$HOME/ergora-backups/snapshot-001" --offline
+ergora ops state verify-backup "$HOME/ergora-backups/snapshot-001"
 ```
 
 备份目录必须是数据目录之外的新目录。工具保存一致的数据库快照、普通文件、文件权限模式与空目录，校验 Skill 与来源快照的领域身份，并返回清单 SHA。它不会提前升级旧库；无数据时 `state info` 也不会创建数据库。`--offline` 表示你已停止所有写入者，工具不会代为停止服务或外部作业。
 
-恢复前先将现有数据目录移往他处保留，再运行 `ergora state restore BACKUP_DIRECTORY --offline`；使用自定义数据目录时加上全局选项 `ergora --home ORIGINAL_HOME state restore ...`。首版恢复要求同平台、原绝对路径且目标尚不存在；仅在校验、复制并二次校验通过后才发布目录，绝不覆盖已有目标，同时保留 JSON 中的绝对路径与证据摘要。业务仓库与外部服务须单独恢复和对账；ReMe 可通过 `ergora memory sync PROJECT --rebuild` 重建检索投影。
+恢复前先将现有数据目录移往他处保留，再运行 `ergora ops state restore BACKUP_DIRECTORY --offline`；使用自定义数据目录时加上全局选项 `ergora --home ORIGINAL_HOME ops state restore ...`。首版恢复要求同平台、原绝对路径且目标尚不存在；仅在校验、复制并二次校验通过后才发布目录，绝不覆盖已有目标，同时保留 JSON 中的绝对路径与证据摘要。业务仓库与外部服务须单独恢复和对账；ReMe 可通过 `ergora project memory sync PROJECT --rebuild` 重建检索投影。
 
 安装包版本与数据版本分别管理。当前数据库 schema 为 6；即便两个安装都报告版本号 `0.1.0`（或预发布旧版 `0.2.0` 构建），也应保留完整源码提交、安装 profile、解释器与依赖版本。升级前请同时保留应用与数据副本：从选定的固定源码重新运行原安装器来更新应用；在已有虚拟环境中于相同版本号 `0.1.0` 的提交间重装，或从预发布旧版 `0.2.0` 切换至 `0.1.0` 时，先同步依赖，再执行 `pip install --force-reinstall --no-deps .`（或指向目标 wheel）强制刷新主包，避免 pip 跳过安装。回退须同时使用兼容旧应用与对应的完整状态备份；若新版本已产生数据，应先另存新状态以免旧快照成为唯一副本。完整应用目录可能包含解释器符号链接，不能直接搬移 venv 目录到新路径继续使用。
 

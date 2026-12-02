@@ -7,7 +7,7 @@ English · [简体中文](../zh-CN/development/evidence-and-export.md) · [Docum
 For tasks created through the unified entry point with their original submission receipt saved, read evidence references together after the original run is closed with no successor run:
 
 ```bash
-ergora task evidence my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development evidence my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 API: `GET /api/projects/PROJECT_ID/tasks/TASK_ID/evidence?run_id=RUN_ID&timeout=20`. Use the registered complete Linux/WSL2 runtime. The query budget is 1–60 seconds, with another 5 seconds from the parent process; local contract prechecks are separate. Timeout, oversized responses or wrong ownership cause explicit failure rather than returning a partial index presented as complete.
@@ -27,7 +27,7 @@ The `budget` field still projects the same frozen profile's `limits`, stage wait
 When the original run is closed and the index above has complete materials, explicitly collect them into a new local file. Use the registered complete Linux/WSL2 runtime without starting a worker or rerunning an agent:
 
 ```bash
-ergora task handoff my-project TASK_ID --run-id RUN_ID --output ./task-handoff.zip --timeout 20
+ergora run development handoff my-project TASK_ID --run-id RUN_ID --output ./task-handoff.zip --timeout 20
 ```
 
 Collection reads only artifacts referenced by the original index and receipts. It does not scan the environment, credentials, arbitrary user directories or the whole repository. Missing/damaged materials or additional jobs cause collection to be rejected. Original business failure or cancellation does not prevent handing off complete materials and is not rewritten as success. A temporary file in the same directory is completed and then published with create-only semantics, refusing to overwrite an existing target; a local filesystem supporting hard links is required. Ordinary exceptions clean up temporary files. After forced process termination, first inspect the target and `.ergora-handoff-*` remnants in the same directory, and confirm that no collection process is still running before handling them. The query budget is 1–60 seconds, plus 5 seconds from the parent process. A timeout does not guarantee that the file has not been published. Check an existing target first rather than blindly overwriting it.
@@ -35,8 +35,8 @@ Collection reads only artifacts referenced by the original index and receipts. I
 Recipients need only the base `ergora` installation and can run on native Windows or Linux without a control database, SDK or online services:
 
 ```bash
-ergora handoff verify ./task-handoff.zip
-ergora handoff verify ./task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
+ergora run handoff verify ./task-handoff.zip
+ergora run handoff verify ./task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 ```
 
 The optional `--sha256` accepts an independently obtained 64-character lowercase hexadecimal digest of the complete packet. A match gives `external_sha256: matches`; omitting it gives `not_recorded`. Success outputs `status: verified`, packet/manifest digests, project/original-run/candidate references and the original outcome. `verification_scope: packet_bytes_and_declared_internal_identities` proves only that the packet's bytes, digests and declared spec/request/profile/binding, job/receipt/material relationships match. `origin_authenticated: false` and `execution_success: null` remain unchanged. The packet does not carry complete creation/submission intents, service history, context or Git objects; their SHAs are only references. Offline verification cannot authenticate the original executor, verify history counts or review independence, replay execution or recheck candidate code. An external SHA does not itself constitute a signature or source authentication.
@@ -51,7 +51,7 @@ For a formal task, first “Read original run”, then select “Evidence, budge
 
 The original job directory displays 20 entries per page. “Original job receipts and materials” reuses the original receipt window; select and explicitly read text there. Indexes, complete contracts and material content are displayed as text. Failed rereading retains the previous observation and marks failure. Closing and reopening starts empty, without automatic polling, retries or body prefetching.
 
-“Collect and download handoff package” needs no prior index read. The page calls the [handoff collection interface](#collect-and-verify-handoff-packets-offline), checks actual response bytes and digest headers, then gives the bytes to the browser for saving. A success message does not prove a file reached disk; check browser downloads and the save location. The page displays full-package SHA, bytes and an `ergora handoff verify` command. Independently verify provenance, original outcome and candidate. Both server and browser buffer package bytes; download is not streaming. Failure does not trigger this download; any older download information describes only a previous operation.
+“Collect and download handoff package” needs no prior index read. The page calls the [handoff collection interface](#collect-and-verify-handoff-packets-offline), checks actual response bytes and digest headers, then gives the bytes to the browser for saving. A success message does not prove a file reached disk; check browser downloads and the save location. The page displays full-package SHA, bytes and an `ergora run handoff verify` command. Independently verify provenance, original outcome and candidate. Both server and browser buffer package bytes; download is not streaming. Failure does not trigger this download; any older download information describes only a previous operation.
 
 Closing/replacing the window, editing the run or switching task/project prevents late indexes from updating the page and late packages from triggering a download. It does not revoke a read-only collection the server has already sent. A busy window prevents concurrent reads/downloads. These operations do not automatically start services, workers or models, publish a fence, release a lease, approve a candidate or rewrite the original cancellation result.
 
@@ -60,7 +60,7 @@ Closing/replacing the window, editing the run or switching task/project prevents
 For a task created through the unified entry point with its original submission receipt saved, use the fixed original run to read complete history, original job requests, trusted terminal receipts and an existing fence:
 
 ```bash
-ergora task external-status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development external-status my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 API: `GET /api/projects/PROJECT_ID/tasks/TASK_ID/external-status?run_id=RUN_ID&timeout=20`. The original run must be closed and still the latest run of that workflow ID; continued-as-new and other subsequent runs are unsupported. Use the registered complete Linux/WSL2 runtime. The budget is 1–60 seconds, with another 5 seconds for the parent process and separate local contract preflight.
@@ -76,10 +76,10 @@ The query saves no tool-run record, publishes no fence and releases no lease: `l
 This applies only to unified-entry tasks with saved submission receipts. First use `task status --run-id RUN_ID` to confirm the original run finished with outcome `REVIEW_READY`. Review its exact candidate and trusted-check/independent-review evidence, then explicitly specify a local target branch:
 
 ```bash
-ergora task export my-project TASK_ID --revision 1 --run-id RUN_ID --candidate-sha CANDIDATE_SHA --branch agent/TASK_ID --confirm --timeout 20
-ergora task export-status my-project TASK_ID
+ergora run development export my-project TASK_ID --revision 1 --run-id RUN_ID --candidate-sha CANDIDATE_SHA --branch agent/TASK_ID --confirm --timeout 20
+ergora run development export-status my-project TASK_ID
 # After interruption, read export-status first; resume with original intent_sha256 and current project revision:
-ergora task resume-export my-project TASK_ID --revision 1 --intent-sha256 EXPORT_SHA --confirm --timeout 20
+ergora run development resume-export my-project TASK_ID --revision 1 --intent-sha256 EXPORT_SHA --confirm --timeout 20
 ```
 
 One task saves one immutable export target. Repeated export returns its original record, without changing run, candidate or branch. `prepared` means no write-ahead checkpoint exists; explicit resume can continue. `unknown` means the original result digest was saved; recovery only checks the original run/outcome and actual branch, without refetching or creating it. A missing branch returns `unknown/branch_not_found`, avoiding resurrection of a manually deleted branch. Retain the original record and reconcile manually. An existing branch pointing elsewhere, changed original result or conflicting record is explicitly refused.

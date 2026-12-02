@@ -29,20 +29,20 @@ Goal Mode extends the same two-step lock contract to top-level goal supervision.
   - Operators create, lock, observe, and accept one `fixed-check` goal through `campaign preview`, `campaign create --confirm`, `campaign observe-check --confirm`, `campaign record-acceptance --confirm`, and `campaign status --online`. See [Campaign goals](../improvement/campaigns.md#record-a-goal-with-a-fixed-check).
   - In the Web Console Goal drawer, enter the original Campaign ID to read `GET /api/projects/{project_id}/campaigns/{campaign_id}/goal?online=true`. The backend returns the saved goal and the visible original run and Workflow status (`status`, `parent_task_id`, `task_id`, `receipt_sha256`, `state_source`).
 - **TUI local session scope and remaining backend work (`ERG-GOAL-01`)**:
-  - `ergora tui` `/goal <objective>` and `/goal confirm` keep a **local session** draft and lock contract (`scope: local_session`, `enforcement: local_session_only`) with an `/exit` guard while locked.
+  - `ergora ui terminal` `/goal <objective>` and `/goal confirm` keep a **local session** draft and lock contract (`scope: local_session`, `enforcement: local_session_only`) with an `/exit` guard while locked.
   - Broader template goal propagation and an external authenticated acceptance publisher remain tracked in [Active Plan](../PLAN.md). Neither the TUI nor the browser fabricates backend Goal Mode state.
 
 ## Original-identity recovery
 
 When a run times out, crashes, or returns an uncertain external status, Ergora preserves the original task ID, run ID, `intent_sha256`, and saved `runs/` files in `$ERGORA_HOME`.
 
-- **Leaf runs**: Run `ergora composition inspect-run PROJECT RUN_ID` offline. Even when `run.status` is `failed`, `inspect-run` returns exit `0` so you can read `input.available`, `prompt.available`, and `result.available`.
+- **Leaf runs**: Run `ergora run graph leaf PROJECT RUN_ID` offline. Even when `run.status` is `failed`, `inspect-run` returns exit `0` so you can read `input.available`, `prompt.available`, and `result.available`.
 - **Formal tasks and training runs**: Reconcile external status and recover using the original recorded ID or `intent_sha256` instead of starting a duplicate run.
 - **Unsuccessful training experiments**: Inspect the retained local archive through the read-only archive reader before changing code or budgets.
 
 ## Offline stack backups
 
-Stop all writers first. Back up `$ERGORA_HOME` with `ergora state backup "$BACKUP/control" --offline` and inspect the backup with `ergora state verify-backup "$BACKUP/control"`. For full task recovery, archive external `STATE`, the Temporal database, and business Git repositories during the same offline window.
+Stop all writers first. Back up `$ERGORA_HOME` with `ergora ops state backup "$BACKUP/control" --offline` and inspect the backup with `ergora ops state verify-backup "$BACKUP/control"`. For full task recovery, archive external `STATE`, the Temporal database, and business Git repositories during the same offline window.
 
 ## Next reading
 

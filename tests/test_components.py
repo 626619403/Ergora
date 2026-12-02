@@ -185,7 +185,7 @@ class AbsentSDKs(importlib.abc.MetaPathFinder):
             raise ImportError('optional SDK deliberately unavailable')
 sys.meta_path.insert(0, AbsentSDKs())
 from ergora.interfaces.cli import main
-raise SystemExit(main(['--home', sys.argv[1], 'templates', 'list']))
+raise SystemExit(main(['--home', sys.argv[1], 'workflow', 'templates', 'list']))
 '''
     result = subprocess.run([sys.executable, "-c", program, str(tmp_path / "data")], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr

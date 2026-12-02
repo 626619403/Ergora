@@ -11,8 +11,8 @@ Select `optimization-report` for the explicitly versioned author/root `@2.0.2`, 
 Supply the complete original task, algorithm/computation/data-flow analysis (for example, the original `training-flow-map` result), redundancy evidence, baseline and every retained trial's full configuration, actual output locations, raw measurements and quality checks. The report proceeds from scope/objective to source flow and redundancy hypotheses, then comparable baseline/candidate tables, diagnosis, decisions and remaining bottlenecks. It preserves complete combined settings, negative results, missing evidence and measured/estimated/unverified distinctions. Different phases, hardware or useful work use separate tables; MFU is optional. This author does not run the flow-map predecessor or measure performance.
 
 ```bash
-ergora composition install-preset optimization-report
-ergora composition show ergora-evidence-report 2.0.2 --material
+ergora workflow install-preset optimization-report
+ergora workflow show ergora-evidence-report 2.0.2 --material
 ```
 
 Then use the grant and explicit invocation flow below, replacing the `prepare-manifest` version with `2.0.2` and choosing fresh manifest/input/output directories. Original evidence, static HTML checks and explicit result export retain the same obligations. The report does not validate the workload or establish performance acceptance.
@@ -41,8 +41,8 @@ For public output, prepare shareable source content and logical identifiers firs
 Reuse the [complete manifest and single-leaf input](../definitions/workflows/leaf-calls.md#prepare-complete-single-leaf-input). [Register the project](../projects/registration.md) and authenticate the actual backend first. Importing definitions publishes only to the local definition library; it does not install a CLI, change project bindings or grant execution permission.
 
 ```bash
-ergora composition install-preset evidence-report
-ergora composition show ergora-evidence-report 1.0.2 --material
+ergora workflow install-preset evidence-report
+ergora workflow show ergora-evidence-report 1.0.2 --material
 ```
 
 Save `report-grant.json` with the new root's exact read-only ceiling:
@@ -56,15 +56,15 @@ Save `report-grant.json` with the new root's exact read-only ceiling:
 ```
 
 ```bash
-ergora composition prepare-manifest ergora-evidence-report 1.0.2 \
+ergora workflow prepare-manifest ergora-evidence-report 1.0.2 \
   --grant ./report-grant.json --directory ./report-manifest
-ergora composition prepare-from-manifest ./report-manifest root/author \
+ergora workflow prepare-from-manifest ./report-manifest root/author \
   --task ./report-task.md --directory ./report-input --max-prompt-bytes 250000
-ergora composition verify-input ./report-input --material
-ergora composition check-input my-project ./report-input --mode text-only --backend codex
-ergora composition run-input my-project ./report-input --mode text-only --backend codex \
+ergora workflow verify-input ./report-input --material
+ergora workflow check-input my-project ./report-input --mode text-only --backend codex
+ergora workflow run-input my-project ./report-input --mode text-only --backend codex \
   --backend-reason "Explicit report author selection" --timeout 300
-ergora composition inspect-run my-project RUN_ID > ./report-observation.json
+ergora run graph leaf my-project RUN_ID > ./report-observation.json
 ```
 
 The full Skill is self-contained and can be inlined in text-only mode, without MCP attachments or new tool grants. `max-prompt-bytes` limits the complete UTF-8 prompt; it does not promise model capacity. The bundled author requires Codex `gpt-6.2-sol` with at least `high` reasoning effort; overrides must satisfy that definition minimum. Other-backend examples apply to custom definitions without this minimum and still require actual role/mode admission. Supply the operator's existing provider configuration through `--codex-config` when needed; templates store no provider credentials. Checking admission does not call the model or establish installation/authentication. There is no automatic failure fallback or implicit resend. Retain failed/unknown/timed-out original runs and reconcile through their original owner.

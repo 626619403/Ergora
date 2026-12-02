@@ -21,12 +21,28 @@ Default source is `~/.local/share/ergora-tools/forgekernel`. Installation pins i
 
 ```bash
 ergora project bind my-project kernel --binding kernel.json --revision CURRENT_REVISION
-ergora kernel plan my-project
-ergora kernel prepare my-project
-ergora kernel list my-project
-ergora kernel status my-project CAMPAIGN_ID
-ergora kernel run my-project CAMPAIGN_ID --timeout 3600
+ergora tools native forgekernel plan my-project
+ergora tools native forgekernel prepare my-project
+ergora tools native forgekernel list my-project
+ergora tools native forgekernel status my-project CAMPAIGN_ID
+ergora tools native forgekernel run my-project CAMPAIGN_ID --timeout 3600
 ```
+
+### Use the generator in a workflow
+
+Add **Generate kernel candidate** in the Workflow v2 editor, or declare this node in `workflow.json`.
+
+```json
+{
+  "id": "generate",
+  "operation": "tool",
+  "capability": "kernel.generate",
+  "depends_on": [],
+  "inputs": {"request": {"input": "kernel-request"}}
+}
+```
+
+Declare the root port `kernel-request` and supply `{"kernel-request":{"campaign_id":"CAMPAIGN_ID"}}` in the run input file. Select the original prepared campaign. Run the frozen manifest with `ergora workflow run PROJECT MANIFEST --manifest-digest SHA256 --inputs FILE --directory RUN_DIR --max-prompt-bytes 100000 --allow-tool kernel.generate`. Pass `generate.result` to a downstream reviewer or export it for the independent correctness and performance workflow. The port carries the original candidate path and SHA-256 and the campaign ID. Use `ergora run graph inspect` to locate the native receipt. For interrupted work, use `ergora tools native forgekernel status PROJECT CAMPAIGN_ID` to inspect the original campaign. The standalone route uses the existing local process stop mechanism and reports the native outcome as uncertain when cleanup is unconfirmed.
 
 The same operations appear in “Workflow design → Training optimization experiments → Native kernel candidates”. `plan` checks/displays the native plan; `prepare` only creates/freezes a native campaign. `run` invokes models/GPU and explicitly continues that same campaign; `status` checks native state. The Ergora-ID/native-directory mapping is persistent. Changing current project bindings does not alter existing campaigns.
 

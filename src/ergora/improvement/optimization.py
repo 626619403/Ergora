@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import ergora.definitions.skills as skill_assets
 import ergora.improvement.evaluation as evaluation
+import ergora.improvement.rsi_policy as rsi_policy
 from ergora.configuration import catalog as components
 from ergora.definitions.bundles import parse_json
 from ergora.runtime import processes
@@ -148,7 +149,7 @@ def optimize(state: State, project_id: str, baseline_digest: str, suite_digest: 
                    "objective": objective, "response": {"skill": "complete SKILL.md text", "cost": "nonnegative reported cost"}}
         if cost_unit is not None:
             request["response"]["cost_unit"] = cost_unit
-        remaining = min(300, deadline - time.monotonic())
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
             document["status"] = "budget_exhausted"
             raise ValueError("Optimization time budget exhausted")
@@ -156,9 +157,11 @@ def optimize(state: State, project_id: str, baseline_digest: str, suite_digest: 
         persist()
         outcome = processes.run(binding["proposer_argv"], Path(state.project(project_id)["repo"]),
                                 directory / f"proposal-{document['proposals']}", remaining, json.dumps(request),
-                                deadline=deadline)
+                                deadline=deadline, inactivity_timeout=rsi_policy.PROPOSER_INACTIVITY_SECONDS)
         if outcome["status"] != "succeeded":
             document["status"] = outcome["status"]
+            if "timeout_reason" in outcome:
+                document["timeout_reason"] = outcome["timeout_reason"]
             persist()
             raise ValueError("Candidate proposer did not complete successfully")
         output = Path(outcome["output"]) / "stdout.txt"

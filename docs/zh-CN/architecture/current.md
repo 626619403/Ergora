@@ -10,7 +10,7 @@ Ergora（`0.1.0` 初始开源版本）将项目契约、可组合专家 Agent、
 
 Ergora 以包版本 `0.1.0` 发布，同时独立管理控制平面 SQLite 架构版本（`v6`，保留对旧版预发布 `0.2.0` 数据库的迁移兼容性）以及结构化格式模式；详见[状态迁移](state-migrations.md)。仓库验证由三套 GitHub Actions 工作流分别承担：
 
-- **Portability CI**（`.github/workflows/portability.yml`）：在 Linux（通过 `scripts/ci/linux-groups.json` 分片）与 Windows（`all` 全量，外加 PowerShell 5.1 安装与升级校验）上构建并安装 wheel，同时校验随包参考资产（`ergora reference verify`）。
+- **Portability CI**（`.github/workflows/portability.yml`）：在 Linux（通过 `scripts/ci/linux-groups.json` 分片）与 Windows（`all` 全量，外加 PowerShell 5.1 安装与升级校验）上构建并安装 wheel，同时校验随包参考资产（`ergora ops reference verify`）。
 - **Quality Gates**（`.github/workflows/quality-gates.yml`）：运行快速的静态代码检查、复杂度检查、Pyright 类型检查、架构边界门禁与仓库治理门禁。
 - **Campaign Temporal CI**（`.github/workflows/campaign-temporal.yml`）：基于经 SHA-256 校验的固定版本 Temporal CLI 二进制文件，运行独立的真实 Temporal Campaign Worker 替换回归套件。
 

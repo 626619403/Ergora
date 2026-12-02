@@ -246,7 +246,7 @@ def test_cli_and_api_share_confirmed_export_and_original_digest_recovery(export_
     assert client.post(uri, json=body).status_code == 403
     for invalid in ({'revision': True}, {'confirm': 1}, {'timeout': True}, {'candidate_sha': 'bad'}):
         assert client.post(uri, json={**body, **invalid}, headers=headers).status_code == 422
-    args = ['--home', str(export_task[0].root), 'task']
+    args = ['--home', str(export_task[0].root), 'run', 'development']
     assert cli.main([*args, 'export-status', 'demo', 'new-task']) == 0
     monkeypatch.setenv('ERGORA_TEST_EXPORT_SCENARIO', 'after-update-ref')
     assert client.post(uri, json=body, headers=headers).status_code == 400

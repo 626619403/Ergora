@@ -33,7 +33,7 @@ def plan_file(path, expiry, **fields):
 
 
 def campaign_args(state, operation, campaign, *extra):
-    return ['--home', str(state.root), 'campaign', operation, 'demo', campaign, *map(str, extra)]
+    return ['--home', str(state.root), 'run', 'campaign', operation, 'demo', campaign, *map(str, extra)]
 
 
 def create_args(state, campaign, path, revision, sha):
@@ -917,6 +917,25 @@ def test_campaign_goal_policy_requires_a_bound_fixed_check(tmp_path):
             read_plan(path, changed)
 
 
+def test_fixed_check_publisher_uses_only_leaf_acceptance_authority(tmp_path):
+    from ergora.campaigns.records import read_plan
+
+    path, expiry = tmp_path / 'goal.json', int(time.time()) + 120
+    fields = _goal_plan_fields(2)
+    contract = fields['acceptance_contracts'][0]
+    contract['fixed_check_publisher'] = {'name': 'build', 'secret_env': 'BUILD_SECRET', 'task_id': 'check'}
+    assert read_plan(path, plan_file(path, expiry, **fields))['acceptance_contracts'] == [contract]
+    for change, reason in (
+        ({'authorized_deciders': ['publisher:build']}, 'outside authorized_deciders'),
+        ({'declared_obligations': ['followup']}, 'standalone manually observed fixed-check contract'),
+        ({'required_human_approval': {'approver': 'operator', 'plan_sha256': 'a' * 64, 'candidate_sha': 'a' * 40}},
+         'standalone manually observed fixed-check contract'),
+    ):
+        sha = plan_file(path, expiry, **{**fields, 'acceptance_contracts': [{**contract, **change}]})
+        with pytest.raises(ValueError, match=reason):
+            read_plan(path, sha)
+
+
 def test_campaign_goal_status_reports_original_expiry():
     output = {'plan': _goal_plan_fields(2), 'workflow_state': {'phase': 'expired'}}
     assert application._goal_status(output) == {
@@ -928,8 +947,11 @@ def test_campaign_goal_status_reports_original_expiry():
 
 
 @pytest.mark.skipif(not os.environ.get('ERGORA_TEST_TEMPORAL_BIN'), reason='Requires the optional local Temporal CLI')
-def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registration, tmp_path, monkeypatch):
+@pytest.mark.parametrize('publisher', [False, True], ids=['unix-operator', 'fixed-check-publisher'])
+def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registration, tmp_path, monkeypatch, publisher):
     pytest.importorskip('temporalio')
+    import hmac
+
     from temporalio.testing import WorkflowEnvironment
 
     from ergora.campaigns.records import identity
@@ -938,7 +960,14 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
     registrations.register(state, definition, 0)
     fields = _goal_plan_fields(2)
     decider = f'unix:{os.geteuid()}'
-    fields['acceptance_contracts'][0]['authorized_deciders'] = [decider]
+    contract = fields['acceptance_contracts'][0]
+    contract['authorized_deciders'] = [decider]
+    secret = os.urandom(32).hex()
+    if publisher:
+        contract['fixed_check_publisher'] = {
+            'name': 'verify-candidate', 'secret_env': 'ERGORA_TEST_PUBLISHER_SECRET', 'task_id': 'check',
+        }
+        monkeypatch.setenv('ERGORA_TEST_PUBLISHER_SECRET', secret)
     source = fields['tasks'][0]['source']
     plan = tmp_path / 'goal.json'
     decision_file = tmp_path / 'decision.json'
@@ -952,9 +981,22 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
 
     monkeypatch.setattr(application, '_read_original_check', read_check)
 
-    async def submit_decision(decision, command_id, *, expect=0):
+    async def submit_decision(decision, command_id, *, expect=0, campaign='goal'):
         decision_file.write_text(json.dumps(decision), encoding='utf-8')
-        args = campaign_args(state, 'record-acceptance', 'goal', decision_file, '--command-id', command_id, '--confirm')
+        args = campaign_args(state, 'record-acceptance', campaign, decision_file, '--command-id', command_id, '--confirm')
+        process = await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'ergora', *args],
+                                          capture_output=True, text=True, timeout=20)
+        assert process.returncode == expect, process.stderr or process.stdout
+        return json.loads(process.stdout) if expect == 0 else process.stderr
+
+    async def submit_publication(packet, *, expect=0, tamper=False, bad_key=False, campaign='goal'):
+        body = json.dumps(packet).encode()
+        key = 'invalid' if bad_key else secret
+        digest = hmac.digest(key.encode(), b'ergora:fixed-check-acceptance:v1\n' + body, 'sha256').hex()
+        request, signature = tmp_path / 'publication.json', tmp_path / 'publication.sha256'
+        request.write_bytes(body + b'\n' if tamper else body)
+        signature.write_text(f'sha256={digest}\n', encoding='ascii')
+        args = campaign_args(state, 'publish-acceptance', campaign, request, '--signature-file', signature)
         process = await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'ergora', *args],
                                           capture_output=True, text=True, timeout=20)
         assert process.returncode == expect, process.stderr or process.stdout
@@ -998,19 +1040,42 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
                     'evidence_refs': [_acceptance_evidence('goal', 'check', 'fixed-original', 'f')],
                     'successor_intents': [], 'explicit_wait': None,
                 }
-                with pytest.raises(ValueError, match='receipt_sha256 differs'):
-                    await application.record_acceptance(
-                        state, 'demo', 'goal', decision, command_id='wrong', confirm=True,
-                        authenticated_actor=decider,
-                    )
-                decision['evidence_refs'][0]['receipt_sha256'] = proof
-                malformed = await submit_decision({**decision, 'parent_task_id': []}, 'malformed', expect=2)
-                assert 'requires a safe parent_task_id' in malformed
-                rejected = await submit_decision({**decision, 'decided_by': 'another-actor'}, 'forged', expect=2)
-                assert 'Authenticated caller identity does not match' in rejected
-                acceptance = await submit_decision(decision, 'accepted')
-                assert acceptance['status'] == 'recorded'
-                assert await submit_decision(decision, 'accepted') == acceptance
+                if publisher:
+                    packet = {
+                        'schema_version': 1, 'project': 'demo', 'campaign': 'goal', 'run_id': created['run_id'],
+                        'attempt_sha256': created['attempt_sha256'], 'parent_task_id': 'goal',
+                        'command_id': 'published', 'check_update_id': observed['update_id'], 'receipt_sha256': proof,
+                    }
+                    assert 'signature is invalid' in await submit_publication(packet, expect=2, tamper=True)
+                    assert 'signature is invalid' in await submit_publication(packet, expect=2, bad_key=True)
+                    assert 'complete signed scope' in await submit_publication({**packet, 'campaign': 'other'}, expect=2)
+                    stale = await submit_publication({**packet, 'attempt_sha256': '0' * 64}, expect=2)
+                    assert 'differs from the verified original start and Run' in stale
+                    wrong = await submit_publication({**packet, 'receipt_sha256': '0' * 64}, expect=2)
+                    assert 'receipt_sha256 differs' in wrong
+                    wrong_update = await submit_publication({**packet, 'check_update_id': 'other'}, expect=2)
+                    assert 'requires its verified original terminal Update' in wrong_update
+                    forged = await submit_decision({**decision, 'decided_by': 'publisher:verify-candidate'}, 'forged', expect=2)
+                    assert 'Authenticated caller identity does not match' in forged
+                    assert not (await application.status(state, 'demo', 'goal', online=True))['task_acceptance']['goal']['decisions_by_update_id']
+                    acceptance = await submit_publication(packet)
+                    assert await submit_publication(packet) == acceptance
+                    conflict = await submit_publication({**packet, 'receipt_sha256': '0' * 64}, expect=2)
+                    assert 'conflicts with its original recorded decision' in conflict
+                else:
+                    with pytest.raises(ValueError, match='receipt_sha256 differs'):
+                        await application.record_acceptance(
+                            state, 'demo', 'goal', decision, command_id='wrong', confirm=True,
+                            authenticated_actor=decider,
+                        )
+                    decision['evidence_refs'][0]['receipt_sha256'] = proof
+                    malformed = await submit_decision({**decision, 'parent_task_id': []}, 'malformed', expect=2)
+                    assert 'requires a safe parent_task_id' in malformed
+                    rejected = await submit_decision({**decision, 'decided_by': 'another-actor'}, 'forged', expect=2)
+                    assert 'Authenticated caller identity does not match' in rejected
+                    acceptance = await submit_decision(decision, 'accepted')
+                    assert await submit_decision(decision, 'accepted') == acceptance
+                assert isinstance(acceptance, dict) and acceptance['status'] == 'recorded'
                 live = await application.status(state, 'demo', 'goal', online=True)
                 assert live['goal_mode']['status'] == 'completed'
                 assert live['goal_mode']['receipt_sha256'] == proof
@@ -1028,7 +1093,11 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
             try:
                 stopped = await application.stop(state, 'demo', 'goal', confirm=True)
                 assert stopped['stop']['receipt']['decision'] == 'accepted'
-                refused = await submit_decision(decision, 'after-stop', expect=2)
+                if publisher:
+                    assert await submit_publication(packet) == acceptance
+                    refused = await submit_publication({**packet, 'command_id': 'after-stop'}, expect=2)
+                else:
+                    refused = await submit_decision(decision, 'after-stop', expect=2)
                 assert 'no longer admits new task acceptance decisions' in refused
                 final = await application.status(state, 'demo', 'goal', online=True)
                 assert final['goal_mode']['status'] == 'completed'
@@ -1039,9 +1108,46 @@ def test_campaign_goal_completion_keeps_original_proof_after_worker_loss(registr
                     await replacement
 
             assert plan_file(plan, expiry, **fields) == sha
-            await application.create(state, 'demo', 'unfinished', plan, 2, sha, confirm=True)
+            unfinished = await application.create(state, 'demo', 'unfinished', plan, 2, sha, confirm=True)
             unfinished_worker = asyncio.create_task(application.worker(state, 'demo', 'unfinished'))
             try:
+                if publisher:
+                    async with asyncio.timeout(12):
+                        while True:
+                            current = await application.status(state, 'demo', 'unfinished', online=True)
+                            if current.get('tasks', {}).get('check', {}).get('eligible'):
+                                break
+                            await asyncio.sleep(.1)
+                    check = await application.observe_check(state, 'demo', 'unfinished', 'check', confirm=True)
+                    proposal = {
+                        **packet, 'campaign': 'unfinished', 'run_id': unfinished['run_id'],
+                        'attempt_sha256': unfinished['attempt_sha256'], 'check_update_id': check['update_id'],
+                        'receipt_sha256': identity(check['receipt']),
+                    }
+                    decision['evidence_refs'][0]['receipt_sha256'] = proposal['receipt_sha256']
+                    successors = [_acceptance_successor('demo', 'goal', 1, 'followup')]
+                    queued = await submit_decision(
+                        {**decision, 'parent_outcome': 'open_with_successors', 'successor_intents': successors},
+                        'followup', campaign='unfinished',
+                    )
+                    assert isinstance(queued, dict) and queued['status'] == 'recorded'
+                    refusal = await submit_publication(proposal, expect=2, campaign='unfinished')
+                    assert 'requires a parent with no prior decisions' in refusal
+                    open_view = (await application.status(state, 'demo', 'unfinished', online=True))['task_acceptance']['goal']
+                    assert [item['claim_state'] for item in open_view['successors_by_key'].values()] == ['pending_claim']
+                    approval = {'approver': 'human', 'plan_sha256': sha, 'candidate_sha': source['candidate_sha']}
+                    wait = {'owner': 'human', 'reason': 'Pending approval', 'unblock_condition': 'Approval recorded',
+                            'required_human_approval': approval}
+                    waiting = await submit_decision(
+                        {**decision, 'parent_outcome': 'open_waiting', 'explicit_wait': wait},
+                        'wait', campaign='unfinished',
+                    )
+                    assert isinstance(waiting, dict) and waiting['status'] == 'recorded'
+                    refusal = await submit_publication(proposal, expect=2, campaign='unfinished')
+                    assert 'requires a parent with no prior decisions' in refusal
+                    view = (await application.status(state, 'demo', 'unfinished', online=True))['task_acceptance']['goal']
+                    assert view['explicit_wait']['required_human_approval'] == approval
+                    assert len(view['decisions_by_update_id']) == 2
                 await application.stop(state, 'demo', 'unfinished', confirm=True)
                 for online in (False, True):
                     stopped_goal = await application.status(state, 'demo', 'unfinished', online=online)

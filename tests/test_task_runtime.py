@@ -101,7 +101,7 @@ def test_cli_api_and_unpinned_query_use_the_same_native_facts(task_store, runtim
     assert expected['run_id']=='run-1'
     output=io.StringIO()
     with redirect_stdout(output):
-        code=main(['--home',str(state.root),'task','status','demo','first'])
+        code=main(['--home',str(state.root),'run', 'development','status','demo','first'])
     assert code==0 and json.loads(output.getvalue())==expected
     client=TestClient(create_app(state.root),base_url='http://127.0.0.1')
     response=client.get('/api/projects/demo/tasks/first/status')

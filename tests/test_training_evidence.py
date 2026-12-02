@@ -866,7 +866,7 @@ def test_no_archive_and_cli_http_share_the_observation(experiments):
     from ergora.interfaces.cli import main
     output = io.StringIO()
     with redirect_stdout(output):
-        assert main(['--home', str(state.root), 'training', 'evidence', 'demo', 'alpha']) == 0
+        assert main(['--home', str(state.root), 'run', 'training', 'evidence', 'demo', 'alpha']) == 0
     assert json.loads(output.getvalue()) == training.evidence(state, 'demo', 'alpha')
     pytest.importorskip('fastapi')
     from fastapi.testclient import TestClient
@@ -908,7 +908,7 @@ def test_round_index_retains_negative_unknown_and_offline_cli_read(experiments, 
     output = io.StringIO()
     first = tmp_path / 'first'
     with redirect_stdout(output):
-        assert main(['--home', str(state.root), 'training', 'rounds-create', 'demo', '--definition', str(source),
+        assert main(['--home', str(state.root), 'run', 'training', 'rounds-create', 'demo', '--definition', str(source),
                      '--directory', str(first)]) == 0
     identity = json.loads(output.getvalue())
     original = (first / 'rounds.json').read_bytes()
@@ -939,7 +939,7 @@ def test_round_index_retains_negative_unknown_and_offline_cli_read(experiments, 
     output = io.StringIO()
     unused_home = tmp_path / 'unused-control-home'
     with redirect_stdout(output):
-        assert main(['--home', str(unused_home), 'training', 'rounds-read', str(tmp_path / 'second'),
+        assert main(['--home', str(unused_home), 'run', 'training', 'rounds-read', str(tmp_path / 'second'),
                      '--sha256', second['sha256']]) == 0
     assert json.loads(output.getvalue())['report'] == report and not unused_home.exists()
 

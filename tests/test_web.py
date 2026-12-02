@@ -964,7 +964,7 @@ def test_project_sessions_http_and_cli_preserve_exact_operation_inputs(console, 
     initial = calls.pop()
     assert initial == (state.root, "demo", "implementer", prompt.read_text(), 71, ["original-skill"],
                        "original memory", "large-change", {"session_intent": "birth-once", "expected_revision": 3, "codex_config": config})
-    prefix = ["--home", str(state.root), "agent"]
+    prefix = ["--home", str(state.root), "run", "agent"]
     assert cli.main([*prefix, "run", "demo", "implementer", "--prompt", str(prompt), "--timeout", "71", "--skill", "original-skill", "--recall", "original memory", "--template", "large-change", "--session-intent", "birth-once", "--revision", "3", "--codex-config", str(config)]) == 0
     assert calls.pop() == initial and json.loads(capsys.readouterr().out) == root
     assert client.get(base + "/agent-sessions?after=2&limit=7&intent_id=birth-once").json() == page
@@ -1054,7 +1054,7 @@ def test_project_native_session_http_and_cli_share_original_development_chain(na
         assert second["formal_execution_authorized"] is False
         prompt = tmp_path / "third.md"
         prompt.write_text("CLI third change")
-        process = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "agent", "continue", "demo",
+        process = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "run", "agent", "continue", "demo",
             session["id"], "--parent", second["id"], "--prompt", str(prompt), "--revision", str(revision),
             "--intent", "cli-third", "--timeout", "10"], capture_output=True, text=True, timeout=20)
         assert process.returncode == 0, process.stderr
@@ -1097,7 +1097,7 @@ def test_native_history_http_and_cli_read_the_same_saved_run_without_mutating_it
     assert first.status_code == 200
     page = first.json()["native_history"]
     assert page["next_offset"] is not None
-    args = [sys.executable, "-m", "ergora", "--home", str(state.root), "agent", "output", "demo", run_id,
+    args = [sys.executable, "-m", "ergora", "--home", str(state.root), "run", "agent", "output", "demo", run_id,
             "--native-history", "--history-limit", "255"]
     result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr
@@ -1249,12 +1249,12 @@ def test_reported_cost_failure_http_cli_and_dashboard_retain_subtotal(console, t
         assert row["outcome"] == "unevaluable" and row["cost"] == .375 and row["returncode"] == 0
     else:
         assert {"outcome", "cost"}.isdisjoint(row) and row["returncode"] == 2
-    assert main(["--home", str(state.root), "evaluation", "show", "demo", result["id"]]) == 0
+    assert main(["--home", str(state.root), "run", "evaluation", "show", "demo", result["id"]]) == 0
     assert json.loads(capsys.readouterr().out) == result
     observed = client.get("/api/projects/demo/dashboard").json()["evaluations"]["runs"]
     assert observed == [result] and len(calls) == 2
     if clean_exit:
-        assert main(["--home", str(state.root), "evaluation", "run", "demo", baseline["digest"], "--suite", suite["digest"]]) == 1
+        assert main(["--home", str(state.root), "run", "evaluation", "run", "demo", baseline["digest"], "--suite", suite["digest"]]) == 1
         run = json.loads(capsys.readouterr().out)
         assert run["status"] == "failed" and run["reported_cost"] == subtotal and run["reported_cost_complete"] is True
         assert run["cases"][-1]["outcome"] == "unevaluable" and len(calls) == 4

@@ -125,7 +125,7 @@ def test_standalone_graph_executes_nested_ports_and_keeps_original_attempts(prep
         route_path.write_text(json.dumps({'route': 'standalone-graph', 'project': 'demo', 'revision': 1,
             'inputs': {'request': supplied}, 'max_prompt_bytes': 50000, 'timeout': 20,
             'manifest': str(manifest), 'manifest_digest': selected['digest']}), encoding='utf-8')
-        invocation = ['--home', str(state.root), 'composition', 'preview', draft['id'], draft['version']]
+        invocation = ['--home', str(state.root), 'workflow', 'preview', draft['id'], draft['version']]
         compiled = []
         compile_input = workflows.compile_input
 
@@ -181,7 +181,7 @@ Path(sys.argv[1]).write_text(json.dumps({'summary': 'Review', 'artifacts': {'res
         return native(*args, **kwargs)
 
     monkeypatch.setattr(processes, 'run', observe)
-    argv = ['--home', str(state.root), 'composition', 'run-graph', 'demo', str(manifest),
+    argv = ['--home', str(state.root), 'workflow', 'run', 'demo', str(manifest),
             '--inputs', str(inputs), '--max-prompt-bytes', '150000', '--timeout', '20', '--directory', str(destination)]
     assert main([*argv, '--manifest-digest', 'f' * 64]) == 2
     assert not destination.exists() and not call_log.exists()
@@ -262,12 +262,12 @@ result.write_text(json.dumps({'summary': task, 'artifacts': {'response': 'review
             raise error('Controlled procfs read failure')
         monkeypatch.setattr(processes, '_process_stamp', fail_sample)
 
-    cli = ['--home', str(state.root), 'composition']
+    cli = ['--home', str(state.root)]
 
     def run(task):
         directory = tmp_path / task
         inputs.write_text(json.dumps({'task': task}), encoding='utf-8')
-        assert main([*cli, 'run-graph', 'demo', str(manifest), '--manifest-digest', frozen['digest'],
+        assert main([*cli, 'workflow', 'run', 'demo', str(manifest), '--manifest-digest', frozen['digest'],
                      '--inputs', str(inputs), '--directory', str(directory), '--max-prompt-bytes', '30000',
                      '--timeout', '5' if task == 'timeout' else '20']) == (1 if task in ('timeout', 'stop') else 0)
         receipt = json.loads(capsys.readouterr().out)
@@ -302,7 +302,7 @@ result.write_text(json.dumps({'summary': task, 'artifacts': {'response': 'review
         monkeypatch.setattr(processes, operation, forbidden)
 
     def read_run():
-        assert main([*cli, 'inspect-run', 'demo', run_id]) == 0
+        assert main([*cli, 'run', 'graph', 'leaf', 'demo', run_id]) == 0
         return json.loads(capsys.readouterr().out)
 
     receipt_bytes = (directory / 'run.json').read_bytes()
@@ -324,7 +324,7 @@ result.write_text(json.dumps({'summary': task, 'artifacts': {'response': 'review
         assert start['receipt_sha256'] == original_records[run_id]['process_start_sha256']
     assert observed['input']['digest'] == leaf['input_digest'] and observed['prompt']['input_compared']
     assert observed['result']['available'] == (expected_graph == 'succeeded')
-    assert main([*cli, 'inspect-graph', 'demo', str(directory), '--manifest-digest', frozen['digest']]) == 0
+    assert main([*cli, 'run', 'graph', 'inspect', 'demo', str(directory), '--manifest-digest', frozen['digest']]) == 0
     graph = json.loads(capsys.readouterr().out)
     assert graph['agent_attempts'][0]['original_run']['process_start'] == start
     assert graph['process_start'] == graph['stop_and_cleanup'] == 'unknown'
@@ -672,17 +672,17 @@ raise SystemExit(main(sys.argv[6:]))
         grant = {'schema_version': 1, 'permissions': permissions, 'limits': limits}
         selected = workflows.prepare_manifest(state.root, definition['id'], definition['version'], grant, manifest)
         selector = ['--manifest-digest', selected['digest']]
-        start = ['run-graph', 'demo', str(manifest), *selector,
+        start = ['workflow', 'run', 'demo', str(manifest), *selector,
                  '--inputs', str(inputs), '--max-prompt-bytes', '200000', '--timeout', '45']
         if recoverable:
             start.append('--recoverable')
         common = ['demo', str(directory), *selector]
         def command(cut, args, run_directory=directory):
             return [sys.executable, str(coordinator), str(provider), str(run_directory), fault, mode, cut,
-                    '--home', str(state.root), 'composition', *args]
+                    '--home', str(state.root), *args]
         def launch(cut='none', *, run_directory=directory):
             return command(cut, [*start, '--directory', str(run_directory)], run_directory)
-        return launch, command('none', ['resume-graph', *common]), command('none', ['inspect-graph', *common])
+        return launch, command('none', ['run', 'graph', 'recover', *common]), command('none', ['run', 'graph', 'inspect', *common])
 
     return state, directory, witnesses, env, commands
 
@@ -1126,15 +1126,15 @@ raise SystemExit(main(sys.argv[6:]))
 
     def command(operation, *args, hook='none', clock='actual', home=None):
         return [sys.executable, '-P', '-c', coordinator, case, hook, clock, str(gate), str(calls),
-                '--home', str(state.root if home is None else home), 'composition', operation, *args]
+                '--home', str(state.root if home is None else home), *operation, *args]
 
     common = ['demo', str(directory), '--manifest-digest', selected['digest']]
-    original_cli = command('run-graph', 'demo', str(manifest), '--manifest-digest', selected['digest'],
+    original_cli = command(('workflow', 'run'), 'demo', str(manifest), '--manifest-digest', selected['digest'],
         '--inputs', str(inputs), '--max-prompt-bytes', '50000', '--timeout', str(timeout),
         '--directory', str(directory), '--recoverable', hook=checkpoint)
 
     def resume(*, clock='actual', home=None):
-        return subprocess.run(command('resume-graph', *common, clock=clock, home=home), env=env,
+        return subprocess.run(command(('run', 'graph', 'recover'), *common, clock=clock, home=home), env=env,
                               capture_output=True, text=True, timeout=15)
 
     receipt_path, recovery = directory / 'run.json', directory / 'recovery.json'
@@ -1235,7 +1235,7 @@ raise SystemExit(main(sys.argv[6:]))
         deadline_ns = json.loads(original_budget)['deadline_monotonic_ns']
         deadline = deadline_ns / 1_000_000_000
         time.sleep(max(0, deadline - time.monotonic()) + .05)
-        inspected = subprocess.run(command('inspect-graph', *common), env=env,
+        inspected = subprocess.run(command(('run', 'graph', 'inspect'), *common), env=env,
                                    capture_output=True, text=True, timeout=15)
         assert inspected.returncode == 0, inspected.stdout + inspected.stderr
         (tmp_path / 'expired-inspection.json').write_text(inspected.stdout, encoding='utf-8')
@@ -1367,7 +1367,7 @@ def test_inspect_graph_joins_original_attempts_after_a_lost_reply(parallel_graph
     receipt_path = directory / 'run.json'
     raw = receipt_path.read_bytes()
     attempts = receipt['leaves']
-    argv = ['--home', str(state.root), 'composition', 'inspect-graph', 'demo', str(directory),
+    argv = ['--home', str(state.root), 'run', 'graph', 'inspect', 'demo', str(directory),
             '--manifest-digest', receipt['manifest_digest']]
     witness_bytes = {path.name: path.read_bytes() for path in witnesses.iterdir()}
 
@@ -1380,7 +1380,7 @@ def test_inspect_graph_joins_original_attempts_after_a_lost_reply(parallel_graph
     assert main([*argv[:-1], 'f' * 64]) == 2
     assert 'selected project or manifest digest' in capsys.readouterr().err
     wrong_project = argv.copy()
-    wrong_project[4] = 'other'
+    wrong_project[argv.index('inspect') + 1] = 'other'
     assert main(wrong_project) == 2
     assert 'selected project or manifest digest' in capsys.readouterr().err
     assert main([argv[0], str(tmp_path / 'absent-home'), *argv[2:]]) == 2
@@ -1587,14 +1587,14 @@ def test_graph_route_preview_and_cli_dispatch_share_the_decoded_tree_bound(prepa
     grant_path, execution_path, inputs_path = (tmp_path / name for name in ('grant.json', 'execution.json', 'inputs.json'))
     for path, data in ((grant_path, grant), (execution_path, execution), (inputs_path, inputs)):
         path.write_text(json.dumps(data), encoding='utf-8')
-    cli = ['--home', str(state.root), 'composition']
-    assert main([*cli, 'preview', root['id'], root['version'], '--grant', str(grant_path),
+    cli = ['--home', str(state.root)]
+    assert main([*cli, 'workflow', 'preview', root['id'], root['version'], '--grant', str(grant_path),
                  '--admission', str(execution_path)]) == 0
     admission = json.loads(capsys.readouterr().out)['route_admission']
     assert admission['capability']['status'] == 'blocked'
     reason = admission['capability']['reason']
     assert reason == 'Workflow inputs exceeds 64 levels / 100000 values'
-    assert main([*cli, 'run-graph', 'demo', str(manifest), '--manifest-digest', frozen['digest'],
+    assert main([*cli, 'workflow', 'run', 'demo', str(manifest), '--manifest-digest', frozen['digest'],
                  '--inputs', str(inputs_path), '--directory', str(destination), '--max-prompt-bytes', '50000']) == 2
     assert reason in capsys.readouterr().err
     assert not destination.exists() and agent_runs.runs(state, 'demo') == []
@@ -1675,10 +1675,10 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
 
     monkeypatch.setattr(agent_backends.CodexBackend, 'command', controlled)
     monkeypatch.setattr(agent_backends.CodexBackend, 'check_invocation', lambda self: None)
-    cli = ['--home', str(state.root), 'composition']
+    cli = ['--home', str(state.root)]
     common = ['demo', str(directory), '--manifest-digest', selected['digest']]
-    inspect = ['inspect-graph', *common]
-    resume = ['resume-graph', *common]
+    inspect = ['run', 'graph', 'inspect', *common]
+    resume = ['run', 'graph', 'recover', *common]
 
     def invoke(arguments, code=0, diagnostic=None):
         assert main(cli + arguments) == code
@@ -1688,7 +1688,7 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
         return json.loads(captured.out) if captured.out else None
 
     timeout = 7 if case == 'expired' else 45
-    launch = ['run-graph', 'demo', str(manifest), '--manifest-digest', selected['digest'], '--inputs', str(inputs),
+    launch = ['workflow', 'run', 'demo', str(manifest), '--manifest-digest', selected['digest'], '--inputs', str(inputs),
               '--directory', str(directory), '--max-prompt-bytes', '50000', '--timeout', str(timeout),
               '--pause-before-route', 'root/choose']
     if case == 'follow-up':
@@ -2214,8 +2214,7 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
             patch.setattr(application, 'read_fixed_check_proof', forbidden)
             patch.setattr(agent_backends.CodexBackend, 'check_invocation', forbidden)
             result = graphs.inspect_graph(State(state.root, read_only=True), 'demo', directory, parent['digest'])
-        cli = subprocess.run([sys.executable, '-P', '-m', 'ergora', '--home', str(state.root), 'composition',
-                              'inspect-graph', 'demo', str(directory), '--manifest-digest', parent['digest']],
+        cli = subprocess.run([sys.executable, '-P', '-m', 'ergora', '--home', str(state.root), 'run', 'graph', 'inspect', 'demo', str(directory), '--manifest-digest', parent['digest']],
                              env={**os.environ, 'PYTHONPATH': str(IMPORT_ROOT)}, capture_output=True, text=True, timeout=15)
         assert cli.returncode == 0, cli.stderr
         assert json.loads(cli.stdout) == result
@@ -2411,7 +2410,7 @@ result.write_text(json.dumps(output), encoding='utf-8')
     else:
         supplied = tmp_path/'inputs.json'
         supplied.write_text(json.dumps(inputs), encoding='utf-8')
-        assert main(['--home', str(state.root), 'composition', 'run-graph', 'demo', str(manifest),
+        assert main(['--home', str(state.root), 'workflow', 'run', 'demo', str(manifest),
                      '--manifest-digest', pinned['digest'], '--inputs', str(supplied), '--directory', str(directory),
                      '--max-prompt-bytes', '50000', '--timeout', '20']) == (1 if failure else 0)
         receipt = json.loads(capsys.readouterr().out)
@@ -2427,7 +2426,7 @@ result.write_text(json.dumps(output), encoding='utf-8')
     original = agent_runs.inspect_run(state, 'demo', before['run_id'])
     assert original['input']['digest'] == before['input_digest']
     assert {job['id'] for job in agent_runs.runs(state, 'demo')} == {leaf['run_id'] for leaf in receipt['leaves']}
-    observe_argv = ['--home', str(state.root), 'composition', 'inspect-graph', 'demo', str(directory),
+    observe_argv = ['--home', str(state.root), 'run', 'graph', 'inspect', 'demo', str(directory),
                     '--manifest-digest', pinned['digest']]
     call_bytes = calls.read_bytes()
 
@@ -2550,6 +2549,91 @@ def test_choose_agent_rejects_invalid_conditional_graphs(conditional_definition,
     assert agent_runs.runs(state, 'demo') == []
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='Native kernel execution requires Linux')
+@pytest.mark.parametrize('terminal', ['succeeded', 'timed_out', 'cancelled'])
+def test_workflow_tool_binds_one_original_campaign(prepared, tmp_path, monkeypatch, capsys, terminal):
+    import signal
+
+    from ergora.improvement import kernel
+
+    state, _, _ = prepared()
+    base = workflows.get(state, 'structure-review', '1.0.0')
+    checkout = tmp_path / 'tool'
+    config = checkout / 'global_config'
+    config.mkdir(parents=True)
+    for name in ('models.toml', 'loop.toml', 'backends.toml'):
+        (config / name).write_text('', encoding='utf-8')
+    binding = {'tool': 'forgekernel', 'checkout': str(checkout), 'python': sys.executable, 'task': str(tmp_path)}
+    projects.bind(state, 'demo', 'kernel', binding, state.project('demo')['revision'])
+    monkeypatch.setattr(kernel, '_source_identity', lambda *_: (kernel.FORGE_COMMIT, True))
+    calls = []
+
+    def native_dispatch(argv, _cwd, output, _timeout, **_kwargs):
+        request = json.loads(Path(argv[-1]).read_text())
+        action = request['action']
+        calls.append(action)
+        native = Path(request['native_root']) / 'selected'
+        output.mkdir()
+        (output / 'stderr.txt').touch()
+        if action == 'run' and terminal != 'succeeded':
+            if terminal == 'cancelled':
+                os.kill(os.getpid(), signal.SIGTERM)
+                assert _kwargs['stop_requested']()
+            return {'status': terminal, 'output': str(output)}
+        (native / 'best').mkdir(parents=True, exist_ok=True)
+        candidate = native / 'best/kernel.py'
+        candidate.write_bytes(b'# original candidate')
+        result = {'campaign': str(native), 'native_record': {'status': 'created' if action == 'prepare' else 'done'}}
+        if action == 'run':
+            result['artifacts'] = {'best/kernel.py': {
+                'path': str(candidate), 'sha256': hashlib.sha256(candidate.read_bytes()).hexdigest(),
+            }}
+        (output / 'stdout.txt').write_text(json.dumps(result), encoding='utf-8')
+        return {'status': 'succeeded', 'output': str(output)}
+
+    monkeypatch.setattr(kernel.processes, 'run', native_dispatch)
+    original = kernel.create(state, 'demo', 'prepare')
+    draft = {**base['definition'], 'schema_version': 2, 'id': 'kernel-candidate-flow', 'inputs': ['request'],
+             'outputs': {'candidate': {'node': 'collect', 'output': 'result'}},
+             'nodes': [{'id': 'generate', 'operation': 'tool', 'capability': 'kernel.generate',
+                        'depends_on': [], 'inputs': {'request': {'input': 'request'}}},
+                       {'id': 'collect', 'join': 'all', 'depends_on': ['generate']}]}
+    workflows.revise(state, 'structure-review', '1.0.0', base['digest'], draft, publish=True)
+    grant = {'schema_version': 1, 'permissions': draft['permissions'], 'limits': draft['limits']}
+    manifest = tmp_path / 'tool-manifest'
+    selected = workflows.prepare_manifest(state.root, draft['id'], draft['version'], grant, manifest)
+    inputs = tmp_path / 'inputs.json'
+    inputs.write_text(json.dumps({'request': {'campaign_id': original['id']}}), encoding='utf-8')
+    run = tmp_path / 'run'
+    prefix = ['--home', str(state.root)]
+    dispatch = [*prefix, 'workflow', 'run', 'demo', str(manifest), '--manifest-digest', selected['digest'],
+                '--inputs', str(inputs), '--directory', str(run), '--max-prompt-bytes', '100000']
+    assert main(dispatch) == 2 and not run.exists() and calls == ['prepare']
+    capsys.readouterr()
+    dispatch += ['--allow-tool', 'kernel.generate']
+    assert main(dispatch) == (0 if terminal == 'succeeded' else 1)
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt['tool_runs'][0]['intent']['campaign_id'] == original['id']
+    if terminal == 'succeeded':
+        assert receipt['outputs']['candidate']['root/generate']['result']['acceptance'] == 'candidate-only'
+    else:
+        assert receipt['tool_runs'][0]['status'] == 'outcome_unknown'
+        assert 'outputs' not in receipt
+        if terminal == 'cancelled':
+            assert receipt['status'] == 'cancelled'
+    assert main([*prefix, 'run', 'graph', 'inspect', 'demo', str(run), '--manifest-digest', selected['digest']]) == 0
+    observed = json.loads(capsys.readouterr().out)['tool_runs'][0]
+    assert observed['native_status'] == receipt['tool_runs'][0]['status']
+    if terminal == 'succeeded':
+        assert observed['candidate_evidence']['status'] == 'corroborated'
+        kernel.operate(state, 'demo', original['id'], 'status')
+        assert main([*prefix, 'run', 'graph', 'inspect', 'demo', str(run), '--manifest-digest', selected['digest']]) == 0
+        assert json.loads(capsys.readouterr().out)['tool_runs'][0]['native_status'] == 'native_finished'
+        assert calls.pop() == 'status'
+    dispatch[dispatch.index(str(run))] = str(tmp_path / 'duplicate')
+    assert main(dispatch) == 2 and calls == ['prepare', 'run']
+
+
 @pytest.mark.parametrize('case', ['validated', 'invalid-evidence', 'cancelled', 'invalid-source', 'agent-source'])
 def test_workflow_verification_read_binds_an_operator_source_before_analysis(prepared, tmp_path, monkeypatch, capsys, case):
     from ergora.development import application
@@ -2630,7 +2714,7 @@ Path(sys.argv[1]).write_text(json.dumps({'summary':'Review', 'artifacts':{'respo
     monkeypatch.setattr(processes, 'run', observe)
     supplied, directory = tmp_path / 'evidence-input.json', tmp_path / 'evidence-run'
     supplied.write_text(json.dumps({'locator': source}), encoding='utf-8')
-    status = main(['--home', str(state.root), 'composition', 'run-graph', 'demo', str(manifest),
+    status = main(['--home', str(state.root), 'workflow', 'run', 'demo', str(manifest),
                    '--manifest-digest', selected['digest'], '--inputs', str(supplied), '--directory', str(directory),
                    '--max-prompt-bytes', '30000'])
     captured = capsys.readouterr()
@@ -2653,7 +2737,7 @@ Path(sys.argv[1]).write_text(json.dumps({'summary':'Review', 'artifacts':{'respo
         assert status == 1 and not received.exists() and receipt['leaves'] == []
         assert record['status'] == receipt['status'] == ('cancelled' if case == 'cancelled' else 'failed')
     # Reconstruct the graph-recorded verification reference without opening its original native reader.
-    observation_argv = ['--home', str(state.root), 'composition', 'inspect-graph', 'demo', str(directory),
+    observation_argv = ['--home', str(state.root), 'run', 'graph', 'inspect', 'demo', str(directory),
                         '--manifest-digest', selected['digest']]
     assert main(observation_argv) == 0
     observation = json.loads(capsys.readouterr().out)
@@ -3355,7 +3439,7 @@ def test_exact_run_inspection_survives_history_limit_and_relocation_without_curr
     state = State(moved)
     with state.connect() as db:
         before = list(db.iterdump())
-    assert main(["--home", str(moved), "composition", "inspect-run", "demo", run["id"]]) == 0
+    assert main(["--home", str(moved), "run", "graph", "leaf", "demo", run["id"]]) == 0
     observed = json.loads(capsys.readouterr().out)
     assert observed["run"] == run and observed["input"]["digest"] == run["input_digest"]
     assert observed["input"]["request"] == run["input_request"] and observed["prompt"]["available"]
@@ -3391,7 +3475,7 @@ def test_original_deepseek_usage_is_bound_to_its_run_artifact(prepared, tmp_path
     monkeypatch.setattr(processes, "run", lambda *args, **kwargs: pytest.fail("Usage inspection must not invoke a backend"))
     moved = tmp_path / "relocated"
     state.root.rename(moved)
-    assert main(["--home", str(moved), "composition", "inspect-run", "demo", run["id"]]) == 0
+    assert main(["--home", str(moved), "run", "graph", "leaf", "demo", run["id"]]) == 0
     observed = json.loads(capsys.readouterr().out)
     assert observed["native_usage"] == run["native_usage"] and observed["result"]["document"] == result
     usage = observed["native_usage"]
@@ -3520,7 +3604,7 @@ def test_call_persists_complete_snapshot_and_explicit_backend_without_ambient_to
         (output / "stdout.txt").write_text(payload, encoding="utf-8")
         return {"status": "succeeded", "returncode": 0, "output": str(output)}
     monkeypatch.setattr(processes, "run", native)
-    assert main(["--home", str(state.root), "composition", "run-input", "demo", str(source), "--backend", backend,
+    assert main(["--home", str(state.root), "workflow", "run-input", "demo", str(source), "--backend", backend,
                  "--model", "fixture-model", "--backend-reason", "Explicit test selection", "--timeout", "15",
                  "--codex-config", str(config)]) == 0
     run = json.loads(capsys.readouterr().out)
@@ -3767,7 +3851,7 @@ def test_unsuccessful_calls_are_visible_in_cli_and_durable_record(prepared, monk
             Path(argv[argv.index("--output-last-message") + 1]).write_text(content, encoding="utf-8")
         return {"status": "timed_out" if failure == "timed_out" else "succeeded", "returncode": 0}
     monkeypatch.setattr(processes, "run", unsuccessful)
-    assert main(["--home", str(state.root), "composition", "run-input", "demo", str(source)]) == 1
+    assert main(["--home", str(state.root), "workflow", "run-input", "demo", str(source)]) == 1
     run = json.loads(capsys.readouterr().out)
     assert run["status"] == ("timed_out" if failure == "timed_out" else "failed")
     assert run == agent_runs.runs(State(state.root), "demo")[0] and run["finished"]

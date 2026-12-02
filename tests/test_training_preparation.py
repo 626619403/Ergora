@@ -201,7 +201,7 @@ def test_cli_http_use_exact_plan_and_recover_after_actual_lost_success_reply(pre
     source.write_text(json.dumps(draft))
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'experiment-preview', 'demo', '--experiment', str(source), '--runner', 'trusted'])
+        code = main(['--home', str(state.root), 'run', 'training', 'experiment-preview', 'demo', '--experiment', str(source), '--runner', 'trusted'])
     preview = json.loads(output.getvalue())
     assert code == 0
     headers = {'Origin': 'http://127.0.0.1', 'X-Ergora-Request': '1'}
@@ -225,7 +225,7 @@ def test_cli_http_use_exact_plan_and_recover_after_actual_lost_success_reply(pre
     assert observed['status'] == 'prepared'
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'resume-prepare', 'demo', 'gamma',
+        code = main(['--home', str(state.root), 'run', 'training', 'resume-prepare', 'demo', 'gamma',
                      '--revision', str(preview['project_revision']), '--intent-sha256', observed['intent_sha256']])
     assert code == 0 and json.loads(output.getvalue())['status'] == 'prepared'
     assert all(path.read_bytes() == raw for path, raw in saved.items())

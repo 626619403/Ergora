@@ -55,7 +55,7 @@ def _cli(library, *args, cwd=None, home=None):
     env = _environment()
     if home is not None:
         env["ERGORA_HOME"] = str(home)
-    return subprocess.run([sys.executable, "-m", "ergora", "memory", "shared", *args,
+    return subprocess.run([sys.executable, "-m", "ergora", "project", "memory", "shared", *args,
                            "--library", str(library)], env=env, cwd=cwd, capture_output=True, text=True,
                           encoding="utf-8", timeout=30)
 

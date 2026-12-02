@@ -11,8 +11,8 @@
 请提供完整原任务、算法/计算/数据流分析（例如原 `training-flow-map` 结果）、冗余证据、基线以及每次保留试次的完整配置、实际输出路径、原始测量与质量检查。报告依次涵盖范围/目标、源码流与冗余假设、可比基线/候选表格、诊断、决策与剩余瓶颈，完整保留组合配置、负结果、缺失证据以及实测/估算/未验证区分。不同阶段、硬件或有效工作量分表呈现，MFU 按需选用。该作者既不运行流图前驱，也不执行性能测量。
 
 ```bash
-ergora composition install-preset optimization-report
-ergora composition show ergora-evidence-report 2.0.2 --material
+ergora workflow install-preset optimization-report
+ergora workflow show ergora-evidence-report 2.0.2 --material
 ```
 
 随后沿用下文的授权与显式调用流程，将 `prepare-manifest` 版本替换为 `2.0.2` 并使用新的 manifest/输入/输出目录。原证据、静态 HTML 检查与显式导出义务保持不变。报告既不校验工作负载，也不构成性能验收。
@@ -39,8 +39,8 @@ ergora composition show ergora-evidence-report 2.0.2 --material
 复用[完整 manifest 与单叶输入](../definitions/workflows/leaf-calls.md#准备完整的单叶输入)。先完成[项目登记](../projects/registration.md)与实际后端认证；导入定义仅发布到本地定义库，不安装 CLI、不改项目绑定也不授予执行权限。
 
 ```bash
-ergora composition install-preset evidence-report
-ergora composition show ergora-evidence-report 1.0.2 --material
+ergora workflow install-preset evidence-report
+ergora workflow show ergora-evidence-report 1.0.2 --material
 ```
 
 按新根的精确只读上限保存 `report-grant.json`：
@@ -54,15 +54,15 @@ ergora composition show ergora-evidence-report 1.0.2 --material
 ```
 
 ```bash
-ergora composition prepare-manifest ergora-evidence-report 1.0.2 \
+ergora workflow prepare-manifest ergora-evidence-report 1.0.2 \
   --grant ./report-grant.json --directory ./report-manifest
-ergora composition prepare-from-manifest ./report-manifest root/author \
+ergora workflow prepare-from-manifest ./report-manifest root/author \
   --task ./report-task.md --directory ./report-input --max-prompt-bytes 250000
-ergora composition verify-input ./report-input --material
-ergora composition check-input my-project ./report-input --mode text-only --backend codex
-ergora composition run-input my-project ./report-input --mode text-only --backend codex \
+ergora workflow verify-input ./report-input --material
+ergora workflow check-input my-project ./report-input --mode text-only --backend codex
+ergora workflow run-input my-project ./report-input --mode text-only --backend codex \
   --backend-reason "Explicit report author selection" --timeout 300
-ergora composition inspect-run my-project RUN_ID > ./report-observation.json
+ergora run graph leaf my-project RUN_ID > ./report-observation.json
 ```
 
 完整 Skill 自包含，在 `text-only` 模式下直接内联即可，无需 MCP 附件或新工具授权。`max-prompt-bytes` 约束完整 UTF-8 prompt 长度，不承诺模型上下文容量。内置作者要求 Codex `gpt-6.2-sol` 且思考强度至少 `high`，覆盖须满足该定义下限；其他后端示例仅适用于未声明此下限的自定义定义且仍须通过角色/模式准入。必要时通过 `--codex-config` 提供操作员既有 provider 配置，模板不存 provider 凭据。准入检查不调用模型，也不证明安装或认证。失败不自动回退或隐式重发；失败、未知或超时的原运行须保留并沿原所有者对账。

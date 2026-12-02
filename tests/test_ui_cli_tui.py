@@ -405,26 +405,26 @@ def test_run_tui_non_tty_scripted_loop_and_ci_banner(tmp_path: Path):
 
 
 def test_cli_theme_pet_and_ergonomic_commands_json_cleanliness(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
-    assert cli.main(["--home", str(tmp_path), "theme", "show", "--json"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "theme", "show", "--json"]) == 0
     show_raw = capsys.readouterr().out
     assert not _ANSI_RE.search(show_raw)
     assert json.loads(show_raw)["concept"] == "convergent-prism"
 
-    assert cli.main(["--home", str(tmp_path), "theme", "animations", "--scene", "startup", "--json"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "theme", "animations", "--scene", "startup", "--json"]) == 0
     anim_raw = capsys.readouterr().out
     assert not _ANSI_RE.search(anim_raw)
     assert json.loads(anim_raw)["counts"]["total"] >= 6
 
     # Non-TTY banner stays ANSI-free even if --color is passed
-    assert cli.main(["--home", str(tmp_path), "theme", "banner", "--seed", "3", "--color"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "theme", "banner", "--seed", "3", "--color"]) == 0
     banner_raw = capsys.readouterr().out
     assert banner_raw.strip() and not animations.has_unsafe_control_chars(banner_raw)
 
-    assert cli.main(["--home", str(tmp_path), "theme", "keymap", "--set", "mode.cycle=Alt+M"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "theme", "keymap", "--set", "mode.cycle=Alt+M"]) == 0
     keymap_doc = json.loads(capsys.readouterr().out)
     assert any(b["action"] == "mode.cycle" and b["keys"] == "Alt+M" for b in keymap_doc["bindings"])
 
-    assert cli.main(["--home", str(tmp_path), "pet", "catalog", "--json"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "pet", "catalog", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["count"] >= 15
 
     # Claude Code / Codex aligned top-level commands
@@ -433,17 +433,17 @@ def test_cli_theme_pet_and_ergonomic_commands_json_cleanliness(tmp_path: Path, c
     assert not _ANSI_RE.search(doctor_raw)
     assert json.loads(doctor_raw)["projects_count"] == 0
 
-    assert cli.main(["--home", str(tmp_path), "status", "--json"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "status", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["theme"] == "obsidian"
 
-    assert cli.main(["--home", str(tmp_path), "resume", "--json"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "resume", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["sessions"] == []
 
-    assert cli.main(["--home", str(tmp_path), "keymap", "--json"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "keymap", "--json"]) == 0
     top_keymap = json.loads(capsys.readouterr().out)
     assert any(b["action"] == "mode.cycle" and b["keys"] == "Alt+M" for b in top_keymap["bindings"])
 
-    assert cli.main(["--home", str(tmp_path), "tui", "--mode", "plan", "--model", "codex-max", "-p", "/status"]) == 0
+    assert cli.main(["--home", str(tmp_path), "ui", "terminal", "--mode", "plan", "--model", "codex-max", "-p", "/status"]) == 0
     tui_one_shot = capsys.readouterr().out
     assert not animations.has_unsafe_control_chars(tui_one_shot)
     assert "mode=PLAN" in tui_one_shot and "codex-max" in tui_one_shot

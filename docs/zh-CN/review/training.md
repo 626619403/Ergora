@@ -26,8 +26,8 @@
 首先按[本地审查材料包手册](materials.md)保存原始需求、精确的 base / head、全部变更以及显式指定的调用方、配置和原始检查，然后校验该材料包。优先使用其[来源绑定入口](invoke-and-aggregate.md)，将完整的本地或外部来源绑定到所选 manifest 与审查叶节点；该入口不会自动运行其余分支。通用组合输入方式见下方示例：将完整的 `review read` 输出作为任务传入，而不仅仅是回执、作者摘要或 diff。
 
 ```bash
-ergora review read ./candidate-packet --sha256 PACKET_SHA256 > ./review-task.json
-ergora composition install-preset pretraining-review
+ergora run review read ./candidate-packet --sha256 PACKET_SHA256 > ./review-task.json
+ergora workflow install-preset pretraining-review
 ```
 
 以下 Python 代码从当前定义库读取原始根工作流的权限与限额以生成新的 manifest，不预填任何机器路径或凭据。若用于后训练审查，将预设名称改为 `posttraining-review`。
@@ -48,10 +48,10 @@ workflows.prepare_manifest(state.root, root["id"], root["version"], grant, Path(
 
 ```bash
 ergora project add training-review --repo /path/to/project
-ergora composition prepare-from-manifest ./pretraining-review-manifest root/domain/review \
+ergora workflow prepare-from-manifest ./pretraining-review-manifest root/domain/review \
   --task ./review-task.json --directory ./domain-review-input --max-prompt-bytes 1000000
-ergora composition check-input training-review ./domain-review-input --backend codex --mode text-only
-ergora composition run-input training-review ./domain-review-input --backend codex \
+ergora workflow check-input training-review ./domain-review-input --backend codex --mode text-only
+ergora workflow run-input training-review ./domain-review-input --backend codex \
   --backend-reason '在独立会话中使用已配置的审查后端' --mode text-only --timeout 600
 ```
 

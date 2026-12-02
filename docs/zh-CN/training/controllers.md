@@ -21,8 +21,8 @@
 ```
 
 ```bash
-ergora training cycle-create my-project --definition cycle-request.json --directory "$HOME/ergora-inputs/cycle-01"
-ergora training cycle-read "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256
+ergora run training cycle-create my-project --definition cycle-request.json --directory "$HOME/ergora-inputs/cycle-01"
+ergora run training cycle-read "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256
 ```
 
 `cycle-create` 只读使用原登记和 `check-start`，保存完整的项目/登记快照、全部候选观察和策略，并返回整个 `cycle.json` 的 SHA。它绝不覆盖已有目录。候选顺序固定，试验次数上限即为列表长度。实验不能重复，也不能已存在 `prepared / unknown / submitted / rejected` 意图。所有候选必须共享同一初始基线、工作负载、数据/初始状态/环境/校验合同、质量要求与比较策略，每个候选、`track` 和 `allowed_changes` 均完整保留。若合同不一致，请修正真实选择，不要静默放宽阈值。
@@ -36,8 +36,8 @@ ergora training cycle-read "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_S
 在原 Linux/WSL2 环境和控制目录中，为这份有限输入启动一次不可续期的本地预算。先用 `project show my-project` 确认当前修订号，再选择项目内唯一的周期 ID 并显式确认：
 
 ```bash
-ergora training cycle-authorize my-project cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm
-ergora training cycle-status my-project cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
+ergora run training cycle-authorize my-project cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm
+ergora run training cycle-status my-project cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
 ```
 
 `EXACT_CYCLE_SHA256` 是 `cycle-create` 返回的完整文件 SHA。`EXACT_AUTHORIZATION_SHA256` 是授权结果中的 `authorization_sha256`，用于锁定所选原授权的规范化内容，该选项在状态查询时可省略。授权会先检查本控制目录的原登记日志、匹配的已发布结果、完整项目和执行归属，再保存原输入和一次性 UTC / `boot` / `CLOCK_BOOTTIME` 时刻，随后检查全部候选的完整当前准入。记录存放在 `CONTROL_HOME/training-cycles/PROJECT/CYCLE_ID/`。文件/目录持久化、全部检查、中断等待与恢复均消耗同一截止时间。清理预留位于总墙钟时间内；一旦 `work_remaining_seconds` 归零，不再允许任何新准入。
@@ -51,10 +51,10 @@ ergora training cycle-status my-project cycle-01 --authorization-sha256 EXACT_AU
 若要执行整组有限选择，须在创建新周期 ID 时显式选择控制器模式并确认完整原选择。已有手动授权既不能升级，也不能重启预算：
 
 ```bash
-ergora training cycle-authorize-controller my-project controlled-cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm --execute-selected
-ergora training cycle-controller-prepare my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
-ergora training cycle-controller-submit my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
-ergora training cycle-controller-status my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
+ergora run training cycle-authorize-controller my-project controlled-cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm --execute-selected
+ergora run training cycle-controller-prepare my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
+ergora run training cycle-controller-submit my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
+ergora run training cycle-controller-status my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
 ```
 
 针对基于当前运行时源码授权的单次周期无人值守本地交接，可带 `--wait-ready` 运行 `cycle-controller-submit`。调用方会等待原持久 `ready` 记录落盘、准备同一控制器意图，并通过其绑定队列提交。当监督轮次处于非活动状态时，请保持一个已授权进程可用于运行该命令。等待过程受原计算窗口限制；可见停止或不可用准入会报告原状态和原因。回复丢失或重启后，重复完全相同的等待命令即可核对已保存尝试。原控制器 Worker 与执行器各自拥有独立的运行时和资源证据。
@@ -85,9 +85,9 @@ CPU 合同 C 是经操作者准入的源码/输入一致性合同。A 是原精�
 
 ```bash
 python -m pip install 'ergora[temporal]'
-ergora services start my-project temporal training-budget-worker --revision REVISION --timeout 30
-ergora training cycle-start my-project cycle-01 trial-a --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
-ergora training submission my-project trial-a
+ergora ops services start my-project temporal training-budget-worker --revision REVISION --timeout 30
+ergora run training cycle-start my-project cycle-01 trial-a --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
+ergora run training submission my-project trial-a
 ```
 
 `training-budget-worker` 是一个可选的独立服务，运行在已安装 Ergora 与 `temporal` extra 的应用 Python 环境中。它只消费 `ergora-training-budget-v1` 队列，在写入请求前先在原生注册表锁下核验完整原授权、当前项目、原 Experiment、存活 owner 和计算截止时间。原 `training-worker` 与旧队列仍独立运行。如果预算 Worker 未运行，请求会留在新队列中，同时截止时间 owner 仍会建立原围栏，不会回退到旧队列。Supervisor 显示 `RUNNING` 仅表示服务进程存活；`submission.status=submitted` 仅表示已取得原控制面 `run_id`。
@@ -105,8 +105,8 @@ ergora training submission my-project trial-a
 恢复时使用原意图的完整 SHA，不要更换周期 ID 或实验 ID：
 
 ```bash
-ergora training resume-start my-project trial-a --revision REVISION --intent-sha256 EXACT_START_INTENT_SHA256
-ergora services logs my-project training-budget-worker --bytes 4096
+ergora run training resume-start my-project trial-a --revision REVISION --intent-sha256 EXACT_START_INTENT_SHA256
+ergora ops services logs my-project training-budget-worker --bytes 4096
 ```
 
 上述流程为单个候选提供有预算提交与持续控制责任。手动逐候选路径上的托管计算仍需下一步显式选择；有限控制器则消费创建时显式冻结的执行同意。GPU、质量与性能收益仍需各自独立验收。
@@ -116,9 +116,9 @@ ergora services logs my-project training-budget-worker --bytes 4096
 `training-cycle-worker` 在应用环境和所选原生安装下提供当前唯一的控制器接口，与预算 Worker 保持分离。现有常规队列为 `ergora-training-cycle-v3`，停止队列为 `ergora-training-cycle-stop-v3`；它们是当前不透明标识，并非版本选择项。
 
 ```bash
-ergora services start my-project temporal training-budget-worker training-cycle-worker --revision REVISION --timeout 60
-ergora services status my-project
-ergora services logs my-project training-cycle-worker --bytes 4096
+ergora ops services start my-project temporal training-budget-worker training-cycle-worker --revision REVISION --timeout 60
+ergora ops services status my-project
+ergora ops services logs my-project training-cycle-worker --bytes 4096
 ```
 
 | 当前 Activity 名称 | 职责 |
@@ -138,7 +138,7 @@ ergora services logs my-project training-cycle-worker --bytes 4096
 Activity 结果保留原操作身份，以及指向经校验标准输出的字节数和 SHA 引用。若无法取得完整原件，则保存完整内联 `unknown`。32 KiB 上限包含 SDK 元数据，超限显式失败。停止通知、持久停止、已排空父许可与执行子树停止分别报告。服务关闭时会先停止普通领取并等待真实资源清理，然后才关闭停止队列。已完全交接的预算根继续承担原有截止时间责任。停止整个周期请走其完整原停止协议：
 
 ```bash
-ergora services stop my-project training-cycle-worker --revision REVISION --confirm --timeout 60
+ergora ops services stop my-project training-cycle-worker --revision REVISION --confirm --timeout 60
 ```
 
 Supervisor 为周期服务预留 70 秒停止观察时间。CLI 控制最多等待 60 秒，首次可能返回 `unconfirmed`；请继续检查 `services status` 和日志，并保留原操作材料。强制终止或 PID 消失只是操作系统事实，实际业务停止仍需原停止链路。应用升级后或旧守护进程缺少新程序时，请通过[服务管理](../operations/services.md#显式服务管理)显式停止/关闭托管栈，再用新应用环境启动；新命令不会静默重载正在运行的旧守护进程。本地 Supervisor 需要 Linux/WSL2。

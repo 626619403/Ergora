@@ -88,7 +88,7 @@ $extras = @($extras | Select-Object -Unique)
 $requirement = $sourceRoot + '[' + ($extras -join ',') + ']'
 Invoke-Checked $venvPython @('-X', 'utf8', '-m', 'pip', 'install', $requirement)
 Invoke-Checked $venvPython @('-X', 'utf8', '-m', 'pip', 'install', '--force-reinstall', '--no-deps', $sourceRoot)
-Invoke-Checked $venvPython @('-X', 'utf8', '-m', 'ergora', 'reference', 'verify')
+Invoke-Checked $venvPython @('-X', 'utf8', '-m', 'ergora', 'ops', 'reference', 'verify')
 Copy-Item -LiteralPath $nativeEntry -Destination $entry -Force
 $owner = @{ kind = 'ergora-windows-launcher-v1'; python = $venvPython; sha256 = (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash }
 [IO.File]::WriteAllText($ownerFile, ($owner | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
@@ -103,5 +103,5 @@ if ($AddToPath) {
 $env:Path = $BinDir + ';' + $env:Path
 Write-Host "Installed: $entry"
 Write-Host "Installed profile: $InstallationProfile (SDKs: $($extras -join ','))"
-Write-Host "Start console: & '$entry' serve"
+Write-Host "Start console: & '$entry' ui web"
 Write-Host 'The serve command prints the console address and the login token file path. No agents, services, or GPU jobs were started.'

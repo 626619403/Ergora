@@ -126,7 +126,7 @@ def test_baseline_setup_keeps_registration_git_root_and_read_capacity(baseline_p
     source.write_bytes(b' ' * 1_048_576 + json.dumps(baseline).encode('utf-8'))
     # Raw source capacity applies before parsing, even if JSON whitespace would
     # disappear during canonicalization and the parsed object is small.
-    assert main(['--home', str(state.root), 'training', 'baseline-preview', 'demo', '--baseline', str(source)]) == 2
+    assert main(['--home', str(state.root), 'run', 'training', 'baseline-preview', 'demo', '--baseline', str(source)]) == 2
     assert not runtime.exists()
 
 
@@ -163,7 +163,7 @@ def test_cli_and_http_share_original_publication_and_content_sha(baseline_projec
     path.write_text(json.dumps(baseline))
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'baseline-preview', 'demo', '--baseline', str(path)])
+        code = main(['--home', str(state.root), 'run', 'training', 'baseline-preview', 'demo', '--baseline', str(path)])
     preview = json.loads(output.getvalue())
     assert code == 0 and preview['status'] == 'not_initialized'
     headers = {'Origin': 'http://127.0.0.1', 'X-Ergora-Request': '1'}
@@ -174,6 +174,6 @@ def test_cli_and_http_share_original_publication_and_content_sha(baseline_projec
     assert initialized.status_code == 200 and initialized.json()['status'] == 'initialized'
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'init-baseline', 'demo', '--baseline', str(path),
+        code = main(['--home', str(state.root), 'run', 'training', 'init-baseline', 'demo', '--baseline', str(path),
                      '--revision', str(body['revision']), '--baseline-sha256', body['baseline_sha256']])
     assert code == 0 and json.loads(output.getvalue())['status'] == 'already_initialized'

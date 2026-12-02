@@ -75,10 +75,10 @@ WorkflowDefinition v2 要求每个 `role: reviewer` 的 Agent 节点显式声明
 例如，[review-requirements](../../../../examples/composition/review-requirements/workflow.json) 将结构审查设为必需、测试价值审查设为建议：
 
 ```bash
-ergora composition check examples/composition/review-requirements
-ergora composition import examples/composition/review-requirements
-ergora composition preview review-requirements 1.0.0 --grant examples/composition/preview-grant.json
-ergora composition prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
+ergora workflow check examples/composition/review-requirements
+ergora workflow import examples/composition/review-requirements
+ergora workflow preview review-requirements 1.0.0 --grant examples/composition/preview-grant.json
+ergora workflow prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
 ```
 
 先按[工作流组合示例](compose.md#运行示例)导入结构审查者与测试价值审查者。预览展示各叶声明；只要递归引用包含任一 v2 定义，`composition-preview.schema_version` 即为 2，完整包与备份保留原身份。全 v1 组合保持原预览版本与字节，活动模板不会降级历史成员。
@@ -90,9 +90,9 @@ ergora composition prepare-manifest review-requirements 1.0.0 --grant examples/c
 [serial-review](../../../../examples/composition/serial-review/workflow.json) 复用三份独立子模板：先完成结构审查，再并行执行正确性与测试价值审查，最后经显式 all-join 汇合。按前文导入专家与三份子模板后：
 
 ```bash
-ergora composition import examples/composition/serial-review
-ergora composition prepare-manifest serial-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./serial-review-manifest
-ergora composition verify-manifest ./serial-review-manifest
+ergora workflow import examples/composition/serial-review
+ergora workflow prepare-manifest serial-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./serial-review-manifest
+ergora workflow verify-manifest ./serial-review-manifest
 ```
 
 将 `serial-review` 嵌入所选原生六阶段实例下。在 [definition8 任务](../../development/preparation.md#在单次预算授权下完成准备)中将 `review_protocol` 设为 `dag-v1`，并选择完整 manifest 与审查子树的实例路径；审查在原候选集成与验证之后执行。
@@ -110,12 +110,12 @@ ergora composition verify-manifest ./serial-review-manifest
 导入前文的三位审查专家与子模板后，导入实现专家及新组合：
 
 ```bash
-ergora agent definition import examples/agents/kernel-implementer
-ergora agent definition import examples/agents/validation-implementer
-ergora composition import examples/composition/specialist-work
-ergora composition import examples/composition/specialist-delivery
-ergora composition prepare-manifest specialist-delivery 1.0.0 --grant examples/composition/preview-grant.json --directory ./specialist-delivery-manifest
-ergora composition verify-manifest ./specialist-delivery-manifest
+ergora workflow agents import examples/agents/kernel-implementer
+ergora workflow agents import examples/agents/validation-implementer
+ergora workflow import examples/composition/specialist-work
+ergora workflow import examples/composition/specialist-delivery
+ergora workflow prepare-manifest specialist-delivery 1.0.0 --grant examples/composition/preview-grant.json --directory ./specialist-delivery-manifest
+ergora workflow verify-manifest ./specialist-delivery-manifest
 ```
 
 使用 task-definition v8 并在原生实例下选择工作与审查子树。当所选原生实例为 manifest 根时，路径如下：
@@ -160,13 +160,13 @@ ergora composition verify-manifest ./specialist-delivery-manifest
 在导入专长工作与并行审查依赖之后，导入准备 Agent、两个准备组、包装器与原生父包：
 
 ```bash
-ergora agent definition import examples/composition/agents/development-preparer
-ergora composition import examples/composition/preparation-inventory
-ergora composition import examples/composition/preparation-plan
-ergora composition import examples/composition/preparation-guide
-ergora composition import examples/composition/prepared-delivery
-ergora composition import examples/composition/native-development
-ergora composition prepare-manifest native-development 1.1.0 --grant examples/composition/preview-grant.json --directory ./native-development-manifest
+ergora workflow agents import examples/composition/agents/development-preparer
+ergora workflow import examples/composition/preparation-inventory
+ergora workflow import examples/composition/preparation-plan
+ergora workflow import examples/composition/preparation-guide
+ergora workflow import examples/composition/prepared-delivery
+ergora workflow import examples/composition/native-development
+ergora workflow prepare-manifest native-development 1.1.0 --grant examples/composition/preview-grant.json --directory ./native-development-manifest
 ```
 
 完整的 schema8 定义包含 `budget`、原工作/审查选择以及单次原生调用，其中准备部分为：

@@ -182,7 +182,7 @@ flowchart TB
 
 Development's [workflow extensions](../../src/ergora/development/runtime/workflows.py) and [executor](../../src/ergora/development/runtime/executor.py) extend the bundled reference. Training's [native entry point](../../src/ergora/training/runtime/execution.py) enters the bundled training executor. Dedicated processes select the installation, configuration and state before importing the reference. [Reference boundary](reference-boundary.md)
 
-`ergora memory shared` searches and reads an explicitly selected local Markdown library from any workspace, independently of project State. A pinned read checks the case revision and digest. Publishing checks the reviewed Markdown SHA-256 and expected revision. [Shared local case library](../improvement/memory.md#shared-local-case-library)
+`ergora project memory shared` searches and reads an explicitly selected local Markdown library from any workspace, independently of project State. A pinned read checks the case revision and digest. Publishing checks the reviewed Markdown SHA-256 and expected revision. [Shared local case library](../improvement/memory.md#shared-local-case-library)
 
 ## Definitions and execution routes
 
@@ -196,7 +196,7 @@ The optional route check in the definition preview takes the selected standalone
 
 ### Standalone graph
 
-`ergora composition run-graph` selects a complete manifest by digest, the exact root inputs and a new run directory. Read-only, text-only Agent leaves start when their dependencies are satisfied and project, root and ancestor concurrency limits have room. A ready successor can run while an unrelated branch is still active. The graph coordinator reserves each original attempt before dispatch. Failure fences new dispatch by default. Global STOP and expiry fence dispatch and drain the original owned calls. Nested workflows pass declared ports, and all-joins collect outputs by exact instance path. [Graph commands and limits](../definitions/workflows/compose.md#run-a-standalone-workflow-graph) · [Graph runner](../../src/ergora/agents/graphs.py)
+`ergora workflow run` selects a complete manifest by digest, the exact root inputs and a new run directory. Read-only, text-only Agent leaves start when their dependencies are satisfied and project, root and ancestor concurrency limits have room. A ready successor can run while an unrelated branch is still active. The graph coordinator reserves each original attempt before dispatch. Failure fences new dispatch by default. Global STOP and expiry fence dispatch and drain the original owned calls. Nested workflows pass declared ports, and all-joins collect outputs by exact instance path. [Graph commands and limits](../definitions/workflows/compose.md#run-a-standalone-workflow-graph) · [Graph runner](../../src/ergora/agents/graphs.py)
 
 For a standalone Workflow v2 graph of Agents, Workflows and all-joins with ordinary ports, the root can explicitly name a direct Agent in `completion.continue_after_failure` and declare `optional_outputs`. A verified original normal exit with a code from 1 to 255 blocks hard dependents and lets independent branches finish under the same deadline. The graph retains the original failure and records blocked optional ports in `unavailable_outputs`. Success requires all required outputs. Other failures, global STOP and expiry still fence new work. [Declared branch failure policy](../definitions/workflows/compose.md#continue-independent-work-after-a-declared-failure)
 

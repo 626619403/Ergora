@@ -882,7 +882,7 @@ export function tasksView(data, base, { sourceSnapshot = "" } = {}) {
           download("ergora-handoff.zip", packet.bytes, "application/zip");
           collected.replaceChildren(panel("已交给浏览器下载", "请在浏览器确认保存位置；此处不证明文件已落盘。摘要只核本次响应字节，不认证来源，不推断执行成功，也不改变原取消结果。",
             facts([["整包 SHA256", packet.sha256], ["响应字节数", packet.bytes.byteLength]]),
-            pre(`ergora handoff verify ergora-handoff.zip --sha256 ${packet.sha256}`)));
+            pre(`ergora run handoff verify ergora-handoff.zip --sha256 ${packet.sha256}`)));
           message.replaceChildren(empty("已核响应字节摘要；可在独立环境使用上方命令离线核包。"));
         } catch (error) {
           if (active()) message.replaceChildren(panel("交接包下载失败", error.message,

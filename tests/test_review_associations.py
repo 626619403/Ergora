@@ -278,7 +278,7 @@ def test_cli_http_save_and_offline_show_share_the_same_record(review, capsys, mo
     body = {'revision': review.revision, 'task_id': 'task', 'run_id': 'original-run',
             'candidate_sha': review.exported['candidate_sha'], 'base_branch': review.remote_base_branch,
             'review_number': '11', 'reason': 'Selected by operator'}
-    argv = ['--home', str(review.state.root), 'issue', 'review-link', 'demo', 'task',
+    argv = ['--home', str(review.state.root), 'project', 'issue', 'review-link', 'demo', 'task',
             '--revision', str(review.revision), '--run-id', body['run_id'], '--candidate-sha', body['candidate_sha'],
             '--base-branch', body['base_branch'], '--review-number', '11', '--reason', body['reason']]
     with TestClient(create_app(review.state.root), base_url='http://127.0.0.1') as client:
@@ -292,7 +292,7 @@ def test_cli_http_save_and_offline_show_share_the_same_record(review, capsys, mo
         assert cli.main(argv) == 0
         repeated = json.loads(capsys.readouterr().out)
         assert repeated == {'record': record, 'already_saved': True, 'fresh_observations': False}
-        assert cli.main([*argv[:3], 'review-link-show', 'demo', record['sha256']]) == 0
+        assert cli.main([*argv[:4], 'review-link-show', 'demo', record['sha256']]) == 0
         assert json.loads(capsys.readouterr().out) == record
         assert client.get(uri + '/' + record['sha256']).json() == record
     assert [call['method'] for call in review.calls] == ['GET'] * 5
@@ -317,7 +317,7 @@ def test_external_collection_freezes_observed_commits_and_new_heads_without_stat
     binding_file.write_text(json.dumps(service.backend.binding), encoding='utf-8')
     with service.state.connect() as db:
         before = list(db.iterdump())
-    assert cli.main(['--home', str(unused_home), 'review', 'collect', str(repository), '--binding', str(binding_file),
+    assert cli.main(['--home', str(unused_home), 'run', 'review', 'collect', str(repository), '--binding', str(binding_file),
         '--number', '11', '--requirements', str(options['requirements']), '--context', 'caller.py',
         '--context', 'config.toml', '--evidence', str(options['evidence'][0]), '--directory', str(destination)]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -345,7 +345,7 @@ def test_external_collection_freezes_observed_commits_and_new_heads_without_stat
     with service.state.connect() as db:
         assert list(db.iterdump()) == before
     monkeypatch.delenv('ERGORA_FIXTURE_ISSUE_TOKEN')
-    offline = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(unused_home), 'review', 'read-source',
+    offline = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(unused_home), 'run', 'review', 'read-source',
         str(destination), '--sha256', result['source_sha256']], env=dict(os.environ, PATH=''), capture_output=True, text=True)
     assert offline.returncode == 0, offline.stderr
     assert json.loads(offline.stdout) == frozen and len(service.calls) == 4 and not unused_home.exists()
@@ -385,7 +385,7 @@ def test_external_review_input_keeps_full_observation_and_source_without_new_pla
     monkeypatch.delenv('ERGORA_FIXTURE_ISSUE_TOKEN')
     monkeypatch.setenv('PATH', '')
     unused_home = tmp_path / 'unused-home'
-    assert cli.main(['--home', str(unused_home), 'review', 'prepare-input', str(source), '--source-kind', 'external',
+    assert cli.main(['--home', str(unused_home), 'run', 'review', 'prepare-input', str(source), '--source-kind', 'external',
         '--source-sha256', receipt['source_sha256'], '--manifest', manifest['path'], '--manifest-digest', manifest['digest'],
         '--instance', 'root/domain/review', '--max-prompt-bytes', '1000000', '--directory', str(destination)]) == 0
     selected = json.loads(capsys.readouterr().out)

@@ -401,7 +401,7 @@ def test_bundled_recipe_is_restartable_and_freezes_complete_ancestors(tmp_path, 
 
 def test_preset_listing_and_installation_are_real_offline_cli_operations(tmp_path):
     home = tmp_path / 'state'
-    command = [sys.executable, '-I', '-m', 'ergora', '--home', str(home), 'composition']
+    command = [sys.executable, '-I', '-m', 'ergora', '--home', str(home), 'workflow']
     listed = subprocess.run([*command, 'presets'], capture_output=True, text=True, check=True, timeout=30)
     assert not home.exists()
     assert json.loads(listed.stdout) == workflows.presets()

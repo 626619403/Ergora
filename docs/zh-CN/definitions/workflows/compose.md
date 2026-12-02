@@ -22,7 +22,7 @@ Web 控制台的“Agent 与组合库”复用同一版本库、导入与预览�
 ```
 
 ```bash
-ergora composition preview structure-review 1.0.0 \
+ergora workflow preview structure-review 1.0.0 \
   --grant ./preview-grant.json --admission ./execution.json
 ```
 
@@ -43,7 +43,7 @@ ergora composition preview structure-review 1.0.0 \
 创建普通本地项目并使用完整 manifest 及其摘要。提供键名与根输入端口完全一致的 JSON 对象；声明了 `task` 的根可使用 `{"task":"阅读提供的结构并总结依赖关系。"}`。
 
 ```bash
-ergora composition run-graph my-project ./complete-manifest --manifest-digest MANIFEST_DIGEST \
+ergora workflow run my-project ./complete-manifest --manifest-digest MANIFEST_DIGEST \
   --inputs ./graph-inputs.json --directory ./original-graph-run --max-prompt-bytes 150000 --timeout 300
 ```
 
@@ -75,7 +75,7 @@ ergora composition run-graph my-project ./complete-manifest --manifest-digest MA
 运行中断或回复丢失后，使用原控制目录、项目、运行目录和 manifest 摘要进行只读检查。命令以只读模式打开现有控制数据库；SQLite 在共享读取期间可能创建或更新 WAL 协调边车文件，但命令不会向项目记录或图回执写入数据，也不会迁移数据库。
 
 ```bash
-ergora --home ROOT composition inspect-graph PROJECT DIRECTORY --manifest-digest SHA256
+ergora --home ROOT run graph inspect PROJECT DIRECTORY --manifest-digest SHA256
 ```
 
 读取器校验冻结 manifest，并按预留顺序报告根身份、已保存的 `run.json` 状态与摘要、记录的输出端口名以及 Agent 尝试。每条尝试包含预留输入身份以及对原 Agent 运行、输入、提示与结果的独立观察（例如已保存的 `attempted` 条目可能对应已观察到的 `succeeded` Agent 运行，而图回执仍为 `incomplete`）。对省略的可选输出，读取器对照冻结依赖图检查生产者与已记录失败，报告原尝试是否佐证原因。完整结果正文请按原 Agent run ID 读取；见[叶调用指南](leaf-calls.md#按精确-id-读取原组合运行)。
@@ -91,7 +91,7 @@ ergora --home ROOT composition inspect-graph PROJECT DIRECTORY --manifest-digest
 在 Linux/WSL2 上首次启动时传入 `--recoverable`。该模式支持只读纯文本 Agent 叶、嵌套工作流、all-join、类型化 `choose-agent` 路由以及[固定检查门控审查图](#恢复固定检查门控的审查)。使用 manifest 中的后端绑定并省略 `--codex-config`。首次启动会保存原图输入、manifest 与同启动周期预算，并持有协调器锁。
 
 ```bash
-ergora composition run-graph PROJECT ./complete-manifest --manifest-digest MANIFEST_DIGEST \
+ergora workflow run PROJECT ./complete-manifest --manifest-digest MANIFEST_DIGEST \
   --inputs ./graph-inputs.json --directory ./original-graph-run --max-prompt-bytes 150000 \
   --timeout 300 --recoverable
 ```
@@ -99,7 +99,7 @@ ergora composition run-graph PROJECT ./complete-manifest --manifest-digest MANIF
 若协调器中断并留下 `incomplete` 状态，先检查原目录，再用相同的控制目录、项目、目录与 manifest 摘要继续；见[观察原图运行](#观察原图运行)。
 
 ```bash
-ergora composition resume-graph PROJECT ./original-graph-run --manifest-digest MANIFEST_DIGEST
+ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST_DIGEST
 ```
 
 恢复先获取原协调器锁并校验控制目录，再以可写方式打开 State。它会核对已保存的项目修订、manifest、输入、剩余预算与原叶证据，并将每项预留与持久的发送前记录相互佐证。已验证成功的叶输出由其原尝试和 Agent run ID 重建。对[声明的分支失败](#在声明的分支失败后继续独立工作)，恢复对照原运行、输入与提示核验预留叶，并在图已观察到失败时比对记录摘要。只有此前未预留的叶可以启动，原截止时间与结果上限仍生效。
@@ -115,7 +115,7 @@ ergora composition resume-graph PROJECT ./original-graph-run --manifest-digest M
 用 `inspect-graph` 获取 `recovery.route_checkpoint.sha256` 与原建议，按原 run ID 读取分析器结果后，在原图上记录决定：
 
 ```bash
-ergora composition resume-graph PROJECT ./original-graph-run --manifest-digest MANIFEST_SHA256 \
+ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST_SHA256 \
   --route-checkpoint CHECKPOINT_SHA256 --route-action follow-up
 ```
 
@@ -175,9 +175,9 @@ ergora composition resume-graph PROJECT ./original-graph-run --manifest-digest M
 使用该门控 manifest 的精确路径与摘要、叶 `root/correctness/review` 以及已导出候选的本地审查包授权固定检查，通过 `task candidate-check` 与已登记执行器单独运行。用同一审查包和 manifest 准备图任务，再按操作 ID 读取原检查状态；见[运行已登记固定检查](../../development/run-and-recover.md)。
 
 ```bash
-ergora review prepare-graph-task ./review-packet --source-sha256 PACKET_SHA256 \
+ergora run review prepare-graph-task ./review-packet --source-sha256 PACKET_SHA256 \
   --manifest ./gated-review-manifest --manifest-digest MANIFEST_DIGEST > ./review-task.json
-ergora task candidate-check-status PROJECT OPERATION_ID > ./fixed-check-status.json
+ergora run development candidate-check-status PROJECT OPERATION_ID > ./fixed-check-status.json
 ```
 
 创建恰好包含两个字段的 `graph-inputs.json`：将返回的 `task` 对象原样写入 `task`；在 `check` 中复制检查状态的原 `operation_id`、`request_file_sha256`、`job_sha256` 与 `candidate_sha`。对于已完成检查，要求 `succeeded`、`cleanup_confirmed: true` 且 `stop_requested: false`，并填入精确的 `receipt_sha256` 与 `fixed_results_sha256`。
@@ -197,7 +197,7 @@ ergora task candidate-check-status PROJECT OPERATION_ID > ./fixed-check-status.j
 已登记执行器监听器运行原 Job，门控在原图截止时间与请求等待窗口的较早者前持续观察。该 Job 保留原授权、尝试与时钟；若要停止它，须使用原操作 ID、Job 摘要和 `--confirm` 显式调用 `task candidate-check-stop`。
 
 ```bash
-ergora composition run-graph PROJECT ./gated-review-manifest --manifest-digest MANIFEST_DIGEST \
+ergora workflow run PROJECT ./gated-review-manifest --manifest-digest MANIFEST_DIGEST \
   --inputs ./graph-inputs.json --directory ./gated-review-run --max-prompt-bytes 1000000 --timeout 300
 ```
 
@@ -208,7 +208,7 @@ ergora composition run-graph PROJECT ./gated-review-manifest --manifest-digest M
 使用上述精确门控 manifest 并以 `--recoverable` 启动，提供含两个终态摘要的已完成 `check` 对象或已授权 Job 的等待定位器。若协调器丢失，可在满足以下条件时于同一控制目录与运行目录中恢复：
 
 ```bash
-ergora composition resume-graph PROJECT ./gated-review-run --manifest-digest MANIFEST_DIGEST
+ergora run graph recover PROJECT ./gated-review-run --manifest-digest MANIFEST_DIGEST
 ```
 
 若已保存通过证明，恢复会在首次门控观察记录的截止时间与原图截止时间约束下，通过原原生读取器重新校验原 Job、回执、报告、已确认清理以及它们与已授权项目修订、候选、审查包、manifest 与审查任务的绑定。随后未预留的审查者可在剩余原图预算内启动；此前已预留的审查者则须有经校验成功的原结果。
@@ -264,11 +264,11 @@ ergora composition resume-graph PROJECT ./gated-review-run --manifest-digest MAN
 在 `./preview-grant.json` 中提供预览授权后，导入、预览精确定义并冻结完整 manifest，将 `verify-manifest` 返回的 `digest` 填入 `MANIFEST_DIGEST`，并在 `./graph-inputs.json` 中于 `"task"` 键下提供任务正文：
 
 ```bash
-ergora composition import ./conditional-review
-ergora composition preview conditional-review 1.0.0 --grant ./preview-grant.json
-ergora composition prepare-manifest conditional-review 1.0.0 --grant ./preview-grant.json --directory ./conditional-review-manifest
-ergora composition verify-manifest ./conditional-review-manifest
-ergora composition run-graph my-project ./conditional-review-manifest --manifest-digest MANIFEST_DIGEST \
+ergora workflow import ./conditional-review
+ergora workflow preview conditional-review 1.0.0 --grant ./preview-grant.json
+ergora workflow prepare-manifest conditional-review 1.0.0 --grant ./preview-grant.json --directory ./conditional-review-manifest
+ergora workflow verify-manifest ./conditional-review-manifest
+ergora workflow run my-project ./conditional-review-manifest --manifest-digest MANIFEST_DIGEST \
   --inputs ./graph-inputs.json --directory ./conditional-review-run --max-prompt-bytes 150000 --timeout 300
 ```
 
@@ -279,20 +279,20 @@ ergora composition run-graph my-project ./conditional-review-manifest --manifest
 仅安装 wheel 即可导入默认专家及其全部子工作流，无需下载仓库示例、调用模型或启动服务：
 
 ```bash
-ergora composition presets
-ergora composition install-preset repository-governance
-ergora composition install-preset large-change
-ergora composition install-preset training-optimization
-ergora composition install-preset refactoring
-ergora composition install-preset optimization-performance-diagnosis
-ergora composition install-preset training-flow-map
-ergora composition install-preset evidence-report
-ergora composition install-preset optimization-report
-ergora composition install-preset pretraining-review
-ergora composition install-preset posttraining-review
-ergora composition install-preset engineering-review
-ergora composition show ergora-large-change-template 1.1.11 --material
-ergora agent definition show ergora-server-implementer 2.0.3 --material
+ergora workflow presets
+ergora workflow install-preset repository-governance
+ergora workflow install-preset large-change
+ergora workflow install-preset training-optimization
+ergora workflow install-preset refactoring
+ergora workflow install-preset optimization-performance-diagnosis
+ergora workflow install-preset training-flow-map
+ergora workflow install-preset evidence-report
+ergora workflow install-preset optimization-report
+ergora workflow install-preset pretraining-review
+ergora workflow install-preset posttraining-review
+ergora workflow install-preset engineering-review
+ergora workflow show ergora-large-change-template 1.1.11 --material
+ergora workflow agents show ergora-server-implementer 2.0.3 --material
 ```
 
 [训练代码审查](../../review/training.md)在通用三路审查基础上增加领域专家，并将独立叶调用与正式 all-join 审查分开说明。
@@ -345,20 +345,20 @@ ergora agent definition show ergora-server-implementer 2.0.3 --material
 先按[Linux 安装指南](../../install/linux.md)安装基础 Ergora；以下命令不要求模型凭据、Web、工单或 Temporal 服务。示例文件位于仓库 [examples/composition](../../../../examples/composition/README.md)。在仓库根目录执行，先导入依赖再导入引用它的工作流：
 
 ```bash
-ergora agent definition import examples/agents/kernel-implementer
-ergora agent definition import examples/agents/architecture-reviewer
-ergora agent definition import examples/composition/agents/correctness-reviewer
-ergora agent definition import examples/composition/agents/test-value-reviewer
-ergora composition check examples/composition/parallel-review --material
-ergora composition import examples/composition/structure-review
-ergora composition import examples/composition/correctness-review
-ergora composition import examples/composition/test-value-review
-ergora composition import examples/composition/parallel-review
-ergora composition import examples/composition/kernel-delivery
-ergora composition list
-ergora composition show kernel-delivery 1.0.0 --material
-ergora composition preview kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json
-ergora composition export kernel-delivery 1.0.0 ./shared-kernel-delivery
+ergora workflow agents import examples/agents/kernel-implementer
+ergora workflow agents import examples/agents/architecture-reviewer
+ergora workflow agents import examples/composition/agents/correctness-reviewer
+ergora workflow agents import examples/composition/agents/test-value-reviewer
+ergora workflow check examples/composition/parallel-review --material
+ergora workflow import examples/composition/structure-review
+ergora workflow import examples/composition/correctness-review
+ergora workflow import examples/composition/test-value-review
+ergora workflow import examples/composition/parallel-review
+ergora workflow import examples/composition/kernel-delivery
+ergora workflow list
+ergora workflow show kernel-delivery 1.0.0 --material
+ergora workflow preview kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json
+ergora workflow export kernel-delivery 1.0.0 ./shared-kernel-delivery
 ```
 
 `check` 校验单个包的 schema、资源、路径和本地图，不解析库依赖也不创建 State。`import` 同时解析完整依赖树并校验端口、继承、权限与本定义预算；引用缺失或摘要漂移会失败。`preview` 额外应用显式提供的项目授权上限，读取库但不创建或迁移 State。`show` 展示本包材料；预览中的叶 `resources` 与 `prompt` 才包含整条祖先链的完整静态材料。
@@ -372,9 +372,9 @@ ergora composition export kernel-delivery 1.0.0 ./shared-kernel-delivery
 导入示例后，可将根工作流及所有递归依赖一并保存：
 
 ```bash
-ergora composition prepare-manifest kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json --directory ./kernel-delivery-manifest
-ergora composition verify-manifest ./kernel-delivery-manifest
-ergora composition verify-manifest ./kernel-delivery-manifest --material
+ergora workflow prepare-manifest kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json --directory ./kernel-delivery-manifest
+ergora workflow verify-manifest ./kernel-delivery-manifest
+ergora workflow verify-manifest ./kernel-delivery-manifest --material
 ```
 
 分享整个输出目录后，接收方仅需安装基础 Ergora 即可运行 `verify-manifest`，无需预先导入同一组定义、创建项目或启动服务。包内 `manifest.json` 记录根精确版本、所供授权与完整图摘要；`composition.json` 保存全部稳定实例、具名端口、依赖/汇合关系、祖先资源来源、完整静态提示、权限与预算；`assets/` 携带每份精确引用的定义、Skill 目录与上下文。重复引用仅复制一份定义，实例状态仍按路径区分。
@@ -384,7 +384,7 @@ ergora composition verify-manifest ./kernel-delivery-manifest --material
 要使用其中的叶，准备 UTF-8 任务文件后直接从完整包生成输入：
 
 ```bash
-ergora composition prepare-from-manifest ./kernel-delivery-manifest root/review/structure/review --task ./review-task.txt --directory ./prepared-review --max-prompt-bytes 30000
+ergora workflow prepare-from-manifest ./kernel-delivery-manifest root/review/structure/review --task ./review-task.txt --directory ./prepared-review --max-prompt-bytes 30000
 ```
 
 此步骤重新检查当前定义准入与整图身份；历史包可通过核验并不表示今天仍可调用。生成的输入通过[显式 check-input/run-input](leaf-calls.md#调用准备好的叶)使用，不执行图前驱或端口，也不创建 State 或依赖接收方的原定义库。
@@ -398,10 +398,10 @@ ergora composition prepare-from-manifest ./kernel-delivery-manifest root/review/
 CLI 使用同一用例，并要求显式提交已审阅的预览摘要：
 
 ```bash
-ergora composition preview kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json
+ergora workflow preview kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json
 # 填入上一步实际返回的 preview_sha256；切勿使用示例占位符创建任务。
-ergora composition freeze-manifest kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json --preview-sha256 PREVIEW_SHA256
-ergora composition show-manifest PREVIEW_SHA256 --material
+ergora workflow freeze-manifest kernel-delivery 1.0.0 --grant examples/composition/preview-grant.json --preview-sha256 PREVIEW_SHA256
+ergora workflow show-manifest PREVIEW_SHA256 --material
 ```
 
 完整包保存于当前控制目录的 `composition-manifests/PREVIEW_SHA256/`，沿用 `--home`/`ERGORA_HOME` 与平台默认持久目录，控制目录完整备份会将其一并包含。首次保存重新执行原准入并核验预览摘要；上限或定义身份变动须重新审阅。以相同摘要重试会校验原完整包而不覆盖已有目录；未通过完整核验的文件/定义/材料身份会被显式拒绝。空目录按原合同复制保留但不计入 digest，增删空目录不改变身份。
@@ -424,17 +424,17 @@ ergora composition show-manifest PREVIEW_SHA256 --material
 
 ## 可嵌套工作流定义
 
-基础安装即可使用 `ergora composition` 检查、导入、分享与预览版本化 Agent/子工作流 DAG。叶预览包含全部祖先静态材料、权限链、具名端口与全局预算；示例、操作顺序及范围见上文。静态预览不启动 Agent；正式执行保留原六阶段审批工作流。
+基础安装即可使用 `ergora workflow` 检查、导入、分享与预览版本化 Agent/子工作流 DAG。叶预览包含全部祖先静态材料、权限链、具名端口与全局预算；示例、操作顺序及范围见上文。静态预览不启动 Agent；正式执行保留原六阶段审批工作流。
 
 ### 在页面浏览与预览定义
 
-启动 `ergora serve` 后打开“Agent 与组合库”，无需先登记项目。这些库归属当前持久控制目录，切换项目不会更改它们。
+启动 `ergora ui web` 后打开“Agent 与组合库”，无需先登记项目。这些库归属当前持久控制目录，切换项目不会更改它们。
 
 1. 在“内置领域组合”中显式导入所需组合；重复导入同一版本保持同一身份。治理、大型开发与训练提案可分别独立导入。
 2. 在 Agent/子工作流列表中选择精确版本。详情展示标准定义、自身完整资源、包文件身份与默认后端请求。包含 Skill 附件的完整包请通过 CLI `export` 分享；页面下载的“定义 JSON”仅含定义正文，不能替代完整包。
 3. 选中工作流后检查“静态预览上限 JSON”，再点击“预览完整组合”。初始值取自根定义；修改仅影响本次静态校验，不授予项目权限。错误会直接展示，编辑中的文本保持可继续修改。
 4. 在已发布嵌套关系图中选择实例，或用键盘操作实例表按钮，查看完整祖先资源、来源、权限、端口、预算与装配提示。嵌套框、虚线依赖与蓝色具名数据分别表示三种关系，完整路径区分重复引用。“打开所选精确定义”和“打开结构父定义”回到对应编辑器。可下载精确预览 JSON 用于检查与比较。
-5. 审阅后点击“保存当前预览为完整 manifest”，将当前根与全部定义/Skill 附件保存到持久控制目录。返回的 `path` 与 `digest` 可作为正式任务定义输入；保存不创建或启动任务。回复丢失时先“按当前摘要读取已保存包”；源库不可用时可用 `ergora composition show-manifest PREVIEW_SHA256` 独立核验，详见[固定当前预览到持久控制目录](#固定当前预览到持久控制目录)。
+5. 审阅后点击“保存当前预览为完整 manifest”，将当前根与全部定义/Skill 附件保存到持久控制目录。返回的 `path` 与 `digest` 可作为正式任务定义输入；保存不创建或启动任务。回复丢失时先“按当前摘要读取已保存包”；源库不可用时可用 `ergora workflow show-manifest PREVIEW_SHA256` 独立核验，详见[固定当前预览到持久控制目录](#固定当前预览到持久控制目录)。
 
 导入不安装/认证后端，也不启动任务或服务。预览中的后端字段仅为请求；实际调用仍需通过能力准入与认证。选中精确版本后，可在“编辑定义并派生新版本”中编辑字段或 JSON/YAML，再显式应用、检查并发布修订；原附件与旧版本保持不变。完整步骤与浏览器缓冲边界见[在控制台编辑专长 Agent](../agents.md#在控制台编辑专长-agent)与[在页面修订工作流](revisions.md#在页面修订工作流)。关系图只展示已发布版本，草稿不自动进入；可独立折叠子工作流、按职责/专长/后端搜索并展开祖先定位，汇总边可回溯完整原端点。布局、折叠与搜索独立于合同且刷新后重置；图形组件缺失时表格仍可用，见[查看已发布的嵌套关系图](revisions.md#查看已发布的嵌套关系图)。选择比较目标后，可用同一显式上限[比较两个已发布组合](revisions.md#比较两个已发布组合)，逐路径核对引用/权限/材料差异并下载两份完整预览。在此页保存完整 manifest 后，按[在正式任务页面选择组合](#在正式任务页面选择组合)读取原摘要、分配工作单元并设置逐实例后端；原生六阶段入口还可配置盘点/规划 Agent 与预算，显式授权准备后再预览与创建。原项目角色入口继续可用。
 
@@ -444,7 +444,7 @@ ergora composition show-manifest PREVIEW_SHA256 --material
 
 ## 导入领域专家组合
 
-基础安装随附治理、大型开发与训练提案的默认专家/子工作流包。运行 `ergora composition presets` 查看实际支持范围，运行 `ergora composition install-preset large-change` 导入全部精确依赖。详情、节点关系、独立后端选择与分享见[使用内置领域组合](#使用内置领域组合)。静态导入不选择可信容器、不启动服务，也不批准任务。正式开发沿用[原任务操作顺序](../../development/tasks.md)；训练提案与[可信实验执行](../../training/overview.md)彼此独立。
+基础安装随附治理、大型开发与训练提案的默认专家/子工作流包。运行 `ergora workflow presets` 查看实际支持范围，运行 `ergora workflow install-preset large-change` 导入全部精确依赖。详情、节点关系、独立后端选择与分享见[使用内置领域组合](#使用内置领域组合)。静态导入不选择可信容器、不启动服务，也不批准任务。正式开发沿用[原任务操作顺序](../../development/tasks.md)；训练提案与[可信实验执行](../../training/overview.md)彼此独立。
 
 修改父子权限时，按[联合修订父子权限](revisions.md#联合修订父子权限)由内层向根逐版本发布，再提供显式 grant 并检查实际调用能力。并行增加同一专家的多个实例须使用不同节点 ID 与完整 all-join；不同审查职责须另发子模板版本，见[重复实例、职责与后端选择](revisions.md#重复实例职责与后端选择)。
 
@@ -454,6 +454,6 @@ ergora composition show-manifest PREVIEW_SHA256 --material
 
 相同内容与版本保持同一身份；同版本不同内容会被拒绝，须改用新版本。导入仅发布该根包，Agent 与子工作流依赖须提前导入；原导入与预览都会检查完整引用、祖先资源与权限。选中新版本后按上文上限预览，再显式保存新 manifest；回退只需重新选择原版本/manifest，旧任务保留原材料。导入不会自动选中新版本、预览、保存或执行。
 
-异常请求可能已经执行。请先刷新定义库并选中原 ID/版本核对 digest，或用 `ergora composition show WORKFLOW_ID VERSION --material` 读取原包；切勿通过删除原记录强制重试。关闭窗口或离开来源页面后，迟到回复不会操控后续窗口；重新打开须再次核对原记录。HTTP 等价入口为 `POST /api/workflow-definitions/import`，请求体为 `{"directory":"/path/to/workflow-bundle"}`，保留同源保护与 `X-Ergora-Request: 1`。
+异常请求可能已经执行。请先刷新定义库并选中原 ID/版本核对 digest，或用 `ergora workflow show WORKFLOW_ID VERSION --material` 读取原包；切勿通过删除原记录强制重试。关闭窗口或离开来源页面后，迟到回复不会操控后续窗口；重新打开须再次核对原记录。HTTP 等价入口为 `POST /api/workflow-definitions/import`，请求体为 `{"directory":"/path/to/workflow-bundle"}`，保留同源保护与 `X-Ergora-Request: 1`。
 
 继续阅读：[工作流数据与执行合同](contracts.md) · [继承资源、权限与静态预算](permissions.md) · [调用与检查冻结的工作流叶](leaf-calls.md)。

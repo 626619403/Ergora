@@ -334,7 +334,7 @@ def test_cli_http_confirmations_and_unknown_recovery_share_one_intent(archive, s
     unknown = client.get('/api/projects/demo/training/alpha/approval').json()
     select('signal-missing')
     output = io.StringIO()
-    args = ['--home', str(state.root), 'training', 'resume-approve', 'demo', 'alpha', '--revision', str(revision),
+    args = ['--home', str(state.root), 'run', 'training', 'resume-approve', 'demo', 'alpha', '--revision', str(revision),
             '--intent-sha256', unknown['intent_sha256'], '--confirm']
     with redirect_stdout(output):
         code = main(args)

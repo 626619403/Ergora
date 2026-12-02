@@ -24,20 +24,20 @@ Use the published project revision and the SHA-256 of the exact plan file. Previ
 Confirm the plan to create it. The create command rechecks admission and reports the original Workflow and first Run, the plan SHA-256 and the saved scheduler. Use the same `--home` for all campaign commands.
 
 ```bash
-ergora campaign preview my-project first-plan campaign.json \
+ergora run campaign preview my-project first-plan campaign.json \
   --revision PROJECT_REVISION --plan-sha256 PLAN_FILE_SHA256
 
-ergora campaign create my-project first-plan campaign.json \
+ergora run campaign create my-project first-plan campaign.json \
   --revision PROJECT_REVISION --plan-sha256 PLAN_FILE_SHA256 --confirm
 
-ergora campaign worker my-project first-plan
+ergora run campaign worker my-project first-plan
 ```
 
 The worker runs in the foreground on the campaign's dedicated queue. It follows a verified opted-in rollover on that queue and exits when the Campaign closes. If you interrupt it, run the worker command again to process the original workflow. When Temporal accepts the start before a worker is ready, the first worker processes the original deadline. It can also close an original run after the deadline has passed.
 
 ```bash
-ergora campaign status my-project first-plan
-ergora campaign status my-project first-plan --online
+ergora run campaign status my-project first-plan
+ergora run campaign status my-project first-plan --online
 ```
 
 Offline status reads the saved start, stop and task attempts without the SDK. Saved task entries include their local Run and Update IDs and report `status: not_requested`. Online status verifies the original start History and reports the Temporal run and any observed workflow state separately. A running workflow may have state unavailable while its worker is offline. The expiry phase is reported when the original completion can be verified.
@@ -49,9 +49,9 @@ After an uncertain start, read `status --online` and repeat `create` with the sa
 On Linux/WSL2, use the Supervisor from the Campaign's original registered reference installation. After `campaign create` saves and verifies the original Run, manage its Worker through the same control home.
 
 ```bash
-ergora campaign worker-service my-project first-plan start
-ergora campaign worker-service my-project first-plan status
-ergora campaign worker-service my-project first-plan stop --confirm
+ergora run campaign worker-service my-project first-plan start
+ergora run campaign worker-service my-project first-plan status
+ergora run campaign worker-service my-project first-plan stop --confirm
 ```
 
 The service owns one Worker on the saved Campaign queue. It remains active after the launcher exits. Supervisor replaces a Worker that exits unexpectedly after successful startup. The same Campaign and process ownership checks govern each replacement. A competing foreground call is refused while the managed daemon owns this queue.
@@ -75,8 +75,8 @@ Before creation, set `"rollover": true` in a record-only plan with exactly one p
 While the Campaign is open, the same local operator can commit a single Continue-As-New on the original queue.
 
 ```bash
-ergora campaign rollover my-project first-plan --confirm
-ergora campaign status my-project first-plan --online --task-id verify-candidate
+ergora run campaign rollover my-project first-plan --confirm
+ergora run campaign status my-project first-plan --online --task-id verify-candidate
 ```
 
 The rollover keeps the original goal, absolute deadline, waiting receipt and native Job locator. Online status retains the immutable first `run_id`. It exposes `current_run_id` and `rollover.status: verified` after checking both Temporal Run histories and the original waiting and rollover Update decisions. A verified continuation can be observed while the Worker is unavailable. Restart the foreground Worker or its existing service owner to continue processing the same queue.
@@ -91,11 +91,11 @@ After both Run identities have been verified, a temporary failure reading one Ru
 
 Use the same local Unix operator and control home. The confirmed stop binds one request to the saved scheduler and original first Run or its verified opted-in successor.
 
-Run the current `ergora campaign worker` on the original campaign queue to deliver STOP to Temporal. If an older worker lacks the STOP handler, shut it down normally before starting the current worker. With an authorized Codex recipient and a pinned first Run, the confirmed operation also saves the local native STOP fence even when Temporal or its Worker cannot receive the Update.
+Run the current `ergora run campaign worker` on the original campaign queue to deliver STOP to Temporal. If an older worker lacks the STOP handler, shut it down normally before starting the current worker. With an authorized Codex recipient and a pinned first Run, the confirmed operation also saves the local native STOP fence even when Temporal or its Worker cannot receive the Update.
 
 ```bash
-ergora campaign stop my-project first-plan --confirm
-ergora campaign status my-project first-plan --online
+ergora run campaign stop my-project first-plan --confirm
+ergora run campaign status my-project first-plan --online
 ```
 
 An unavailable Worker check returns exit 1 with `stop.remote_status: worker_unavailable` and `stop.retryable: true`. A record-only Campaign leaves the stop intent unrecorded. An opted-in native recipient can show `stop.local_fence_saved: true` with a prepared intent and no Update attempt. Retry the same command once the current Worker is running to send that original intent.
@@ -139,14 +139,14 @@ PY
 Use the create command above with the new campaign ID `fixed-check-plan`, the current project revision and the SHA-256 of the exact `campaign-with-checks.json` bytes. Run the current worker on that campaign's original queue.
 
 ```bash
-ergora campaign observe-check my-project fixed-check-plan verify-baseline --confirm
-ergora campaign status my-project fixed-check-plan --online
+ergora run campaign observe-check my-project fixed-check-plan verify-baseline --confirm
+ergora run campaign status my-project fixed-check-plan --online
 ```
 
 Online status reports `tasks` by ID. Confirm `verify-baseline` is `observed` and `verify-candidate` has `status: ready` and `eligible: true` before submitting the dependent observation.
 
 ```bash
-ergora campaign observe-check my-project fixed-check-plan verify-candidate --confirm
+ergora run campaign observe-check my-project fixed-check-plan verify-candidate --confirm
 ```
 
 `observe-check` verifies the original passing Job, cleanup and source identities before recording the observation. Its result reports `campaign_project_revision` and `job_project_revision` separately. After an uncertain reply, read online status and look up the saved `update_id`. When task state is available, a saved unresolved attempt shows `attempt_status: unknown` and `eligible: false`. STOP and expiry close admission for new observations. The original receipts remain readable, including by reconciliation of a saved attempt. The fixed-check executor retains Job ownership and authority.
@@ -158,7 +158,7 @@ The `tasks` view keeps the frozen task IDs and dependencies visible offline or w
 To check the Update and the original Job together after a lost reply, select the frozen task explicitly.
 
 ```bash
-ergora campaign status my-project fixed-check-plan --online --task-id verify-baseline
+ergora run campaign status my-project fixed-check-plan --online --task-id verify-baseline
 ```
 
 `task_observation_history` identifies the original Update and any verified completion. `task_evidence.native_job` carries the original Job status, result and cleanup fields on the saved registration. Its `native_observation_sha256` hashes the complete current payload. `correlation: matched` requires that digest to equal the verified terminal Update receipt's `observation_sha256`, with the original Job identity and terminal fields in agreement. `different_observation` means those fields agree and the complete payload digest differs. `pending` means the Job is readable and agreement is still unconfirmed. `unavailable` means the original Job evidence is missing or unknown. `contradictory` means the original owner rejected the exact Job digest or the original identity or terminal fields differ.
@@ -218,7 +218,7 @@ When the guarded result arrives first, the opted-in task is `observed` with its 
 After the Campaign closes or when the Worker is unavailable, use online status to read the original History.
 
 ```bash
-ergora campaign status my-project fixed-check-plan --online --task-id verify-baseline
+ergora run campaign status my-project fixed-check-plan --online --task-id verify-baseline
 ```
 
 Read a verified guarded result in `readback_completion`. If an identical manual Update lost the race, its terminal entry in `task_observation_history` retains the original Run and Update IDs, the accepted and completed event IDs, `status: failed`, `reason: readback_already_admitted` and `receipt: null`. The Activity still supplies the original result. Neither a status read nor a repeated observation delivers a second continuation.
@@ -261,7 +261,7 @@ An automatic first-wait task can opt in to one GitHub Actions source. Set `owner
 The publisher's relay supplies the original JSON body of a successful, completed `workflow_run`, `X-GitHub-Delivery` and `X-Hub-Signature-256`. The CLI accepts up to 131,072 body bytes and checks the signature on the exact bytes. The receiver obtains the matching secret through the selected environment reference.
 
 ```bash
-ergora campaign receive-notice PROJECT CAMPAIGN --payload BODY.json \
+ergora run campaign receive-notice PROJECT CAMPAIGN --payload BODY.json \
   --delivery-id "$GITHUB_DELIVERY_ID" --signature "$GITHUB_SIGNATURE_256"
 ```
 
@@ -304,7 +304,7 @@ For a managed training recipient wake or an independent assignment, the Console 
 
 For a managed training assignment, set `assignment.waiting_task_id` to the `training_full_result` root with `wait_for_live: true` and a declared recipient. The two separately authorized native sessions use the same registered role and permission generation. Use a pending training attempt whose original gate source matches the selected runtime. Before the first Temporal Start, `campaign create` freezes and rechecks that exact registered pending attempt and its durable launch acknowledgement. The Worker verifies the first `WorkflowExecutionStarted` History event and the original A2 schedule. It rechecks the pending attempt before the A2 claim, after the A2 session lock at native reservation, and immediately before payload launch. A pending proof that becomes unavailable before reservation yields `training_pending_unavailable`. After reservation, the original native owner records the failed launch and the confirmed cleanup. A1 resumes from the original verified passing result when the shared slot is available. The result, slot release, process cleanup and resource owner's lease observation each retain their own evidence. The original cutoff and STOP fence still apply. On the selected A1 timeline, a read-only note can report unverified A2 slot release and suggest rereading the original evidence while A1's wake schedule, readback source, stopped parent and role authority still verify and no A1 reservation exists, with the note clearing on confirmed owner release, STOP or loss of verified evidence. [Managed full-result readback](#read-one-managed-training-full-result)
 
-To run two separately authorized roles in parallel, freeze each role's original verification source and readback window in its own plan. Bind each recipient to that role's separately authorized native session and exact stopped parent. Confirm each plan under a distinct Campaign ID and run one `ergora campaign worker PROJECT CAMPAIGN` on each Campaign's dedicated queue. Each optional `assignment` uses one registered role and permission generation within its Campaign. For each Campaign, run `ergora campaign status PROJECT CAMPAIGN --online --task-id TASK` to verify the original Run, readback and native receipt. Select the waiting task for any assignment evidence. While its Worker is available, run `ergora campaign stop PROJECT CAMPAIGN --confirm` for the Campaign you intend to stop, then verify its original STOP receipt and closure in online status. [Create and run a Campaign](#record-a-finite-optimization-campaign) · [Stop the original Campaign](#stop-the-original-campaign-plan)
+To run two separately authorized roles in parallel, freeze each role's original verification source and readback window in its own plan. Bind each recipient to that role's separately authorized native session and exact stopped parent. Confirm each plan under a distinct Campaign ID and run one `ergora run campaign worker PROJECT CAMPAIGN` on each Campaign's dedicated queue. Each optional `assignment` uses one registered role and permission generation within its Campaign. For each Campaign, run `ergora run campaign status PROJECT CAMPAIGN --online --task-id TASK` to verify the original Run, readback and native receipt. Select the waiting task for any assignment evidence. While its Worker is available, run `ergora run campaign stop PROJECT CAMPAIGN --confirm` for the Campaign you intend to stop, then verify its original STOP receipt and closure in online status. [Create and run a Campaign](#record-a-finite-optimization-campaign) · [Stop the original Campaign](#stop-the-original-campaign-plan)
 
 ### Read one managed training full result
 
@@ -358,9 +358,31 @@ Use this workflow for one fixed-check goal in a local Campaign.
 2. Run `campaign preview`. Then run `campaign create --confirm` with the same revision and plan digest.
 3. Record the original check with `campaign observe-check --confirm`.
 4. Record the approved decision JSON.
-   `ergora campaign record-acceptance PROJECT CAMPAIGN decision.json --command-id DECISION_ID --confirm`
+   `ergora run campaign record-acceptance PROJECT CAMPAIGN decision.json --command-id DECISION_ID --confirm`
    Reuse the command ID for the same decision. The command uses `unix:<effective-user-id>` as the actor. Add that ID to `authorized_deciders` and `decision.decided_by`.
 5. Run `campaign status --online`. Read `goal_mode.status`. Completion requires an accepted decision and the matching original check receipt. The same status view reports STOP or expiry from the original Campaign.
+
+### Publish acceptance from a fixed check
+
+Set `fixed_check_publisher: {"name":"verify-candidate","secret_env":"CI_ACCEPTANCE_SECRET","task_id":"check"}` on a standalone contract with one required fixed check. Use a dedicated shared secret in the signer and the receiving process. The plan stores its environment variable name. The publisher has its own authority. Use `authorized_deciders` for the operators.
+
+After `observe-check` returns `observed`, prepare a UTF-8 JSON object with these fields:
+
+| Fields | Value |
+|---|---|
+| `schema_version` | `1` |
+| `project`, `campaign`, `attempt_sha256`, `run_id` | Original Campaign start response |
+| `parent_task_id` | Frozen acceptance contract ID |
+| `command_id` | Stable ID for this publication |
+| `check_update_id`, `receipt_sha256` | Original check response `update_id` and canonical JSON SHA-256 of its `receipt` |
+
+Compute the receipt digest with sorted keys, compact separators and unescaped UTF-8. Write `sha256=<lowercase hex>` to a signature file. The digest is HMAC-SHA256 with the UTF-8 secret over `b"ergora:fixed-check-acceptance:v1\n"` followed by the exact JSON file bytes.
+
+```bash
+ergora run campaign publish-acceptance PROJECT CAMPAIGN publication.json --signature-file publication.sig
+```
+
+The Campaign compares the signed request with the original Run and terminal check Update. The publisher can accept a parent before it has any prior decision. Use an operator for contracts with human approval, CI review evidence or successors. Reuse the same request and command ID to recover a recorded decision. STOP prevents new acceptance writes.
 
 ## Inspect direct dependencies in Formal Tasks
 

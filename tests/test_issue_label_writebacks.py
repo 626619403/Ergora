@@ -33,7 +33,7 @@ def test_native_id_label_commits_attempt_before_one_mutation_and_preserves_human
     def durable():
         if labelled.calls[-1]['body']['query'].startswith('mutation '):
             process = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(labelled.state.root),
-                'issue', 'writeback-status', 'demo', labelled.digest], capture_output=True, text=True, check=True)
+                'project', 'issue', 'writeback-status', 'demo', labelled.digest], capture_output=True, text=True, check=True)
             assert json.loads(process.stdout)['status'] == 'unknown' and labelled.label_mutations == []
         original()
 
@@ -165,7 +165,7 @@ def test_label_prepare_cli_and_protected_http_use_the_shared_writeback_lifecycle
 
     from ergora.interfaces.web import create_app
 
-    command = ['--home', str(labelled.state.root), 'issue', 'writeback-label-prepare', 'demo', 'task',
+    command = ['--home', str(labelled.state.root), 'project', 'issue', 'writeback-label-prepare', 'demo', 'task',
         '--revision', str(labelled.revision), '--run-id', 'original-run', '--candidate-sha', '6' * 40,
         '--label-name', labelled.label_name]
     assert cli.main(command) == 0

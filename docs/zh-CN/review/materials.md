@@ -2,16 +2,16 @@
 
 [English](../../review/materials.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
 
-`ergora review` 会将精确的本地 Git 变更保存为完整、可离线读取的材料包（packet）。它还可以读取显式指定的 GitHub / GitLab PR / MR 来源，并将其绑定到同一个来源材料包中。材料采集和审查输入准备不需要 Agent 登录、项目登记、数据库或 Temporal；实际的模型调用通过现有的组合入口执行。有关完整报告以及远端评论的适用范围，请参阅[调用并汇总冻结的审查者](invoke-and-aggregate.md)。
+`ergora run review` 会将精确的本地 Git 变更保存为完整、可离线读取的材料包（packet）。它还可以读取显式指定的 GitHub / GitLab PR / MR 来源，并将其绑定到同一个来源材料包中。材料采集和审查输入准备不需要 Agent 登录、项目登记、数据库或 Temporal；实际的模型调用通过现有的组合入口执行。有关完整报告以及远端评论的适用范围，请参阅[调用并汇总冻结的审查者](invoke-and-aggregate.md)。
 
 ## 准备材料
 
-首先按照[安装手册](../install/linux.md)安装包含此命令的版本，并确认 `ergora review --help` 可用。需要 Python 3.11+ 和 Git 2.43+，且源仓库必须已包含所有必需的本地对象；此命令不会执行 fetch。需求文档与可选的原始检查文件必须是不含 NUL 字节的 UTF-8 文件，原始换行符会被保留。
+首先按照[安装手册](../install/linux.md)安装包含此命令的版本，并确认 `ergora run review --help` 可用。需要 Python 3.11+ 和 Git 2.43+，且源仓库必须已包含所有必需的本地对象；此命令不会执行 fetch。需求文档与可选的原始检查文件必须是不含 NUL 字节的 UTF-8 文件，原始换行符会被保留。
 
 将原始需求保存为持久目录中的 `request.md`，写明目标、语义不变量与预期检查。显式选择与实际变更相关的调用方、配置和本地规范；该命令不会自动推断所有依赖。下面命令中的 `BASE_FULL_SHA` 是目标分支提交，`HEAD_FULL_SHA` 是候选提交，两者都必须是完整的小写对象 ID。`--repository-id` 是操作者声明的标识（例如 `github.com/org/project`），既不会从远端自动推断，也不会进行身份认证。
 
 ```bash
-ergora review prepare /path/to/project \
+ergora run review prepare /path/to/project \
   --repository-id github.com/org/project \
   --base BASE_FULL_SHA --head HEAD_FULL_SHA \
   --requirements ./request.md \
@@ -31,8 +31,8 @@ ergora review prepare /path/to/project \
 将整个材料目录复制到另一台已安装 Ergora 的机器上，无需源仓库、Git 命令、模型服务或控制状态，即可运行以下命令：
 
 ```bash
-ergora review verify ./reviews/candidate-01 --sha256 PACKET_SHA256
-ergora review read ./reviews/candidate-01 --sha256 PACKET_SHA256 > ./review-material.json
+ergora run review verify ./reviews/candidate-01 --sha256 PACKET_SHA256
+ergora run review read ./reviews/candidate-01 --sha256 PACKET_SHA256 > ./review-material.json
 ```
 
 `verify` 输出提交身份、文件数量、显式上下文与覆盖边界；`read` 输出相同的摘要与完整材料包。应用的 JSON Schema 为 `data/schemas/local-review-packet-v1.json`。文本和 Git blob 采用内容寻址，不重复存储相同内容；`source` 中的 `base / diff_base / head` 通过 `git_object` 引用完整的 `blobs` 表。`requirements`、每份 `evidence`、diff 以及每个 blob 都保留 SHA256 值；blob 还会校验该仓库对象格式对应的 Git ID。
@@ -48,14 +48,14 @@ ergora review read ./reviews/candidate-01 --sha256 PACKET_SHA256 > ./review-mate
 ```
 
 ```bash
-ergora review collect /path/to/project \
+ergora run review collect /path/to/project \
   --binding ./tracker.json --number 42 \
   --requirements ./request.md \
   --context src/caller.py --context config/training.toml \
   --evidence ./candidate-check.txt \
   --directory ./reviews/pr-42-observation-01 > ./source-receipt.json
 
-ergora review read-source ./reviews/pr-42-observation-01 \
+ergora run review read-source ./reviews/pr-42-observation-01 \
   --sha256 SOURCE_SHA256 > ./complete-review-source.json
 ```
 

@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/operations/tui-and-themes.md) · [Documentation](../README.md)
 
-Ergora provides an inline terminal interface (`ergora tui`), customizable keyboard shortcuts (`ergora keymap`), monochrome themes and character animations (`ergora theme` and `ergora pet`), and an Obsidian Dark web console (`ergora serve` or `ergora console`). All UI assets stay local and offline.
+Ergora provides a full-screen terminal console (`ergora ui terminal`), customizable keyboard shortcuts (`ergora ui keymap`), monochrome themes and character animations (`ergora ui theme` and `ergora ui pet`), and an Obsidian Dark web console (`ergora ui web`). All UI assets stay local and offline.
 
 ## 1. Install Optional TUI Extras
 
@@ -18,25 +18,25 @@ Check optional package readiness at any time:
 ergora doctor --json
 ```
 
-If `prompt_toolkit` is absent, `ergora tui` falls back to standard line input without errors.
+If `prompt_toolkit` is absent, `ergora ui terminal` falls back to standard line input without errors.
 
-## 2. Start and Use the Inline TUI
+## 2. Start and Use the Terminal Console
 
 ![Ergora inline TUI session](../assets/demos/tui-inline-session.svg)
 
-Start an interactive session in the terminal:
+Start the console. Enter sends input, Esc+Enter adds a line, and Page Up or Page Down scrolls the transcript. Start with `/status`, `/backend`, or `/help`.
 
 ```bash
-ergora tui
+ergora ui terminal
 ```
 
 You can also bind a project, pick a mode, pass a startup prompt, or resume a previous session:
 
 ```bash
-ergora tui --project demo-opt --mode guided
-ergora tui -p "/status"
-ergora tui -c
-ergora tui -r SESSION_ID
+ergora ui terminal --project demo-opt --mode guided
+ergora ui terminal -p "/status"
+ergora ui terminal -c
+ergora ui terminal -r SESSION_ID
 ```
 
 Common startup flags:
@@ -68,6 +68,8 @@ The TUI composer supports five fast prefixes:
 
 ### Core Slash Commands
 
+Type a unique slash-command prefix, such as `/stat` for `/status`. Press Enter to run it or Tab to complete it. An ambiguous prefix such as `/st` shows the matching commands.
+
 | Command | Purpose |
 |---|---|
 | `/status`, `/doctor`, `/config` | Show project state, optional extras, theme, and active settings |
@@ -88,15 +90,15 @@ Ergora ships 15 default keyboard bindings aligned with modern terminal and edito
 Inspect active bindings:
 
 ```bash
-ergora keymap
-ergora keymap --json
+ergora ui keymap
+ergora ui keymap --json
 ```
 
 Override one binding or reset defaults:
 
 ```bash
-ergora keymap --set command.palette=Ctrl+Shift+P
-ergora keymap --reset
+ergora ui keymap --set command.palette=Ctrl+Shift+P
+ergora ui keymap --reset
 ```
 
 Key default shortcuts across TUI and Web Console:
@@ -113,7 +115,7 @@ Key default shortcuts across TUI and Web Console:
 | Switch workspace views (Tasks, Agents, Review, Evidence) | `Ctrl+1` .. `Ctrl+4` | Workspace |
 | Open shortcut cheat sheet | `?` | Composer |
 
-If `$ERGORA_HOME/keybindings.json` becomes corrupt, Ergora reports an explicit parse error instead of silently hiding it. Run `ergora keymap --reset` to restore clean defaults.
+If `$ERGORA_HOME/keybindings.json` becomes corrupt, Ergora reports an explicit parse error instead of silently hiding it. Run `ergora ui keymap --reset` to restore clean defaults.
 
 ## 4. Obsidian Dark Theme and Character Animations
 
@@ -122,9 +124,9 @@ Ergora uses a restrained **Obsidian Dark** monochrome palette (`#0D0F12` canvas,
 Inspect theme tokens and built-in animations:
 
 ```bash
-ergora theme show
-ergora theme animations
-ergora theme banner --scene startup --mode default
+ergora ui theme show
+ergora ui theme animations
+ergora ui theme banner --scene startup --mode default
 ```
 
 The 26 built-in animations span six scenes and follow a dual-tier selection policy:
@@ -139,17 +141,17 @@ You can import local GIF animations or `awesome-codex-pet` directories (`pet.jso
 Browse the curated 23-pet catalog (`awesome-codex-pet` slugs):
 
 ```bash
-ergora pet catalog
+ergora ui pet catalog
 ```
 
 Install one pet locally from a curated slug or local `pet.json` directory, or import a local GIF:
 
 ```bash
-ergora pet install codex-orb--legeling
-ergora pet install /path/to/pet-dir --from-dir --slug my-pet
-ergora theme import-gif /path/to/loop.gif --id custom-loop --scene idle
-ergora pet list
-ergora pet preview --id pet-codex-orb--legeling-startup
+ergora ui pet install codex-orb--legeling
+ergora ui pet install /path/to/pet-dir --from-dir --slug my-pet
+ergora ui theme import-gif /path/to/loop.gif --id custom-loop --scene idle
+ergora ui pet list
+ergora ui pet preview --id pet-codex-orb--legeling-startup
 ```
 
 Security and license boundaries for custom animations:
@@ -163,10 +165,10 @@ Security and license boundaries for custom animations:
 Start the local web console (requires the `web` extra, installed by default via `scripts/install.sh`):
 
 ```bash
-ergora serve
+ergora ui web
 ```
 
-You can also use the alias `ergora console --port 8977`. The console listens only on loopback (`127.0.0.1`), loads zero external CDNs, and defaults to Obsidian Dark.
+You can also use the alias `ergora ui web --port 8977`. The console listens only on loopback (`127.0.0.1`), loads zero external CDNs, and defaults to Obsidian Dark.
 
 Web console controls:
 

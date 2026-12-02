@@ -8,7 +8,7 @@
 
 仓库 CI 由三套独立的 GitHub Actions 工作流组成，各自保留独立证据：
 
-1. **Portability CI**（`.github/workflows/portability.yml`）：在 Linux（矩阵分组派生自 `scripts/ci/linux-groups.json`，单 job 上限 20 分钟）与 Windows（`all` 全量组，上限 55 分钟，另含原生 PowerShell 5.1 安装与升级校验）上构建并安装 wheel，校验随包参考运行时身份（`python -m ergora reference verify`），并上传结构化回归产物。
+1. **Portability CI**（`.github/workflows/portability.yml`）：在 Linux（矩阵分组派生自 `scripts/ci/linux-groups.json`，单 job 上限 20 分钟）与 Windows（`all` 全量组，上限 55 分钟，另含原生 PowerShell 5.1 安装与升级校验）上构建并安装 wheel，校验随包参考运行时身份（`python -m ergora ops reference verify`），并上传结构化回归产物。
 2. **Quality Gates**（`.github/workflows/quality-gates.yml`）：在 Ubuntu 上运行轻量高速的 lint、复杂度、类型检查、架构边界与仓库治理验证（`ruff`、`pyright`、`tests/test_architecture_boundaries.py` 与 `tests/test_repo_governance.py`）。
 3. **Campaign Temporal CI**（`.github/workflows/campaign-temporal.yml`）：在 Linux 上独立运行真实 Temporal 环境下的 Campaign Worker 替换工作流，校验固定 Temporal CLI 归档 SHA-256（`src/ergora/data/reference/platform/downloads/temporal-cli.json`）并执行在线 Temporal Campaign Worker 替换与 History 对账测试。
 
@@ -34,7 +34,7 @@ python -m pytest tests/test_architecture_boundaries.py tests/test_repo_governanc
 `portability.yml` 验证安装后的 wheel。要在独立虚拟环境中复现此边界，先安装 `build`，执行 `python -m build --wheel`，再从 `dist/` 安装生成的 wheel 及 `dev,web,gepa,temporal,task-mcp` extras；使用非 editable 安装，且不要将 `src/` 加入 `PYTHONPATH`。随后执行：
 
 ```bash
-python -m ergora reference verify
+python -m ergora ops reference verify
 python scripts/ci/run.py --collect-only --output .ergora/checks/collect-all
 python scripts/ci/run.py --group 0 --collect-only --output .ergora/checks/collect-group-0
 python scripts/ci/run.py --group 0 --output .ergora/checks/run-group-0

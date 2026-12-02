@@ -26,7 +26,7 @@ flowchart LR
 
 切勿混淆不同层级的输出。`demo-opt` 旅程完整覆盖全部五层：
 
-1. **模板合同文件**：`ergora templates copy` 复制出的占位文件。
+1. **模板合同文件**：`ergora workflow templates copy` 复制出的占位文件。
 2. **冻结提案合同**：不可变清单摘要（`a5c00ba3...`，`execution_authorized: false`）。
 3. **静态准入回执**：`check-input` 核查提示词体积与权限上限，不调用模型。
 4. **参考性模型回执**：`run-input` 加 `inspect-run` 返回绑定 `source_sha256` 与 `baseline_sha256` 的经核验 `training-flow-map`，仓库零修改。

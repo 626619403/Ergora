@@ -64,7 +64,7 @@ ergora --version
 检查随包参考归档。
 
 ```bash
-ergora reference verify
+ergora ops reference verify
 ```
 
 预期输出字段：
@@ -81,7 +81,7 @@ ergora reference verify
 列出随包工作流模板。
 
 ```bash
-ergora templates list
+ergora workflow templates list
 ```
 
 预期输出：
@@ -164,7 +164,7 @@ ergora project add demo-opt --repo "$WORK_DIR/demo-repo"
 将 `training-optimization` 合同模板复制到 `$WORK_DIR/training-task`。
 
 ```bash
-ergora templates copy training-optimization "$WORK_DIR/training-task"
+ergora workflow templates copy training-optimization "$WORK_DIR/training-task"
 ls -1 "$WORK_DIR/training-task"
 ```
 
@@ -180,7 +180,7 @@ ls -1 "$WORK_DIR/training-task"
 安装随包的 `training-optimization` 组合预设。
 
 ```bash
-ergora composition install-preset training-optimization
+ergora workflow install-preset training-optimization
 ```
 
 检查返回的 JSON 输出包含以下精确字段：
@@ -217,7 +217,7 @@ EOF
 预览解析后的组合图，并将输出保存到 `$WORK_DIR/preview.json`。
 
 ```bash
-ergora composition preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.17 \
+ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.17 \
   > "$WORK_DIR/preview.json"
 ```
 
@@ -233,7 +233,7 @@ echo "$PREVIEW_SHA"
 按该精确预览摘要冻结静态 manifest。
 
 ```bash
-ergora composition freeze-manifest \
+ergora workflow freeze-manifest \
   --grant "$WORK_DIR/grant.json" \
   --preview-sha256 "$PREVIEW_SHA" \
   ergora-training-proposal 4.2.17 \
@@ -244,7 +244,7 @@ ergora composition freeze-manifest \
 
 ```bash
 MANIFEST_PATH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["path"])' "$WORK_DIR/manifest-receipt.json")"
-ergora composition verify-manifest "$MANIFEST_PATH"
+ergora workflow verify-manifest "$MANIFEST_PATH"
 ```
 
 预期回执字段：
@@ -309,7 +309,7 @@ PY
 从冻结的 manifest 准备首个专家叶节点（`root/flow/map`，对应 `ergora-training-flow-analyst@1.1.1`）。因为包含随包 Skill 与 `task.json` 在内的完整继承提示词约 `36` KiB（实测 `36386` 字节），请将 `--max-prompt-bytes` 设为 `65536`。
 
 ```bash
-ergora composition prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
+ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
   --task "$WORK_DIR/task.json" \
   --directory "$WORK_DIR/flow-input" \
   --max-prompt-bytes 65536 \
@@ -320,8 +320,8 @@ ergora composition prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
 
 ```bash
 INPUT_DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$WORK_DIR/flow-prepare.json")"
-ergora composition verify-input "$WORK_DIR/flow-input"
-ergora composition check-input demo-opt "$WORK_DIR/flow-input" --input-digest "$INPUT_DIGEST"
+ergora workflow verify-input "$WORK_DIR/flow-input"
+ergora workflow check-input demo-opt "$WORK_DIR/flow-input" --input-digest "$INPUT_DIGEST"
 ```
 
 检查 `check-input` JSON 回执中的以下字段：
@@ -344,7 +344,7 @@ codex --version
 - **方式 A —— 原生 Codex 登录**（省略 `--codex-config`）：
 
 ```bash
-ergora composition run-input demo-opt "$WORK_DIR/flow-input" \
+ergora workflow run-input demo-opt "$WORK_DIR/flow-input" \
   --input-digest "$INPUT_DIGEST" --mode text-only \
   --timeout 120 > "$WORK_DIR/flow-run.json"
 ```
@@ -354,7 +354,7 @@ ergora composition run-input demo-opt "$WORK_DIR/flow-input" \
 ```bash
 CODEX_CONFIG="/path/to/codex.toml"
 test -r "$CODEX_CONFIG" && \
-ergora composition run-input demo-opt "$WORK_DIR/flow-input" \
+ergora workflow run-input demo-opt "$WORK_DIR/flow-input" \
   --input-digest "$INPUT_DIGEST" --mode text-only \
   --codex-config "$CODEX_CONFIG" --timeout 120 > "$WORK_DIR/flow-run.json"
 ```
@@ -365,7 +365,7 @@ ergora composition run-input demo-opt "$WORK_DIR/flow-input" \
 
 ```bash
 RUN_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$WORK_DIR/flow-run.json")"
-ergora composition inspect-run demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
+ergora run graph leaf demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
 ```
 
 `inspect-run` 校验保存的输入、提示词和结果。运行下方脚本，检查流程图类型，并将两个摘要与 `task.json` 比对。
@@ -444,10 +444,10 @@ The supplied `train.py` has five lines. Its bytes match the supplied source SHA-
 
 | 步骤 | 命令 | 结果类型 | 该结果证明什么 | 该结果不证明什么 |
 |---|---|---|---|---|
-| 2.2 | `ergora templates copy training-optimization` | 模板合同文件 | 可直接填写的 11 文件实验结构 | 真实提交、硬件环境或实测指标 |
-| 2.3 | `ergora composition freeze-manifest` | 冻结提案合同 | 不可变的 5 专家组合图与精确摘要 | 执行授权或模型输出 |
-| 2.4 | `ergora composition check-input` | 静态准入回执 | 精确叶节点提示词摘要与只读权限上限 | 模型认证、在线 API 运行或代码改动 |
-| 2.5 | `ergora composition run-input` 与 `inspect-run` | 参考性模型回执 | 已保存的运行证据，以及对流程图类型和两个任务摘要的本地校验 | 真实 GPU 吞吐、仓库修改或正式训练授权 |
+| 2.2 | `ergora workflow templates copy training-optimization` | 模板合同文件 | 可直接填写的 11 文件实验结构 | 真实提交、硬件环境或实测指标 |
+| 2.3 | `ergora workflow freeze-manifest` | 冻结提案合同 | 不可变的 5 专家组合图与精确摘要 | 执行授权或模型输出 |
+| 2.4 | `ergora workflow check-input` | 静态准入回执 | 精确叶节点提示词摘要与只读权限上限 | 模型认证、在线 API 运行或代码改动 |
+| 2.5 | `ergora workflow run-input` 与 `inspect-run` | 参考性模型回执 | 已保存的运行证据，以及对流程图类型和两个任务摘要的本地校验 | 真实 GPU 吞吐、仓库修改或正式训练授权 |
 | 5.2 | `demo.py`、`compare_runs.py`、`perfctl.py gate` | 合成演示回执 | 可确定复算的 AB/BA 比较结果与门禁格式（`ELIGIBLE_FOR_HUMAN_REVIEW`） | 真实 GPU 性能、训练质量或采用批准 |
 | 下一步 | 已登记项目上的可信运行器 | 实际测量 | 真实配对训练运行、独立质量检查与按 `evidence_sha256` 人工采用 | 未经人工审查的自动采用 |
 
@@ -527,20 +527,20 @@ Ergora 在 `demo-opt` 与真实生产仓库上执行相同的安全规则。
 
 本教程在各步骤之间锁定精确的内容摘要，使每条命令都校验你审查过的冻结输入。
 
-- `ergora composition freeze-manifest` 要求传入 `--preview-sha256 "$PREVIEW_SHA"`。
+- `ergora workflow freeze-manifest` 要求传入 `--preview-sha256 "$PREVIEW_SHA"`。
 - 本教程为 `check-input` 和 `run-input` 传入可选参数 `--input-digest "$INPUT_DIGEST"`。两条命令用该摘要校验冻结输入。
 
 编辑源授权文件或任务文件后，冻结副本仍可读取。授权变化时，重新预览并冻结清单。任一源文件变化后，都要重新准备输入包。使用每个重跑步骤返回的摘要。
 
 ### 4.2 本地控制台与离线运行
 
-控制平面将项目元数据、定义与运行回执保存在 `$ERGORA_HOME`。运行 `ergora serve` 即可针对同一个 `demo-opt` 状态目录打开本地控制台。
+控制平面将项目元数据、定义与运行回执保存在 `$ERGORA_HOME`。运行 `ergora ui web` 即可针对同一个 `demo-opt` 状态目录打开本地控制台。
 
 ```bash
-ergora serve
+ergora ui web
 ```
 
-如果你未通过 `scripts/install.sh` 安装（例如裸装 `pip install .`），运行 `ergora serve` 前需先安装 `web` 扩展（`pip install '.[web]'`）；`scripts/install.sh` 默认已包含 `web`。
+如果你未通过 `scripts/install.sh` 安装（例如裸装 `pip install .`），运行 `ergora ui web` 前需先安装 `web` 扩展（`pip install '.[web]'`）；`scripts/install.sh` 默认已包含 `web`。
 
 控制台全部使用一等本地资源，无需 Node 构建，也不访问外部 CDN。打开控制台不会认证模型后端，也不会启动训练运行。登录与服务管理步骤见[使用本地控制台](operations/console.md)与[诊断和管理服务](operations/services.md)。
 
@@ -575,7 +575,7 @@ Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授
 1. 预览并初始化版本化基线（`baseline.json` -> `baseline_sha256`）。
 2. 预览并登记可信运行器（`runner-template.example.json` -> `runner_sha256`）。
 3. 基于上述摘要准备精确实验 manifest。
-4. 显式提交已准备实验（`ergora training start`），再启动受管执行（`ergora training execute`），或授权带固定预算上限与停止观测的有限控制器。
+4. 显式提交已准备实验（`ergora run training start`），再启动受管执行（`ergora run training execute`），或授权带固定预算上限与停止观测的有限控制器。
 
 若想在不依赖模型 API 与 GPU 的条件下核对配对 AB/BA 比较格式，可在 Linux/WSL2 上运行独立的[离线配对测量演示](training/overview.md#离线配对测量演示)。该演示会输出合成的 `perfctl.py gate` 回执（`ELIGIBLE_FOR_HUMAN_REVIEW`、`quality_assessment: NOT_EVALUATED`、`promotion_approved: false`）。
 
@@ -586,8 +586,8 @@ Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授
 真实运行可能失败、超时或断网。`$ERGORA_HOME` 保存控制元数据、定义、运行槽位（`runs/`）以及原始任务、运行、意图与实验 ID；外部执行 `STATE` 目录保存执行账本、工作区与 Temporal 数据库。
 
 - **中断恢复**：使用原记录 ID 或 `intent_sha256` 恢复，而不是另起重复运行。
-- **未成功运行与实验**：先用 `ergora composition inspect-run` 核查保存的叶运行记录，并通过只读归档读取器检查未成功的训练归档，再决定是否调整代码或预算。
-- **离线备份**：先停止所有写入方，再运行 `ergora state backup "$BACKUP/control" --offline` 与 `ergora state verify-backup "$BACKUP/control"` 备份 `$ERGORA_HOME`。完整任务恢复还需在同一离线窗口归档外部执行 `STATE`、Temporal 数据库与业务 Git 仓库。
+- **未成功运行与实验**：先用 `ergora run graph leaf` 核查保存的叶运行记录，并通过只读归档读取器检查未成功的训练归档，再决定是否调整代码或预算。
+- **离线备份**：先停止所有写入方，再运行 `ergora ops state backup "$BACKUP/control" --offline` 与 `ergora ops state verify-backup "$BACKUP/control"` 备份 `$ERGORA_HOME`。完整任务恢复还需在同一离线窗口归档外部执行 `STATE`、Temporal 数据库与业务 Git 仓库。
 
 ```mermaid
 flowchart LR

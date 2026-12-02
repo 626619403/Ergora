@@ -15,7 +15,7 @@ Follow [source-branch selection](../install/linux.md#install-in-a-clean-environm
 
 Assign each approved work unit to a named owner with its write scope, dependencies and acceptance criteria. Choose inventory, planning and review members by the work and evidence required. On completion or blockage, record the next step and reassess ready work under the existing stage order, candidate bindings and budgets. See the [supervisor dispatch and recovery rules](../definitions/workflows/compose.md#use-bundled-domain-compositions).
 
-Select a focused training direction through the [optimization specialist guide](../training/specialists.md). Use `ergora composition presets` for the complete installed catalog and exact current identities; the [shipped catalog](../../src/ergora/data/presets/presets.json) owns those versions.
+Select a focused training direction through the [optimization specialist guide](../training/specialists.md). Use `ergora workflow presets` for the complete installed catalog and exact current identities; the [shipped catalog](../../src/ergora/data/presets/presets.json) owns those versions.
 
 Each Agent is an independently versioned package with its own specialties, initial instructions, Skills and backend. The structural parent chain accumulates complete materials and constrains child permissions. Dependency edges order execution; named ports carry results. Expand these three relationships in “Agent and composition library”. See [definition format and inheritance](../definitions/workflows/compose.md).
 
@@ -38,13 +38,13 @@ export PATH="$HOME/.local/bin:$PATH"
 export ERGORA_HOME="${ERGORA_HOME:-$HOME/.local/share/ergora}"
 WALKTHROUGH_HOME="$HOME/.local/share/ergora-walkthrough"
 mkdir -p "$WALKTHROUGH_HOME"
-ergora composition presets
-ergora composition install-preset repository-governance
-ergora composition install-preset large-change
-ergora composition install-preset training-optimization
-ergora templates copy repository-governance "$WALKTHROUGH_HOME/governance-template"
-ergora templates copy large-change "$WALKTHROUGH_HOME/development-template"
-ergora templates copy training-optimization "$WALKTHROUGH_HOME/training-template"
+ergora workflow presets
+ergora workflow install-preset repository-governance
+ergora workflow install-preset large-change
+ergora workflow install-preset training-optimization
+ergora workflow templates copy repository-governance "$WALKTHROUGH_HOME/governance-template"
+ergora workflow templates copy large-change "$WALKTHROUGH_HOME/development-template"
+ergora workflow templates copy training-optimization "$WALKTHROUGH_HOME/training-template"
 ```
 
 Copy destinations must be new. Reimporting a preset with identical identity retains its version. Template copying and preset import prepare domain inputs and specialist definitions respectively, without granting model, filesystem-write or approval authority.
@@ -52,7 +52,7 @@ Copy destinations must be new. Reimporting a preset with identical identity reta
 For governance, read the original root declaration first and save explicitly reviewed permissions/budget as a grant:
 
 ```bash
-ergora composition show ergora-governance-template 1.1.9 --material > "$WALKTHROUGH_HOME/root.json"
+ergora workflow show ergora-governance-template 1.1.9 --material > "$WALKTHROUGH_HOME/root.json"
 python3 - "$WALKTHROUGH_HOME" <<'PY'
 import json, pathlib, sys
 directory = pathlib.Path(sys.argv[1])
@@ -60,16 +60,16 @@ definition = json.loads((directory / "root.json").read_text())["definition"]
 grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
 (directory / "grant.json").write_text(json.dumps(grant, indent=2) + "\n")
 PY
-ergora composition preview ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json"
+ergora workflow preview ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json"
 ```
 
 Review the complete preview's instances, ancestor materials and authorization limits. Use the actual returned `preview_sha256` for `PREVIEW_SHA256` below:
 
 ```bash
-ergora composition freeze-manifest ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json" --preview-sha256 PREVIEW_SHA256
+ergora workflow freeze-manifest ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json" --preview-sha256 PREVIEW_SHA256
 ```
 
-Retain returned complete-package `path`, package `digest` and `manifest.preview_sha256`, then run `ergora composition verify-manifest FULL_MANIFEST_DIRECTORY`. When changing domain, use its root ID above and obtain/review that root's grant again; training roots request neither shell nor write permission. The page can also preview and “Save current preview as complete manifest”. Downloaded preview JSON is for reading; sharing/backups need the complete directory. See [complete bundles](../definitions/workflows/compose.md#save-and-share-a-complete-composition).
+Retain returned complete-package `path`, package `digest` and `manifest.preview_sha256`, then run `ergora workflow verify-manifest FULL_MANIFEST_DIRECTORY`. When changing domain, use its root ID above and obtain/review that root's grant again; training roots request neither shell nor write permission. The page can also preview and “Save current preview as complete manifest”. Downloaded preview JSON is for reading; sharing/backups need the complete directory. See [complete bundles](../definitions/workflows/compose.md#save-and-share-a-complete-composition).
 
 ## 2. Register your project
 
@@ -87,7 +87,7 @@ Governance requires behavior/architecture/knowledge checks; large changes additi
 
 ## 3. Create development tasks in the page
 
-Run `ergora serve`, sign in to the local console and open “Formal tasks”. [Console sign-in](../operations/services.md#sign-in-to-the-local-console)
+Run `ergora ui web`, sign in to the local console and open “Formal tasks”. [Console sign-in](../operations/services.md#sign-in-to-the-local-console)
 
 1. Open “Preview and create”, select a registered template and “Load selected template”. Wait for “Template input loaded” before entering task ID, issue and actual input. Changing template invalidates the old preview.
 2. Select “Complete manifest · Composition execution and review”, enter step 1's `manifest.preview_sha256` and “Read complete manifest”. Use `root/review` for review and `root/work` for execution. Under “Inventory and planning”, select `root/preparation/inventory` and `root/preparation/plan`, with repository read paths covering the work units. Both preparation specialists default to gpt-6.2-sol max.
@@ -117,9 +117,9 @@ Complete [step 2's shared runtime preparation](#2-register-your-project): Linux/
 Complete authentication supported by the chosen backend. Codex can also receive `--codex-config ABSOLUTE_CONFIG_PATH`, whose configuration references external credential variables. Claude bare mode needs supported API-environment authentication. In the task, require complete fixed-task MCP reading of the leaf's own and all structural ancestors' Skills/context, paging long UTF-8 attachments continuously to `next_offset: null`. After dependencies, authentication and task text are ready:
 
 ```bash
-ergora composition prepare-from-manifest TRAINING_MANIFEST_DIRECTORY root/analysis/design --task experiment-task.txt --directory ./prepared-design --max-prompt-bytes 50000
-ergora composition check-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend"
-ergora composition run-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend" --timeout 300
+ergora workflow prepare-from-manifest TRAINING_MANIFEST_DIRECTORY root/analysis/design --task experiment-task.txt --directory ./prepared-design --max-prompt-bytes 50000
+ergora workflow check-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend"
+ergora workflow run-input PROJECT_ID ./prepared-design --mode task-mcp --backend codex --backend-reason "Explicit experiment-design backend" --timeout 300
 ```
 
 `check-input` checks capabilities/input without invoking a model. See [single-leaf calls and reading verification](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf) for the complete workflow.
@@ -135,23 +135,23 @@ The complete Linux reference distribution retains two detailed manuals: [deploym
 ## The three templates and formal tasks
 
 ```bash
-ergora templates list
-ergora templates copy repository-governance ./governance-task
-ergora templates copy large-change ./development-task
-ergora templates copy training-optimization ./training-task
+ergora workflow templates list
+ergora workflow templates copy repository-governance ./governance-task
+ergora workflow templates copy large-change ./development-task
+ergora workflow templates copy training-optimization ./training-task
 ergora workflow --help
-ergora reference verify
-ergora reference info
+ergora ops reference verify
+ergora ops reference info
 ```
 
 The copy destination must be new. Templates define task and evidence requirements. Example PASS values, SHAs and metrics are not actual results. Governance and large development retain `inventory → plan → work → integrate → verify → review`; the complete reference runtime still owns plan approval and final evidence.
 
-For Temporal, MLflow, Symphony, A2A, Supervisor and the complete executor, use the installer supplied through packaged reference entry points (`ergora reference info` / `ergora reference prepare-training`). It targets Ubuntu 24.04 / Linux x86_64; installation requires network access and package-manager privileges inside the target system.
+For Temporal, MLflow, Symphony, A2A, Supervisor and the complete executor, use the installer supplied through packaged reference entry points (`ergora ops reference info` / `ergora ops reference prepare-training`). It targets Ubuntu 24.04 / Linux x86_64; installation requires network access and package-manager privileges inside the target system.
 
 - [Complete deployment and daily-use reference](../../src/ergora/data/reference/platform/README.zh-CN.md)
 - [Complete training-optimization reference](../../src/ergora/data/reference/platform/docs/TRAINING.md)
 - [Training through the new entry point](../training/overview.md)
 
-These packaged reference files retain verified manifest identities via `ergora reference verify`. Configure Temporal in the current shell before using the local reference-task CLI; see [a first development task](tasks.md).
+These packaged reference files retain verified manifest identities via `ergora ops reference verify`. Configure Temporal in the current shell before using the local reference-task CLI; see [a first development task](tasks.md).
 
 Continue: [Prepare a task's frozen composition](preparation.md) · [Create a formal development task](tasks.md).

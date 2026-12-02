@@ -38,7 +38,7 @@ def _init_project(tmp_path: Path, project_id: str = "demo") -> tuple[State, Path
 def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
     for role in components.ROLE_CAPABILITIES:
         assert "antigravity-cli" in components.CHOICES[role], role
-    assert agent_backends.supported_modes("antigravity-cli") == ("native", "text-only")
+    assert agent_backends.supported_modes("antigravity-cli") == ("native", "text-only", "readonly-tools")
     assert agent_backends.supports_mode("antigravity-cli", "text-only") is True
     assert agent_backends.supports_mode("antigravity-cli", "task-mcp") is False
 
@@ -60,7 +60,7 @@ def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
 
     catalog_view = tools.catalog()
     agy_entry = next(item for item in catalog_view["reviewer"] if item["tool"] == "antigravity-cli")
-    assert agy_entry["invocation_modes"] == ["native", "text-only"]
+    assert agy_entry["invocation_modes"] == ["native", "text-only", "readonly-tools"]
     assert agy_entry["configuration"]["properties"]["effort"]["enum"] == ["low", "medium", "high", "xhigh"]
     with pytest.raises(ValueError):
         agents.validate_binding("inspector", {"tool": "antigravity-cli", "effort": "max"})

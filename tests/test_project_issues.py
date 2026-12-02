@@ -130,7 +130,7 @@ def test_cli_http_and_descriptors_share_the_actual_read_use_case(source):
     bind(source, 'gitlab')
     source.raw = json.dumps(native('gitlab', None)).encode()
     result = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(source.state.root),
-                             'issue', 'show', 'demo', '7'], capture_output=True, text=True, encoding='utf-8', timeout=30)
+                             'project', 'issue', 'show', 'demo', '7'], capture_output=True, text=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stderr
     cli = json.loads(result.stdout)
     with TestClient(create_app(source.state.root), base_url='http://127.0.0.1:8977') as client:

@@ -26,7 +26,7 @@ flowchart LR
 
 Never mix outputs from different evidence tiers. The `demo-opt` journey illustrates all five tiers:
 
-1. **Template contract files**: Unfilled placeholders copied by `ergora templates copy`.
+1. **Template contract files**: Unfilled placeholders copied by `ergora workflow templates copy`.
 2. **Frozen proposal contract**: Immutable manifest digest (`a5c00ba3...`, `execution_authorized: false`).
 3. **Static admission receipt**: `check-input` checks prompt size and permission ceilings without running a model.
 4. **Advisory model receipt**: `run-input` plus `inspect-run` returning a checked `training-flow-map` bound to `source_sha256` and `baseline_sha256` with zero repository edits.

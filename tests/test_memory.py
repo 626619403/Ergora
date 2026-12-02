@@ -28,7 +28,7 @@ def test_memory_scope_corrections_deletion_and_backup_restore(memories, tmp_path
     source = {"uri": "git:docs/design.md", "revision": "commit-one"}
     first = memory.save(state, "alpha", "Use port 8000", source)
     assert memory.search(State(state.root), "alpha", "8000")["results"][0]["source"] == source
-    child = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "memory", "search", "alpha", "8000"],
+    child = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state.root), "project", "memory", "search", "alpha", "8000"],
                            check=True, capture_output=True, text=True)
     assert json.loads(child.stdout)["results"][0]["id"] == first["id"]
     assert memory.search(state, "beta", "8000")["results"] == []
@@ -257,7 +257,7 @@ def test_memory_retrospective_exports_full_offline_text_for_original_save_and_re
     readback = retrospectives.inspect_input(options['destination'], project_id='alpha')
     assert readback['digest'] == prepared['digest'] and readback['retrospective_request'] == task
     unused = tmp_path / 'unused-state'
-    assert cli.main(['--home', str(unused), 'retrospective', 'check-memory', str(options['destination']), str(result),
+    assert cli.main(['--home', str(unused), 'run', 'retrospective', 'check-memory', str(options['destination']), str(result),
                      '--result-sha256', sha]) == 0
     checked = json.loads(capsys.readouterr().out)
     assert checked['input_digest'] == prepared['digest'] and not unused.exists()
@@ -270,7 +270,7 @@ def test_memory_retrospective_exports_full_offline_text_for_original_save_and_re
     assert (target / 'memory.txt').read_bytes() == text.encode('utf-8')
     assert json.loads((target / 'receipt.json').read_bytes()) == receipt
     assert memory.catalog(state, 'alpha')['records'] == before['records']
-    save_args = ['--home', str(state.root), 'memory', 'save', 'alpha', '--text', str(target / 'memory.txt'),
+    save_args = ['--home', str(state.root), 'project', 'memory', 'save', 'alpha', '--text', str(target / 'memory.txt'),
                  '--source', checked['save']['source']['uri'], '--source-revision', checked['save']['source']['revision']]
     if not creating:
         save_args.extend(['--id', record['id'], '--revision', str(record['revision'])])
@@ -339,7 +339,7 @@ def test_memory_retrospective_rejects_misbound_or_authority_changing_results(mem
     outer['artifacts']['response'] = json.dumps(proposal)
     result.write_bytes(json.dumps(outer).encode())
     unused = tmp_path / 'unused-state'
-    assert cli.main(['--home', str(unused), 'retrospective', 'check-memory', str(options['destination']), str(result)]) == 2
+    assert cli.main(['--home', str(unused), 'run', 'retrospective', 'check-memory', str(options['destination']), str(result)]) == 2
     captured = capsys.readouterr()
     assert not captured.out and reason in captured.err and not unused.exists()
     assert memory.history(state, 'alpha', record['id']) == [record]

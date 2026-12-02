@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -16,14 +17,23 @@ from ergora.storage.state import State, file_lock, now
 FORGE_COMMIT = components.COMPONENTS["forgekernel"]["installation"]["commit"]
 
 
-def _source_identity(checkout: Path) -> tuple[str, bool]:
+def _source_identity(checkout: Path, deadline: float | None = None) -> tuple[str, bool]:
     """Check the package and the scripts used by its agent, timeout and policy paths."""
-    command = ["git", "-C", str(checkout)]
-    commit = subprocess.check_output([*command, "rev-parse", "HEAD"], text=True,
-                                     stderr=subprocess.DEVNULL, encoding="utf-8", timeout=5).strip()
-    changes = subprocess.check_output([*command, "status", "--porcelain", "--untracked-files=all", "--",
-                                       "src/forgekernel", "scripts"], stderr=subprocess.DEVNULL, timeout=5)
-    return commit, not changes
+    def git(*args: str) -> bytes:
+        limit = 5 if deadline is None else min(5, deadline - time.monotonic())
+        if limit <= 0:
+            raise TimeoutError("Kernel tool deadline elapsed during source verification")
+        try:
+            return subprocess.check_output(["git", "-C", str(checkout), *args],
+                                           stderr=subprocess.DEVNULL, timeout=limit)
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError("Kernel source verification timed out") from error
+        except subprocess.CalledProcessError as error:
+            raise ValueError("Cannot verify the configured ForgeKernel checkout") from error
+
+    return git("rev-parse", "HEAD").decode("utf-8").strip(), not git(
+        "status", "--porcelain", "--untracked-files=all", "--", "src/forgekernel", "scripts"
+    )
 
 
 def validate_binding(binding: dict) -> None:
@@ -66,22 +76,29 @@ def get(state: State, project_id: str, run_id: str) -> dict:
     raise ValueError("Unknown kernel campaign in this project")
 
 
-def _call(state: State, project_id: str, document: dict, action: str, timeout: int, reconcile_reason: str | None = None) -> dict:
+def _call(state: State, project_id: str, document: dict, action: str, timeout: float,
+          reconcile_reason: str | None = None, *, graph_revision: int | None = None, stop_requested=None,
+          operation_id: str | None = None) -> dict:
     if sys.platform != "linux":
         raise ValueError("ForgeKernel requires Linux; run this operation in WSL2")
     if not 1 <= timeout <= 86400:
         raise ValueError("Kernel timeout must be 1–86400 seconds")
+    deadline = time.monotonic() + timeout if graph_revision is not None else None
     folder = state.root / "kernel" / document["id"]
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(folder / "lock", blocking=False) as lock:
         # Reload after taking the lock; another caller may have just completed.
         document = get(state, project_id, document["id"])
+        if graph_revision is not None:
+            _candidate_authority(state, project_id, document, graph_revision)
+            if stop_requested is not None and stop_requested():
+                raise KeyboardInterrupt
         if (document.get("requires_reconciliation") or document["status"] in ("running", "outcome_unknown") or
                 document.get("native", {}).get("native_record", {}).get("status") == "running"):
             document["requires_reconciliation"] = True
         binding = document["binding"]
         checkout = Path(binding["checkout"]).expanduser().resolve(strict=True)
-        source, clean = _source_identity(checkout)
+        source, clean = _source_identity(checkout, deadline)
         if source != FORGE_COMMIT:
             raise ValueError(f"ForgeKernel adapter requires fixed commit {FORGE_COMMIT}")
         if not clean:
@@ -94,18 +111,20 @@ def _call(state: State, project_id: str, document: dict, action: str, timeout: i
                 raise ValueError("Previous native outcome is uncertain; confirm old jobs have stopped and provide a reconcile reason before continuing")
             document.setdefault("reconciliations", []).append({"reason": reconcile_reason, "at": now()})
             document["requires_reconciliation"] = False
-        operation = uuid.uuid4().hex
+        operation = operation_id or uuid.uuid4().hex
         request = {"action": action, "checkout": str(checkout), "task": str(Path(binding["task"]).expanduser().resolve()),
                    "campaign": document.get("campaign"), "native_root": str(folder / "native"),
-                   "global_config_sha256": document.get("global_config_sha256")}
+                   "global_config_sha256": document.get("global_config_sha256"), "fresh_only": graph_revision is not None}
         request_path = folder / f"{operation}.json"
         request_path.write_text(json.dumps(request), encoding="utf-8", newline="\n")
-        document.update(status="running", last_action=action, updated=now())
+        document.update(status="running", last_action=action, last_operation_id=operation, updated=now())
         _store(state, project_id, document)
+        evidence = {"action": action, "operation_id": operation}
         try:
             result = processes.run([binding["python"], str(DATA_ROOT / "drivers/forge.py"), str(request_path)],
-                                   checkout, folder / operation, timeout, lock_fd=lock.fileno())
-            evidence = {"action": action, **result}
+                                   checkout, folder / operation, timeout, lock_fd=lock.fileno(), stop_requested=stop_requested,
+                                   deadline=deadline)
+            evidence.update(result)
             with (Path(result["output"]) / "stderr.txt").open("rb") as diagnostics:
                 evidence["stderr_preview"] = diagnostics.read(4096).decode("utf-8", errors="replace")
             if result["status"] == "succeeded":
@@ -119,11 +138,12 @@ def _call(state: State, project_id: str, document: dict, action: str, timeout: i
                 document["status"] = "outcome_unknown" if action in ("run", "prepare") else result["status"]
                 if document["status"] == "outcome_unknown":
                     document["requires_reconciliation"] = True
-            document.setdefault("operations", []).append(evidence)
         except (OSError, ValueError) as error:
             document.update(status="outcome_unknown" if action in ("run", "prepare") else "failed", error=str(error))
             if document["status"] == "outcome_unknown":
                 document["requires_reconciliation"] = True
+        evidence["native_status"] = document["status"]
+        document.setdefault("operations", []).append(evidence)
         document["updated"] = now()
         return _store(state, project_id, document)
 
@@ -157,3 +177,79 @@ def operate(state: State, project_id: str, run_id: str, action: str, timeout: in
     if action not in ("run", "status"):
         raise ValueError("Existing campaigns support run or status")
     return _call(state, project_id, get(state, project_id, run_id), action, timeout, reconcile_reason)
+
+
+def _candidate_authority(state: State, project_id: str, document: dict, revision: int) -> None:
+    if sys.platform != "linux":
+        raise ValueError("Kernel candidate generation requires Linux or WSL2")
+    project = state.project(project_id)
+    if revision != project["revision"] or revision != document["project_revision"]:
+        raise ValueError("Kernel campaign and workflow require the current exact project revision")
+    binding = components.resolve_binding(project, "kernel")["binding"]
+    if binding != document["binding"] or binding["tool"] != "forgekernel":
+        raise ValueError("Kernel campaign differs from the current configured tool")
+    if (document["status"] not in ("prepared", "observed") or not document.get("campaign")
+            or document.get("requires_reconciliation")
+            or document.get("native", {}).get("native_record", {}).get("status") != "created"
+            or any(entry["action"] == "run" for entry in document.get("operations", ()))):
+        raise ValueError("Select a fresh prepared kernel campaign and inspect uncertain work by its original ID")
+
+
+def candidate_request(state: State, project_id: str, revision: int, request: object) -> dict:
+    if not isinstance(request, dict) or request.keys() != {"campaign_id"} or not isinstance(request["campaign_id"], str):
+        raise ValueError("Kernel candidate generation requires an original prepared campaign_id")
+    document = get(state, project_id, request["campaign_id"])
+    _candidate_authority(state, project_id, document, revision)
+    return {"tool": document["binding"]["tool"], "campaign_id": document["id"]}
+
+
+def run_candidate(state: State, project_id: str, revision: int, intent: dict, operation_id: str, timeout: float, stop_requested) -> dict:
+    document = get(state, project_id, intent["campaign_id"])
+    return _call(state, project_id, document, "run", timeout, graph_revision=revision, stop_requested=stop_requested,
+                 operation_id=operation_id)
+
+
+def candidate_output(state: State, run: dict) -> dict:
+    if run["status"] != "native_finished":
+        raise ValueError(f"Kernel campaign {run['id']} ended with {run['status']}; inspect that campaign")
+    native = run["native"]
+    directory = (state.root / "kernel" / run["id"] / "native").resolve()
+    candidates = [(name, artifact) for name, artifact in native.get("artifacts", {}).items()
+                  if name in ("best/kernel.py", "best/kernel.cu")]
+    if len(candidates) != 1:
+        raise ValueError("Kernel campaign must publish one original kernel candidate")
+    name, artifact = candidates[0]
+    if not isinstance(artifact, dict) or set(artifact) != {"path", "sha256"} or not isinstance(artifact["path"], str):
+        raise ValueError("Invalid original kernel candidate receipt")
+    file = Path(artifact["path"])
+    campaign = Path(run["campaign"]).resolve()
+    if not campaign.is_relative_to(directory) or file.is_symlink() or file.resolve() != campaign / name:
+        raise ValueError("Kernel candidate escaped its original campaign")
+    with file.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != artifact["sha256"]:
+            raise ValueError("Kernel candidate bytes differ from the original receipt")
+    return {"campaign_id": run["id"], "candidate": artifact, "acceptance": "candidate-only"}
+
+
+def observe_candidate(state: State, project_id: str, revision: int, request: object, intent: dict, operation_id: str) -> dict:
+    if (intent.keys() != {"tool", "campaign_id"} or intent["tool"] != "forgekernel"
+            or not isinstance(intent["campaign_id"], str) or request != {"campaign_id": intent["campaign_id"]}):
+        raise ValueError("Invalid saved kernel campaign selection")
+    original = get(state, project_id, intent["campaign_id"])
+    if original["project_revision"] != revision or original["binding"]["tool"] != intent["tool"]:
+        raise ValueError("Kernel run differs from its original workflow authorization")
+    match = next((entry for entry in original.get("operations", ())
+                  if entry.get("operation_id") == operation_id and entry["action"] == "run"), None)
+    if match is None:
+        if original.get("last_operation_id") == operation_id and original["last_action"] == "run":
+            return {"native_status": "outcome_unknown"}
+        return {"native_status": "unconfirmed"}
+    status = match["native_status"]
+    observation = {"native_status": status}
+    if status == "native_finished":
+        try:
+            observation["result"] = candidate_output(state, {**original, "status": status, "native": match["native"],
+                                                             "campaign": match["native"]["campaign"]})
+        except (OSError, ValueError) as error:
+            observation["candidate_evidence"] = {"status": "unavailable", "reason": str(error)}
+    return observation

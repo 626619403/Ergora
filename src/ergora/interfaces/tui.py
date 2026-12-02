@@ -1,34 +1,28 @@
-"""Lightweight inline streaming TUI for Ergora (Obsidian Minimal).
-
-Follows Claude Code and Codex terminal ergonomics: inline scrollback (no
-alternate-screen takeover), five input prefixes (``/``, ``@``, ``!``, ``#``,
-``?``), customizable keybindings, fast skippable character animations, and an
-in-session two-step Goal Lock draft/freeze workflow (persistent backend
-Supervisor enforcement attaches with ``ERG-GOAL-01``).
-
-Uses ``prompt_toolkit`` and ``rich`` when the optional ``ergora[tui]`` extra is
-installed, and falls back to a pure-stdlib inline REPL otherwise.
-"""
+"""Ergora terminal console with a full-screen interface and a stream fallback."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
 from typing import Any
 
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.configuration.routing as model_routing
 from ergora import __version__
-from ergora.interfaces.animation_importer import CURATED_CODEX_PETS
 from ergora.interfaces.animations import (
     VALID_MODES,
     catalog,
@@ -44,7 +38,9 @@ from ergora.interfaces.brand import (
     GLYPH_INLINE_UNICODE,
     OBSIDIAN_PALETTE,
 )
+from ergora.interfaces.command_completion import CommandCompletionError, resolve_command_token
 from ergora.interfaces.keybindings import format_cheat_sheet, load_keybindings
+from ergora.runtime import processes
 from ergora.storage.state import State, now
 
 MODE_ORDER: tuple[str, ...] = ("plan", "guided", "goal_lock")
@@ -53,7 +49,7 @@ SHELL_TIMEOUT_SECONDS = 30
 DIFF_TIMEOUT_SECONDS = 10
 
 SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
-    ("/goal", "Manage local session Goal Lock draft/contract (pending ERG-GOAL-01 backend)"),
+    ("/goal", "Manage this session's goal"),
     ("/plan", "Switch to read-only Plan mode before editing"),
     ("/status", "Show workspace, project, and local Goal Lock summary"),
     ("/approve", "Confirm pending local Goal Lock draft or inspect approval status"),
@@ -77,10 +73,13 @@ SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/doctor", "Inspect local Ergora TUI, state, and optional extras readiness"),
     ("/keymap", "Show customizable keyboard shortcuts (alias: /shortcuts)"),
     ("/theme", "Inspect Obsidian palette, switch animation mode, or preview animation"),
-    ("/pet", "Browse curated awesome-codex-pet slugs or list installed local packs"),
+    ("/pet", "Browse character packs"),
     ("/help", "Show all slash commands and input prefixes"),
-    ("/exit", "Exit the Ergora inline TUI (alias: /quit)"),
+    ("/exit", "Exit the terminal (alias: /quit)"),
 )
+_SLASH_COMMAND_TARGETS = {entry[0]: entry for entry in SLASH_COMMANDS}
+_SLASH_COMMAND_TARGETS["/shortcuts"] = _SLASH_COMMAND_TARGETS["/keymap"]
+_SLASH_COMMAND_TARGETS["/quit"] = _SLASH_COMMAND_TARGETS["/exit"]
 
 
 @dataclass(frozen=True)
@@ -252,6 +251,7 @@ class TuiSession:
         self.pinned_refs: list[str] = []
         self.constraints: list[str] = []
         self.queued_prompts: list[str] = []
+        self.shell_stop = Event()
         self.transcript: list[dict[str, str]] = []
         self.checkpoints: list[dict[str, Any]] = []
 
@@ -505,8 +505,8 @@ class TuiSession:
         return CommandResult(
             output=(
                 "Independent verification & review gates:\n"
-                "  - Review packets  : ergora review ...\n"
-                "  - Task acceptance : ergora campaign ...\n"
+                "  - Review packets  : ergora run review ...\n"
+                "  - Task acceptance : ergora run campaign ...\n"
                 f"  - Local Goal Lock : {self.goal_state.status} (backend binding pending ERG-GOAL-01)"
             )
         )
@@ -516,7 +516,7 @@ class TuiSession:
             output=(
                 f"State directory: {self.state.root}\n"
                 f"Active project : {self.project or '(none)'}\n"
-                "Inspect task and verification receipts via `ergora task ...` or the Obsidian Web Console."
+                "Inspect task and verification receipts via `ergora run development ...` or the Obsidian Web Console."
             )
         )
 
@@ -599,7 +599,7 @@ class TuiSession:
 
     def _backend_show(self, template: str | None) -> CommandResult:
         if not self.project:
-            return CommandResult(output="Select a project (`ergora tui --project <id>`) to inspect or switch role backends.", status="error")
+            return CommandResult(output="Select a project (`ergora ui terminal --project <id>`) to inspect or switch role backends.", status="error")
         matrix = model_routing.role_matrix(self.state, self.project, template=template)
         header = f"Project {matrix['project']['id']} role bindings (rev.{matrix['project']['revision']})"
         if template:
@@ -651,7 +651,7 @@ class TuiSession:
 
     def _backend_profile(self, tokens: list[str]) -> CommandResult:
         if not self.project:
-            return CommandResult(output="Select a project (`ergora tui --project <id>`) first.", status="error")
+            return CommandResult(output="Select a project (`ergora ui terminal --project <id>`) first.", status="error")
         if not tokens:
             return CommandResult(output="Usage: /backend profile <id> [--template <kind>] [--apply]", status="error")
         profile_id = tokens[0]
@@ -680,7 +680,7 @@ class TuiSession:
 
     def _backend_set(self, tokens: list[str]) -> CommandResult:
         if not self.project:
-            return CommandResult(output="Select a project (`ergora tui --project <id>`) first.", status="error")
+            return CommandResult(output="Select a project (`ergora ui terminal --project <id>`) first.", status="error")
         apply = "--apply" in tokens
         specs = [tok for tok in tokens if tok != "--apply"]
         if not specs:
@@ -748,7 +748,7 @@ class TuiSession:
 
     def _cmd_resume(self, _args: str) -> CommandResult:
         if not self.project:
-            return CommandResult(output="Select a project (`ergora tui --project <id>`) to list resumable sessions.")
+            return CommandResult(output="Select a project (`ergora ui terminal --project <id>`) to list resumable sessions.")
         try:
             payload = agent_runs.sessions(self.state, self.project, after=0, limit=10)
         except Exception as error:
@@ -763,7 +763,7 @@ class TuiSession:
 
     def _cmd_console(self, _args: str) -> CommandResult:
         return CommandResult(
-            output="Obsidian Web Console: run `ergora console` (or `ergora serve`) and open http://127.0.0.1:8977/"
+            output="Open the Web console with `ergora ui web`."
         )
 
     def _cmd_doctor(self, _args: str) -> CommandResult:
@@ -819,21 +819,14 @@ class TuiSession:
     def _cmd_pet(self, args: str) -> CommandResult:
         if args.strip() == "list":
             local = load_local_packs(self.state.root)
-            if not local:
-                return CommandResult(
-                    output="No local pet packs installed yet. Install via `ergora pet install awesome-codex-pet/<slug>`."
-                )
-            lines = [f"Installed local character packs ({len(local)}):"]
-            for pack in local[:20]:
-                lines.append(f"  - {pack['id']} [{pack['scene']}] {pack['title']}")
-            return CommandResult(output="\n".join(lines))
-        lines = [
-            f"Curated awesome-codex-pet catalog ({len(CURATED_CODEX_PETS)} verified v2 pets, local CC BY-NC 4.0 install):"
-        ]
-        for pet in CURATED_CODEX_PETS[:10]:
-            lines.append(f"  - {pet['slug']:<34} {pet['name']} by @{pet['author']}")
-        lines.append("Install locally via `ergora pet install awesome-codex-pet/<slug>` (or `ergora pet catalog`).")
-        return CommandResult(output="\n".join(lines))
+            return CommandResult(output="\n".join([
+                f"Installed character packs ({len(local)})",
+                *(f"  {pack['id']} · {pack['title']}" for pack in local[:20]),
+            ]))
+        return CommandResult(output=(
+            "Browse, preview, or install a character pack with `ergora ui pet`. "
+            "Use `/pet list` to see installed packs."
+        ))
 
     def _cmd_help(self, _args: str) -> CommandResult:
         lines = [
@@ -861,15 +854,15 @@ class TuiSession:
         self.transcript.clear()
         self.queued_prompts.clear()
         note = " (active local Goal Lock preserved)" if self.goal_state.status == "locked" else ""
-        return CommandResult(output=f"Cleared {cleared} transcript entries{note}.")
+        return CommandResult(output=f"Cleared {cleared} transcript entries{note}.", data={"clear_screen": True})
 
     def _cmd_init(self, _args: str) -> CommandResult:
         return CommandResult(
             output=(
                 "Ergora Quick Init:\n"
-                "  1. Register project : ergora project add <id> <repo-path>\n"
+                "  1. Register project : ergora project add <id> --repo <repo-path>\n"
                 "  2. Check readiness  : ergora doctor\n"
-                "  3. Open Web Console : ergora console\n"
+                "  3. Open Web Console : ergora ui web\n"
                 "  4. Lock a target    : /goal <objective> -> /goal confirm"
             )
         )
@@ -923,45 +916,36 @@ class TuiSession:
             "/console": self._cmd_console,
             "/doctor": self._cmd_doctor,
             "/keymap": self._cmd_keymap,
-            "/shortcuts": self._cmd_keymap,
             "/theme": self._cmd_theme,
             "/pet": self._cmd_pet,
             "/help": self._cmd_help,
             "/exit": self._cmd_exit,
-            "/quit": self._cmd_exit,
         }
-        handler = handlers.get(parsed.command)
-        if handler is None:
-            return CommandResult(
-                output=f"Unknown command {parsed.command!r}. Type `/help` to list available commands.",
-                status="error",
-            )
-        return handler(parsed.args)
+        try:
+            name = resolve_command_token(parsed.command, _SLASH_COMMAND_TARGETS, context="Ergora terminal")
+        except CommandCompletionError as error:
+            return CommandResult(output=str(error), status="error")
+        return handlers[_SLASH_COMMAND_TARGETS[name][0]](parsed.args)
 
     def _exec_shell_argv(self, argv: list[str], cwd: Path) -> CommandResult:
         try:
-            proc = subprocess.run(
-                argv,
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=SHELL_TIMEOUT_SECONDS,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return CommandResult(
-                output=f"Command timed out after {SHELL_TIMEOUT_SECONDS}s (cwd={cwd}): {argv[0]}",
-                status="error",
-            )
+            with TemporaryDirectory(prefix="ergora-tui-") as directory:
+                output = Path(directory) / "output"
+                result = processes.run(argv, cwd, output, SHELL_TIMEOUT_SECONDS,
+                                       stop_requested=self.shell_stop.is_set)
+                combined = _truncate_output("".join(
+                    file.read_text(encoding="utf-8", errors="replace")
+                    for file in (output / "stdout.txt", output / "stderr.txt") if file.exists()
+                ).strip())
         except OSError as error:
             return CommandResult(output=f"Command failed (cwd={cwd}): {error}", status="error")
-        combined = _truncate_output((proc.stdout + proc.stderr).strip())
-        return CommandResult(
-            output=combined or f"(exit {proc.returncode})",
-            status="ok" if proc.returncode == 0 else "error",
-            data={"returncode": proc.returncode, "cwd": str(cwd)},
-        )
+        if result["status"] == "cancelled":
+            return CommandResult(output="Command cancelled.", status="cancelled")
+        if result["status"] == "timed_out":
+            return CommandResult(output=f"Command timed out after {SHELL_TIMEOUT_SECONDS}s.", status="error")
+        code = result["returncode"]
+        return CommandResult(output=combined or f"(exit {code})", status="ok" if code == 0 else "error",
+                             data={"returncode": code, "cwd": str(cwd)})
 
     def _handle_shell(self, command_text: str) -> CommandResult:
         if not command_text:
@@ -975,7 +959,7 @@ class TuiSession:
         cwd = Path.cwd()
         if not self.allow_shell:
             return CommandResult(
-                output=f"[preview cwd={cwd}] !{' '.join(argv)} (restart with `ergora tui --allow-shell` to execute locally)"
+                output=f"[preview cwd={cwd}] !{' '.join(argv)} (restart with `ergora ui terminal --allow-shell` to execute locally)"
             )
         return self._exec_shell_argv(argv, cwd)
 
@@ -1020,63 +1004,166 @@ class TuiSession:
         return dispatch[parsed.kind](parsed)
 
 
-def _build_prompt_session(session: TuiSession) -> Any:
-    from prompt_toolkit import PromptSession  # pyright: ignore[reportMissingImports]
+def _build_terminal(session: TuiSession, startup: str) -> Any:
+    from prompt_toolkit import Application  # pyright: ignore[reportMissingImports]
     from prompt_toolkit.completion import Completer, Completion  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.document import Document  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.filters import Condition, has_focus  # pyright: ignore[reportMissingImports]
     from prompt_toolkit.key_binding import KeyBindings  # pyright: ignore[reportMissingImports]
-    from prompt_toolkit.styles import Style  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.layout import (  # pyright: ignore[reportMissingImports]
+        Float,
+        FloatContainer,
+        HSplit,
+        Layout,
+        Window,
+    )
+    from prompt_toolkit.layout.controls import FormattedTextControl  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.layout.menus import CompletionsMenu  # pyright: ignore[reportMissingImports]
+    from prompt_toolkit.widgets import Frame, TextArea  # pyright: ignore[reportMissingImports]
 
-    class _SlashCompleter(Completer):
+    def command_token(document):
+        match = re.match(r"\s*(/\S*)", document.text)
+        return match if match is not None and match.end(1) == document.cursor_position else None
+
+    class SlashCompleter(Completer):
         def get_completions(self, document, complete_event):
-            text = document.text_before_cursor
-            if not text.startswith("/"):
+            match = command_token(document)
+            if match is None:
                 return
-            lowered = text.lower()
-            for cmd, desc in SLASH_COMMANDS:
-                if cmd.startswith(lowered):
-                    yield Completion(cmd, start_position=-len(text), display_meta=desc)
+            prefix = match[1].lower()
+            matches = dict.fromkeys(target for name, target in _SLASH_COMMAND_TARGETS.items() if name.startswith(prefix))
+            for command, description in matches:
+                if command != prefix:
+                    yield Completion(command, start_position=-len(prefix), display_meta=description)
 
-    kb = KeyBindings()
+    screen = TextArea(text=startup.strip(), read_only=True, focusable=False, scrollbar=True)
+    composer = TextArea(multiline=True, height=3, prompt="> ", completer=SlashCompleter(),
+                        complete_while_typing=True, wrap_lines=True)
+    keys = KeyBindings()
+    activity = "Ready"
+    busy = False
 
-    @kb.add("s-tab")
+    def append(text: str, *, clear: bool = False) -> None:
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+        sanitized = "".join(ch for ch in text if ch in "\n\t" or ch.isprintable())
+        current = "" if clear else screen.buffer.text
+        updated = f"{current}\n\n{sanitized}" if current else sanitized
+        screen.buffer.set_document(Document(updated, len(updated)), bypass_readonly=True)
+
+    async def submit(app, line: str) -> None:
+        nonlocal busy, activity
+        try:
+            result = await asyncio.to_thread(session.handle_line, line)
+            if result.should_exit:
+                app.exit(result=0)
+            else:
+                append(result.output, clear=result.data.get("clear_screen") is True)
+                activity = {"error": "Error", "blocked": "Blocked", "cancelled": "Cancelled"}.get(result.status, "Ready")
+        except (OSError, ValueError, RuntimeError) as error:
+            append(str(error))
+            activity = "Error"
+        finally:
+            busy = False
+            app.invalidate()
+
+    @keys.add("enter", filter=has_focus(composer) & Condition(lambda: not busy))
+    def _send(event) -> None:
+        nonlocal busy, activity
+        buffer = composer.buffer
+        if buffer.complete_state and buffer.complete_state.current_completion:
+            buffer.apply_completion(buffer.complete_state.current_completion)
+        line = composer.text
+        if line.strip():
+            session.shell_stop.clear()
+            buffer.reset()
+            busy, activity = True, "Running"
+            append("> " + line)
+            event.app.create_background_task(submit(event.app, line))
+
+    @keys.add("escape", "enter", filter=has_focus(composer))
+    def _newline(event) -> None:
+        event.current_buffer.insert_text("\n")
+
+    @keys.add("tab", filter=has_focus(composer))
+    def _complete_command(event) -> None:
+        buffer = composer.buffer
+        if buffer.complete_state is not None and buffer.complete_state.current_completion is not None:
+            buffer.complete_next()
+            return
+        match = command_token(buffer.document)
+        if match is None:
+            return
+        prefix = match[1].lower()
+        if prefix == "/":
+            buffer.complete_next()
+            return
+        try:
+            name = resolve_command_token(prefix, _SLASH_COMMAND_TARGETS, context="Ergora terminal")
+        except CommandCompletionError as error:
+            if error.kind == "ambiguous":
+                buffer.complete_next()
+            return
+        command = _SLASH_COMMAND_TARGETS[name][0]
+        start, end = match.span(1)
+        text = buffer.text[:start] + command + buffer.text[end:]
+        buffer.complete_state = None
+        buffer.set_document(Document(text, start + len(command)))
+
+    @keys.add("s-tab", filter=Condition(lambda: not busy))
     def _cycle_mode(event) -> None:
         session.cycle_mode()
         event.app.invalidate()
 
-    @kb.add("c-o")
+    @keys.add("c-o", filter=Condition(lambda: not busy))
     def _toggle_verbose(event) -> None:
         session.verbose_transcript = not session.verbose_transcript
         event.app.invalidate()
 
-    style = Style.from_dict(
-        {
-            "bottom-toolbar": f"bg:{OBSIDIAN_PALETTE['bg_surface']} {OBSIDIAN_PALETTE['text_secondary']}",
-            "prompt": f"bold {OBSIDIAN_PALETTE['accent_primary']}",
-        }
-    )
-    return PromptSession(
-        completer=_SlashCompleter(),
-        key_bindings=kb,
-        style=style,
-        bottom_toolbar=lambda: f" {session.hud_line()}  |  Shift+Tab mode  /help commands  ? keys ",
-    )
+    @keys.add("pageup")
+    def _page_up(event) -> None:
+        screen.buffer.cursor_up(count=10)
 
+    @keys.add("pagedown")
+    def _page_down(event) -> None:
+        screen.buffer.cursor_down(count=10)
 
-def _run_prompt_toolkit_loop(session: TuiSession) -> int:
-    prompt_session = _build_prompt_session(session)
-    while True:
-        try:
-            line = prompt_session.prompt("ergora> ")
-        except KeyboardInterrupt:
-            print("(interrupted — type /exit to quit)")
-            continue
-        except EOFError:
-            return 0
-        result = session.handle_line(line)
-        if result.output:
-            print(result.output)
+    @keys.add("c-c")
+    def _clear_input(event) -> None:
+        if busy:
+            session.shell_stop.set()
+        else:
+            composer.buffer.reset()
+
+    @keys.add("c-d")
+    def _close(event) -> None:
+        if busy:
+            session.shell_stop.set()
+            return
+        result = session.handle_line("/exit")
         if result.should_exit:
-            return 0
+            event.app.exit(result=0)
+        else:
+            append(result.output)
+
+    def status_line() -> str:
+        return (f" {activity}  |  Project {session.project or 'none'}  |  "
+                f"Session {session.resume_session or 'local'}\n"
+                f" Mode {session.mode}  |  Goal {session.goal_state.status}  |  Model {session.model or 'project default'}")
+
+    body = HSplit([
+        Window(FormattedTextControl(" Ergora"), height=1, style="reverse"),
+        screen,
+        Frame(composer, title="Message"),
+        Window(FormattedTextControl(status_line), height=2, style="reverse"),
+        Window(FormattedTextControl(" Enter send  ·  Tab complete  ·  Ctrl+C cancel  ·  /help commands"), height=1),
+    ])
+    completion = Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=6, scroll_offset=1))
+    layout = Layout(FloatContainer(body, [completion]), focused_element=composer)
+    return Application(layout=layout, key_bindings=keys, full_screen=True)
+
+
+def _run_prompt_toolkit_loop(session: TuiSession, startup: str) -> int:
+    return _build_terminal(session, startup).run()
 
 
 def _emit_startup_header(
@@ -1086,15 +1173,19 @@ def _emit_startup_header(
     is_tty: bool,
     inp: Any,
     out: Any,
+    full_screen: bool = False,
 ) -> bool:
-    if is_tty:
+    if full_screen:
+        out.write("Start with /status, /backend, or /help.\n")
+    elif is_tty:
         play_startup_animation(out, stdin=inp, home=session.state.root, mode=cfg.animation_mode)
     elif cfg.banner:
         text_banner = render_ci_banner("startup", home=session.state.root, mode=cfg.animation_mode)
         if text_banner:
             out.write(text_banner + "\n")
-    out.write(session.hud_line() + "\n")
-    out.write("Type /help for commands, ? for shortcuts, or /goal <objective> to draft a local Goal Lock.\n")
+    if not full_screen:
+        out.write(session.hud_line() + "\n")
+        out.write("Type /help for commands or /status for project status.\n")
     if cfg.resume_session:
         out.write(f"Bound to session: {cfg.resume_session}\n")
     if cfg.goal:
@@ -1135,16 +1226,22 @@ def run_tui(
     stdin: Any | None = None,
     stdout: Any | None = None,
 ) -> int:
-    """Launch the Ergora inline streaming TUI with graceful stdlib fallback."""
+    """Open the terminal console or consume a stream of command input."""
     cfg = config or TuiLaunchConfig()
     out = sys.stdout if stdout is None else stdout
     inp = sys.stdin if stdin is None else stdin
     is_tty = bool(getattr(inp, "isatty", lambda: False)()) and bool(getattr(out, "isatty", lambda: False)())
     session = TuiSession(state, cfg, color=is_tty and "NO_COLOR" not in os.environ)
+    full_screen = (is_tty and inp is sys.stdin and out is sys.stdout
+                   and importlib.util.find_spec("prompt_toolkit") is not None)
+    if full_screen:
+        startup = StringIO()
+        if _emit_startup_header(session, cfg, is_tty=True, inp=inp, out=startup, full_screen=True):
+            out.write(startup.getvalue())
+            return 0
+        return _run_prompt_toolkit_loop(session, startup.getvalue())
     if _emit_startup_header(session, cfg, is_tty=is_tty, inp=inp, out=out):
         return 0
     if not is_tty and cfg.initial_prompt and inp is sys.stdin:
         return 0
-    if is_tty and inp is sys.stdin and out is sys.stdout and importlib.util.find_spec("prompt_toolkit") is not None:
-        return _run_prompt_toolkit_loop(session)
     return _run_stdlib_loop(session, is_tty=is_tty, inp=inp, out=out)

@@ -48,7 +48,7 @@ DDL 仅在存储初始化阶段执行。工单、记忆、Skill、评测、优�
 
 ## 完整离线备份与恢复
 
-`ergora state info` 在不创建也不升级数据库的前提下读取版本。`state backup DIRECTORY --offline` 直接对原始 SQLite 执行备份，可用于 schema 0 升级前；`state verify-backup DIRECTORY` 不要求原主目录仍然存在。这些命令默认使用 `ERGORA_HOME` 或平台用户数据目录；全局 `--home` 显式指定目标位置，与常规 `State` 采用相同的路径解析逻辑。
+`ergora ops state info` 在不创建也不升级数据库的前提下读取版本。`state backup DIRECTORY --offline` 直接对原始 SQLite 执行备份，可用于 schema 0 升级前；`state verify-backup DIRECTORY` 不要求原主目录仍然存在。这些命令默认使用 `ERGORA_HOME` 或平台用户数据目录；全局 `--home` 显式指定目标位置，与常规 `State` 采用相同的路径解析逻辑。
 
 以下流程由 `ergora.operations.backups` 负责，CLI 仅解析参数并输出结果：
 
@@ -79,4 +79,4 @@ flowchart LR
 
 该机制用于防止已知旧二进制程序对数据库执行 DML 写入，并不能隔离同一系统用户，也不能阻止旧进程写入普通文件、运行 Agent 或提交外部作业。因此停止旧服务是升级流程的必要组成部分。手工注册该函数、删除触发器或手工调低 `user_version` 均不是受支持的降级方式。
 
-如需回退至旧版程序，请先停止全部新旧进程，单独备份并保留当前完整主目录，再将匹配的升级前数据库与文件资产恢复到原路径，最后启动对应旧版本。旧快照不包含升级后的变更，切勿用其覆盖当前数据的唯一副本；仅执行 `git revert` 无法回滚已升级的数据。目录中的运行记录包含绝对路径与可信评测器身份，切勿静默改写 JSON 或摘要以迁就不同路径。外部 ReMe 属于可重建检索投影，恢复后可执行 `ergora memory sync PROJECT --rebuild` 重建，权威记忆与修订版始终来自本地数据库。完整任务栈还需按[联合备份指南](../operations/backup-recovery.md)保存外部执行目录与服务状态。
+如需回退至旧版程序，请先停止全部新旧进程，单独备份并保留当前完整主目录，再将匹配的升级前数据库与文件资产恢复到原路径，最后启动对应旧版本。旧快照不包含升级后的变更，切勿用其覆盖当前数据的唯一副本；仅执行 `git revert` 无法回滚已升级的数据。目录中的运行记录包含绝对路径与可信评测器身份，切勿静默改写 JSON 或摘要以迁就不同路径。外部 ReMe 属于可重建检索投影，恢复后可执行 `ergora project memory sync PROJECT --rebuild` 重建，权威记忆与修订版始终来自本地数据库。完整任务栈还需按[联合备份指南](../operations/backup-recovery.md)保存外部执行目录与服务状态。

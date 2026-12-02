@@ -661,7 +661,7 @@ def test_expiration_and_revision_cannot_renew_or_publish_an_authorization(budget
     preview = tasks.preview(state, 'demo', definition, 1)
     definition_file = tmp_path / 'operator-task.json'
     definition_file.write_text(json.dumps(definition), encoding='utf-8')
-    argv = ['--home', str(state.root), 'task', 'preview', 'demo',
+    argv = ['--home', str(state.root), 'run', 'development', 'preview', 'demo',
             '--definition', str(definition_file), '--revision', '1']
     assert cli.main(argv) == 0
     admitted = capsys.readouterr()
@@ -899,7 +899,7 @@ def test_cli_and_http_use_the_same_original_preparation(budget_creation, tmp_pat
     source = tmp_path / 'task.json'
     source.write_text(json.dumps(definition))
     environment = dict(os.environ, PYTHONPATH=str(IMPORT_ROOT))
-    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'task']
+    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'run', 'development']
     prepared = subprocess.run([*command, 'prepare', 'demo', '--definition', str(source), '--revision', '1'],
                               capture_output=True, text=True, env=environment, timeout=40)
     assert prepared.returncode == 0, prepared.stderr

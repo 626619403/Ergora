@@ -7,7 +7,7 @@
 通过统一入口创建并保存了原提交回执的任务，在原运行闭合且没有后继运行后，可集中读取证据引用：
 
 ```bash
-ergora task evidence my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development evidence my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 API：`GET /api/projects/PROJECT_ID/tasks/TASK_ID/evidence?run_id=RUN_ID&timeout=20`。需使用已登记的完整 Linux/WSL2 运行时。查询预算为 1–60 秒，父进程另留 5 秒，本地合同预检另计。超时、超大响应或归属错误会显式失败，不会返回不完整索引并冒充完整结果。
@@ -27,7 +27,7 @@ API：`GET /api/projects/PROJECT_ID/tasks/TASK_ID/evidence?run_id=RUN_ID&timeout
 原运行闭合且上述索引材料完整时，可显式收集为一个新的本地文件。需使用已登记的完整 Linux/WSL2 运行时，无需启动 Worker 或重跑 Agent：
 
 ```bash
-ergora task handoff my-project TASK_ID --run-id RUN_ID --output ./task-handoff.zip --timeout 20
+ergora run development handoff my-project TASK_ID --run-id RUN_ID --output ./task-handoff.zip --timeout 20
 ```
 
 收集仅读取原索引与回执引用的产物，不扫描环境、凭据、任意用户目录或整个仓库。缺失/损坏材料或额外作业会导致收集被拒绝。原业务失败或取消不妨碍交接完整材料，且不会改写为成功。先在同目录写完临时文件，再以只创建不覆盖语义发布，目标已存在时拒绝覆盖（需要支持硬链接的本地文件系统）。普通异常会清理临时文件；若进程被强制中止，应先检查目标与同目录 `.ergora-handoff-*` 残留，确认无收集进程存活后再处理。查询预算为 1–60 秒加父进程 5 秒；超时不保证文件未发布，应先核查已有目标而非盲目覆盖。
@@ -35,8 +35,8 @@ ergora task handoff my-project TASK_ID --run-id RUN_ID --output ./task-handoff.z
 接收方只需安装基础 `ergora`，可在原生 Windows 或 Linux 上离线运行，无需控制数据库、SDK 或在线服务：
 
 ```bash
-ergora handoff verify ./task-handoff.zip
-ergora handoff verify ./task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
+ergora run handoff verify ./task-handoff.zip
+ergora run handoff verify ./task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 ```
 
 可选的 `--sha256` 接收独立获取的整包 64 位小写十六进制摘要；匹配时为 `external_sha256: matches`，省略时为 `not_recorded`。校验通过输出 `status: verified`、整包/manifest 摘要、项目/原运行/候选引用与原 outcome。`verification_scope: packet_bytes_and_declared_internal_identities` 仅证明包字节、摘要与声明的 spec/request/profile/binding、作业/回执/材料关系一致；`origin_authenticated: false` 与 `execution_success: null` 保持不变。包中不含完整创建/提交意图、服务历史、上下文或 Git 对象（仅保存其 SHA 引用）；离线核验不能认证原执行器、验证历史计数或审查独立性、重放执行或复验候选代码。外部 SHA 本身也不构成签名或来源认证。
@@ -51,7 +51,7 @@ HTTP 客户端可显式调用 `POST /api/projects/PROJECT_ID/tasks/TASK_ID/hando
 
 原作业目录每页显示 20 条。“原作业回执与材料”复用原回执窗口，须在其中显式选择并读取文本。索引、完整合同与材料内容均以纯文本展示。重新读取失败时保留上次观察并标注失败；关闭后重开从空状态开始，不自动轮询、重试或预取正文。
 
-“收集并下载交接包”无需先读索引。页面调用上述[离线交接包收集接口](#收集与离线核对交接包)，核对实际响应字节与摘要头后交浏览器保存；成功提示不证明文件已落盘，请检查浏览器下载记录与保存路径。页面显示整包 SHA、字节数与 `ergora handoff verify` 命令，仍需独立核验来源、原结果与候选。服务端与浏览器均缓冲包字节，非流式下载。失败不会触发本次下载，旧下载信息仅代表先前操作。
+“收集并下载交接包”无需先读索引。页面调用上述[离线交接包收集接口](#收集与离线核对交接包)，核对实际响应字节与摘要头后交浏览器保存；成功提示不证明文件已落盘，请检查浏览器下载记录与保存路径。页面显示整包 SHA、字节数与 `ergora run handoff verify` 命令，仍需独立核验来源、原结果与候选。服务端与浏览器均缓冲包字节，非流式下载。失败不会触发本次下载，旧下载信息仅代表先前操作。
 
 关闭或替换窗口、编辑运行或切换任务/项目会阻止迟到索引回写页面或迟到包触发下载，但不会撤销服务端已发出的只读收集。窗口忙碌时禁止并行读取/下载。这些操作均不自动启动服务、Worker 或模型，也不发布 fence、释放租约、批准候选或改写原取消结果。
 
@@ -60,7 +60,7 @@ HTTP 客户端可显式调用 `POST /api/projects/PROJECT_ID/tasks/TASK_ID/hando
 对于统一入口创建并保存了原提交回执的任务，固定原运行读取完整历史、原作业请求、可信终态回执及已有 fence：
 
 ```bash
-ergora task external-status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development external-status my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 API：`GET /api/projects/PROJECT_ID/tasks/TASK_ID/external-status?run_id=RUN_ID&timeout=20`。原运行必须已闭合且仍为该 workflow ID 的最新运行，不支持 continued-as-new 或其他后续运行。使用已登记的完整 Linux/WSL2 运行时；预算 1–60 秒，父进程另加 5 秒，本地合同预检另计。
@@ -76,10 +76,10 @@ API：`GET /api/projects/PROJECT_ID/tasks/TASK_ID/external-status?run_id=RUN_ID&
 本节仅适用于统一入口创建且已保存提交回执的任务。先用 `task status --run-id RUN_ID` 确认原运行已结束且 outcome 为 `REVIEW_READY`，审阅精确候选及可信检查/独立审查证据，再显式指定本地目标分支：
 
 ```bash
-ergora task export my-project TASK_ID --revision 1 --run-id RUN_ID --candidate-sha CANDIDATE_SHA --branch agent/TASK_ID --confirm --timeout 20
-ergora task export-status my-project TASK_ID
+ergora run development export my-project TASK_ID --revision 1 --run-id RUN_ID --candidate-sha CANDIDATE_SHA --branch agent/TASK_ID --confirm --timeout 20
+ergora run development export-status my-project TASK_ID
 # 中断后先查 export-status，再以原 intent_sha256 与当前项目修订恢复：
-ergora task resume-export my-project TASK_ID --revision 1 --intent-sha256 EXPORT_SHA --confirm --timeout 20
+ergora run development resume-export my-project TASK_ID --revision 1 --intent-sha256 EXPORT_SHA --confirm --timeout 20
 ```
 
 一个任务只保存一个不可变导出目标。重复 export 仅返回原记录，不能更换 run、candidate 或 branch。`prepared` 表示尚无写前检查点，可显式 resume 继续；`unknown` 表示已保存原结果摘要，恢复仅核对原 run/outcome 及实际分支，不再重新 fetch 或创建。分支缺失返回 `unknown/branch_not_found`，避免复活人工删除的分支，应保留原记录并人工对账。已有分支指向其他提交、原结果变化或记录冲突均显式拒绝。

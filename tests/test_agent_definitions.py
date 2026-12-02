@@ -452,7 +452,7 @@ def test_historical_assets_survive_current_admission_changes(bundle, tmp_path, m
         monkeypatch.setattr(layer_bindings, "validate_agent_binding", reject)
     assert definitions.get(state, "kernel-implementer", "1.0.0", material=True) == expected
     assert definitions.definitions(state) == listing and definitions.verify_store(state.root) == 1
-    assert main(["--home", str(state.root), "agent", "definition", "list", "--role", "implementer"]) == 0
+    assert main(["--home", str(state.root), "workflow", "agents", "list", "--role", "implementer"]) == 0
     assert json.loads(capsys.readouterr().out) == listing
     exported = tmp_path / "export"
     assert definitions.export(state, "kernel-implementer", "1.0.0", exported)["digest"] == original["digest"]
@@ -583,7 +583,7 @@ def test_existing_skill_assets_with_many_or_deep_empty_directories_still_read_an
 def test_cli_checks_without_creating_state_then_imports_shows_filters_and_exports(bundle, tmp_path):
     state = tmp_path / "not-created-by-check"
     def cli(*args):
-        result = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state), "agent", "definition", *args],
+        result = subprocess.run([sys.executable, "-m", "ergora", "--home", str(state), "workflow", "agents", *args],
                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)

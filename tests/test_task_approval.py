@@ -253,7 +253,7 @@ def test_cli_and_api_use_the_same_explicit_decision_and_recovery(approval_task,a
     assert found['records']==[current]
     assert _files(_root(approval_task))==before
     assert current['status']=='unknown'
-    args=['--home',str(state.root),'task']
+    args=['--home',str(state.root),'run', 'development']
     assert cli.main([*args,'approve','demo','new-task','--decision-id','owner-one','--revision','1',
                      '--run-id','original-run','--plan-sha256','a'*64,'--confirm'])==1
     monkeypatch.setenv('ERGORA_TEST_APPROVAL_SCENARIO','normal')

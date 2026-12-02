@@ -39,7 +39,7 @@ ergora project add demo-opt --repo "$WORK_DIR/demo-repo"
 
 ## 候选分支与备份边界
 
-正式开发任务会将可审查变更导出到独立本地分支，不会自动合并或推送到远端。控制主目录备份（`ergora state backup --offline`）仅覆盖 `$ERGORA_HOME`；完整灾备需要在同一离线窗口内同步归档 `$ERGORA_HOME`、外部 `STATE`、Temporal 数据库与业务 Git 仓库。
+正式开发任务会将可审查变更导出到独立本地分支，不会自动合并或推送到远端。控制主目录备份（`ergora ops state backup --offline`）仅覆盖 `$ERGORA_HOME`；完整灾备需要在同一离线窗口内同步归档 `$ERGORA_HOME`、外部 `STATE`、Temporal 数据库与业务 Git 仓库。
 
 ## 延伸阅读
 

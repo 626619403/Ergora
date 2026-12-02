@@ -7,9 +7,9 @@
 使用精确实例路径准备可独立核验的输入包。请先完成 [kernel-delivery 依赖导入](compose.md#运行示例)。从包含[示例授权文件](../../../../examples/composition/preview-grant.json)的源码 checkout 运行以下命令，或将其替换为你明确审阅过的授权文件。创建 UTF-8 任务文件 `review-task.txt` 后执行：
 
 ```bash
-ergora composition prepare kernel-delivery 1.0.0 root/review/structure/review --grant examples/composition/preview-grant.json --task review-task.txt --directory ./prepared-review --max-prompt-bytes 30000
-ergora composition verify-input ./prepared-review
-ergora composition verify-input ./prepared-review --material
+ergora workflow prepare kernel-delivery 1.0.0 root/review/structure/review --grant examples/composition/preview-grant.json --task review-task.txt --directory ./prepared-review --max-prompt-bytes 30000
+ergora workflow verify-input ./prepared-review
+ergora workflow verify-input ./prepared-review --material
 ```
 
 准备步骤仍会校验当前 Agent 准入，但既不调用模型，也不执行前驱/端口或批准工作流。任务由操作员显式提供；例如向审查者交付执行结果时，操作员须自行提供对应任务材料，不得将该输入包当作已验证的自动数据流。
@@ -25,11 +25,11 @@ ergora composition verify-input ./prepared-review --material
 先完成[项目登记](../../projects/registration.md)并安装认证所选 [Agent CLI](../../agents/configuration.md#安装与认证-agent-cli)。`prepared-review` 即上一步准备的完整输入包：
 
 ```bash
-ergora composition run-input my-project ./prepared-review --timeout 300
-ergora composition run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --timeout 300
-ergora composition run-input my-project ./prepared-review --backend claude-code --timeout 300
-ergora agent runs my-project
-ergora agent output my-project RUN_ID
+ergora workflow run-input my-project ./prepared-review --timeout 300
+ergora workflow run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --timeout 300
+ergora workflow run-input my-project ./prepared-review --backend claude-code --timeout 300
+ergora run agent runs my-project
+ergora run agent output my-project RUN_ID
 ```
 
 精确叶定义提供默认后端；`--backend` 与 `--model` 仅覆盖本次调用。切换后端时须重新选择模型，切勿沿用另一后端的模型名。执行与审查应优先选用不同后端；当 Claude 不可用时，显式选择 Codex/ChatGPT 并通过 `--backend-reason` 记录原因。失败不会暗中切换后端重试。超时范围为 1–3600 秒；退出码 0 表示成功，1 表示模型失败/超时/启动配置或结构错误，2 表示输入包或模式准入错误。
@@ -38,7 +38,7 @@ ergora agent output my-project RUN_ID
 
 默认模式为 `text-only`。完整祖先指令、上下文、Skill 的 `SKILL.md` 正文与原始任务进入模型；Skill 附件虽保留在快照中，但本模式不提供文件/命令/Web/MCP 工具，无法按路径读取其他材料或编辑项目。审查时请将候选代码及必要证据放入任务正文。请求 write、shell 或工具 network 权限的叶会在调用前被拒绝（例如示例实现叶无法通过此模式运行）。原生结构化响应或交互工具可能保留。
 
-运行使用全新空工作目录、原生 CLI 规则/工具禁用选项与独立会话。这些限制约束模型可用工具，但不提供操作系统或网络隔离，也不隔离用户进程或模型服务本身的通信。缺少必要选项的后端会显式失败。Codex 可通过 `--codex-config` 显式提供推理配置：仅消费模型/provider/推理强度/服务层级及 provider 的 URL、凭据环境变量引用等字段，其中的工具、MCP、Skill、审批与 sandbox 设置不会覆盖此模式。使用 Codex 原生登录时可省略该文件；Claude 使用原生认证或对应环境变量。勿将密钥写入定义或任务正文。
+运行使用全新空工作目录、原生 CLI 规则/工具禁用选项与独立会话。这些限制约束模型可用工具，但不提供操作系统或网络隔离，也不隔离用户进程或模型服务本身的通信。缺少必要选项的后端会显式失败。Codex 受限调用始终传入 `--ignore-user-config`，使用自定义 `model_provider` 的环境必须通过 `--codex-config` 显式提供推理路由：仅消费模型、provider、推理强度、`model_context_window`、服务层级及 provider 传输字段（含 `base_url`、`wire_api`、`supports_websockets` 与凭据环境变量引用），其中的工具、MCP、Skill、审批与 sandbox 设置不会覆盖此模式。使用 Codex 原生登录时可省略该文件；Claude 使用原生认证或对应环境变量。勿将密钥写入定义或任务正文。
 
 每次运行会在 State 的 `runs/` 下保存经完整核验的输入副本、新空工作目录、完整 prompt、实际 argv、stdout/stderr 及结构化结果，复用既有 Agent 运行列表/输出与完整备份。记录绑定输入摘要、项目修订、请求/实际绑定及覆盖原因。运行列表仅包含资源身份与来源；如需查看完整正文，可对返回的 `input_path` 运行 `composition verify-input --material`。读取返回的 `result` 文件可获得 `summary` 与 `artifacts.response`，审查者另提供 `approve`/`request-changes`。进程成功与审查批准需分别判断。
 
@@ -49,8 +49,8 @@ ergora agent output my-project RUN_ID
 `agent runs` 仅列出最近 100 条记录，`agent output` 提供有界 stdout/stderr。要获取原组合运行的完整输入与结构化结果，使用精确 ID：
 
 ```bash
-ergora composition inspect-run my-project RUN_ID > ./original-run.json
-ergora --home /path/to/control-directory composition inspect-run my-project RUN_ID \
+ergora run graph leaf my-project RUN_ID > ./original-run.json
+ergora --home /path/to/control-directory run graph leaf my-project RUN_ID \
   --max-result-bytes 16777216 > ./original-run.json
 ```
 
@@ -69,17 +69,17 @@ ergora --home /path/to/control-directory composition inspect-run my-project RUN_
 在实际调用模型前，先对同一输入、后端与模式执行准入检查：
 
 ```bash
-ergora composition check-input my-project ./prepared-review
-ergora composition check-input my-project ./prepared-review --mode task-mcp --backend codex
-ergora composition check-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml
-ergora composition check-input my-project ./prepared-review --mode task-mcp --backend claude-code --backend-reason "Independent review backend"
+ergora workflow check-input my-project ./prepared-review
+ergora workflow check-input my-project ./prepared-review --mode task-mcp --backend codex
+ergora workflow check-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml
+ergora workflow check-input my-project ./prepared-review --mode task-mcp --backend claude-code --backend-reason "Independent review backend"
 ```
 
 该命令与 `run-input` 共用当前准入逻辑。结果中的 `policy.permission_ceilings` 列出从所供授权经根到叶的完整结构权限链，`requested_permissions` 为叶请求，`context.resources` 保留全部祖先与自身资源来源。读取路径表示权限上限，列出 workspace 不会自动提供项目文件工具。完整内联材料与固定附件的支持分别展示，`text-only` 不会宣称附件可读。
 
 `policy.capabilities` 将支持级别分为 `enforced`（可信 CLI 或任务 URI 服务实现的机制）、`advisory`（无强制保证的请求/提示）和 `unsupported`（无对应能力）。Codex 实际发送只读请求但不宣称宿主机隔离；Claude 禁用原生工具但不额外请求操作系统沙箱。任务 MCP 仅提供已声明固定材料的 list/read；实时工作区访问、写入、shell、工具网络 origin 与外部 MCP 仍不支持。基础设施推理 HTTP、stdio 进程及日志/状态写入依然存在。
 
-这是一份实现合同与当前准入报告，不启动服务或模型、不创建运行，也不检查 CLI 版本或认证。使用 Codex 的 `--codex-config` 时，检查与运行共用推理字段解析；不可读文件、无效 TOML、非法 provider 表或无法编码字段会在创建运行前被拒绝。它不验证 provider 接受度、模型可用性或容量；Claude 忽略该 Codex 专用参数。`task-mcp` 仅检查 Linux 与顶层 SDK 存在性，实际 SDK 兼容性与连接在运行期预检。检查通过不构成正式批准，`formal_execution_authorized` 保持 false。实际执行会重新执行准入并保存同结构 `policy`，不会将先前检查当作授权令牌。
+这是一份实现合同与当前准入报告，不启动服务或模型、不创建运行，也不检查 CLI 版本或认证。对 Codex 调用，`check-input` 准入报告附带 `inference_routing`（不写入 `run-input` 运行记录或标准 `policy`），记录本次是否显式传入 `--codex-config` 或默认受 `--ignore-user-config` 约束，展示经脱敏的 provider/传输元数据（不含密钥值），并在省略 `--codex-config` 时仅做只读预检提示宿主 Codex 配置中的 `model_provider` 而绝不暗中加载。使用 Codex 的 `--codex-config` 时，检查与运行共用推理字段解析与校验；不可读文件、无效 TOML、非法 provider 表、非法凭据环境变量名或无法编码字段会在创建运行前被拒绝。它不验证 provider 接受度、模型可用性或容量；Claude 忽略该 Codex 专用参数。`task-mcp` 仅检查 Linux 与顶层 SDK 存在性，实际 SDK 兼容性与连接在运行期预检。检查通过不构成正式批准，`formal_execution_authorized` 保持 false。实际执行会重新执行准入并保存同结构 `policy`，不会将先前检查当作授权令牌。
 
 ## 通过任务 MCP 读取固定附件
 
@@ -87,15 +87,15 @@ ergora composition check-input my-project ./prepared-review --mode task-mcp --ba
 
 ```bash
 python -m pip install '.[task-mcp]'
-ergora composition run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml --timeout 300
-ergora composition run-input my-project ./prepared-review --mode task-mcp --backend claude-code --timeout 300
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml --timeout 300
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend claude-code --timeout 300
 ```
 
 此模式保留祖先指令、上下文与 Skill 说明的完整内联交付，并额外向模型提供 `ergora_task` 服务的 `list` 与 `read` 工具。先用 `list` 查看虚拟 URI，再用 `read` 读取本叶及全部结构祖先声明的材料与 Skill 附件。普通正文仅开放已声明文件，Skill 开放其完整的冻结目录。兄弟模板、未声明邻近文件、整个输入资产库与实时项目文件均不可访问。材料不作为程序执行；write、shell 与工具 network 请求仍在调用前被拒绝。
 
 每次调用生成独立的 [task-mcp-scope v1](../../../../src/ergora/data/schemas/task-mcp-scope-v1.json)，保存原始字节、摘要与来源；上限为 10 MB / 500 文件，完整序列化 scope 上限为 16 MB，超限拒绝。服务校验 scope 后仅查询内存，绝不将模型提供的 URI 当作宿主路径。Linux 上的固定资源读取在每一层级使用不跟随链接的文件描述符，拒绝符号链接、硬链接与特殊文件。Windows 上此模式目前给出 Linux/WSL2 提示，既有 Windows 功能保持可用。
 
-`list(path="",offset=0,max_entries=100)` 分页返回授权 URI（每页条目元数据最多约 64 KiB）；`read(path,offset=0,max_bytes=65536)` 按字节分页读取。响应包含文件大小、SHA256 与 `next_offset`；可解码块使用 UTF-8，二进制块或跨编码边界切分显式使用 base64。须按 `next_offset` 读完全部内容，不能将单次工具响应当作整个目录或文件。
+`list(path="",offset=0,max_entries=100)` 分页返回授权 URI（每页条目元数据最多约 64 KiB）及 `inlined_in_prompt` 布尔标记（`true` 表示已在 `prompt.txt` 原文内联的 instructions、context 与 `SKILL.md`，`false` 表示附加 Skill 附件）；`read(path,offset=0,max_bytes=65536)` 按字节分页读取。响应包含文件大小、SHA256 与 `next_offset`；可解码块使用 UTF-8，二进制块或跨编码边界切分显式使用 base64。须按 `next_offset` 读完全部内容，不能将单次工具响应当作整个目录或文件，并使单叶任务正文范围与 `reasoning_effort` 与 `--timeout` 预算相匹配。
 
 ### 核验附件完整读取
 

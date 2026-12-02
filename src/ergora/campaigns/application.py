@@ -1,7 +1,9 @@
 """Local operator entry points for one immutable campaign plan and original start."""
 
 import asyncio
+import hmac
 import logging
+import os
 import sqlite3
 import time
 from contextlib import ExitStack, suppress
@@ -35,6 +37,8 @@ from ergora.campaigns.records import (
     claim_intent,
     claim_record_name,
     external_notice_scope,
+    fixed_check_acceptance_decision,
+    fixed_check_publisher_actor,
     fixed_owner_cutoff,
     fixed_owner_update_id,
     identity,
@@ -74,6 +78,7 @@ from ergora.campaigns.records import (
     worker_queue,
     workflow_id,
 )
+from ergora.storage.assets import decode_record, read_regular_bytes
 from ergora.storage.state import State, file_lock
 
 
@@ -1384,6 +1389,7 @@ async def record_acceptance(
     command_id: str,
     confirm: bool,
     authenticated_actor: str | None = None,
+    signed_origin: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """Validate, atomically reserve locally, and submit one task acceptance decision outside files.lock."""
     if confirm is not True or not safe_id(command_id):
@@ -1397,6 +1403,8 @@ async def record_acceptance(
     opening, attempt, result = files.load()
     if opening is None or attempt is None:
         raise ValueError('Campaign task acceptance requires a saved original campaign start')
+    if signed_origin is not None and (result is None or signed_origin != (identity(attempt), result['run_id'])):
+        raise ValueError('Campaign acceptance publication differs from the verified original start and Run')
     if not acceptance_contracts_by_id(opening):
         raise ValueError('Campaign plan has no frozen acceptance_contracts')
     verify_registration(state, opening)
@@ -1486,6 +1494,48 @@ async def record_acceptance(
         successor=successor, send_fn=runtime.send_acceptance, read_fn=runtime.read_acceptance,
     )
     return _acceptance_response(opening, command_id, reserved, receipt)
+
+
+async def publish_fixed_check_acceptance(
+    state: State, project: str, campaign: str, payload: Path, signature_file: Path,
+) -> dict[str, Any]:
+    """Authenticate a named producer of a single verified fixed-check decision."""
+    raw = read_regular_bytes(payload, max_bytes=8_192)
+    packet = decode_record(raw)
+    fields = {'schema_version', 'project', 'campaign', 'attempt_sha256', 'run_id', 'parent_task_id',
+              'command_id', 'check_update_id', 'receipt_sha256'}
+    if (packet.keys() != fields or type(packet['schema_version']) is not int or packet['schema_version'] != 1
+            or packet['project'] != project or packet['campaign'] != campaign
+            or not uuid_text(packet['run_id']) or not sha256(packet['attempt_sha256'])
+            or not safe_id(packet['parent_task_id']) or not safe_id(packet['command_id'])
+            or not isinstance(packet['check_update_id'], str) or not sha256(packet['receipt_sha256'])):
+        raise ValueError('Campaign fixed-check publication requires the complete signed scope and receipt')
+
+    opening, _, result = CampaignFiles(state.root, project, campaign).load()
+    if opening is None or result is None:
+        raise ValueError('Campaign fixed-check publication requires the verified original Campaign start')
+    contract = acceptance_contracts_by_id(opening).get(packet['parent_task_id'])
+    if contract is None or 'fixed_check_publisher' not in contract:
+        raise ValueError('Campaign acceptance contract has no fixed-check publisher')
+    publisher = contract['fixed_check_publisher']
+    secret = os.environ.get(publisher['secret_env'])
+    if not secret:
+        raise ValueError('Campaign fixed-check publisher credential is unavailable')
+    signature = read_regular_bytes(signature_file, max_bytes=80).strip()
+    signed_body = b'ergora:fixed-check-acceptance:v1\n' + raw
+    expected = b'sha256=' + hmac.digest(secret.encode('utf-8'), signed_body, 'sha256').hex().encode('ascii')
+    if not hmac.compare_digest(expected, signature):
+        raise ValueError('Campaign fixed-check publication signature is invalid')
+
+    task = tasks_by_id(opening)[publisher['task_id']]
+    decision = fixed_check_acceptance_decision(
+        contract, task, update_id=packet['check_update_id'], receipt_sha256=packet['receipt_sha256'],
+    )
+    return await record_acceptance(
+        state, project, campaign, decision, command_id=packet['command_id'], confirm=True,
+        authenticated_actor=fixed_check_publisher_actor(publisher),
+        signed_origin=(packet['attempt_sha256'], packet['run_id']),
+    )
 
 
 def _claim_response(

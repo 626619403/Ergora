@@ -6,9 +6,9 @@
 
 ## 1. 安装与 Web 控制台问题
 
-### 裸装 `pip install .` 后运行 `ergora serve` 失败
+### 裸装 `pip install .` 后运行 `ergora ui web` 失败
 
-- **现象**：运行 `ergora serve` 提示缺少 `fastapi` 或 `uvicorn`。
+- **现象**：运行 `ergora ui web` 提示缺少 `fastapi` 或 `uvicorn`。
 - **原因**：核心 `[project].dependencies` 仅包含 `PyYAML` 与 `jsonschema`。裸跑 `pip install .` 不会安装 `web` 扩展，而 `bash scripts/install.sh` 默认会安装 `web`。
 - **修复**：在同一虚拟环境中补装 `web` 扩展：
 
@@ -32,12 +32,12 @@
 
 ### `prepare-from-manifest` 因提示词字节上限失败
 
-- **现象**：未指定 `--max-prompt-bytes` 或设为 `32768` 时，`ergora composition prepare-from-manifest` 拒绝 `root/flow/map`。
+- **现象**：未指定 `--max-prompt-bytes` 或设为 `32768` 时，`ergora workflow prepare-from-manifest` 拒绝 `root/flow/map`。
 - **原因**：`ergora-training-proposal@4.2.17` 会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `36` KiB（实测为 `36386` 字节）。
 - **修复**：显式传入 `--max-prompt-bytes 65536`：
 
 ```bash
-ergora composition prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
+ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
   --task "$WORK_DIR/task.json" --directory "$WORK_DIR/flow-input" --max-prompt-bytes 65536
 ```
 
@@ -49,17 +49,17 @@ ergora composition prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
 
 ### 默认 Codex 路由失败但显式供应商配置成功
 
-- **现象**：`check-input` 通过，但使用默认 Codex 登录运行 `ergora composition run-input` 时报路由或认证错误。
+- **现象**：`check-input` 通过，但使用默认 Codex 登录运行 `ergora workflow run-input` 时报路由或认证错误。
 - **原因**：`check-input` 仅离线核验静态契约与权限上限，不会请求模型接口。部分环境需要显式指定推理供应商 TOML 配置，而非默认工作区路由。
-- **修复**：先用 `ergora composition inspect-run demo-opt "$RUN_ID"` 离线检查失败回执（`inspect-run` 退出码为 `0`，字段显示 `run.status: "failed"`、`input.available: true`、`result.available: false`），再用 `--codex-config "$CODEX_CONFIG"` 指向你的私有供应商 TOML 文件重新执行。
+- **修复**：先用 `ergora run graph leaf demo-opt "$RUN_ID"` 离线检查失败回执（`inspect-run` 退出码为 `0`，字段显示 `run.status: "failed"`、`input.available: true`、`result.available: false`），再用 `--codex-config "$CODEX_CONFIG"` 指向你的私有供应商 TOML 文件重新执行。
 
 ## 3. 状态备份与升级问题
 
-### `ergora state backup --offline` 因符号链接失败
+### `ergora ops state backup --offline` 因符号链接失败
 
 - **现象**：命令输出 `ERROR: State backup does not follow symbolic links or reparse points: ...`。
-- **原因**：按安全设计，`ergora state backup` 拒绝跟随 `$ERGORA_HOME` 中的符号链接（例如误放在控制面目录内的 `.venv`），避免备份越界。
-- **修复**：将虚拟环境与业务仓库保持在 `$ERGORA_HOME` 之外。停止所有写入进程，移出多余的符号链接目录后，重新执行 `ergora state backup "$BACKUP/control" --offline` 与 `ergora state verify-backup "$BACKUP/control"`。
+- **原因**：按安全设计，`ergora ops state backup` 拒绝跟随 `$ERGORA_HOME` 中的符号链接（例如误放在控制面目录内的 `.venv`），避免备份越界。
+- **修复**：将虚拟环境与业务仓库保持在 `$ERGORA_HOME` 之外。停止所有写入进程，移出多余的符号链接目录后，重新执行 `ergora ops state backup "$BACKUP/control" --offline` 与 `ergora ops state verify-backup "$BACKUP/control"`。
 
 ### 切换 Ergora 版本后出现数据库结构版本不兼容
 
@@ -69,27 +69,27 @@ ergora composition prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
 
 ## 4. TUI、快捷键与自定义宠物问题
 
-### `keybindings.json` 损坏导致 `ergora keymap` 或 `ergora tui` 报错
+### `keybindings.json` 损坏导致 `ergora ui keymap` 或 `ergora ui terminal` 报错
 
 - **现象**：抛出指向 `$ERGORA_HOME/keybindings.json` 的显式 `ValueError`。
 - **原因**：配置文件存在 JSON 语法错误、未知动作名或为符号链接。
 - **修复**：重置为干净的默认快捷键：
 
 ```bash
-ergora keymap --reset
+ergora ui keymap --reset
 ```
 
-### `ergora pet install` 拒绝 URL 或图片
+### `ergora ui pet install` 拒绝 URL 或图片
 
 - **现象**：远程安装报主机、重定向或图像尺寸错误。
-- **原因**：`ergora pet install` 仅允许从 `raw.githubusercontent.com` 通过 HTTPS 直连下载精选包、禁止重定向与非公网 IP、仅接受 `.png`/`.webp`/`.gif` 格式，并限制单帧不超过 `4,000,000` 像素（单边 `4096 px`）。
-- **修复**：从 23 只精选目录中选择（`ergora pet catalog`），或将本地 spritesheet 缩放后用 `ergora pet install /path/to/pet-dir --from-dir --slug my-pet` 离线导入。
+- **原因**：`ergora ui pet install` 仅允许从 `raw.githubusercontent.com` 通过 HTTPS 直连下载精选包、禁止重定向与非公网 IP、仅接受 `.png`/`.webp`/`.gif` 格式，并限制单帧不超过 `4,000,000` 像素（单边 `4096 px`）。
+- **修复**：从 23 只精选目录中选择（`ergora ui pet catalog`），或将本地 spritesheet 缩放后用 `ergora ui pet install /path/to/pet-dir --from-dir --slug my-pet` 离线导入。
 
-### 在 `ergora tui` 中输入 `!command` 被拒绝
+### 在 `ergora ui terminal` 中输入 `!command` 被拒绝
 
 - **现象**：在 TUI 中输入 `!git status` 提示本地命令执行已禁用。
 - **原因**：出于安全考虑，Ergora 默认关闭直接本地命令执行。
-- **修复**：使用 `ergora tui --allow-shell` 启动 TUI。开启后命令仍以 `argv` 方式执行、不经过 shell 展开，并强制关闭 `stdin`、限制超时与截断超长输出。
+- **修复**：使用 `ergora ui terminal --allow-shell` 启动 TUI。开启后命令仍以 `argv` 方式执行、不经过 shell 展开，并强制关闭 `stdin`、限制超时与截断超长输出。
 
 ## 5. Windows 与 WSL2 边界
 

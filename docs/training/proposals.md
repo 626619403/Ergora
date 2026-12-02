@@ -4,11 +4,11 @@ English · [简体中文](../zh-CN/training/proposals.md) · [Documentation](../
 
 ## Map expert proposals into the original experiment contract
 
-First complete [expert proposals and manual handoffs](#optional-experiment-expert-proposals) below, saving complete manifest, selected leaf input, original result and actual backend records. Original result free text is for human review, not directly usable as `experiment.json`. These steps apply to every optimization direction. Actual files still use original templates from `ergora templates copy training-optimization`; execution commands follow the [complete reference guide (Chinese source)](../../src/ergora/data/reference/platform/docs/TRAINING.md).
+First complete [expert proposals and manual handoffs](#optional-experiment-expert-proposals) below, saving complete manifest, selected leaf input, original result and actual backend records. Original result free text is for human review, not directly usable as `experiment.json`. These steps apply to every optimization direction. Actual files still use original templates from `ergora workflow templates copy training-optimization`; execution commands follow the [complete reference guide (Chinese source)](../../src/ergora/data/reference/platform/docs/TRAINING.md).
 
 1. Identify real project, optimization goal and semantic changes allowed, then separately select baseline owner, candidate author, trusted runner, independent evaluator and adoption owner. Pass common design/profile originals to global kernel; direction specialist/design originals to their measurement, with low-precision first passing its own kernel predecessor. Final measurement receives all relevant original results and actual experiment materials.
 2. Fill the contract using the table below. Record real sources and human decisions for every value. Fill missing actual commit, configuration, data, initial state or acceptance method first, retaining unchecked status. Example proposal numbers, estimated search costs and self-generated PASS do not become real measurements.
-3. Set `contract_approved: true` only after human review of scope, checks, quality and resource budgets. Register real baseline/runner, then run `prepare`. It checks canonical commits and aliases, repository commits, current baseline and comparator, adds original runner/window fields and freezes original bytes. Then verify actual published manifest using `experiment.binding.manifest_sha` from `training show`; do not substitute SHA of proposals, drafts or reformatted JSON.
+3. Set `contract_approved: true` only after human review of scope, checks, quality and resource budgets. Register real baseline/runner, then run `prepare`. It checks canonical commits and aliases, repository commits, current baseline and comparator, adds original runner/window fields and freezes original bytes. Then verify actual published manifest using `experiment.binding.manifest_sha` from `ergora run training show`; do not substitute SHA of proposals, drafts or reformatted JSON.
 4. Original runner executes the exact manifest, generating trusted evidence, independent checks/review/quality and paired comparison. Measurement may interpret these originals and identify gaps; its `approve` replaces neither experiment gates nor human adoption. Finally approve by original `evidence SHA`, then hand off to that project's development integration/revalidation task.
 
 |Target file/field|Source and decision|
@@ -44,7 +44,6 @@ These identities serve distinct purposes: composition manifests freeze templates
 
 Failures, `no_gain`, noise, gaps and `unknown` retain original identities and budgets. Only trusted execution, independent correctness/quality and statistics satisfying the contract enter the original adoption flow. Native-tool completion, generator self-reported PASS or favorable measurement advice does not close this step. See the [original evidence format (Chinese source)](../../src/ergora/data/reference/platform/upstream/docs/evidence-format.md) for fields.
 
-
 The inherited [native-harness preflight policy](../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-library-environment-optimization/SKILL.md#native-harness-preflight-and-failure-reporting) records process-set host accounting, owned short IPC/temp paths, explicit optional-stream sentinels and primary-failure preservation. Applicable Tensor FD/socket changes require real regressions through the target's existing harness/DataLoader construction with matched runtime and multiprocessing settings; pathname-only or mismatched CPU controls retain their limited scope. Record actual availability, original failures and cleanup in the existing environment-change record.
 
 ## Hand experiment candidates to development tasks
@@ -53,11 +52,11 @@ After training evidence is approved by original evidence SHA, create an integrat
 
 After the development integration/revalidation task closes, follow [handoff packages](../development/evidence-and-export.md#collect-and-verify-handoff-packets-offline) to collect its frozen index and receipt-specified materials for offline byte checks without services. This package does not automatically collect independent training experiment data, checkpoints or complete statistical sources. Preserve training evidence, original approval SHA and reproducible experiments through this guide.
 
-`ergora task cancel/reconcile` handles only uniformly created/submitted development tasks. Training experiments, Forge campaigns and remote jobs still use their own native IDs, cancellation and recovery protocols. A development task's external confirmation does not prove GPU/remote experiments stopped. If formal development and training share execution state, inspect all in-flight jobs before stopping workers/execution stacks. Closing the console alone does not mean external jobs were canceled.
+`ergora run development cancel/reconcile` handles only uniformly created/submitted development tasks. Training experiments, Forge campaigns and remote jobs still use their own native IDs, cancellation and recovery protocols. A development task's external confirmation does not prove GPU/remote experiments stopped. If formal development and training share execution state, inspect all in-flight jobs before stopping workers/execution stacks. Closing the console alone does not mean external jobs were canceled.
 
 ## Memory, Skills and sources
 
-- Save verified project conventions as memory with provenance and revisions. `ergora agent run --recall QUERY` passes selected project memories as checkable observations.
+- Save verified project conventions as memory with provenance and revisions. `ergora run agent run --recall QUERY` passes selected project memories as checkable observations.
 - Save operational knowledge in standard Skill directories. After manually or GEPA-generated candidates, evaluate fixed train / validation / holdout splits, checking correctness, reported costs and generalization limits before explicit adoption. This optimizes text assets, without updating model weights.
 - Configure bounded URL observations for explicit official documentation/paper sources. Changes generate proposals awaiting review. Temporal Schedule can trigger durably, is paused by default and has a separate budget per invocation.
 
@@ -67,13 +66,13 @@ For JSON inputs/outputs and adoption, use [Skill evaluation](../improvement/skil
 
 Templates declare experiment-planner, performance-analyst and kernel-tuner capabilities/artifacts in `agent-contract.json`; project-role bindings select actual Agents. Project runners can connect parameter searches to existing tools such as Optuna. Trusted experiment execution and numerical/quality/performance revalidation stay outside the generator.
 
-[OpenBMB/ForgeKernel](https://github.com/OpenBMB/ForgeKernel) offers optional pinned-version native campaign adaptation. Install a separate tool environment and configure local tasks/devices first, then use `ergora kernel plan/prepare/status/run` or the training page. The pinned version supports only Claude backend; plan checks and campaign creation call no model/GPU. See the [Agent guide](../agents/forgekernel.md#forgekernel-native-candidates) for complete configuration, continuation and uncertain-result reconciliation.
+[OpenBMB/ForgeKernel](https://github.com/OpenBMB/ForgeKernel) offers optional pinned-version native campaign adaptation. Install a separate tool environment and configure local tasks/devices first, then use `ergora tools native forgekernel plan/prepare/status/run` or the training page. The pinned version supports only Claude backend; plan checks and campaign creation call no model/GPU. See the [Agent guide](../agents/forgekernel.md#forgekernel-native-candidates) for complete configuration, continuation and uncertain-result reconciliation.
 
 Generator-native reports are candidate materials only. Submit candidate code, freeze the experiment manifest and run the [trusted evidence gates](evidence-and-approval.md). See the [backend guide](../agents/backends.md) for KDA, ForgeKernel and mini-swe-agent comparisons/licenses. CPU interface validation cannot prove GPU performance improvement.
 
 ## Optional experiment-expert proposals
 
-`ergora composition install-preset training-optimization` imports current common root `ergora-training-proposal@4.2.17`: source mapping, cross-domain experiment design, pure performance diagnosis, kernel implementation-plan assessment and independent measurement review. All five leaves inherit library/environment selection, the [delegated execution policy](../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision) for assigned execution specialists, and original evidence contracts. Model is fixed at gpt-6.2-sol, with max for design/kernel planning and high for diagnosis/measurement review. Selected-direction specialists enter complete optimization as actual structural descendants of this common root. They help operators fill original workload/baseline/experiment contracts; they neither execute search nor grant adoption. Real CPU/GPU execution remains with original runner/evidence gates.
+`ergora workflow install-preset training-optimization` imports current common root `ergora-training-proposal@4.2.17`: source mapping, cross-domain experiment design, pure performance diagnosis, kernel implementation-plan assessment and independent measurement review. All five leaves inherit library/environment selection, the [delegated execution policy](../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision) for assigned execution specialists, and original evidence contracts. Model is fixed at gpt-6.2-sol, with max for design/kernel planning and high for diagnosis/measurement review. Selected-direction specialists enter complete optimization as actual structural descendants of this common root. They help operators fill original workload/baseline/experiment contracts; they neither execute search nor grant adoption. Real CPU/GPU execution remains with original runner/evidence gates.
 
 |Leaf path|Main responsibility and required materials|Result boundary|
 |---|---|---|
@@ -89,16 +88,16 @@ Common design and measurement retain their global responsibilities; nineteen met
 ## Source-anchored flow maps
 
 ```bash
-ergora composition install-preset training-flow-map
-ergora composition show ergora-training-flow-map 1.1.1 --material
+ergora workflow install-preset training-flow-map
+ergora workflow show ergora-training-flow-map 1.1.1 --material
 ```
 
 This root provides independent read-only leaf `root/map`, with Agent `ergora-training-flow-analyst@1.1.1`. Generate grant/manifest for root `ergora-training-flow-map@1.1.1` through [complete manifest and single-leaf input](../definitions/workflows/leaf-calls.md#prepare-complete-single-leaf-input), supplying complete training entry points, callers, actual configuration, requirements and existing original reports. Complete `review read` results from an [exact local package](../review/materials.md) can also serve as task. The Skill is self-contained without external attachments and supports authenticated backends' `text-only` mode.
 
 ```bash
-ergora composition prepare-from-manifest ./flow-map-manifest root/map \
+ergora workflow prepare-from-manifest ./flow-map-manifest root/map \
   --task ./full-training-source.json --directory ./flow-map-input --max-prompt-bytes 1000000
-ergora composition run-input my-project ./flow-map-input --backend codex \
+ergora workflow run-input my-project ./flow-map-input --backend codex \
   --mode text-only --timeout 600
 ```
 
@@ -109,32 +108,32 @@ Preserve original reference and workload/semantics first; the original runner th
 ## Organize complete proposals around bottlenecks
 
 ```bash
-ergora composition install-preset training-optimization
-ergora composition show WORKFLOW_ID WORKFLOW_VERSION --material
+ergora workflow install-preset training-optimization
+ergora workflow show WORKFLOW_ID WORKFLOW_VERSION --material
 ```
 
 Use the `root.id` and `root.version` returned by installation for `WORKFLOW_ID` and `WORKFLOW_VERSION`. The current `ergora-training-proposal@4.2.17` root combines maps and four cross-domain experts. Its Skill owns evidence, direction and library/environment selection. For complete specialized optimization, revise this root to include the exact selected-direction Workflow among its descendants before freezing the manifest. The graph gives design the original task and gives profile that task with the checked FlowMap and its original producer. The selected MoE composition example supplies the current 18-leaf native development graph and its pinned formal root. [Selected MoE example](../../examples/composition/optimization-selected-moe/README.md) · [Publication identity](../../examples/composition/optimization-selected-moe/publication.json)
 
 ```mermaid
 flowchart LR
-  F[flow/map Source map] --> D[analysis/design Experiment design]
-  F --> P[analysis/profile Performance diagnosis]
-  D --> K[kernel/assess Retained expert assessment]
+  F["flow/map Source map"] -.->|execution order| D["analysis/design Experiment design"]
+  F -->|checked FlowMap| P["analysis/profile Performance diagnosis"]
+  D --> K["kernel/assess Retained expert assessment"]
   P --> K
-  K --> M[measurement/review Measurement review]
+  K --> M["measurement/review Measurement review"]
 ```
 
 For a [standalone read-only graph](../definitions/workflows/compose.md#run-a-standalone-workflow-graph), prepare the exact manifest and a `proposal-inputs.json` document with a single root `task`. Within that object, include the complete original request, source and baseline material. Put the exact baseline SHA-256 in `baseline.raw_sha256` and source SHA-256 in `source.source_sha256`. Replace the placeholders below with the project, grant and digest from the selected original manifest.
 
 ```bash
-ergora composition prepare-manifest WORKFLOW_ID WORKFLOW_VERSION \
+ergora workflow prepare-manifest WORKFLOW_ID WORKFLOW_VERSION \
   --grant ./proposal-grant.json --directory ./proposal-manifest
-ergora composition run-graph PROJECT ./proposal-manifest --manifest-digest MANIFEST_SHA256 \
+ergora workflow run PROJECT ./proposal-manifest --manifest-digest MANIFEST_SHA256 \
   --inputs ./proposal-inputs.json --directory ./original-proposal-run \
   --max-prompt-bytes 500000 --timeout 600 --recoverable
 ```
 
-FlowMap uses a required response field with null for unavailable evidence. A missing, mismatched, or over-limit FlowMap produces a block against `root/analysis/profile` before its reservation. The independent design leaf retains its original result. Use `composition inspect-graph` for the same manifest and original run directory. Its FlowMap diagnostic is corroborated when the original input and producer result are both available and match the receipt, and is receipt-reported when that evidence cannot be reconstructed.
+FlowMap uses a required response field with null for unavailable evidence. A missing, mismatched, or over-limit FlowMap produces a block against `root/analysis/profile` before its reservation. The independent design leaf retains its original result. Use `ergora run graph inspect` for the same manifest and original run directory. Its FlowMap diagnostic is corroborated when the original input and producer result are both available and match the receipt, and is receipt-reported when that evidence cannot be reconstructed.
 
 In the standalone graph, kernel receives `task` with the original request, source, baseline and any supplied evidence, and `analysis` with the complete design and profile results indexed by their exact instance paths. Measurement receives those same fields plus `flow` for the completed source-map result and `kernel` for the kernel assessment. The graph verifies each original result before using it and refuses to reserve a consumer if required evidence is unavailable, mismatched, or exceeds the complete input or prompt limit. If the successful original profile run's result file is missing or differs from its recorded digest, the graph records that evidence block and lets independent design finish within the original deadline and STOP controls. A recoverable graph keeps that block with the original attempt even if the file later reappears. For an explicit single-leaf call, supply the complete task and the required predecessor evidence yourself.
 
@@ -147,22 +146,57 @@ The [profile-driven selection and handoff policy](../../src/ergora/data/presets/
 |Leaf path|Complete materials required at invocation|
 |---|---|
 |`root/flow/map`|Original requirements/exact sources/callers/configuration and existing original reports|
-|`root/analysis/design`, `root/analysis/profile`|Same original task/sources plus complete original flow result|
-|`root/kernel/assess`|Original task/sources plus all complete original flow/design/profile results|
+|`root/analysis/design`|Original task/sources (independent of FlowMap data input; waits on flow order in the standalone graph)|
+|`root/analysis/profile`|Same original task/sources plus checked complete original flow result|
+|`root/kernel/assess`|Original task/sources plus complete original design/profile results (and flow context when handed off manually)|
 |`root/measurement/review`|Original task/sources plus all complete original results from those four leaves and actual candidate/experiment/independent-check originals; explicitly identify gaps|
 
 Each root stage binds the original root task; dependency edges express order. `prepare-input/run-input` still only prepares/invokes the selected leaf, without executing predecessors or collecting port contents. Following the table, callers add original JSON result envelopes and input/result identities to task, retaining every response, failure and uncovered scope. Summaries cannot replace originals. Final all-join retains every stage, rather than only the final favorable opinion. Use existing [sharing and single-leaf entry points](../definitions/workflows/leaf-calls.md#prepare-complete-single-leaf-input) for grants/manifests. For example, start with a public small task in the checkout:
 
 ```bash
-ergora composition prepare-from-manifest ./training-manifest root/flow/map \
+ergora workflow prepare-from-manifest ./training-manifest root/flow/map \
   --task examples/training/host-redundancy.md --directory ./flow-input \
   --max-prompt-bytes 1000000
-ergora composition run-input my-project ./flow-input \
+ergora workflow run-input my-project ./flow-input \
   --mode text-only --backend codex --timeout 600
 ```
 
 The [CPU redundancy-removal task](../../examples/training/host-redundancy.md) lets kernel experts explicitly conclude no operator changes are needed. The [conditional kernel-design task](../../examples/training/kernel-hypothesis.md) demonstrates candidate design under an explicit diagnostic hypothesis. Both are authored proposal exercises only, supplying no actual training/trace/quality/gain evidence; measurement review must retain these gaps. Invoke other leaves with paths above and a new task containing missing originals, rather than presenting initial-source-only input as complete handoff.
 
-Direction selection never skips kernel assessment. Actual interventions may concern redundancy/dependencies, memory, parallelism, communication, scheduling or operators; root Skill lists applicable problems for existing direction presets. Explicitly install/freeze/invoke selected subtemplates and return complete results. This root does not dynamically run or attach every direction. Original contracts retain real experiments/cancellation/unknown recovery, paired comparison, independent quality and owner adoption. This recipe has not implemented automatic branching, continuous cycles or cross-round budgets.
+Direction selection never skips kernel assessment in the stock `ergora-training-proposal@4.2.17` graph (where a reasoned no-kernel-change outcome is valid). Because full `ergora-kernel-designer` assessment runs on the serial critical path with max reasoning and the complete operator contract, non-kernel rounds that only adjust parallelism, communication order, recomputation, or framework configuration can avoid unnecessary kernel-design overhead either by using a direction-specific specialist preset or by introducing a lightweight fast-exit / conditional `choose-agent` branch in an explicit revised workflow definition, reserving full `ergora-kernel-designer` analysis for custom operators, fusion, layout/dtype/CUDA-Graph changes, or compute/kernel-bound profiler hotspots. Actual interventions may concern redundancy/dependencies, memory, parallelism, communication, scheduling or operators; root Skill lists applicable problems for existing direction presets. Explicitly install/freeze/invoke selected subtemplates and return complete results. This root does not dynamically run or attach every direction. Original contracts retain real experiments/cancellation/unknown recovery, paired comparison, independent quality and owner adoption. This recipe has not implemented automatic branching, continuous cycles or cross-round budgets.
+
+## Round-over-round evidence cadence and three-plane loop
+
+Across multi-round optimization, separate read-only proposal work from human contract freezing and trusted runner execution, and refresh traces or flow maps only when new evidence warrants it:
+
+|Evidence artifact|When to capture or refresh|
+|---|---|
+|Paired baseline/candidate measurements|Every round: record unprofiled whole-step latency, throughput, memory and required correctness/quality checks before adoption.|
+|NSYS / NCU profiles|Capture a trusted baseline on round 1. Recapture selectively in later rounds when parallelism topology, input shapes, or execution paths change, bottleneck rankings may shift, or existing evidence cannot explain an observed delta.|
+|Source-anchored FlowMap|Map the primary path on round 1. For same-callsite implementation changes, update only affected sections; redraw impacted regions when communication paths, recomputation, or tensor lifetimes change.|
+
+```mermaid
+flowchart LR
+  subgraph P1["Read-Only Proposal Plane (no GPU / no approval)"]
+    A["Frozen source, baseline and existing traces"] --> B["FlowMap and bottleneck analysis"]
+    B --> C["Experiment design and A/B plan"]
+    C --> D{"Kernel or fusion change?"}
+    D -->|Yes| E["Full kernel/assess contract"]
+    D -->|No| F["Fast no-kernel-needed exit or specialist leaf"]
+    E --> G["measurement/review evidence audit"]
+    F --> G
+  end
+  subgraph P2["Human Approval and Contract Freeze"]
+    G --> H["Operator confirms contract_approved and prepares experiment.json"]
+  end
+  subgraph P3["Trusted Execution and Independent Verification"]
+    H --> I["Registered runner executes paired baseline and candidate"]
+    I --> J["Independent correctness, quality and paired statistics gate"]
+    J --> K{"Evidence sufficient for next decision?"}
+    K -->|Need fresh trace| L["Targeted NSYS/NCU window under explicit budget"]
+    L --> A
+    K -->|Sufficient| M["Human adopts by evidence SHA, iterates, or stops"]
+  end
+```
 
 Continue: [Prepare an exact training experiment](prepare-experiments.md) · [Select an optimization specialist](specialists.md).

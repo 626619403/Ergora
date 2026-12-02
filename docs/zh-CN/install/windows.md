@@ -70,7 +70,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -I
 
 `ERGORA_INSTALL_ROOT`、`ERGORA_BIN_DIR` 与 `ERGORA_PYTHON` 可替代对应安装参数。运行数据独立于安装路径，可在启动前设置 `$env:ERGORA_HOME = "$HOME\ErgoraData"`，或使用 `ergora --home PATH ...`。安装器不启动后台服务、不登录 Agent、不调用模型，也不运行训练。
 
-开发者也可自行使用 `py -3 -m venv .venv`，随后执行 `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` 和 `.\.venv\Scripts\ergora.exe serve`，无需激活脚本。在自定义虚拟环境中于同版本 `0.1.0` 的提交间重装，或从预发布旧版 `0.2.0` 切换至 `0.1.0` 时，执行 `.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps .` 以确保替换主包。
+开发者也可自行使用 `py -3 -m venv .venv`，随后执行 `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` 和 `.\.venv\Scripts\ergora.exe ui web`，无需激活脚本。在自定义虚拟环境中于同版本 `0.1.0` 的提交间重装，或从预发布旧版 `0.2.0` 切换至 `0.1.0` 时，执行 `.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps .` 以确保替换主包。
 
 ## 安装与认证 Agent
 
@@ -99,9 +99,9 @@ Ergora 优先匹配 `.exe`，并显式拒绝 Agent、评价器与提案器的 `.
 ```powershell
 git init "$HOME\source\my-project"
 ergora project add my-project --repo "$HOME\source\my-project"
-ergora templates copy repository-governance "$HOME\source\my-project\workflow-governance"
-ergora tools doctor my-project
-ergora serve
+ergora workflow templates copy repository-governance "$HOME\source\my-project\workflow-governance"
+ergora tools check my-project
+ergora ui web
 ```
 
 在 Web 控制台按角色选择工具、保存带来源记忆、导入 Skill 或编辑模板工作单元，页面与 CLI 共用状态。绑定修改中的修订号以 `ergora project show my-project` 返回的实际值为准：
@@ -111,8 +111,8 @@ ergora serve
 'Review the repository and summarize risks.' | Set-Content -Encoding UTF8 review-request.md
 ergora project show my-project
 ergora project bind my-project reviewer --binding reviewer.json --revision 1
-ergora agent run my-project reviewer --prompt review-request.md --timeout 300
-ergora agent runs my-project
+ergora run agent run my-project reviewer --prompt review-request.md --timeout 300
+ergora run agent runs my-project
 ```
 
 `agent run` 会调用已认证模型并可能产生费用；初次排查仅使用配置页面与 `doctor` 即可。成功调用只证明进程与所需输出结构通过，不构成正式工作流的候选验收。页面操作见[本地控制台使用指南](../operations/console.md)，训练边界见[训练概览](../training/overview.md)。
@@ -126,14 +126,14 @@ Windows 上命令与资料抓取使用 Job Object 管理生命周期：超时、
 将发送方导出的 ZIP 与通过独立渠道取得的预期 SHA 保存至本机，在 PowerShell 中运行：
 
 ```powershell
-ergora handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
+ergora run handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 ```
 
 基础安装即可离线核包，无需启动控制台、Temporal 或模型，也不解压或执行材料。`verified` 仅证明包字节符合声明的合同/回执/材料关系，不认证来源也不推断执行成功，原取消结果保持不变；包自带摘要不证明来源，候选代码与原历史须另行核查。格式、限额与 Linux 侧收集见[收集与离线核对交接包](../development/evidence-and-export.md#收集与离线核对交接包)。
 
 ## 在 WSL2 中运行完整工作流
 
-通过 `ergora services status/start/stop/logs/shutdown` 进行的本地 Supervisor 管理仅运行于 Linux/WSL2；原生 Windows 会显式返回 WSL2 指引。安装控制平面或 Temporal SDK 不会自动启动这些服务，见[显式服务管理](../operations/services.md)。
+通过 `ergora ops services status/start/stop/logs/shutdown` 进行的本地 Supervisor 管理仅运行于 Linux/WSL2；原生 Windows 会显式返回 WSL2 指引。安装控制平面或 Temporal SDK 不会自动启动这些服务，见[显式服务管理](../operations/services.md)。
 
 需要完整参考执行器或 Linux 工具时，按 [Microsoft WSL 安装指南](https://learn.microsoft.com/en-us/windows/wsl/install)在 Windows 宿主机启用 WSL2（通常需管理员启用系统组件并重启；无权限时请管理员预置 WSL2 或使用现有 Linux 主机）。
 
@@ -152,12 +152,12 @@ ergora handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 控制平面无需管理员权限即可执行完整离线备份。先停止控制台、Worker 与其他工作，并对账外部作业：
 
 ```powershell
-ergora state info
-ergora state backup "$HOME\Ergora-backups\snapshot-001" --offline
-ergora state verify-backup "$HOME\Ergora-backups\snapshot-001"
+ergora ops state info
+ergora ops state backup "$HOME\Ergora-backups\snapshot-001" --offline
+ergora ops state verify-backup "$HOME\Ergora-backups\snapshot-001"
 ```
 
-恢复前先按 `state info` 显示的路径将当前目录移至另一持久位置留存，再运行 `ergora state restore "$HOME\Ergora-backups\snapshot-001" --offline`（自定义目录使用 `ergora --home ORIGINAL_HOME state restore ...`）。目标目录必须尚不存在，且须匹配清单中记录的原 Windows 主目录；工具不会改写绝对路径或跨 Windows/WSL2 转换 Skill 身份。完整文件清单、数据库版本与恢复边界见[数据库迁移与离线备份](../architecture/state-migrations.md)。
+恢复前先按 `state info` 显示的路径将当前目录移至另一持久位置留存，再运行 `ergora ops state restore "$HOME\Ergora-backups\snapshot-001" --offline`（自定义目录使用 `ergora --home ORIGINAL_HOME ops state restore ...`）。目标目录必须尚不存在，且须匹配清单中记录的原 Windows 主目录；工具不会改写绝对路径或跨 Windows/WSL2 转换 Skill 身份。完整文件清单、数据库版本与恢复边界见[数据库迁移与离线备份](../architecture/state-migrations.md)。
 
 卸载时先停止前台进程，删除应用目录以及属于该安装的 `ergora.exe` 和 `ergora-install.json`，并从用户 PATH 中移除对应 bin 目录。数据目录属于独立资产，须显式决定是否保留其历史，切勿把整个 `%LOCALAPPDATA%\Ergora` 当作仅含可重建程序文件的目录直接删除。
 

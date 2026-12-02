@@ -198,7 +198,7 @@ def test_cli_and_http_explicitly_query_the_same_native_run(experiments, runtime_
     assert expected['run_id'] == 'training-run-1'
     stdout = io.StringIO()
     with redirect_stdout(stdout):
-        code = main(['--home', str(state.root), 'training', 'status', 'demo', 'alpha'])
+        code = main(['--home', str(state.root), 'run', 'training', 'status', 'demo', 'alpha'])
     assert code == 0 and json.loads(stdout.getvalue()) == expected
     client = TestClient(create_app(state.root), base_url='http://127.0.0.1')
     response = client.get('/api/projects/demo/training/alpha/status')

@@ -431,7 +431,7 @@ def test_cli_and_api_share_submission_and_explicit_recovery(submitted_creation,n
     assert status['next_action'] == 'lookup_original_workflow'
     assert status['run_id'] is None and status['result_sha256'] is None
     _assert_evidence(submitted_creation, status)
-    args=['--home',str(state.root),'task']
+    args=['--home',str(state.root),'run', 'development']
     assert cli.main([*args, 'submission', 'demo', 'new-task']) == 0
     assert json.loads(capsys.readouterr().out) == status
     assert cli.main([*args,'start','demo','new-task','--revision','1','--creation-sha256',body['creation_sha256']])==1

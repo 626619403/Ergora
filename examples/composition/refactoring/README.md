@@ -7,8 +7,8 @@ This example requires a registered Linux/WSL2 project with the original executio
 1. Import the bundled definitions and prepare a complete static manifest under an explicit grant:
 
    ```bash
-   ergora composition install-preset refactoring
-   ergora composition prepare-manifest ergora-refactoring-template 1.3.9 \
+   ergora workflow install-preset refactoring
+   ergora workflow prepare-manifest ergora-refactoring-template 1.3.9 \
      --grant examples/composition/refactoring/grant.json \
      --directory ./refactoring-manifest
    ```

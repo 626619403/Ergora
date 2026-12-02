@@ -60,7 +60,7 @@ def _emit_json(payload: Any, code: int = 0) -> int:
 
 
 def _register_tui_and_shortcuts(commands: Any) -> None:
-    tui = commands.add_parser("tui", help="Launch the Obsidian inline streaming TUI")
+    tui = commands.add_parser("terminal", help="Open the terminal console")
     tui.add_argument("--project", help="Project ID to bind to the TUI session")
     tui.add_argument("-p", "--prompt", help="Send an initial prompt or slash command on startup")
     tui.add_argument("-c", "--continue", dest="continue_last", action="store_true", help="Continue latest project session")
@@ -72,12 +72,6 @@ def _register_tui_and_shortcuts(commands: Any) -> None:
     tui.add_argument("--animation-mode", choices=sorted(VALID_MODES), default="default")
     tui.add_argument("--banner", action="store_true", help="Emit a single ANSI-free CI banner when non-interactive")
     tui.add_argument("--allow-shell", action="store_true", help="Allow !command local execution without shell expansion")
-
-    console = commands.add_parser("console", help="Launch the local Obsidian Web Console (alias for serve)")
-    console.add_argument("--port", type=int, default=8977)
-
-    doctor = commands.add_parser("doctor", help="Check local Ergora state, Python runtime, and optional extras")
-    doctor.add_argument("--json", action="store_true", dest="as_json")
 
     status = commands.add_parser("status", help="Show Ergora workspace, projects, and UI readiness overview")
     status.add_argument("--project", help="Focus on one project ID")
@@ -132,18 +126,18 @@ def _register_theme_parser(commands: Any) -> None:
 
 
 def _register_pet_parser(commands: Any) -> None:
-    pet = commands.add_parser("pet", help="Browse and locally install awesome-codex-pet character packs")
+    pet = commands.add_parser("pet", help="Browse and install character packs")
     pet_ops = pet.add_subparsers(dest="operation", required=True)
 
-    cat_op = pet_ops.add_parser("catalog", help="List curated verified awesome-codex-pet community slugs")
+    cat_op = pet_ops.add_parser("catalog", help="List available character packs")
     cat_op.add_argument("--theme", help="Filter by theme (ai-mascot, minimal-tech, classic-pet, meme-pet)")
     cat_op.add_argument("--json", action="store_true", dest="as_json")
 
     list_op = pet_ops.add_parser("list", help="List locally installed character packs under <ergora_home>")
     list_op.add_argument("--json", action="store_true", dest="as_json")
 
-    inst_op = pet_ops.add_parser("install", help="Install a pet from awesome-codex-pet or a local pet directory")
-    inst_op.add_argument("target", help="awesome-codex-pet/<slug>, bare <slug>, or local directory with --from-dir")
+    inst_op = pet_ops.add_parser("install", help="Install a character pack")
+    inst_op.add_argument("target", help="Catalog ID or directory with --from-dir")
     inst_op.add_argument("--from-dir", action="store_true", help="Import from a local pet.json + spritesheet directory")
     inst_op.add_argument("--slug", help="Override pet slug when using --from-dir")
     inst_op.add_argument("--cols", type=int, default=24, help="Character width (8..48)")
@@ -155,6 +149,12 @@ def _register_pet_parser(commands: Any) -> None:
     prev_op.add_argument("--scene", choices=sorted(VALID_SCENES), default="startup")
     prev_op.add_argument("--color", action="store_true", help="Render ANSI color frame")
     prev_op.add_argument("--json", action="store_true", dest="as_json")
+
+
+def register_doctor_parser(commands: Any) -> None:
+    doctor = commands.add_parser("doctor", help="Check installation readiness")
+    doctor.set_defaults(command="doctor")
+    doctor.add_argument("--json", action="store_true", dest="as_json")
 
 
 def register_ui_parsers(commands: Any) -> None:
@@ -292,7 +292,7 @@ def handle_resume(args: Any) -> int:
         return _emit_json(payload)
     if args.session_id:
         print(f"Session target: {args.session_id} (project={project_id or '(none)'})")
-        print(f"Launch interactively via `ergora tui --resume {args.session_id}`.")
+        print(f"Launch interactively via `ergora ui terminal --resume {args.session_id}`.")
         return 0
     if not sessions_list:
         print(f"No recorded sessions found (project={project_id or '(none)'}).")

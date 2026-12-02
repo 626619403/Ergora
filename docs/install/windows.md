@@ -70,7 +70,7 @@ Default directories:
 
 `ERGORA_INSTALL_ROOT`, `ERGORA_BIN_DIR` and `ERGORA_PYTHON` can replace the corresponding installer arguments. Runtime data has a location independent of the installation. Set `$env:ERGORA_HOME = "$HOME\ErgoraData"` before starting, or use `ergora --home PATH ...`. The installer does not start background services, log in to Agents, invoke models or run training.
 
-Developers can instead create an environment with `py -3 -m venv .venv`, then use `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` and `.\.venv\Scripts\ergora.exe serve`. Activating a script is unnecessary.
+Developers can instead create an environment with `py -3 -m venv .venv`, then use `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` and `.\.venv\Scripts\ergora.exe ui web`. Activating a script is unnecessary.
 
 ## Install and authenticate Agents
 
@@ -99,9 +99,9 @@ Create your own Git repository first. Issues remain in that project; a central m
 ```powershell
 git init "$HOME\source\my-project"
 ergora project add my-project --repo "$HOME\source\my-project"
-ergora templates copy repository-governance "$HOME\source\my-project\workflow-governance"
-ergora tools doctor my-project
-ergora serve
+ergora workflow templates copy repository-governance "$HOME\source\my-project\workflow-governance"
+ergora tools check my-project
+ergora ui web
 ```
 
 In the web console, select tools by role, save memory with provenance, import Skills or edit template work units. The pages and CLI share state. Use the actual revision from `ergora project show my-project` in binding changes:
@@ -111,8 +111,8 @@ In the web console, select tools by role, save memory with provenance, import Sk
 'Review the repository and summarize risks.' | Set-Content -Encoding UTF8 review-request.md
 ergora project show my-project
 ergora project bind my-project reviewer --binding reviewer.json --revision 1
-ergora agent run my-project reviewer --prompt review-request.md --timeout 300
-ergora agent runs my-project
+ergora run agent run my-project reviewer --prompt review-request.md --timeout 300
+ergora run agent runs my-project
 ```
 
 `agent run` uses the authenticated model and may incur charges. For a first inspection, the configuration pages and `doctor` are sufficient. A successful call establishes that the process and required output structure passed; it is not candidate acceptance for the formal workflow. See [daily page operations](../operations/console.md#use-the-pages) and the [training guide](../training/overview.md) for the respective steps and boundaries.
@@ -126,14 +126,14 @@ Local `training submission` / `training cancellation` commands can read saved op
 Save the sender's exported ZIP and an independently obtained expected SHA on this machine, then run in PowerShell:
 
 ```powershell
-ergora handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
+ergora run handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 ```
 
 The basic installation can verify the package without starting the console, Temporal or a model, and without extracting or executing the materials. `verified` means the packaged bytes match the declared relationships among contracts, receipts and materials. It does not authenticate the source or infer successful execution; the original cancellation result remains unchanged. A digest carried by the package itself does not prove provenance. Verify candidate code and original history separately. See the [handoff guide](../development/evidence-and-export.md#collect-and-verify-handoff-packets-offline) for the format, limits and Linux-side collection.
 
 ## Run the complete workflow in WSL2
 
-Local Supervisor management through `ergora services status/start/stop/logs/shutdown` runs on Linux/WSL2. Native Windows explicitly returns WSL2 guidance. Installing the control plane or Temporal SDK does not start these services; see [explicit service management](../operations/services.md#manage-services-explicitly).
+Local Supervisor management through `ergora ops services status/start/stop/logs/shutdown` runs on Linux/WSL2. Native Windows explicitly returns WSL2 guidance. Installing the control plane or Temporal SDK does not start these services; see [explicit service management](../operations/services.md#manage-services-explicitly).
 
 When the complete reference executor or Linux tools are needed, enable WSL2 on the Windows host using [Microsoft's WSL installation instructions](https://learn.microsoft.com/en-us/windows/wsl/install). This usually requires an administrator to enable system components and restart the host. Without host privileges, ask an administrator to provide WSL2 or use an existing Linux machine.
 
@@ -152,12 +152,12 @@ Registering a new project at a new path, importing exact templates and choosing 
 The control plane offers complete offline backups without administrator privileges. Stop the console, workers and other work, and reconcile external jobs first:
 
 ```powershell
-ergora state info
-ergora state backup "$HOME\Ergora-backups\snapshot-001" --offline
-ergora state verify-backup "$HOME\Ergora-backups\snapshot-001"
+ergora ops state info
+ergora ops state backup "$HOME\Ergora-backups\snapshot-001" --offline
+ergora ops state verify-backup "$HOME\Ergora-backups\snapshot-001"
 ```
 
-To restore, first use the home path from `state info` to move the current directory to another persistent location and preserve it. Then run `ergora state restore "$HOME\Ergora-backups\snapshot-001" --offline`. With a custom home, use `ergora --home ORIGINAL_HOME state restore ...`. The destination must not exist and must match the original Windows home recorded in the manifest. The tool does not rewrite absolute paths or convert Skill identities between Windows and WSL2. See [offline backup and recovery](../architecture/state-migrations.md#complete-offline-backup-and-restore) for the full file list, database versions and restore boundaries.
+To restore, first use the home path from `state info` to move the current directory to another persistent location and preserve it. Then run `ergora ops state restore "$HOME\Ergora-backups\snapshot-001" --offline`. With a custom home, use `ergora --home ORIGINAL_HOME ops state restore ...`. The destination must not exist and must match the original Windows home recorded in the manifest. The tool does not rewrite absolute paths or convert Skill identities between Windows and WSL2. See [offline backup and recovery](../architecture/state-migrations.md#complete-offline-backup-and-restore) for the full file list, database versions and restore boundaries.
 
 To uninstall, stop foreground processes and delete the application directory and this installation's `ergora.exe` / `ergora-install.json`. Remove the corresponding bin entry from the user PATH. The data directory is a separate asset; decide explicitly whether to retain its history. Do not delete the entire `%LOCALAPPDATA%\Ergora` as though it contained only reproducible program files.
 

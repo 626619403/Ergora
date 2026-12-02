@@ -21,12 +21,28 @@ bash scripts/install-agent.sh forgekernel
 
 ```bash
 ergora project bind my-project kernel --binding kernel.json --revision CURRENT_REVISION
-ergora kernel plan my-project
-ergora kernel prepare my-project
-ergora kernel list my-project
-ergora kernel status my-project CAMPAIGN_ID
-ergora kernel run my-project CAMPAIGN_ID --timeout 3600
+ergora tools native forgekernel plan my-project
+ergora tools native forgekernel prepare my-project
+ergora tools native forgekernel list my-project
+ergora tools native forgekernel status my-project CAMPAIGN_ID
+ergora tools native forgekernel run my-project CAMPAIGN_ID --timeout 3600
 ```
+
+### 在工作流中生成候选
+
+在 Workflow v2 编辑器增加 **生成内核候选**，或在 `workflow.json` 中声明工具节点。
+
+```json
+{
+  "id": "generate",
+  "operation": "tool",
+  "capability": "kernel.generate",
+  "depends_on": [],
+  "inputs": {"request": {"input": "kernel-request"}}
+}
+```
+
+声明根端口 `kernel-request`，并在输入文件写入 `{"kernel-request":{"campaign_id":"CAMPAIGN_ID"}}`。选择已准备的原 Campaign，并用 `ergora workflow run PROJECT MANIFEST --manifest-digest SHA256 --inputs FILE --directory RUN_DIR --max-prompt-bytes 100000 --allow-tool kernel.generate` 启动。下游审查可读取 `generate.result` 的候选路径、SHA-256 和 Campaign ID。导出该候选后，通过独立的正确性和性能流程验证。用 `ergora run graph inspect` 找到原回执。运行中断时，使用 `ergora tools native forgekernel status PROJECT CAMPAIGN_ID` 核对原 Campaign。节点沿用本地进程停止机制，清理未确认时显示原运行结果不确定。
 
 同样操作位于“工作流设计 → 训练优化实验 → 原生 Kernel 候选”。`plan` 检查并展示原生计划；`prepare` 仅创建并冻结原生 campaign；`run` 才会调用模型/GPU，且显式调用也用于继续同一 campaign；`status` 核对原生状态。Ergora ID 与原生目录的映射持久保存；更改当前项目绑定不会影响已有 campaign。
 

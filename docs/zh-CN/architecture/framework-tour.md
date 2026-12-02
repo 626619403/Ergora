@@ -182,7 +182,7 @@ flowchart TB
 
 开发模块的[工作流扩展](../../../src/ergora/development/runtime/workflows.py)与[执行器](../../../src/ergora/development/runtime/executor.py)在随包参考实现之上进行扩展。训练模块的[原生入口](../../../src/ergora/training/runtime/execution.py)进入随包训练执行器。独立进程在导入参考实现之前先选定安装实例、配置与状态。[参考实现边界](reference-boundary.md)
 
-`ergora memory shared` 可在任意工作区独立于项目 State 搜索和读取显式选定的本地 Markdown 案例库。固定读取会校验案例修订号与摘要；发布则会核对经审阅的 Markdown SHA-256 及预期修订号。[共享本地案例库](../improvement/memory.md)
+`ergora project memory shared` 可在任意工作区独立于项目 State 搜索和读取显式选定的本地 Markdown 案例库。固定读取会校验案例修订号与摘要；发布则会核对经审阅的 Markdown SHA-256 及预期修订号。[共享本地案例库](../improvement/memory.md)
 
 ## 定义与执行路径
 
@@ -196,7 +196,7 @@ flowchart TB
 
 ### 独立工作流图
 
-`ergora composition run-graph` 按摘要选定一份完整 manifest、精确根输入以及一个全新运行目录。只读、`text-only` Agent 叶节点在依赖满足且项目、根与祖先并发限额均有余量时启动；即使无关分支仍在运行，已就绪的后继也可开始执行。图协调者在分派前预留每次原始尝试；默认情况下，失败会阻断新分派，全局 STOP 与到期会阻断分派并排空归属的原调用。嵌套工作流通过声明端口传值，`all-join` 按精确实例路径收集输出。[图命令与限额](../definitions/workflows/compose.md) · [图运行器](../../../src/ergora/agents/graphs.py)
+`ergora workflow run` 按摘要选定一份完整 manifest、精确根输入以及一个全新运行目录。只读、`text-only` Agent 叶节点在依赖满足且项目、根与祖先并发限额均有余量时启动；即使无关分支仍在运行，已就绪的后继也可开始执行。图协调者在分派前预留每次原始尝试；默认情况下，失败会阻断新分派，全局 STOP 与到期会阻断分派并排空归属的原调用。嵌套工作流通过声明端口传值，`all-join` 按精确实例路径收集输出。[图命令与限额](../definitions/workflows/compose.md) · [图运行器](../../../src/ergora/agents/graphs.py)
 
 对于由 Agent、Workflow 与普通端口 `all-join` 构成的独立 Workflow v2 图，根工作流可在 `completion.continue_after_failure` 中显式指定直接 Agent 节点，并声明 `optional_outputs`。经核验的原始正常非零退出（退出码 1–255）会阻塞强依赖节点，但允许独立分支在同一截止时间内继续完成。图会保留原始失败，并在 `unavailable_outputs` 中记录受阻的可选端口；整图成功仍要求产出全部必选输出。其余失败、全局 STOP 与到期仍会阻断新工作。[声明的分支失败策略](../definitions/workflows/compose.md)
 

@@ -7,7 +7,7 @@
 在 Linux/WSL2 上，使用已安装的 Ergora 和 Git，在尚不存在的持久目录中显式选择版本化源码。当前训练源码协议为 `training-executor-admission-v3`；它保留原有准入行为，并将 SDK 导入留在真正使用 CLI 的边界处：
 
 ```bash
-ergora reference prepare-training \
+ergora ops reference prepare-training \
   --protocol training-executor-admission-v3 \
   --directory "$HOME/.local/share/ergora/native/training-admission"
 ```
@@ -25,11 +25,11 @@ ergora reference prepare-training \
 首先登记一个选择了 `training-optimization` 及其参考安装的真实 Git 项目，然后填写模板中的 `baseline.json`。`commit` 必须是该仓库中完整存在的提交，配置与工作负载摘要必须真实。登记操作不代表这些测量或质量检查已经通过。
 
 ```bash
-ergora training baseline-preview my-project --baseline ./training-task/baseline.json
+ergora run training baseline-preview my-project --baseline ./training-task/baseline.json
 # 核对返回的完整 baseline、project_revision 和 baseline_sha256
-ergora training init-baseline my-project --baseline ./training-task/baseline.json \
+ergora run training init-baseline my-project --baseline ./training-task/baseline.json \
   --revision REVISION --baseline-sha256 PREVIEW_BASELINE_CONTENT_SHA256
-ergora training list my-project
+ergora run training list my-project
 ```
 
 控制台的“训练实验” → “当前基线” → “预览与初始化基线”支持相同流程：粘贴完整 JSON、预览、核对完整材料和项目修订号，然后粘贴预览返回的内容 SHA 并确认。编辑 JSON 或切换项目会使旧预览失效。CLI、页面、`POST /api/projects/{project}/training/baseline-preview`（`baseline` 对象）以及 `POST .../init-baseline`（额外带 `revision / baseline_sha256`）共享同一应用入口。
@@ -43,9 +43,9 @@ ergora training list my-project
 在 Linux/WSL2 控制环境中填写训练模板的 `runner-template.example.json`。预览与登记无需 Temporal SDK、服务或 GPU。runner 是由可信操作者授权的逐实验命令。登记只会保存 `argv` 而不运行它；后续原生 `run-local` 在执行时替换其中的 `{manifest}`/`{output}` 占位符。
 
 ```bash
-ergora training runner-preview my-project --runner ./training-task/runner-template.example.json
+ergora run training runner-preview my-project --runner ./training-task/runner-template.example.json
 # 核对完整规范化 runner、project_revision 和 runner_sha256
-ergora training register-runner my-project --runner ./training-task/runner-template.example.json \
+ergora run training register-runner my-project --runner ./training-task/runner-template.example.json \
   --revision REVISION --runner-sha256 PREVIEW_RUNNER_CONTENT_SHA256
 ```
 
@@ -53,7 +53,7 @@ ergora training register-runner my-project --runner ./training-task/runner-templ
 
 可信配置驱动使用非空 `configuration_readback`，固定 `training-configuration-driver-v1`、经审阅的 Git 源码引用、`source-bytes` 材料角色、观察方案以及必需的能力声明：`prepared_json_format`（`null` 或 `json-v1`）、`baseline_reference_protocol`（`null` 或 `baseline-reference-v1`）和 `screen`。`screen: null` 表示仅支持完整验证；筛选需声明 `{"protocol":"training-screen-v1","scheme":"project-screen-v1"}` 并同时声明 `baseline-reference-v1`。命令必须精确包含三个 `argv`：绝对路径 Python、`{configuration_driver}`、`{configuration_request}`。源码实现 `prepare(request)`、`describe(context)` 和 `run(context, request, output)`。在构造和两次观察之后，同一上下文执行清单所选操作，通过原托管入口消耗授权；手动 `run-local` 不会授予该驱动任何执行权限。输入只能由清单 `configuration_inputs` 指定：`{kind:"git-source",path:"<checkout相对普通文件>"}`，或由原准备 owner 生成的 `prepared-json` 描述符。能力声明必须与实际源码支持一致；不得通过回调名称探测能力。通过接口校验也不代表已存在针对任意目标训练框架的适配器。
 
-普通托管完整验证 runner 可声明 `configuration_readback.local_gpu_pool`。其中 `configuration` 提供完整的本机 GPU 池 JSON，`session_id` 提供精确的已打开会话，`ordered_device_uuids` 提供其已配置物理 UUID 的有序子集，`runtime_sha256` 提供由 `ergora gpu-pool inspect` 报告的原摘要。该选择属于经审阅的不可变 runner 及其原原生请求的一部分。如果池生命周期发生变化，请在新的经审阅 runner 中为后续工作选择新会话。
+普通托管完整验证 runner 可声明 `configuration_readback.local_gpu_pool`。其中 `configuration` 提供完整的本机 GPU 池 JSON，`session_id` 提供精确的已打开会话，`ordered_device_uuids` 提供其已配置物理 UUID 的有序子集，`runtime_sha256` 提供由 `ergora ops gpu-pool inspect` 报告的原摘要。该选择属于经审阅的不可变 runner 及其原原生请求的一部分。如果池生命周期发生变化，请在新的经审阅 runner 中为后续工作选择新会话。
 
 启用该能力时，可信源码需实现 `run(context, request, output, *, run_guarded)`。在该回调内，`run_guarded(argv, *, cwd=None, env=None)` 使用现有 guard、原托管授权及选定设备运行一个子进程。默认工作目录为可信驱动检出目录。返回值包含受保护进程结果和独立观察到的池响应。请在原输出目录下写入预期工作负载产物并使用现有归档合同。包装器要求原受保护子进程成功，runner 结果才能成功。筛选、剖析和类型化 CPU 执行合同各自使用其已登记的执行范围。
 
@@ -68,13 +68,13 @@ ergora training register-runner my-project --runner ./training-task/runner-templ
 在登记可信 runner 和基线之后，填写经项目 owner 审阅的完整真实 `experiment.json`。实验 ID 在共享执行状态中全局唯一，请包含项目名称。已有原生实验仍可通过 `list / show` 查看。这些 CLI/HTTP 入口可在 Linux/WSL2 上运行，无需 Temporal SDK 或运行中的服务。准备不会运行 runner、提交工作流或批准性能结果，也不会替你将 `contract_approved` 改为 `true`。
 
 ```bash
-ergora training experiment-preview my-project --experiment ./training-task/experiment.json \
+ergora run training experiment-preview my-project --experiment ./training-task/experiment.json \
   --runner my-project-training-v1 --max-run-seconds 25200
 # 核对完整 plan、三目标文件、baseline/runner、project_revision 及 preview_sha256
-ergora training prepare my-project --experiment ./training-task/experiment.json \
+ergora run training prepare my-project --experiment ./training-task/experiment.json \
   --runner my-project-training-v1 --max-run-seconds 25200 \
   --revision REVISION --preview-sha256 PREVIEW_SHA256
-ergora training preparation my-project EXPERIMENT_ID
+ergora run training preparation my-project EXPERIMENT_ID
 ```
 
 省略 `--max-run-seconds` 时使用原 owner 的默认窗口。显式指定的值范围为 60–86400 秒且必须覆盖 runner 超时；`0` 或 `False` 不等同于省略。CLI 原始草稿和每个原生文件各限制为 1 MiB；完整恢复意图限制为 16 MiB。超限输入会显式失败。预览在临时配置/状态目录中调用原 prepare，绑定真实 Git 提交、基线和比较器。spec URI 会映射回已登记的真实清单路径；清单字节绑定保留原 owner 的结果。预览不会写入真实执行目录。
@@ -84,9 +84,9 @@ ergora training preparation my-project EXPERIMENT_ID
 如果请求失败或回执丢失，请先读取原实验 ID 的准备记录。重复完全相同的 `prepare` 会同步并核对同一原意图与当前已有文件，不会自动补齐缺失文件。使用原意图 SHA 和当前项目修订号显式确认恢复：
 
 ```bash
-ergora training resume-prepare my-project EXPERIMENT_ID \
+ergora run training resume-prepare my-project EXPERIMENT_ID \
   --revision CURRENT_REVISION --intent-sha256 ORIGINAL_INTENT_SHA256
-ergora training show my-project EXPERIMENT_ID
+ergora run training show my-project EXPERIMENT_ID
 ```
 
 恢复会重新检查原始源码字节、登记身份、精确文件计划和已有内容，然后才由原 owner 补齐缺失输出；绝不覆盖不同内容。即使全部输出已完整，只要已存在 job、围栏（fence）或启动记录，显式恢复就会拒绝执行。这种情况下，`preparation` 或完全相同的 `prepare` 仍可用于确认已有原件并读取准备状态。若出现源码漂移、已有 job/围栏/启动记录，或存在不带本工具意图的旧原生文件，必须先核查原记录。本入口不会自动接管、清理或换用其他 ID 重试。原意图存放在已登记执行状态的 `ergora/training-preparations/` 下，不存在第二套实验数据库。
@@ -136,10 +136,10 @@ HTTP 使用 `POST /api/projects/{project}/training/experiment-preview`，携带 
 `training search-preview / search-prepare / search-read` 使用当前 [schema2 搜索请求](../../../src/ergora/data/schemas/training-search-v2.json)。该打包流程展开完整的基线 UTF-8 配置与有限标量选项，同时保留候选提交、六阶段导出/源码材料以及原族策略投影。第一轮的模型/目标/精度限制以及工作负载的完整质量合同依然具有约束力。
 
 ```bash
-ergora training search-preview my-project --request ./search-request.json
-ergora training search-prepare my-project --request ./search-request.json \
+ergora run training search-preview my-project --request ./search-request.json
+ergora run training search-prepare my-project --request ./search-request.json \
   --revision REVISION --preview-sha256 PREVIEW_SHA256 --directory ./search-inputs
-ergora training search-read ./search-inputs --sha256 SEARCH_JSON_RAW_SHA256
+ergora run training search-read ./search-inputs --sha256 SEARCH_JSON_RAW_SHA256
 ```
 
 所选 runner 必须配置非空可信配置驱动且声明 `prepared_json_format="json-v1"`。能力缺失或不匹配会在打包与原生意图发布前被拒绝；能力发现不会导入该驱动。每个逻辑选项都拥有互不相同的筛选与完整验证实验 ID，以及两阶段各自的真实原生预览/准备绑定。每个阶段都在原准备意图下消费各自的完整基线/候选 JSON 材料与清单/spec。已准备好的完整验证角色只是事实记录，不构成 D1 完整执行许可。

@@ -179,7 +179,7 @@ def test_registered_contract_and_capacity_do_not_publish_unusable_runner(runner_
 
     source = tmp_path / 'padded-runner.json'
     source.write_bytes(b' ' * 1_048_576 + json.dumps(runner).encode('utf-8'))
-    assert main(['--home', str(state.root), 'training', 'runner-preview', 'demo', '--runner', str(source)]) == 2
+    assert main(['--home', str(state.root), 'run', 'training', 'runner-preview', 'demo', '--runner', str(source)]) == 2
     assert not (config / 'training-runners').exists()
 
 
@@ -208,7 +208,7 @@ def test_cli_http_share_normalized_confirmation_and_original_publisher(runner_pr
     path.write_text(json.dumps(runner))
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'runner-preview', 'demo', '--runner', str(path)])
+        code = main(['--home', str(state.root), 'run', 'training', 'runner-preview', 'demo', '--runner', str(path)])
     preview = json.loads(output.getvalue())
     assert code == 0 and preview['status'] == 'not_registered'
     headers = {'Origin': 'http://127.0.0.1', 'X-Ergora-Request': '1'}
@@ -221,7 +221,7 @@ def test_cli_http_share_normalized_confirmation_and_original_publisher(runner_pr
     assert client.post('/api/projects/demo/training/register-runner', json={**body, 'revision': True}).status_code == 422
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'training', 'register-runner', 'demo', '--runner', str(path),
+        code = main(['--home', str(state.root), 'run', 'training', 'register-runner', 'demo', '--runner', str(path),
                      '--revision', str(body['revision']), '--runner-sha256', body['runner_sha256']])
     assert code == 0 and json.loads(output.getvalue())['status'] == 'already_registered'
     assert (Path(definition['execution']['config_directory']) / 'training-runners/demo-training.json').read_bytes() == raw

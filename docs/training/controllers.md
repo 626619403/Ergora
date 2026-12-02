@@ -21,8 +21,8 @@ On Linux/WSL2, save 1–32 prepared, not-yet-submitted original experiments as o
 ```
 
 ```bash
-ergora training cycle-create my-project --definition cycle-request.json --directory "$HOME/ergora-inputs/cycle-01"
-ergora training cycle-read "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256
+ergora run training cycle-create my-project --definition cycle-request.json --directory "$HOME/ergora-inputs/cycle-01"
+ergora run training cycle-read "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256
 ```
 
 `cycle-create` read-only uses original registration and `check-start`, saving a complete project/registration snapshot, all candidate observations and policy, and returning the SHA of the entire `cycle.json`. It never overwrites an existing directory. Candidate order is fixed; the trial limit is the list length. Experiments cannot repeat or have prepared/unknown/submitted/rejected intents already. All candidates must share the initial baseline, workload, data/initial-state/environment/validation contract, quality requirements and comparison policy. Each candidate, track and allowed_changes remains complete. If contracts differ, correct the real selection rather than silently lowering thresholds.
@@ -36,8 +36,8 @@ Offline `cycle-read` needs no project, SDK, service or keys. It verifies the sel
 In the original Linux/WSL2 environment and control directory, start a nonrenewable local budget for this finite input. First confirm current revision with `project show my-project`, then choose a project-unique cycle ID and explicitly confirm:
 
 ```bash
-ergora training cycle-authorize my-project cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm
-ergora training cycle-status my-project cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
+ergora run training cycle-authorize my-project cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm
+ergora run training cycle-status my-project cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
 ```
 
 `EXACT_CYCLE_SHA256` is the complete file SHA returned by `cycle-create`. `EXACT_AUTHORIZATION_SHA256` is the authorization result's `authorization_sha256`, pinning canonical content of the selected original authorization; this latter option can be omitted. Authorization first checks this home's original registration journal and matching published result, complete project and execution ownership. It then saves original input and a one-time UTC/boot/CLOCK_BOOTTIME instant before checking all candidates' complete current admission. Records reside at `CONTROL_HOME/training-cycles/PROJECT/CYCLE_ID/`. File/directory persistence, all checks, interrupted waits and recovery consume the same deadline. Cleanup reserve is inside total wall time; no further admission is allowed once `work_remaining_seconds` reaches zero.
@@ -51,10 +51,10 @@ After interruption or lost replies, repeat **the same authorization command**. T
 To execute the complete finite selection, explicitly choose controller mode at a new cycle ID's creation and confirm the entire original selection. Existing manual authorization cannot be upgraded or its budget restarted:
 
 ```bash
-ergora training cycle-authorize-controller my-project controlled-cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm --execute-selected
-ergora training cycle-controller-prepare my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
-ergora training cycle-controller-submit my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
-ergora training cycle-controller-status my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
+ergora run training cycle-authorize-controller my-project controlled-cycle-01 --directory "$HOME/ergora-inputs/cycle-01" --sha256 EXACT_CYCLE_SHA256 --revision REVISION --confirm --execute-selected
+ergora run training cycle-controller-prepare my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
+ergora run training cycle-controller-submit my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
+ergora run training cycle-controller-status my-project controlled-cycle-01 --authorization-sha256 EXACT_AUTHORIZATION_SHA256
 ```
 
 For an unattended local handoff of one cycle authorized against the current runtime source, run `cycle-controller-submit` with `--wait-ready`. The caller waits for the original durable ready record, prepares the same controller intent and submits it through its bound queue. Keep an authorized process available to run this command while supervisor turns are inactive. The original computation window bounds the wait. A visible stop or unavailable admission reports its original status and reason. After a lost reply or a restart, repeat the exact waiting command to reconcile a saved attempt. The original controller worker and executor own their independent runtime and resource evidence.
@@ -86,9 +86,9 @@ For one experiment in an authorized selection, use the original Linux/WSL2 envir
 
 ```bash
 python -m pip install 'ergora[temporal]'
-ergora services start my-project temporal training-budget-worker --revision REVISION --timeout 30
-ergora training cycle-start my-project cycle-01 trial-a --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
-ergora training submission my-project trial-a
+ergora ops services start my-project temporal training-budget-worker --revision REVISION --timeout 30
+ergora run training cycle-start my-project cycle-01 trial-a --authorization-sha256 EXACT_AUTHORIZATION_SHA256 --revision REVISION
+ergora run training submission my-project trial-a
 ```
 
 `training-budget-worker` is an optional independent service using application Python with Ergora and the Temporal extra installed. It consumes only `ergora-training-budget-v1`, checking complete original authorization, current project, original Experiment, live owner and computation deadline under the native registry lock before writing a request. Original `training-worker` and the old queue continue independently. If the budget worker is absent, requests remain in the new queue while the deadline owner still establishes the original fence; there is no old-queue fallback. Supervisor `RUNNING` only means the service process is alive; `submission.status=submitted` only means an original control-plane run ID was obtained.
@@ -106,8 +106,8 @@ Cleanup reserve also includes these processes' startup, sync and control-plane c
 Recover with the original intent's complete SHA, without changing cycle or experiment IDs:
 
 ```bash
-ergora training resume-start my-project trial-a --revision REVISION --intent-sha256 EXACT_START_INTENT_SHA256
-ergora services logs my-project training-budget-worker --bytes 4096
+ergora run training resume-start my-project trial-a --revision REVISION --intent-sha256 EXACT_START_INTENT_SHA256
+ergora ops services logs my-project training-budget-worker --bytes 4096
 ```
 
 This provides budgeted submission and continuous control responsibility for one candidate. Managed computation on the manual per-candidate path still requires the next explicit selection. Finite controllers consume execution consent explicitly frozen at creation. GPU/quality/performance gains still require separate acceptance.
@@ -117,9 +117,9 @@ This provides budgeted submission and continuous control responsibility for one 
 `training-cycle-worker` serves the one current controller interface from the application environment and the selected native installation. It remains separate from the budget worker. The existing normal queue is `ergora-training-cycle-v3` and the stop queue is `ergora-training-cycle-stop-v3`; these are opaque current identities, not version-selection options.
 
 ```bash
-ergora services start my-project temporal training-budget-worker training-cycle-worker --revision REVISION --timeout 60
-ergora services status my-project
-ergora services logs my-project training-cycle-worker --bytes 4096
+ergora ops services start my-project temporal training-budget-worker training-cycle-worker --revision REVISION --timeout 60
+ergora ops services status my-project
+ergora ops services logs my-project training-cycle-worker --bytes 4096
 ```
 
 | Current activity name | Role |
@@ -139,7 +139,7 @@ Controller operations reference the complete original `cycle.json` and `authoriz
 Activity results retain original operation identity and byte-count/SHA references to verified stdout. If complete originals cannot be obtained, a complete inline unknown is saved. The 32KiB limit includes SDK metadata; overflow fails explicitly. Stop notification, durable stop, drained parent permission and execution-subtree stop are reported separately. Service shutdown first stops ordinary claiming and waits for real resource cleanup, then closes stop. Fully handed-off budget roots continue their original deadline responsibility. Stop an entire cycle through its complete original stop protocol.
 
 ```bash
-ergora services stop my-project training-cycle-worker --revision REVISION --confirm --timeout 60
+ergora ops services stop my-project training-cycle-worker --revision REVISION --confirm --timeout 60
 ```
 
 Supervisor allows the cycle service 70 seconds for stop observation. CLI control waits at most 60 seconds and may first return `unconfirmed`. Continue checking `services status` and logs, preserving original operation materials. Forced kill or PID disappearance is only an OS fact; actual business stop still requires the original stop chain. After application upgrades or when an old daemon lacks new programs, explicitly stop/shutdown the managed stack through [service management](../operations/services.md#manage-services-explicitly), then start it with the new application environment. New commands do not silently reload a running old daemon. Local Supervisor requires Linux/WSL2.

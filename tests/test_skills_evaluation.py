@@ -749,8 +749,12 @@ def test_real_gepa_retains_batch_reservation_when_setup_exhausts_deadline(skill_
     assert optimization.listing(state, "demo")[0]["metric_calls"] == 2
 
 
-@pytest.mark.parametrize("expire_during_setup", [False, True])
-def test_real_gepa_proposer_keeps_fractional_remaining_time(skill_project, monkeypatch, expire_during_setup):
+@pytest.mark.parametrize(("expire_during_setup", "budget", "remaining"), [
+    (False, 20, .25),
+    (True, 20, .25),
+    (False, 500, 400.25),
+])
+def test_real_gepa_proposer_keeps_fractional_remaining_time(skill_project, monkeypatch, expire_during_setup, budget, remaining):
     pytest.importorskip("gepa")
     state, repo, source, baseline, suite = skill_project
     proposer = repo / "fractional-proposer.py"
@@ -772,7 +776,7 @@ print(json.dumps({"skill":request["candidate"]["skill"].replace("BASELINE","IMPR
     def expire(path, *args, **kwargs):
         result = write(path, *args, **kwargs)
         if expire_during_setup and path.name == "stdin.txt" and path.parent.name.startswith("proposal-"):
-            clock[0] = started + 20
+            clock[0] = started + budget
         return result
 
     monkeypatch.setattr(Path, "write_text", expire)
@@ -780,18 +784,18 @@ print(json.dumps({"skill":request["candidate"]["skill"].replace("BASELINE","IMPR
     def advance(argv, cwd, output, timeout, stdin="", **kwargs):
         nonlocal evaluated
         if output.name.startswith("proposal-"):
-            proposals.append((timeout, kwargs.get("deadline")))
+            proposals.append((timeout, kwargs.get("deadline"), kwargs.get("inactivity_timeout")))
         outcome = run(argv, cwd, output, timeout, stdin, **kwargs)
         if output.parent.name == "cases":
             evaluated += 1
             if evaluated == 2:
-                clock[0] = started + 19.75
+                clock[0] = started + budget - remaining
         return outcome
 
     monkeypatch.setattr(optimization.processes, "run", advance)
-    result = optimization.optimize(state, "demo", baseline["digest"], suite["digest"], "Keep fractional tail", 4, 1, 20)
+    result = optimization.optimize(state, "demo", baseline["digest"], suite["digest"], "Keep approved budget", 4, 1, budget)
     assert result["status"] == ("timed_out" if expire_during_setup else "succeeded"), result
-    assert proposals == [(.25, started + 20)]
+    assert proposals == [(remaining, started + budget, 300)]
     assert (repo / "proposal-dispatched").exists() is not expire_during_setup
     assert result["metric_calls"] == (2 if expire_during_setup else 4) and result["proposals"] == 1
 
@@ -1470,7 +1474,7 @@ def test_retrospective_rejects_misbound_or_unsafe_candidate_without_partial_cli_
         proposal['candidate']['files'][path] = {'text': 'Conflicts with the existing Skill file.', 'executable_bits': 0}
     result_path.write_text(json.dumps({'summary': 'Proposed.', 'artifacts': {'response': json.dumps(proposal)}}))
     unused = tmp_path / 'unused-state'
-    assert cli.main(['--home', str(unused), 'retrospective', 'check', str(options['destination']), str(result_path)]) == 2
+    assert cli.main(['--home', str(unused), 'run', 'retrospective', 'check', str(options['destination']), str(result_path)]) == 2
     captured = capsys.readouterr()
     assert captured.out == '' and reason in captured.err and not unused.exists()
 
@@ -1598,7 +1602,7 @@ def test_retrospective_export_rejects_before_partial_output_or_changing_existing
         (target / 'sentinel').write_bytes(b'Keep existing bytes.')
     digest = checked['candidate_digest'] if case not in ('selection', 'null') else '0' * 64
     unused = tmp_path / 'unused-state'
-    assert cli.main(['--home', str(unused), 'retrospective', 'export', str(options['destination']), str(result), str(target),
+    assert cli.main(['--home', str(unused), 'run', 'retrospective', 'export', str(options['destination']), str(result), str(target),
         '--result-sha256', hashlib.sha256(result.read_bytes()).hexdigest(), '--candidate-digest', digest]) == 2
     captured = capsys.readouterr()
     assert captured.out == '' and reason in captured.err and not unused.exists()

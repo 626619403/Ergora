@@ -23,13 +23,13 @@ cd "$HOME/Ergora"
 bash scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
 
-ergora composition presets
-ergora composition install-preset repository-governance
-ergora composition install-preset refactoring
-ergora serve
+ergora workflow presets
+ergora workflow install-preset repository-governance
+ergora workflow install-preset refactoring
+ergora ui web
 ```
 
-Read the login token from the file shown by `ergora serve`, then sign in to the console. The packaged console needs no Node build or runtime CDN. Full formal execution requires Linux/WSL2 and an explicitly trusted container. [Console sign-in](docs/operations/services.md#sign-in-to-the-local-console) · [Windows installation](docs/install/windows.md)
+Read the login token from the file shown by `ergora ui web`, then sign in to the console. The packaged console needs no Node build or runtime CDN. Full formal execution requires Linux/WSL2 and an explicitly trusted container. [Console sign-in](docs/operations/services.md#sign-in-to-the-local-console) · [Windows installation](docs/install/windows.md)
 
 The default `control` profile installs the web control plane. `development` adds the Temporal SDK; `research` also adds GEPA. [Installation](docs/install/linux.md) covers profiles and offline wheels. Profiles do not authenticate Agents, start services or run training. Pin a complete Git commit when reproducing an acceptance record; the package version alone does not identify equivalent source.
 
@@ -69,6 +69,6 @@ Backend availability, supported modes, authentication, actual execution and busi
 
 Start with the [architecture](docs/architecture/current.md), [source ownership map](docs/architecture/module-map.md) and [component change protocols](docs/architecture/component-change-protocols.md). [Format contracts](docs/architecture/contracts/formats.md) and [content identities](docs/architecture/contracts/identities.md) describe distinct persisted inputs and digests. Contributors read the root [cooperation rules](AGENTS.md) and [current plan](docs/PLAN.md).
 
-The separate [editor comparison example](examples/editor-comparison/README.md) has its own Node build requirements. Packaged reference runtime assets are verified through `ergora reference verify`.
+The separate [editor comparison example](examples/editor-comparison/README.md) has its own Node build requirements. Packaged reference runtime assets are verified through `ergora ops reference verify`.
 
 Apache-2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).

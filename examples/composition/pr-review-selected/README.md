@@ -7,11 +7,11 @@ The revision uses the existing `ergora-delivery-review@1.2.8` base, digest `5019
 From the repository root, use an explicit definition-library home. Every command below uses that same home:
 
 ```bash
-ergora --home ./review-home composition install-preset engineering-review
-ergora --home ./review-home composition revise ergora-delivery-review 1.2.8 \
+ergora --home ./review-home workflow install-preset engineering-review
+ergora --home ./review-home workflow revise ergora-delivery-review 1.2.8 \
   --base-digest 5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40 \
   --document examples/composition/pr-review-selected/root.revision.example.json
-ergora --home ./review-home composition prepare-manifest ergora-selected-engineering-review 1.0.8 \
+ergora --home ./review-home workflow prepare-manifest ergora-selected-engineering-review 1.0.8 \
   --grant examples/composition/pr-review-selected/grant.json --directory ./selected-review-manifest
 ```
 
@@ -25,12 +25,12 @@ For an independent PR/MR source, first prepare the complete local or external so
 ergora --home ./review-home project add review-project --repo /path/to/repository
 for instance in root/structure/review root/correctness/review root/test-value/review root/performance root/resource-lifecycle; do
   name=${instance//\//-}
-  ergora --home ./review-home review prepare-input ./candidate-source \
+  ergora --home ./review-home run review prepare-input ./candidate-source \
     --source-kind local --source-sha256 PACKET_SHA256 \
     --manifest ./selected-review-manifest --manifest-digest MANIFEST_DIGEST \
     --instance "$instance" --max-prompt-bytes 1000000 --directory "./inputs/$name"
-  ergora --home ./review-home composition check-input review-project "./inputs/$name" --mode task-mcp
-  ergora --home ./review-home composition run-input review-project "./inputs/$name" \
+  ergora --home ./review-home workflow check-input review-project "./inputs/$name" --mode task-mcp
+  ergora --home ./review-home workflow run-input review-project "./inputs/$name" \
     --mode task-mcp --backend codex --backend-reason 'Actual available backend selected for this independent review' --timeout 600
 done
 ```
@@ -40,8 +40,8 @@ Use `--source-kind external --source-sha256 SOURCE_SHA256` for the complete exte
 Record each returned run ID under its exact member path in `review-runs.json`, then read the originals and produce the complete report:
 
 ```bash
-ergora --home ./review-home composition inspect-run review-project EXACT_RUN_ID --max-result-bytes 8388608
-ergora --home ./review-home review report review-project ./candidate-source \
+ergora --home ./review-home run graph leaf review-project EXACT_RUN_ID --max-result-bytes 8388608
+ergora --home ./review-home run review report review-project ./candidate-source \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest ./selected-review-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json --format markdown > ./selected-review-report.md

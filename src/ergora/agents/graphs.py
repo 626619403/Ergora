@@ -26,6 +26,7 @@ from ergora.definitions import agents, bundles, workflows
 from ergora.development import dags
 from ergora.development import native as development_native
 from ergora.development.route_errors import RouteBlocked
+from ergora.improvement import kernel
 from ergora.runtime import action_observations, budget_clock
 from ergora.storage.assets import is_link, publish_directory, write_atomic_bytes
 from ergora.storage.state import State, file_lock, resolve_home
@@ -43,6 +44,7 @@ _ROUTE_ACTIONS = ('follow-up', 'finish', 'select')
 _FIXED_READ_ATTEMPT = 'verification-attempt.json'
 _FIXED_READ_COMPLETE = 'verification-complete.json'
 _FIXED_OUTPUT_DIGESTS = ('receipt_sha256', 'fixed_results_sha256')
+_TOOL_ACTIONS = {'kernel.generate': (kernel.candidate_request, kernel.run_candidate, kernel.candidate_output, kernel.observe_candidate)}
 
 
 @dataclass(frozen=True)
@@ -1414,6 +1416,26 @@ class _GraphRun:
             futures.append(self.candidate_read[0])
         wait(futures, timeout=min(.05, max(0, self.deadline - time.monotonic())), return_when=FIRST_COMPLETED)
 
+    def run_tool(self, node):
+        path = node['path']
+        binding = self.receipt['tool_bindings'][path]
+        _, execute, output, _ = _TOOL_ACTIONS[node['capability']]
+        remaining = self.deadline - time.monotonic()
+        if remaining < 1:
+            raise TimeoutError('Workflow budget exhausted before tool dispatch')
+        record = {'instance': path, **binding, 'operation_id': uuid.uuid4().hex, 'status': 'attempted'}
+        self.receipt.setdefault('tool_runs', []).append(record)
+        self.save()
+        self.check_active()
+        run = execute(self.state, self.project['id'], self.project['revision'], binding['intent'], record['operation_id'], remaining,
+                      lambda: self.operation_stop() or time.monotonic() >= self.deadline)
+        record['status'] = run['status']
+        self.save()
+        self.check_active()
+        result = output(self.state, run)
+        record['result_sha256'] = native_sources.sha(result)
+        self.completed[path] = {'result': result}
+
     def workflow(self, inputs, project_limit):
         if self.recovered_packaging_reply is not None:
             attempt, observed = self.recovered_packaging_reply
@@ -1441,6 +1463,7 @@ class _GraphRun:
                     break
                 node = next((node for node in pending.values() if self.ready(node, opened)
                              and (node['kind'] != 'verify-evidence' or self.candidate_read is None)
+                             and (node['kind'] != 'tool' or (not self.running and self.candidate_read is None))
                              and (self.unreserved is None or node['kind'] != 'agent'
                                   or node['path'] == self.unreserved[0])), None)
                 if node is None:
@@ -1480,6 +1503,8 @@ class _GraphRun:
                             kind, source, current,
                         ),
                     )
+                elif node['kind'] == 'tool':
+                    self.run_tool(node)
                 elif node['kind'] == 'choose-agent':
                     recommendation = self.route_decision(node, ports['source'])
                     if (path == self.pause_before_route and recommendation['selected'] is not None
@@ -1640,8 +1665,8 @@ def graph_options(max_prompt_bytes, timeout, *, recoverable, codex_config):
         raise ValueError('Recoverable graphs do not support an explicit Codex configuration')
 
 
-def _root_task_port(leaf, nodes):
-    binding, parent = leaf['inputs']['task'], leaf['parent']
+def _root_input_port(node, nodes, port):
+    binding, parent = node['inputs'][port], node['parent']
     while 'input' in binding:
         if parent == 'root':
             return binding['input']
@@ -1649,6 +1674,34 @@ def _root_task_port(leaf, nodes):
         binding = scope['inputs'][binding['input']]
         parent = scope['parent']
     return None
+
+
+def admit_tools(state, project, composition, inputs, allowed_tools):
+    """Bind each capability to one operator-selected native run before dispatch."""
+    nodes = {item['path']: item for item in composition['instances']}
+    bindings, campaigns = {}, set()
+    for path, node in nodes.items():
+        if node['kind'] != 'tool':
+            continue
+        capability = node['capability']
+        if capability not in _TOOL_ACTIONS:
+            raise RouteBlocked(path, f'Unknown workflow tool capability: {capability}')
+        if capability not in allowed_tools:
+            raise RouteBlocked(path, f'Confirm tool execution with --allow-tool {capability}')
+        port = _root_input_port(node, nodes, 'request')
+        if port is None:
+            raise RouteBlocked(path, 'Tool request must come from a selected root input')
+        prepare, _, _, _ = _TOOL_ACTIONS[capability]
+        try:
+            intent = prepare(state, project['id'], project['revision'], inputs[port])
+        except (OSError, ValueError) as error:
+            raise RouteBlocked(path, str(error)) from error
+        identity = native_sources.sha(intent)
+        if identity in campaigns:
+            raise RouteBlocked(path, 'A native campaign can supply only one tool instance per workflow')
+        campaigns.add(identity)
+        bindings[path] = {'capability': capability, 'intent': intent, 'input_sha256': native_sources.sha(inputs[port])}
+    return bindings
 
 
 def _preflight_leaves(composition, inputs, max_prompt_bytes, codex_config, context=None):
@@ -1665,7 +1718,7 @@ def _preflight_leaves(composition, inputs, max_prompt_bytes, codex_config, conte
                 binding=spec['binding'] if spec else None,
                 allow_provider_switch=bool(spec.get('allow_provider_switch')) if spec else False,
             )
-            port = _root_task_port(leaf, nodes)
+            port = _root_input_port(leaf, nodes, 'task')
             if port is not None:
                 task = inputs[port]
                 if selected_packaging is not None and path == selected_packaging['requester']:
@@ -1790,21 +1843,21 @@ def run_graph(state: State, project_id: str, manifest: Path, manifest_digest: st
               recoverable=False, pause_before_route: str | None = None, fixed_follow_up: PinnedFixedReview | None = None,
               packaging_consultation=False, backend_overrides: dict | None = None,
               use_project_bindings: bool = False, routing_profile: str | None = None,
-              allow_provider_switch: bool = False, backend_reason: str | None = None) -> dict:
+              allow_provider_switch: bool = False, backend_reason: str | None = None, allowed_tools=()) -> dict:
     """Run a bounded, dependency-ready read-only graph with no resubmission through this entry."""
     return _run_graph(state, project_id, manifest, manifest_digest, inputs, directory, max_prompt_bytes, timeout,
                       codex_config=codex_config, stop_requested=stop_requested, recoverable=recoverable,
                       pause_before_route=pause_before_route, fixed_follow_up=fixed_follow_up,
                       packaging_consultation=packaging_consultation, backend_overrides=backend_overrides,
                       use_project_bindings=use_project_bindings, routing_profile=routing_profile,
-                      allow_provider_switch=allow_provider_switch, backend_reason=backend_reason)
+                      allow_provider_switch=allow_provider_switch, backend_reason=backend_reason, allowed_tools=allowed_tools)
 
 
 def _run_graph(state, project_id, manifest, manifest_digest, inputs, directory, max_prompt_bytes, timeout, *,
                codex_config=None, stop_requested=None, recoverable=False, pause_before_route=None,
                fixed_follow_up=None, follow_up_parent=None, packaging_consultation=False,
                backend_overrides=None, use_project_bindings=False, routing_profile=None,
-               allow_provider_switch=False, backend_reason=None):
+               allow_provider_switch=False, backend_reason=None, allowed_tools=()):
     graph_options(max_prompt_bytes, timeout, recoverable=recoverable, codex_config=codex_config)
     deadline = time.monotonic() + timeout
     recovery = None
@@ -1862,6 +1915,9 @@ def _run_graph(state, project_id, manifest, manifest_digest, inputs, directory, 
     if pause_before_route is not None:
         receipt['pause_before_route'] = pause_before_route
     receipt.update(options)
+    tool_bindings = admit_tools(state, project, composition, inputs, allowed_tools)
+    if tool_bindings:
+        receipt['tool_bindings'] = tool_bindings
     if follow_up_parent is not None:
         receipt['follow_up_parent'] = follow_up_parent[1]
     if recovery is not None:
@@ -2527,6 +2583,46 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
         return {**issued, **native_sources.observation_failure(error)}
 
 
+def _tool_observations(state, project, receipt, nodes):
+    bindings = receipt.get('tool_bindings', {})
+    attempts = receipt.get('tool_runs', [])
+    if not isinstance(bindings, dict) or not isinstance(attempts, list):
+        raise ValueError('Invalid saved workflow tool receipts')
+    by_path = {node['path']: node for node in nodes}
+    observed, seen = [], set()
+    for attempt in attempts:
+        if not isinstance(attempt, dict) or not isinstance(attempt.get('instance'), str):
+            raise ValueError('Invalid saved workflow tool attempt')
+        path = attempt['instance']
+        if path in seen or path not in bindings or path not in by_path or by_path[path]['kind'] != 'tool':
+            raise ValueError('Saved tool attempt differs from the frozen graph')
+        seen.add(path)
+        node = by_path[path]
+        capability = node['capability']
+        if capability not in _TOOL_ACTIONS:
+            raise ValueError(f'Unknown saved workflow tool capability: {capability}')
+        port = _root_input_port(node, by_path, 'request')
+        intent, operation_id = attempt.get('intent'), attempt.get('operation_id')
+        if (port is None or not isinstance(intent, dict) or not isinstance(operation_id, str)
+                or re.fullmatch(r'[a-f0-9]{32}', operation_id) is None or attempt.get('capability') != capability
+                or bindings[path] != {'capability': capability, 'intent': intent,
+                                      'input_sha256': native_sources.sha(receipt['inputs'][port])}
+                or attempt.get('input_sha256') != bindings[path]['input_sha256']):
+            raise ValueError('Saved tool attempt differs from its original selection')
+        _, _, _, read = _TOOL_ACTIONS[capability]
+        original = read(state, project, receipt['project_revision'], receipt['inputs'][port], intent, operation_id)
+        candidate = original.pop('result', None)
+        digest = attempt.get('result_sha256')
+        if candidate is not None:
+            original['candidate_evidence'] = {'status': 'corroborated' if native_sources.sha(candidate) == digest else 'mismatch'}
+        if receipt['status'] == 'succeeded' and (not digest or original['native_status'] != attempt.get('status')):
+            raise ValueError('Successful workflow differs from the original terminal tool receipt')
+        observed.append({**attempt, **original})
+    if receipt['status'] == 'succeeded' and seen != {path for path, node in by_path.items() if node['kind'] == 'tool'}:
+        raise ValueError('Successful workflow lacks an original tool attempt')
+    return observed
+
+
 def inspect_graph(state: State, project: str, directory: Path, manifest_digest: str) -> dict:
     """Reconstruct graph receipt and Agent observations offline without acquiring execution authority."""
     directory = directory.expanduser().absolute()
@@ -2695,7 +2791,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
             if observed is None or producer != {name: observed[name]
                     for name in ('instance', 'run_id', 'input_digest', 'result_sha256')}:
                 raise ValueError('Saved FlowMap block differs from the original producer attempt')
-            port = _root_task_port(agent_nodes[path], nodes_by_path)
+            port = _root_input_port(agent_nodes[path], nodes_by_path, 'task')
             if port is not None and original_path in flow_evidence:
                 task_sha256, original_result = flow_evidence[original_path]
                 original_task = _bounded_json(inputs[port], receipt['max_prompt_bytes'])
@@ -2712,7 +2808,8 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
                     raise ValueError('Original producer evidence does not establish the saved FlowMap block')
                 reason_state = 'corroborated'
         observed_blocks.append({**block, 'reason_state': reason_state})
-    recorded_paths = {'root', *attempts, *flow_blocks, *(item['instance'] for item in reads + decisions)}
+    tool_runs = _tool_observations(state, project, receipt, nodes)
+    recorded_paths = {'root', *attempts, *flow_blocks, *(item['instance'] for item in reads + decisions + tool_runs)}
     if follow_up is not None and follow_up.get('state') == 'corroborated':
         recorded_paths.add(follow_up['branch'])
     return {'schema_version': 1, 'kind': 'standalone-workflow-observation', 'project': project,
@@ -2727,6 +2824,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
                        **({'blocked_by': branch_blocks[node['path']]} if node['path'] in blocked_dependents else {})}
                       for node in nodes],
             'agent_attempts': list(attempts.values()), 'verification_reads': reads, 'route_decisions': decisions,
+            **({'tool_runs': tool_runs} if tool_runs else {}),
             **({'follow_up': follow_up} if follow_up is not None else {}),
             **({'packaging_consultation': consultation} if consultation is not None else {}),
             **({'unavailable_outputs': observed_unavailable} if observed_unavailable else {}),

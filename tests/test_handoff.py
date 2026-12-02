@@ -146,7 +146,7 @@ def test_selected_text_keeps_exact_job_receipt_full_body_and_negative_evidence(e
         raise AssertionError('Offline evidence reading cannot initialize State')
     monkeypatch.setattr(cli, 'State', forbidden)
     root = tmp_path / 'unused-state'
-    assert cli.main(['--home', str(root), 'handoff', 'read', str(path), '--selection', str(selected_file),
+    assert cli.main(['--home', str(root), 'run', 'handoff', 'read', str(path), '--selection', str(selected_file),
                      '--sha256', collected['sha256']]) == 0
     assert json.loads(capsys.readouterr().out) == response and not root.exists()
 
@@ -201,7 +201,7 @@ def test_unreadable_or_over_capacity_evidence_does_not_emit_partial_output(evide
     handoff.create(index, lambda artifact: blobs[artifact['sha256']], path)
     selected_file = tmp_path / 'selection.json'
     selected_file.write_text(json.dumps([{'job_id': f'job-{number}', 'name': 'record'} for number in (1, 2)]))
-    assert cli.main(['handoff', 'read', str(path), '--selection', str(selected_file)]) == 2
+    assert cli.main(['run', 'handoff', 'read', str(path), '--selection', str(selected_file)]) == 2
     captured = capsys.readouterr()
     assert captured.out == '' and 'handoff' in captured.err.lower()
 
@@ -395,12 +395,12 @@ def test_offline_cli_never_initializes_control_state(evidence, tmp_path, monkeyp
     def forbidden(*args, **kwargs):
         raise AssertionError('Offline handoff verification cannot initialize State')
     monkeypatch.setattr(cli, 'State', forbidden)
-    assert cli.main(['--home', str(root), 'handoff', 'verify', str(path), '--sha256', result['sha256']]) == 0
+    assert cli.main(['--home', str(root), 'run', 'handoff', 'verify', str(path), '--sha256', result['sha256']]) == 0
     assert json.loads(capsys.readouterr().out)['execution_success'] is None
     assert not root.exists()
-    assert cli.main(['--home', str(root), 'handoff', 'verify', str(path), '--sha256', '0' * 64]) == 2
+    assert cli.main(['--home', str(root), 'run', 'handoff', 'verify', str(path), '--sha256', '0' * 64]) == 2
     assert 'external expected SHA256' in capsys.readouterr().err
-    assert cli.main(['handoff', 'verify', str(path), '--sha256', 'invalid']) == 2
+    assert cli.main(['run', 'handoff', 'verify', str(path), '--sha256', 'invalid']) == 2
     assert '64 lowercase hex' in capsys.readouterr().err
     assert not root.exists()
 

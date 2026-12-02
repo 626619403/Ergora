@@ -18,7 +18,7 @@ Formal execution keeps the original six stages and the [supported review/work-un
 
 ## Built-in specialists
 
-`ergora composition install-preset large-change` imports the domain's separate specialists and complete child workflows together. See [built-in domain compositions](workflows/compose.md#use-bundled-domain-compositions) for governance, development and training entry points. These definitions ship in the wheel; initial instructions and Skills describe their specialties. Different instances can still select different backends, and templates compose them through exact references. To change a default specialist, first export it, update the content and version, then publish a new root along the parent references. Existing versions are not overwritten. Import does not prove specialist effectiveness or backend inference availability.
+`ergora workflow install-preset large-change` imports the domain's separate specialists and complete child workflows together. See [built-in domain compositions](workflows/compose.md#use-bundled-domain-compositions) for governance, development and training entry points. These definitions ship in the wheel; initial instructions and Skills describe their specialties. Different instances can still select different backends, and templates compose them through exact references. To change a default specialist, first export it, update the content and version, then publish a new root along the parent references. Existing versions are not overwritten. Import does not prove specialist effectiveness or backend inference availability.
 
 The web console's “Agent and composition library” can import these compositions before a project is registered, select an exact Agent version, and show its canonical document, complete own resources and bundle-file identities. See the [page instructions](workflows/compose.md#browse-and-preview-definitions-in-the-page). The default backend is a request; successful import does not establish authentication. Downloading definition JSON saves only the `agent.json` document. Use `export` below for a complete portable bundle with Skill attachments. When a child workflow references the Agent, select and preview that workflow to inspect all ancestor resources and the assembled instructions for the instance.
 
@@ -27,13 +27,13 @@ The web console's “Agent and composition library” can import these compositi
 After installing Ergora, run these commands from the repository root without registering a project or starting services:
 
 ```bash
-ergora agent definition check examples/agents/kernel-implementer
-ergora agent definition import examples/agents/kernel-implementer
-ergora agent definition import examples/agents/architecture-reviewer
-ergora agent definition list --role reviewer
-ergora agent definition list --specialty cuda
-ergora agent definition show architecture-reviewer 1.0.0 --material
-ergora agent definition export architecture-reviewer 1.0.0 ./shared-architecture-reviewer
+ergora workflow agents check examples/agents/kernel-implementer
+ergora workflow agents import examples/agents/kernel-implementer
+ergora workflow agents import examples/agents/architecture-reviewer
+ergora workflow agents list --role reviewer
+ergora workflow agents list --specialty cuda
+ergora workflow agents show architecture-reviewer 1.0.0 --material
+ergora workflow agents export architecture-reviewer 1.0.0 ./shared-architecture-reviewer
 ```
 
 `check` does not create or migrate State; add `--material` to inspect the complete required reading. `import` copies the bundle into persistent State, so the source directory can later be removed. `show` revalidates content on every read. `export` writes only to a new directory; the result can be imported in another environment that preserves the original file bytes and executable-bit semantics. Examples live in the repository's [examples/agents](../../examples/agents) directory, rather than separately installed system Skills. Wheel-only users can obtain example bundles from that directory.
@@ -89,8 +89,8 @@ POSIX and Windows have different executable-bit semantics. Copying a Skill with 
 When changing only the canonical document, retain every original bundle file and submit a complete new `agent.json` directly. First use `show` to obtain the original version's `digest` and `definition`. Save `definition` separately as `new-agent.json`, then edit the version and any roles, specialties or backend fields. Replace `BASE_DIGEST` below with the original bundle digest:
 
 ```bash
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --check
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --check
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json
 ```
 
 `--check` checks the candidate without registering a version; omitting it publishes the version. The response contains the candidate `digest`, canonical document, file/resource identities, pinned `base` and `published`, without a temporary directory. Without resource arguments, only `agent.json` is rewritten using UTF-8, sorted keys, two-space indentation and a final newline. Original instructions, context, Skill attachments, undeclared files and empty directories are copied completely. Resource declarations must still match the actual files. To change file contents, use [resource revision](resources.md#revise-complete-resource-files) or export/edit/check/import. The canonical document can be supplied as JSON or read as YAML with `--format yaml`; the library still stores canonical JSON.
@@ -101,7 +101,7 @@ Local HTTP entry points use the same owner as the CLI: `POST /api/agent-definiti
 
 ## Edit a specialist Agent in the console
 
-Run `ergora serve`, open “Agent and composition library”, and import a built-in composition or select an exact version of an existing Agent. In “Field editing”, increment the version, edit its description, roles, specialties and backend request, then click “Apply field text”. The basic backend request selector fills configuration only. Models and options must still meet the selected tool's contract; a successful selection does not establish installation or authentication.
+Run `ergora ui web`, open “Agent and composition library”, and import a built-in composition or select an exact version of an existing Agent. In “Field editing”, increment the version, edit its description, roles, specialties and backend request, then click “Apply field text”. The basic backend request selector fills configuration only. Models and options must still meet the selected tool's contract; a successful selection does not establish installation or authentication.
 
 You can also select a complete Agent instance path from the [published nested graph](workflows/revisions.md#view-published-nested-relationships), then choose “Open selected exact definition”. This pins the original ID/version/digest. Instances referencing the same Agent open the same immutable definition. Instance permissions and input bindings belong to the structural parent workflow; edit them through “Open structural parent definition”. The graph matches specialties against the exact Agent index, without substituting the latest version.
 

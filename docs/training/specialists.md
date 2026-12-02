@@ -7,7 +7,7 @@ English · [简体中文](../zh-CN/training/specialists.md) · [Documentation](.
 Ergora maintains performance-analysis, experiment-design, kernel-design and measurement-review definitions/compositions; see [integration guide](../improvement/workflow.md) and [Agent definitions](../definitions/agents.md#built-in-specialists). The nineteen method entrypoints retain nineteen logical method-expert roles: [sixteen optimization-direction experts and three support experts](../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#sixteen-optimization-directions-and-three-support-roles). Profiling and performance-diagnosis are separate logical support roles reusing `ergora-performance-analyst@2.3.1`; kernel topics reuse kernel-designer; common experiment design and measurement review remain independent. Citing papers/Skills does not import complete native Agent workflows. Tools such as Forge still require separate adaptation/admission.
 
 ```bash
-ergora composition install-preset optimization-performance-diagnosis
+ergora workflow install-preset optimization-performance-diagnosis
 ```
 
 Prepare manifests with the complete `root` reference returned by installation. Root is `ergora-opt-performance-diagnosis-proposal@1.2.2`; `root/specialist` binds `ergora-performance-analyst@2.3.1`, alongside `root/design` and `root/measurement/review`. The diagnosis expert supplies standard [`ergora-performance-diagnosis`](../../src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis/SKILL.md): first fix a feedback command reproducing the same symptom, then select existing report readers by actual format, version, phase and hardware. Without comparable evidence, retain unknown and request bounded additional measurements from the original runner.
@@ -17,7 +17,7 @@ Prepare grants/manifests for this exact root through [single-leaf input and invo
 For a project-level Skill only, after registering the real project run from this repository's checkout root:
 
 ```bash
-ergora skill import my-project \
+ergora project skill import my-project \
   src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis
 ```
 
@@ -25,7 +25,7 @@ First import establishes the initial baseline; subsequent candidates are not aut
 
 ## Independent optimization-direction subtemplates
 
-Route each task to its existing direction owner, then select applicable method recipes; experts need not load every direction's materials. The three support roles are performance diagnosis, profiling and memory snapshots. TP/DP/PP overlap, MoE dispatcher selection and MoE overlap remain three optimization directions with three experts. Efficient SDPA belongs to the kernel/attention owner. Queue related tasks behind a busy owner instead of starting another expert for the task, backend or method. Use `ergora composition presets` and the selected root's publication receipt for its actual current version; the direction roots do not share one version. Ordinary three-leaf roots use `root/specialist`, `root/design` and `root/measurement/review`; specialist methods/context belong to corresponding experts, while design/measurement retain their contracts. Low-precision additionally retains predecessor `root/kernel`; kernel topic's `root/specialist` is already kernel-designer and adds no such node. These bare method roots supply bounded topic proposals only and grant no authority to instantiate additional experts in an already assigned direction. Complete optimization places selected directions among the common root's actual descendants, inheriting both complete common Skills and environment records.
+Route each task to its existing direction owner, then select applicable method recipes; experts need not load every direction's materials. The three support roles are performance diagnosis, profiling and memory snapshots. TP/DP/PP overlap, MoE dispatcher selection and MoE overlap remain three optimization directions with three experts. Efficient SDPA belongs to the kernel/attention owner. Queue related tasks behind a busy owner instead of starting another expert for the task, backend or method. Use `ergora workflow presets` and the selected root's publication receipt for its actual current version; the direction roots do not share one version. Ordinary three-leaf roots use `root/specialist`, `root/design` and `root/measurement/review`; specialist methods/context belong to corresponding experts, while design/measurement retain their contracts. Low-precision additionally retains predecessor `root/kernel`; kernel topic's `root/specialist` is already kernel-designer and adds no such node. These bare method roots supply bounded topic proposals only and grant no authority to instantiate additional experts in an already assigned direction. Complete optimization places selected directions among the common root's actual descendants, inheriting both complete common Skills and environment records.
 
 For each round, use the current trusted profile and source-flow bottleneck evidence to choose the most needed subset; the catalog is not a requirement to start all nineteen roles or fill irrelevant directions. After the current direction's agreed tasks, paired measurements and cleanup, use residual evidence to choose the next priority and hand off to its different existing/new direction owner. Keep the previous expert in its original direction. Preserve required stages, quality gates and original admission/budgets; see the [complete handoff policy](../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#profile-driven-direction-selection-and-handoff).
 
@@ -55,12 +55,12 @@ For host-capacity work, keep the original process set and sampling window explic
 For capacity diagnosis, for example, first prepare project, backend, root grant and actual UTF-8 task body, then use original commands:
 
 ```bash
-ergora composition install-preset optimization-memory-tuning
-ergora composition show ergora-opt-memory-tuning-proposal 1.2.2
-ergora composition prepare-manifest ergora-opt-memory-tuning-proposal 1.2.2 --grant ./grant.json --directory ./memory-manifest
-ergora composition prepare-from-manifest ./memory-manifest root/specialist --task ./memory-task.txt --directory ./memory-specialist --max-prompt-bytes 100000
-ergora composition check-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "Explicit specialist backend"
-ergora composition run-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "Explicit specialist backend" --timeout 600
+ergora workflow install-preset optimization-memory-tuning
+ergora workflow show ergora-opt-memory-tuning-proposal 1.2.2
+ergora workflow prepare-manifest ergora-opt-memory-tuning-proposal 1.2.2 --grant ./grant.json --directory ./memory-manifest
+ergora workflow prepare-from-manifest ./memory-manifest root/specialist --task ./memory-task.txt --directory ./memory-specialist --max-prompt-bytes 100000
+ergora workflow check-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "Explicit specialist backend"
+ergora workflow run-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "Explicit specialist backend" --timeout 600
 ```
 
 Read grant `permissions`/`limits` from the exact root and configure through [complete manifest preparation](../definitions/workflows/compose.md#save-and-share-a-complete-composition). If additional permissions are needed, revise every relevant parent limit before revising child templates; task text cannot elevate privileges. Supply actual code/config/dependency versions, model and token/batch, precision/optimizer/PEFT, mesh/rank, failure phase and original trace/snapshot/peak, goals and independent numerical/quality gates, allowed changes, resource/time budgets and recovery requirements. Mark gaps unknown; never invent measurements.

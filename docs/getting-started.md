@@ -64,7 +64,7 @@ Expected output:
 Check the bundled reference archive.
 
 ```bash
-ergora reference verify
+ergora ops reference verify
 ```
 
 Expected output fields:
@@ -81,7 +81,7 @@ Expected output fields:
 List the bundled workflow templates.
 
 ```bash
-ergora templates list
+ergora workflow templates list
 ```
 
 Expected output:
@@ -164,7 +164,7 @@ Check that the JSON output sets `"id"` to `"demo-opt"` and `"revision"` to `1`.
 Copy the `training-optimization` contract template into `$WORK_DIR/training-task`.
 
 ```bash
-ergora templates copy training-optimization "$WORK_DIR/training-task"
+ergora workflow templates copy training-optimization "$WORK_DIR/training-task"
 ls -1 "$WORK_DIR/training-task"
 ```
 
@@ -180,7 +180,7 @@ These files are contract templates with placeholder values. Do not treat placeho
 Install the bundled `training-optimization` composition preset.
 
 ```bash
-ergora composition install-preset training-optimization
+ergora workflow install-preset training-optimization
 ```
 
 Check the JSON output for these exact fields:
@@ -217,7 +217,7 @@ EOF
 Preview the resolved composition graph. Save the output to `$WORK_DIR/preview.json`.
 
 ```bash
-ergora composition preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.17 \
+ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.17 \
   > "$WORK_DIR/preview.json"
 ```
 
@@ -233,7 +233,7 @@ Expected digest: `ea132672f669dff57028f8dfba98572fdb04d25b064f93059319b7821b60c6
 Freeze the static manifest from that exact preview digest.
 
 ```bash
-ergora composition freeze-manifest \
+ergora workflow freeze-manifest \
   --grant "$WORK_DIR/grant.json" \
   --preview-sha256 "$PREVIEW_SHA" \
   ergora-training-proposal 4.2.17 \
@@ -244,7 +244,7 @@ Read the manifest path from `$WORK_DIR/manifest-receipt.json`. Check the frozen 
 
 ```bash
 MANIFEST_PATH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["path"])' "$WORK_DIR/manifest-receipt.json")"
-ergora composition verify-manifest "$MANIFEST_PATH"
+ergora workflow verify-manifest "$MANIFEST_PATH"
 ```
 
 Expected receipt fields:
@@ -309,7 +309,7 @@ PY
 Prepare the first specialist leaf (`root/flow/map`, agent `ergora-training-flow-analyst@1.1.1`) from the frozen manifest. Set `--max-prompt-bytes` to `65536` because the complete inherited prompt with bundled Skills and `task.json` is about `36` KiB (`36386` bytes in verification).
 
 ```bash
-ergora composition prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
+ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
   --task "$WORK_DIR/task.json" \
   --directory "$WORK_DIR/flow-input" \
   --max-prompt-bytes 65536 \
@@ -320,8 +320,8 @@ Read the frozen input digest from `$WORK_DIR/flow-prepare.json`. Check the input
 
 ```bash
 INPUT_DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$WORK_DIR/flow-prepare.json")"
-ergora composition verify-input "$WORK_DIR/flow-input"
-ergora composition check-input demo-opt "$WORK_DIR/flow-input" --input-digest "$INPUT_DIGEST"
+ergora workflow verify-input "$WORK_DIR/flow-input"
+ergora workflow check-input demo-opt "$WORK_DIR/flow-input" --input-digest "$INPUT_DIGEST"
 ```
 
 Check these fields in the `check-input` JSON receipt:
@@ -344,7 +344,7 @@ codex --version
 - **Option A — Native Codex login** (omit `--codex-config`):
 
 ```bash
-ergora composition run-input demo-opt "$WORK_DIR/flow-input" \
+ergora workflow run-input demo-opt "$WORK_DIR/flow-input" \
   --input-digest "$INPUT_DIGEST" --mode text-only \
   --timeout 120 > "$WORK_DIR/flow-run.json"
 ```
@@ -354,7 +354,7 @@ ergora composition run-input demo-opt "$WORK_DIR/flow-input" \
 ```bash
 CODEX_CONFIG="/path/to/codex.toml"
 test -r "$CODEX_CONFIG" && \
-ergora composition run-input demo-opt "$WORK_DIR/flow-input" \
+ergora workflow run-input demo-opt "$WORK_DIR/flow-input" \
   --input-digest "$INPUT_DIGEST" --mode text-only \
   --codex-config "$CODEX_CONFIG" --timeout 120 > "$WORK_DIR/flow-run.json"
 ```
@@ -365,7 +365,7 @@ Read `id` from `$WORK_DIR/flow-run.json`. Inspect the complete original run reco
 
 ```bash
 RUN_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$WORK_DIR/flow-run.json")"
-ergora composition inspect-run demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
+ergora run graph leaf demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
 ```
 
 `inspect-run` verifies the saved input, prompt, and result. Run the script below to check the map type and its two hashes against `task.json`.
@@ -444,10 +444,10 @@ Every output in this quick start belongs to a specific evidence tier. Never trea
 
 | Step | Command | Result type | What this result proves | What this result does not prove |
 |---|---|---|---|---|
-| 2.2 | `ergora templates copy training-optimization` | Template contract files | Ready-to-edit 11-file experiment layout | Real commits, hardware, or measured metrics |
-| 2.3 | `ergora composition freeze-manifest` | Frozen proposal contract | Immutable 5-specialist composition graph and digest | Execution authorization or model output |
-| 2.4 | `ergora composition check-input` | Static admission receipt | Exact leaf prompt digest and readonly permission ceilings | Model authentication, live API run, or code change |
-| 2.5 | `ergora composition run-input` and `inspect-run` | Advisory model receipt | Saved run evidence plus a local check of the map type and both hashes against the task | Real GPU throughput, code edits, or formal training authorization |
+| 2.2 | `ergora workflow templates copy training-optimization` | Template contract files | Ready-to-edit 11-file experiment layout | Real commits, hardware, or measured metrics |
+| 2.3 | `ergora workflow freeze-manifest` | Frozen proposal contract | Immutable 5-specialist composition graph and digest | Execution authorization or model output |
+| 2.4 | `ergora workflow check-input` | Static admission receipt | Exact leaf prompt digest and readonly permission ceilings | Model authentication, live API run, or code change |
+| 2.5 | `ergora workflow run-input` and `inspect-run` | Advisory model receipt | Saved run evidence plus a local check of the map type and both hashes against the task | Real GPU throughput, code edits, or formal training authorization |
 | 5.2 | `demo.py`, `compare_runs.py`, `perfctl.py gate` | Synthetic demo receipt | Deterministic AB/BA comparison recomputation and gate format (`ELIGIBLE_FOR_HUMAN_REVIEW`) | Real GPU performance, training quality, or promotion approval |
 | Next | Real runner with registered project | Real measurement | Actual paired training runs, independent quality checks, and human adoption by `evidence_sha256` | Automatic promotion without human review |
 
@@ -527,20 +527,20 @@ Ergora enforces the same safety rules on `demo-opt` and on production repositori
 
 This tutorial pins exact content digests between steps so each command checks the frozen inputs that you reviewed.
 
-- `ergora composition freeze-manifest` requires `--preview-sha256 "$PREVIEW_SHA"`.
+- `ergora workflow freeze-manifest` requires `--preview-sha256 "$PREVIEW_SHA"`.
 - This tutorial passes the optional `--input-digest "$INPUT_DIGEST"` to `check-input` and `run-input`. They check the frozen input against that digest.
 
 Edits to the source grant or task leave the frozen copies intact. If the grant changes, preview and freeze the manifest again. Prepare a new input bundle after either change. Use the digest from each step you repeat.
 
 ### 4.2 Local console and offline operation
 
-The control plane stores project metadata, definitions, and run receipts in `$ERGORA_HOME`. Run `ergora serve` to open the local console against the same `demo-opt` state directory.
+The control plane stores project metadata, definitions, and run receipts in `$ERGORA_HOME`. Run `ergora ui web` to open the local console against the same `demo-opt` state directory.
 
 ```bash
-ergora serve
+ergora ui web
 ```
 
-If you installed without `scripts/install.sh` (for example, bare `pip install .`), install the `web` extra (`pip install '.[web]'`) before you run `ergora serve`. `scripts/install.sh` installs `web` by default.
+If you installed without `scripts/install.sh` (for example, bare `pip install .`), install the `web` extra (`pip install '.[web]'`) before you run `ergora ui web`. `scripts/install.sh` installs `web` by default.
 
 The console uses first-party assets with no Node build and no external CDN. Opening the console does not authenticate a model backend or start a training run. Read [Use the local console](operations/console.md) and [Diagnose and manage services](operations/services.md) for sign-in steps.
 
@@ -575,7 +575,7 @@ To move `demo-opt` from an advisory `training-flow-map` to real hardware, follow
 1. Preview and initialize a versioned baseline (`baseline.json` -> `baseline_sha256`).
 2. Preview and register a trusted runner (`runner-template.example.json` -> `runner_sha256`).
 3. Prepare an exact experiment manifest against those digests.
-4. Submit the prepared experiment (`ergora training start`), then run explicit managed execution (`ergora training execute`) or authorize a finite controller with fixed budget bounds and stop observation.
+4. Submit the prepared experiment (`ergora run training start`), then run explicit managed execution (`ergora run training execute`) or authorize a finite controller with fixed budget bounds and stop observation.
 
 To inspect the paired AB/BA comparison format without a model API or GPU, run the standalone Linux/WSL2 [offline paired-measurement demo](training/overview.md#offline-paired-measurement-demo). That demo outputs a synthetic `perfctl.py gate` receipt (`ELIGIBLE_FOR_HUMAN_REVIEW`, `quality_assessment: NOT_EVALUATED`, `promotion_approved: false`).
 
@@ -586,8 +586,8 @@ Each stage requires its own preview digest and explicit confirmation. Installing
 Real runs can fail, time out, or lose network connectivity. `$ERGORA_HOME` stores control metadata, definitions, run slots (`runs/`), and recorded original task, run, intent, and experiment IDs. External execution `STATE` stores execution ledgers, workspaces, and the Temporal database.
 
 - **Interrupted operations**: Recover with the original recorded ID or `intent_sha256` instead of creating a duplicate run.
-- **Unsuccessful runs and experiments**: Inspect saved leaf runs with `ergora composition inspect-run` and inspect unsuccessful training archives through the readonly archive reader before you change code or budget.
-- **Offline backups**: Stop writers first. Run `ergora state backup "$BACKUP/control" --offline` and `ergora state verify-backup "$BACKUP/control"` to back up `$ERGORA_HOME`. For full task recovery, also archive external execution `STATE`, the Temporal database, and business Git repositories from the same offline window.
+- **Unsuccessful runs and experiments**: Inspect saved leaf runs with `ergora run graph leaf` and inspect unsuccessful training archives through the readonly archive reader before you change code or budget.
+- **Offline backups**: Stop writers first. Run `ergora ops state backup "$BACKUP/control" --offline` and `ergora ops state verify-backup "$BACKUP/control"` to back up `$ERGORA_HOME`. For full task recovery, also archive external execution `STATE`, the Temporal database, and business Git repositories from the same offline window.
 
 ```mermaid
 flowchart LR

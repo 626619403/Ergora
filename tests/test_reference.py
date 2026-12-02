@@ -59,7 +59,7 @@ def test_large_change_defaults_and_copies_use_the_current_complete_contract(tmp_
     destination = tmp_path / "api copy"
     native_resources.copy_template("large-change", destination)
     cli_destination = tmp_path / "cli copy"
-    command = [sys.executable, "-m", "ergora", "templates", "copy", "large-change", str(cli_destination)]
+    command = [sys.executable, "-m", "ergora", "workflow", "templates", "copy", "large-change", str(cli_destination)]
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     for copied in (destination, cli_destination):
@@ -543,7 +543,7 @@ def test_interrupted_source_preparation_declares_its_incomplete_identity(prepare
 def test_cli_prepares_only_new_native_source_without_creating_control_state(tmp_path, protocol):
     root = tmp_path / 'cli source'
     control = tmp_path / 'unused-control'
-    command = [sys.executable, '-B', '-m', 'ergora', '--home', str(control), 'reference', 'prepare-training',
+    command = [sys.executable, '-B', '-m', 'ergora', '--home', str(control), 'ops', 'reference', 'prepare-training',
                '--protocol', protocol, '--directory', str(root)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr

@@ -221,7 +221,7 @@ def test_cli_and_api_share_confirmed_commands_and_unknown_history_recovery(cance
     assert client.post(uri,json=body,headers=headers).status_code==400
     current=client.get(uri).json()
     assert current['status']=='unknown' and current['cancellation_confirmed'] is None
-    args=['--home',str(state.root),'task']
+    args=['--home',str(state.root),'run', 'development']
     assert cli.main([*args,'cancel','demo','new-task','--request-id','stop-one','--revision','1',
                      '--run-id','original-run','--reason',body['reason'],'--confirm'])==1
     monkeypatch.setenv('ERGORA_TEST_CANCELLATION_SCENARIO','normal')

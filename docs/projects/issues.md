@@ -20,7 +20,7 @@ Save it as `tracker.json`, then run:
 ```bash
 ergora project show PROJECT
 ergora project bind PROJECT tracker --binding tracker.json --revision 1
-ergora issue show PROJECT 7
+ergora project issue show PROJECT 7
 ```
 
 For `--revision`, use the current value returned by `project show`. A GitHub binding uses `"tool":"github"` and `"project":"owner/repository"`, with API default `https://api.github.com`. The REST version is pinned to `2022-11-28` by default; use `api_version` to explicitly choose a supported date version. GitLab defaults to `https://gitlab.com/api/v4` and supports complete subgroup paths. Self-hosted APIs must use HTTPS; HTTP is supported only for loopback. Public issues can be read anonymously by omitting `token_env`; if a variable name is configured but its environment value is absent, the operation fails visibly. Unknown fields and credentials in URLs are rejected; the interface does not follow redirects.
@@ -36,9 +36,9 @@ Only ordinary GitHub issues/GitLab project issues are accepted. GitHub PRs, GitL
 `capture` explicitly reads and saves one complete, immutable issue context. Reading a saved snapshot later does not require a working current tracker or credentials; use the same control directory `--home` for all commands. Check the current project revision first, then run:
 
 ```bash
-ergora issue capture PROJECT 7 --revision 2
-ergora issue snapshots PROJECT --limit 20
-ergora issue snapshot PROJECT SNAPSHOT_SHA
+ergora project issue capture PROJECT 7 --revision 2
+ergora project issue snapshots PROJECT --limit 20
+ergora project issue snapshot PROJECT SNAPSHOT_SHA
 ```
 
 capture returns `snapshot.sha256`, `snapshot.first_observed_at` and this call's `observed_at`. The SHA binds the complete observation and the tracker configuration used for it, including the API base address, namespace, issue number/iid, native ID, body, response digest and project revision; configuration stores only the credential variable name. The first-save time is excluded from the content SHA. Rereading identical content/configuration returns the original snapshot; an issue update produces a new snapshot. Changing configuration during the GET still saves an observation explicitly marked with the original revision. The raw HTTP response body is not saved; `response.sha256` is only its byte digest.
@@ -46,9 +46,9 @@ capture returns `snapshot.sha256`, `snapshot.first_observed_at` and this call's 
 To link a snapshot to an existing task, first publish the contract through the original `task preview → task create` flow, then use `task creation PROJECT TASK` to read its `intent_sha256`. Explicitly provide that SHA, the snapshot SHA, task ID and reason for the link:
 
 ```bash
-ergora issue link-task PROJECT SNAPSHOT_SHA TASK --creation-sha256 CREATION_SHA --revision 2 --reason "Source referenced by this work"
-ergora issue links PROJECT --snapshot SNAPSHOT_SHA --limit 20
-ergora issue links PROJECT --task TASK --limit 20
+ergora project issue link-task PROJECT SNAPSHOT_SHA TASK --creation-sha256 CREATION_SHA --revision 2 --reason "Source referenced by this work"
+ergora project issue links PROJECT --snapshot SNAPSHOT_SHA --limit 20
+ergora project issue links PROJECT --task TASK --limit 20
 ```
 
 A snapshot can link to multiple tasks, and a task can explicitly link to later snapshots. Repeating the same relationship returns its original reason/time even if the original request's project revision is stale. A new relationship still requires the current project revision, a published target creation and an exact SHA match. For pending, use the original resume-create flow first; for conflict, check the original files first. `created_revision` is the project revision at creation. Use a new task ID for a new work version under the original contract. Old task inputs/approvals are not rewritten, linking does not start a task, and it does not automatically make a running Agent read the material. The output's `operator_asserted_context / context_only / execution_authorized:false` describes an operator-asserted context relationship. The old formal source has no API host, so the link cannot prove native source ownership or replace dispatch admission.
@@ -84,7 +84,7 @@ Select a registered development template and edit the complete input. Under “A
 To freeze the issue body for a new task, use `task-definition-v3`. It supports governance and major-change templates and requires explicit `work-units-v2` execution/review composition. First follow [Specialist executor configuration](../definitions/workflows/contracts.md#specialist-writers-and-original-work-units) to prepare a complete `task-definition.json` containing the actual manifest, digest, work assignments and per-instance backends. Then save the snapshot and replace the project, number and revision in the following commands with current values:
 
 ```bash
-ergora issue capture my-project 7 --revision 2 > issue-capture.json
+ergora project issue capture my-project 7 --revision 2 > issue-capture.json
 python - <<'PY'
 import json
 from pathlib import Path
@@ -95,11 +95,11 @@ definition.update(schema_version=3, task_id='issue-7-r1',
     source={'snapshot_sha256': saved['sha256']})
 Path('issue-task.json').write_text(json.dumps(definition, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 PY
-ergora task preview my-project --definition issue-task.json --revision 2
+ergora run development preview my-project --definition issue-task.json --revision 2
 # Check the complete issue_source, project configuration, specialists and permissions in files/task.spec.json, then use this preview digest:
-ergora task create my-project --definition issue-task.json --revision 2 --preview-sha256 PREVIEW_SHA
-ergora task creation my-project issue-7-r1
-ergora task show my-project issue-7-r1
+ergora run development create my-project --definition issue-task.json --revision 2 --preview-sha256 PREVIEW_SHA
+ergora run development creation my-project issue-7-r1
+ergora run development show my-project issue-7-r1
 ```
 
 The snapshot and current execution configuration must belong to the same project, provider, complete API address and namespace, with matching number/iid. If the source is unchanged, changing Agents or the token variable reference after capture does not force a new issue read; the capture revision and this creation revision are saved separately. Reading a saved snapshot and previewing do not require an online tracker or token, but still require a registered project and the selected complete composition. After changing the API host/path or project, capture again; do not infer source identity from a web URL or old registration without a host.

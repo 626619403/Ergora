@@ -18,7 +18,7 @@ Agent 定义包保存一名专家的角色、专长、后端、初始指令、�
 
 ## 内置专家
 
-`ergora composition install-preset large-change` 可一次导入该领域的独立专家及完整子工作流；治理、开发与训练入口见[使用内置领域组合](workflows/compose.md)。这些定义随 wheel 安装，专长由初始指令和 Skill 描述；不同实例仍可选择不同后端，模板通过精确引用组合它们。要修改默认专家，先 export、更新内容与版本，再沿父引用发布新根；不会覆盖已有版本。导入不证明专家效果或后端推理可用。
+`ergora workflow install-preset large-change` 可一次导入该领域的独立专家及完整子工作流；治理、开发与训练入口见[使用内置领域组合](workflows/compose.md)。这些定义随 wheel 安装，专长由初始指令和 Skill 描述；不同实例仍可选择不同后端，模板通过精确引用组合它们。要修改默认专家，先 export、更新内容与版本，再沿父引用发布新根；不会覆盖已有版本。导入不证明专家效果或后端推理可用。
 
 Web 控制台的“Agent 与组合库”可在未注册项目时导入这些组合，选择精确 Agent 版本并查看标准正文、自身完整资源与包文件身份；操作见[在页面浏览与预览定义](workflows/compose.md)。默认后端仅是请求；导入成功不证明认证通过。下载定义 JSON 只保存 `agent.json` 正文；包含 Skill 附件的完整可移植包仍使用下文的 `export`。当子工作流引用该 Agent 时，选择并预览对应工作流可查看该实例的全部祖先资源和装配后的指令。
 
@@ -27,13 +27,13 @@ Web 控制台的“Agent 与组合库”可在未注册项目时导入这些组�
 安装 Ergora 后，可在仓库根目录直接运行以下命令（无需注册项目或启动服务）：
 
 ```bash
-ergora agent definition check examples/agents/kernel-implementer
-ergora agent definition import examples/agents/kernel-implementer
-ergora agent definition import examples/agents/architecture-reviewer
-ergora agent definition list --role reviewer
-ergora agent definition list --specialty cuda
-ergora agent definition show architecture-reviewer 1.0.0 --material
-ergora agent definition export architecture-reviewer 1.0.0 ./shared-architecture-reviewer
+ergora workflow agents check examples/agents/kernel-implementer
+ergora workflow agents import examples/agents/kernel-implementer
+ergora workflow agents import examples/agents/architecture-reviewer
+ergora workflow agents list --role reviewer
+ergora workflow agents list --specialty cuda
+ergora workflow agents show architecture-reviewer 1.0.0 --material
+ergora workflow agents export architecture-reviewer 1.0.0 ./shared-architecture-reviewer
 ```
 
 `check` 不创建或迁移 State；加 `--material` 可查看完整必读材料。`import` 将定义包复制到持久 State，之后可移除源目录。`show` 每次读取都会重验内容。`export` 仅写入新目录；导出结果可在保持原文件字节与可执行位语义的另一环境中导入。示例位于仓库的 [examples/agents](../../../examples/agents) 目录，而非单独安装的系统 Skill；仅安装 wheel 的用户可从该目录获取示例包。
@@ -89,8 +89,8 @@ POSIX 与 Windows 的可执行位语义不同。跨系统复制含可执行资�
 仅修改标准正文时，可保留原包全部文件并直接提交完整的 `agent.json`。先用 `show` 取得原版本的 `digest` 和 `definition`，将 `definition` 另存为 `new-agent.json` 并更新版本及角色、专长或后端字段。将下方 `BASE_DIGEST` 替换为原包摘要：
 
 ```bash
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --check
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --check
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json
 ```
 
 `--check` 仅检查候选而不登记版本；省略该参数才发布。响应包含候选 `digest`、标准正文、文件/资源身份、固定 `base` 与 `published`，不产生临时目录。不带资源参数时仅重写 `agent.json`（UTF-8、排序键、两空格缩进、末尾换行），原包的指令、上下文、Skill 附件、未声明文件和空目录均完整复制。资源声明仍须与实际文件一致。修改文件内容请使用[修订完整资源文件](resources.md#修订完整资源文件)或导出/编辑/检查/导入。标准正文可用 JSON 提交，或使用 `--format yaml` 读取 YAML；库内仍存储标准 JSON。
@@ -101,7 +101,7 @@ ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DI
 
 ## 在控制台编辑专长 Agent
 
-运行 `ergora serve`，打开“Agent 与组合库”，导入内置组合或选择已有 Agent 的精确版本。在“字段编辑”中递增版本，编辑描述、角色、专长和后端请求，再点击“应用字段文本”。基础后端选择器仅填写配置；模型与选项仍须符合所选工具合同，选择成功不证明已安装或已认证。
+运行 `ergora ui web`，打开“Agent 与组合库”，导入内置组合或选择已有 Agent 的精确版本。在“字段编辑”中递增版本，编辑描述、角色、专长和后端请求，再点击“应用字段文本”。基础后端选择器仅填写配置；模型与选项仍须符合所选工具合同，选择成功不证明已安装或已认证。
 
 也可以从[已发布嵌套关系图](workflows/revisions.md)中选择完整 Agent 实例路径，点击“打开所选精确定义”。此入口固定原 ID/版本/摘要；多个实例引用同一 Agent 时打开同一不可变定义。实例权限与输入绑定属于结构父工作流，需通过“打开结构父定义”修改。关系图按精确 Agent 索引匹配专长，不以最新版本替代。
 

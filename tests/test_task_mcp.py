@@ -229,7 +229,7 @@ def test_successful_model_cannot_substitute_for_missing_native_mcp_connection(sc
         return {"status": "succeeded", "returncode": 0}
     monkeypatch.setattr(task_mcp, "probe", preflight)
     monkeypatch.setattr(agents, "invoke", model)
-    assert main(["--home", str(state.root), "composition", "run-input", "demo", prepared["path"], "--mode", "task-mcp"]) == 1
+    assert main(["--home", str(state.root), "workflow", "run-input", "demo", prepared["path"], "--mode", "task-mcp"]) == 1
     run = json.loads(capsys.readouterr().out)
     assert run["status"] == "failed" and run["finished"] and "receipt is missing" in run["error"]
     assert run == agent_runs.runs(State(state.root), "demo")[0]
@@ -284,7 +284,7 @@ def test_native_transport_failure_cannot_be_hidden_by_a_valid_result_but_resourc
 
     monkeypatch.setattr(task_mcp, "probe", preflight)
     monkeypatch.setattr(processes, "run", native)
-    code = main(["--home", str(state.root), "composition", "run-input", "demo", prepared["path"],
+    code = main(["--home", str(state.root), "workflow", "run-input", "demo", prepared["path"],
                  "--mode", "task-mcp", "--backend", backend])
     run = json.loads(capsys.readouterr().out)
     assert code == (1 if transport_failure else 0)
@@ -307,7 +307,7 @@ def test_broken_optional_sdk_import_is_a_finished_failure_before_model_call(scop
 
     monkeypatch.setattr(builtins, "__import__", imported)
     monkeypatch.setattr(processes, "run", lambda *a, **k: pytest.fail("Broken SDK must not call the model"))
-    assert main(["--home", str(state.root), "composition", "run-input", "demo", prepared["path"],
+    assert main(["--home", str(state.root), "workflow", "run-input", "demo", prepared["path"],
                  "--mode", "task-mcp"]) == 1
     run = json.loads(capsys.readouterr().out)
     assert run["status"] == "failed" and run["finished"] and "working mcp 2.3.0" in run["error"]
@@ -333,7 +333,7 @@ def test_malformed_native_stream_finishes_durably(scoped, monkeypatch, capsys, e
 
     monkeypatch.setattr(task_mcp, "probe", preflight)
     monkeypatch.setattr(processes, "run", native)
-    assert main(["--home", str(state.root), "composition", "run-input", "demo", prepared["path"],
+    assert main(["--home", str(state.root), "workflow", "run-input", "demo", prepared["path"],
                  "--mode", "task-mcp", "--backend", "claude-code"]) == 1
     run = json.loads(capsys.readouterr().out)
     assert run["status"] == "failed" and run["finished"] and "Invalid structured" in run["error"]
@@ -372,7 +372,7 @@ def test_interrupt_during_preflight_is_a_durable_cancelled_run(scoped, monkeypat
 
     monkeypatch.setattr(task_mcp, "probe", interrupted)
     monkeypatch.setattr(processes, "run", lambda *a, **k: pytest.fail("Interrupted preflight must not call the model"))
-    assert main(["--home", str(state.root), "composition", "run-input", "demo", prepared["path"],
+    assert main(["--home", str(state.root), "workflow", "run-input", "demo", prepared["path"],
                  "--mode", "task-mcp"]) == 1
     run = json.loads(capsys.readouterr().out)
     assert run["status"] == "cancelled" and run["finished"]
@@ -391,7 +391,7 @@ def test_capability_check_has_complete_ceilings_and_resources_without_starting_a
     monkeypatch.setattr(task_mcp, "freeze", not_called)
     monkeypatch.setattr(task_mcp, "probe", not_called)
     monkeypatch.setattr(agents, "invoke", not_called)
-    assert main(["--home", str(state.root), "composition", "check-input", "demo", prepared["path"],
+    assert main(["--home", str(state.root), "workflow", "check-input", "demo", prepared["path"],
                  "--mode", mode, "--backend", backend, "--model", "selected-model", "--backend-reason", "Review diversity"]) == 0
     admission = json.loads(capsys.readouterr().out)
     policy = admission["policy"]
@@ -412,4 +412,146 @@ def test_capability_check_has_complete_ceilings_and_resources_without_starting_a
         "root", "root/inner", "root/inner/review"}
     assert all("text" not in resource for resource in admission["context"]["resources"])
     assert agent_runs.runs(state, "demo") == [] and not (state.root / "runs").exists()
+    assert state.project("demo")["revision"] == revision
+
+
+def test_list_marks_inlined_prompt_resources_vs_skill_attachments_matching_verify_reads(scoped, tmp_path):
+    _, _, scope = scoped
+    scope_doc = json.loads(Path(scope["path"]).read_text(encoding="utf-8"))
+    view = task_mcp.ResourceView.load(Path(scope["path"]), scope["sha256"])
+    listed = view.list()["files"]
+    assert listed
+    inlined = {item["uri"] for item in listed if item["inlined_in_prompt"] is True}
+    attachments = {item["uri"] for item in listed if item["inlined_in_prompt"] is False}
+    assert inlined and attachments
+    assert inlined.isdisjoint(attachments)
+
+    def _audit_for(document: dict, uris: set[str]) -> bytes:
+        lines = [
+            json.dumps({
+                "method": "tools/call",
+                "success": True,
+                "tool": "read",
+                "read": {
+                    "uri": uri,
+                    "sha256": document["files"][uri]["sha256"],
+                    "size": document["files"][uri]["size"],
+                    "offset": 0,
+                    "bytes": document["files"][uri]["size"],
+                },
+            })
+            for uri in sorted(uris)
+        ]
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    # Reading only inlined_in_prompt=False URIs satisfies verify_reads() 1:1 without rereading inlined prompt text.
+    verified = task_mcp.verify_reads(scope_doc, _audit_for(scope_doc, attachments))
+    assert set(verified["attachments"]) == attachments
+    assert {
+        "definitions/workflow/outer/1.0.0/skills/outer-skill/attachment.txt",
+        "definitions/workflow/inner/1.0.0/skills/inner-skill/attachment.txt",
+        "definitions/agent/architecture-reviewer/1.0.0/skills/architecture-evidence/references/leaf.bin",
+    } == attachments
+
+    # Nested references/SKILL.md inside a Skill directory is NOT inlined in prompt.txt (unlike top-level SKILL.md).
+    nested_scope = deepcopy(scope_doc)
+    nested_uri = "definitions/agent/architecture-reviewer/1.0.0/skills/architecture-evidence/references/SKILL.md"
+    nested_bytes = b"# Nested reference named SKILL.md\n"
+    nested_scope["files"][nested_uri] = {
+        "size": len(nested_bytes),
+        "sha256": hashlib.sha256(nested_bytes).hexdigest(),
+        "content_base64": base64.b64encode(nested_bytes).decode("ascii"),
+        "sources": deepcopy(
+            nested_scope["files"][
+                "definitions/agent/architecture-reviewer/1.0.0/skills/architecture-evidence/references/leaf.bin"
+            ]["sources"]
+        ),
+    }
+    nested_raw = json.dumps(nested_scope, sort_keys=True).encode("utf-8")
+    nested_path = tmp_path / "nested-skill-scope.json"
+    nested_path.write_bytes(nested_raw)
+    nested_view = task_mcp.ResourceView.load(nested_path, hashlib.sha256(nested_raw).hexdigest())
+    nested_by_uri = {item["uri"]: item["inlined_in_prompt"] for item in nested_view.list()["files"]}
+    assert nested_by_uri["definitions/agent/architecture-reviewer/1.0.0/skills/architecture-evidence/SKILL.md"] is True
+    assert nested_by_uri[nested_uri] is False
+    with pytest.raises(ValueError, match="references/SKILL.md"):
+        task_mcp.verify_reads(nested_scope, _audit_for(nested_scope, attachments))
+    nested_verified = task_mcp.verify_reads(nested_scope, _audit_for(nested_scope, attachments | {nested_uri}))
+    assert set(nested_verified["attachments"]) == attachments | {nested_uri}
+
+    # MCP server tool metadata also surfaces inlined_in_prompt guidance to models.
+    tools = asyncio.run(task_mcp._build_server(view).list_tools())
+    descriptions = {tool.name: tool.description or "" for tool in tools}
+    assert "inlined_in_prompt=true" in descriptions["list"]
+    assert "inlined_in_prompt=false" in descriptions["read"]
+
+
+def test_check_input_cli_and_http_distinguish_omitted_vs_explicit_codex_config(scoped, tmp_path, monkeypatch, capsys):
+    from fastapi.testclient import TestClient
+
+    from ergora.interfaces.web import create_app
+
+    state, prepared, _ = scoped
+    ambient = tmp_path / "ambient-codex"
+    ambient.mkdir()
+    (ambient / "config.toml").write_text('model_provider = "ambient_custom"\n', encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(ambient))
+
+    explicit = tmp_path / "explicit-codex.toml"
+    explicit.write_text(
+        'model_provider = "explicit_gw"\n'
+        '[model_providers.explicit_gw]\n'
+        'base_url = "https://gw.example.test/v1"\n'
+        'wire_api = "responses"\n'
+        'supports_websockets = false\n'
+        'env_key = "EXPLICIT_GW_KEY"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("EXPLICIT_GW_KEY", "secret-val-do-not-print")
+
+    assert main(["--home", str(state.root), "workflow", "check-input", "demo", prepared["path"],
+                 "--mode", "text-only", "--backend", "codex"]) == 0
+    without_cfg_raw = capsys.readouterr().out
+    without_cfg = json.loads(without_cfg_raw)
+
+    assert main(["--home", str(state.root), "workflow", "check-input", "demo", prepared["path"],
+                 "--mode", "text-only", "--backend", "codex", "--codex-config", str(explicit)]) == 0
+    with_cfg_raw = capsys.readouterr().out
+    with_cfg = json.loads(with_cfg_raw)
+
+    assert without_cfg_raw != with_cfg_raw
+    assert without_cfg["inference_routing"]["source"] == "default-ignore-user-config"
+    assert without_cfg["inference_routing"]["ambient_model_provider"] == "ambient_custom"
+    assert with_cfg["inference_routing"]["source"] == "explicit-codex-config"
+    assert with_cfg["inference_routing"]["model_provider"] == "explicit_gw"
+    assert with_cfg["inference_routing"]["supports_websockets"] is False
+    assert with_cfg["inference_routing"]["env_key_configured"] is True
+    assert "secret-val-do-not-print" not in with_cfg_raw
+
+    # Web HTTP /composition-inputs/check exposes the exact same inference_routing diagnostics without mutating state.
+    revision = state.project("demo")["revision"]
+    with TestClient(
+        create_app(state.root),
+        base_url="http://127.0.0.1:8977",
+        headers={"Origin": "http://127.0.0.1:8977", "X-Ergora-Request": "1"},
+    ) as client:
+        http_without = client.post(
+            "/api/projects/demo/composition-inputs/check",
+            json={"directory": prepared["path"], "input_digest": prepared["digest"], "backend": "codex"},
+        )
+        assert http_without.status_code == 200, http_without.text
+        assert http_without.json()["inference_routing"] == without_cfg["inference_routing"]
+
+        http_with = client.post(
+            "/api/projects/demo/composition-inputs/check",
+            json={
+                "directory": prepared["path"],
+                "input_digest": prepared["digest"],
+                "backend": "codex",
+                "codex_config": str(explicit),
+            },
+        )
+        assert http_with.status_code == 200, http_with.text
+        assert http_with.json()["inference_routing"] == with_cfg["inference_routing"]
+        assert "secret-val-do-not-print" not in http_with.text
     assert state.project("demo")["revision"] == revision

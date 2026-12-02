@@ -30,7 +30,7 @@
 ## 准备工作
 
 ```bash
-ergora templates copy training-optimization ./training-task
+ergora workflow templates copy training-optimization ./training-task
 ergora project add my-project --repo "$HOME/projects/my-project"
 ```
 

@@ -88,6 +88,11 @@ def freeze(prepared: dict, run_id: str, destination: Path) -> dict:
             "files": len(entries), "input_digest": prepared["digest"], "instance": leaf["path"]}
 
 
+def _is_inlined_in_prompt(uri: str, details: dict) -> bool:
+    """Return True when a scope URI is already delivered verbatim in the sealed prompt."""
+    return any(uri in (source["uri"], source["uri"] + "/SKILL.md") for source in details["sources"])
+
+
 class ResourceView:
     """A bounded, verified in-memory URI table. Tool arguments never address host files."""
 
@@ -108,6 +113,11 @@ class ResourceView:
         encoded = _fixed_bytes(path.parent, path.name, expected, MAX_SCOPE_BYTES)
         return cls(json.loads(encoded))
 
+    def _list_entry(self, name: str) -> dict:
+        raw = self.document["files"][name]
+        details = {key: value for key, value in raw.items() if key != "content_base64"}
+        return {"uri": name, **details, "inlined_in_prompt": _is_inlined_in_prompt(name, raw)}
+
     def list(self, path: str = "", offset: int = 0, max_entries: int = 100) -> dict:
         if path:
             definition_bundles.relative_path(path, "Task MCP")
@@ -120,15 +130,14 @@ class ResourceView:
             raise ValueError("List offset exceeds the selected directory")
         selected, size = [], 0
         for name in names[offset:offset + max_entries]:
-            details = {key: value for key, value in self.document["files"][name].items() if key != "content_base64"}
-            size += len(json.dumps({"uri": name, **details}, ensure_ascii=False).encode("utf-8"))
+            entry = self._list_entry(name)
+            size += len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
             if size > 65536:
                 if not selected:
                     raise ValueError("Task resource metadata exceeds the 64 KiB list page limit")
                 break
-            selected.append(name)
-        return {"files": [{"uri": name, **{key: value for key, value in self.document["files"][name].items()
-                                          if key != "content_base64"}} for name in selected],
+            selected.append(entry)
+        return {"files": selected,
                 "next_offset": offset + len(selected) if offset + len(selected) < len(names) else None}
 
     def read(self, path: str, offset: int = 0, max_bytes: int = 65536) -> dict:
@@ -152,6 +161,37 @@ def launch(scope: dict, audit: Path) -> dict:
     return {"command": sys.executable, "args": ["-I", "-m", "ergora.agents.mcp", scope["path"], scope["sha256"], str(audit)]}
 
 
+_LIST_TOOL_DESCRIPTION = (
+    "List this call's declared fixed resources; entries with inlined_in_prompt=true "
+    "(instructions, context, SKILL.md) are already verbatim in the prompt, while "
+    "inlined_in_prompt=false entries are additional Skill attachments; paginate with next_offset."
+)
+_READ_TOOL_DESCRIPTION = (
+    "Read a declared resource by virtual URI, at most 64 KiB; prioritize "
+    "inlined_in_prompt=false Skill attachments unless byte verification of an inlined file "
+    "is required; no host paths."
+)
+
+
+def _build_server(view: ResourceView, observe=None):
+    from mcp.server import MCPServer
+    from mcp.types import ToolAnnotations
+
+    middleware = [observe] if observe is not None else []
+    server = MCPServer("ergora-task", version="1", middleware=middleware, log_level="ERROR")
+    annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)  # pyright: ignore[reportCallIssue]
+
+    @server.tool(name="list", description=_LIST_TOOL_DESCRIPTION, annotations=annotations)
+    def list_resources(path: str = "", offset: int = 0, max_entries: int = 100) -> dict:
+        return view.list(path, offset, max_entries)
+
+    @server.tool(name="read", description=_READ_TOOL_DESCRIPTION, annotations=annotations)
+    def read_resource(path: str, offset: int = 0, max_bytes: int = 65536) -> dict:
+        return view.read(path, offset, max_bytes)
+
+    return server
+
+
 def serve(path: Path, digest: str, audit: Path) -> None:
     # -I ignores Python path/user-site injection before module execution. This
     # service has no credentials and never passes inference environment to MCP.
@@ -159,8 +199,6 @@ def serve(path: Path, digest: str, audit: Path) -> None:
         "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONIOENCODING")}
     os.environ.clear()
     os.environ.update(environment)
-    from mcp.server import MCPServer
-    from mcp.types import ToolAnnotations
 
     view = ResourceView.load(path, digest)
     def record(**fields):
@@ -186,17 +224,7 @@ def serve(path: Path, digest: str, audit: Path) -> None:
             record(**fields)
         return result
 
-    server = MCPServer("ergora-task", version="1", middleware=[observe], log_level="ERROR")
-    annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)  # pyright: ignore[reportCallIssue]
-    @server.tool(name="list", annotations=annotations)
-    def list_resources(path: str = "", offset: int = 0, max_entries: int = 100) -> dict:
-        """List only this call's declared fixed resources; paginate with next_offset."""
-        return view.list(path, offset, max_entries)
-
-    @server.tool(name="read", annotations=annotations)
-    def read_resource(path: str, offset: int = 0, max_bytes: int = 65536) -> dict:
-        """Read a declared resource by virtual URI, at most 64 KiB; no host paths."""
-        return view.read(path, offset, max_bytes)
+    server = _build_server(view, observe)
 
     from ergora.runtime import processes
     record(event="started", identity=processes.identity(os.getpid()), environment_keys=sorted(os.environ))
@@ -299,8 +327,7 @@ def verify_reads(scope: dict, audit: bytes) -> dict:
     Inline instructions, context and SKILL.md are already in the sealed prompt.
     """
     files = scope['files']
-    required = {uri: details for uri, details in files.items()
-                if not any(uri in (source['uri'], source['uri'] + '/SKILL.md') for source in details['sources'])}
+    required = {uri: details for uri, details in files.items() if not _is_inlined_in_prompt(uri, details)}
     ranges = {uri: [] for uri in required}
     for event in (json.loads(line) for line in audit.decode('utf-8').splitlines()):
         if event.get('method') != 'tools/call' or not event.get('success') or event.get('tool') != 'read':

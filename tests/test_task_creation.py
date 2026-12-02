@@ -333,7 +333,7 @@ def test_cli_and_api_share_preview_creation_and_recovery(creation_project, tmp_p
     path=tmp_path/'task.json'
     path.write_text(json.dumps(definition),encoding='utf-8')
     def cli(*args):
-        result=subprocess.run([sys.executable,'-m','ergora','--home',str(state.root),'task',*args],
+        result=subprocess.run([sys.executable,'-m','ergora','--home',str(state.root),'run', 'development',*args],
                               capture_output=True,text=True,encoding='utf-8',timeout=30)
         assert result.returncode==0,result.stderr
         return json.loads(result.stdout)

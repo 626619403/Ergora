@@ -66,7 +66,7 @@ fi
 "$ergora_python" -m venv "$ergora_install_root/venv"
 "$ergora_install_root/venv/bin/python" -m pip install "$ergora_source_root[$ergora_extras]"
 "$ergora_install_root/venv/bin/python" -m pip install --force-reinstall --no-deps "$ergora_source_root"
+"$ergora_target" ops reference verify
 ln -sfn -- "$ergora_target" "$ergora_bin_dir/ergora"
-"$ergora_target" reference verify
-printf '\nInstalled profile: %s (SDKs: %s)\nInstalled: %s\nStart console: %s serve\n' "$ergora_profile" "$ergora_extras" "$ergora_bin_dir/ergora" "$ergora_bin_dir/ergora"
+printf '\nInstalled profile: %s (SDKs: %s)\nInstalled: %s\nStart console: %s ui web\n' "$ergora_profile" "$ergora_extras" "$ergora_bin_dir/ergora" "$ergora_bin_dir/ergora"
 printf 'Add to your shell PATH if needed: export PATH="%s:$PATH"\n' "$ergora_bin_dir"

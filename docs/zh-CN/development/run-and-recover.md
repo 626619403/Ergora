@@ -7,9 +7,9 @@
 安装 `development` profile 或 `ergora[temporal]`，并准备所登记的参考运行时。通过 CLI 或 `GET /api/projects/ID/tasks/TASK_ID/status?run_id=RUN_ID&timeout=20` 只读查询原生运行事实：
 
 ```bash
-ergora task status my-project TASK_ID --timeout 20
+ergora run development status my-project TASK_ID --timeout 20
 # 后续查询固定上一次返回的原生 run_id：
-ergora task status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development status my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 该操作先校验本地任务的项目归属与 spec，再通过登记安装中的原 `DevelopmentTransport` 核对 Temporal 的原始启动输入。`runtime_status: queried` 返回原生 workflow/run ID、阶段及状态或结果；未提供 run ID 时先解析当前工作流并返回其确定 run ID，供后续查询固定。仅原生 `NOT_FOUND` 返回 `runtime_status: not_found`（不编造阶段）；连接、认证、超时与原始输入碰撞均报错，不得当作“未启动”。查询不提交、不批准、不取消、不释放工单租约，也不写入任务状态。
@@ -23,10 +23,10 @@ ergora task status my-project TASK_ID --run-id RUN_ID --timeout 20
 在正式任务页面选择“读取原运行”，再选“提高待派发工作单元的优先级”；从返回的待派发列表中选择单元、输入并核对决策 ID，审阅原运行、已批准计划摘要与项目修订后确认。结果不确定时，在同一任务上使用“按原 ID 读取优先决定”；运行闭合后也可打开该读取器并输入通过 CLI 或 API 记录的决策 ID。
 
 ```bash
-ergora task status my-project TASK_ID --run-id RUN_ID
-ergora task prioritize-work my-project TASK_ID UNIT_ID --revision REVISION \
+ergora run development status my-project TASK_ID --run-id RUN_ID
+ergora run development prioritize-work my-project TASK_ID UNIT_ID --revision REVISION \
   --run-id RUN_ID --plan-sha256 PLAN_SHA --decision-id DECISION_ID --confirm
-ergora task work-priority my-project TASK_ID DECISION_ID --run-id RUN_ID
+ergora run development work-priority my-project TASK_ID DECISION_ID --run-id RUN_ID
 ```
 
 同源 API 使用 `POST /api/projects/ID/tasks/TASK_ID/work-priority/DECISION_ID`，携带 `X-Ergora-Request: 1` 及包含 `revision`、`run_id`、`plan_sha256`、`work_unit_id`、`confirm: true` 与可选 `timeout` 的 JSON 正文。只读查询接口为 `GET /api/projects/ID/tasks/TASK_ID/work-priority/DECISION_ID?run_id=RUN_ID&timeout=20`。
@@ -40,7 +40,7 @@ ergora task work-priority my-project TASK_ID DECISION_ID --run-id RUN_ID
 为同一登记项目、仓库与原生工单准备一个新任务 ID 及修订后的 schema-8 定义（包含修订要求与新预算策略），先对照精确的原带预算运行执行预览比较：
 
 ```bash
-ergora task preview-amendment my-project ORIGINAL_TASK --run-id ORIGINAL_RUN \
+ergora run development preview-amendment my-project ORIGINAL_TASK --run-id ORIGINAL_RUN \
   --revision REVISION --definition revised.json --change '说明本次修订内容' > amendment.json
 ```
 
@@ -50,7 +50,7 @@ ergora task preview-amendment my-project ORIGINAL_TASK --run-id ORIGINAL_RUN \
 
 ```bash
 jq -e '.successor_definition | select(. != null)' amendment.json > successor.json
-ergora task prepare my-project --revision REVISION --definition successor.json
+ergora run development prepare my-project --revision REVISION --definition successor.json
 ```
 
 常规 `prepare` 在授权后续任务前会校验精确的原闭合运行、匹配围栏、终态作业证据以及原入口账本中的持久释放记录，并重新计算与原定义的实质差异；仅换 ID 或预算不构成工作定义变更。修改拟议工作或项目修订后须重新预览。随后按常规 `task preview`、`create`、`start` 推进，并审阅批准后续任务自身的精确计划。`task creation` 记录其固定修订链接。后续任务拥有独立时钟、模型槽位与六阶段证据，早期工作仍可通过原身份读取；若期间其他任务占用了该工单，后续任务启动时仍按原规则处理。
@@ -60,9 +60,9 @@ ergora task prepare my-project --revision REVISION --definition successor.json
 对于统一入口创建且保存了原提交回执的任务，固定该回执的 run ID 读取事件元数据：
 
 ```bash
-ergora task events my-project TASK_ID --run-id RUN_ID --limit 20 --timeout 20
+ergora run development events my-project TASK_ID --run-id RUN_ID --limit 20 --timeout 20
 # 仅需继续翻页时，原样传入上次返回的 next_after：
-ergora task events my-project TASK_ID --run-id RUN_ID --limit 20 --after CURSOR --timeout 20
+ergora run development events my-project TASK_ID --run-id RUN_ID --limit 20 --after CURSOR --timeout 20
 ```
 
 同源只读 API 为 `GET /api/projects/ID/tasks/TASK_ID/events?run_id=RUN_ID&limit=20&after=CURSOR&timeout=20`（首次调用省略 `after`）。该入口沿用上述 Linux/WSL2 参考运行时与原提交/spec/memo 校验，不跟随其他运行。仅返回事件 ID、类型、时间戳及适用的 activity/scheduled_event/signal 关联字段，不返回原始输入、prompt、结果或 payload（事件投影不解码 payload，仅原身份校验需解码启动 spec）。`read_only: true` 与 `execution_success: null` 表明这只是事实片段。原生运行不存在返回 `runtime_status: not_found`；连接、超时、归属或游标错误均显式失败，不自动重试或重发任务。
@@ -78,9 +78,9 @@ ergora task events my-project TASK_ID --run-id RUN_ID --limit 20 --after CURSOR 
 从上述原事件中选择 Activity 类型为 `dev_submit` 的 `ACTIVITY_TASK_SCHEDULED` 事件 ID（不是 activity ID 或完成事件 ID），先读取作业目录（下方 42 仅作示例，请替换为实际 ID）：
 
 ```bash
-ergora task job my-project TASK_ID --run-id RUN_ID --event-id 42 --timeout 20
+ergora run development job my-project TASK_ID --run-id RUN_ID --event-id 42 --timeout 20
 # 从返回的 receipt.artifacts 中选择名称并保留本次 receipt_sha256；切勿传入本地路径
-ergora task job my-project TASK_ID --run-id RUN_ID --event-id 42 --artifact model-log --receipt-sha256 RECEIPT_SHA --offset 0 --limit 8192 --timeout 20
+ergora run development job my-project TASK_ID --run-id RUN_ID --event-id 42 --artifact model-log --receipt-sha256 RECEIPT_SHA --offset 0 --limit 8192 --timeout 20
 ```
 
 API 为 `GET /api/projects/ID/tasks/TASK_ID/jobs/42?run_id=RUN_ID&timeout=20`；读取文本窗口时附带 `artifact=model-log&receipt_sha256=RECEIPT_SHA&offset=0&limit=8192`。沿返回的 `artifact.next_offset` 手动续读，null 表示末尾。offset/limit 按 Unicode 字符计数（非 UTF-8 字节），默认 8,192 字符、上限 16,384，保留原全文 SHA、字节数与字符数。回执或产物字节发生变化时显式失败，避免将不同版本片段拼成同一日志。产物名称仅匹配所选原作业回执中的条目，不解析用户路径。
@@ -99,10 +99,10 @@ API 为 `GET /api/projects/ID/tasks/TASK_ID/jobs/42?run_id=RUN_ID&timeout=20`；
 
 ```bash
 # CREATION_SHA 取自 task creation 的 intent_sha256；revision 取自 project show。
-ergora task start my-project TASK_ID --revision 1 --creation-sha256 CREATION_SHA --timeout 20
-ergora task submission my-project TASK_ID
+ergora run development start my-project TASK_ID --revision 1 --creation-sha256 CREATION_SHA --timeout 20
+ergora run development submission my-project TASK_ID
 # 中断后先读取 submission，再用其原 intent_sha256 与当前项目修订显式恢复：
-ergora task resume-start my-project TASK_ID --revision 1 --intent-sha256 SUBMISSION_SHA --timeout 20
+ergora run development resume-start my-project TASK_ID --revision 1 --intent-sha256 SUBMISSION_SHA --timeout 20
 ```
 
 在正式任务页输入原任务 ID 即可查看提交记录与下一步。初始视图与 `task submission` 仅读取本地证据而不连接 Temporal，展示任务与工作流 ID、经提交回执核验的原 run ID，以及各已核验意图、尝试、回执与拒绝记录的规范 JSON SHA256 摘要（null 表示本地读取未见该记录）。
@@ -160,23 +160,23 @@ API：`POST .../tasks/TASK_ID/start`（正文 `revision`/`creation_sha256`/`time
 
 ```bash
 REQUEST_SHA256=$(sha256sum ./candidate-check.json | cut -d ' ' -f 1)
-ergora task candidate-check PROJECT OPERATION_ID --request ./candidate-check.json \
+ergora run development candidate-check PROJECT OPERATION_ID --request ./candidate-check.json \
   --request-sha256 "$REQUEST_SHA256" --revision CURRENT_REVISION --confirm
-ergora task candidate-check-status PROJECT OPERATION_ID
+ergora run development candidate-check-status PROJECT OPERATION_ID
 ```
 
 已登记执行器监听器可消费已保存请求；直接执行使用同一执行器锁。单请求模式可将 `JOB_ID` 设为返回的 `job_id`，将 `EXECUTION_STATE` 设为 `project show PROJECT` 中的 `registration.definition.execution.state_directory`，就地使用保存的信封：
 
 ```bash
-ergora reference executor --project PROJECT \
+ergora ops reference executor --project PROJECT \
   --request "$EXECUTION_STATE/requests/fixed-candidate-check/${JOB_ID%-*}/$JOB_ID.json"
 ```
 
 回复丢失后，用同一操作 ID 运行 `candidate-check-status` 读取原作业，传入返回的 SHA256 固定后续读取或请求停止：
 
 ```bash
-ergora task candidate-check-status PROJECT OPERATION_ID --job-sha256 JOB_SHA256
-ergora task candidate-check-stop PROJECT OPERATION_ID --job-sha256 JOB_SHA256 --confirm
+ergora run development candidate-check-status PROJECT OPERATION_ID --job-sha256 JOB_SHA256
+ergora run development candidate-check-stop PROJECT OPERATION_ID --job-sha256 JOB_SHA256 --confirm
 ```
 
 停止仅围栏该检查作业，`stop_requested` 记录该围栏。最终检查器启动与成功终态发布共用同一作用域准入门禁。若原时钟在工作前不可用，持久的 `body_started: false` 观察支持直接终结该原拒绝，无需重派检查器或宣称子进程清理。若原检查器终态缺失，即便 `outer_cleanup_confirmed: true`，作业仍可保持 `unknown`。以完全相同授权重复既有操作 ID 仅读取原记录（包括已存许可无可见请求时的 `request_not_observed`），原尝试与时钟仍生效。
@@ -188,11 +188,11 @@ ergora task candidate-check-stop PROJECT OPERATION_ID --job-sha256 JOB_SHA256 --
 统一入口创建且已保存原提交回执的任务可固定原运行请求协作取消。与批准相同，使用当前项目修订、稳定请求 ID 与显式确认；原因非空且最多 1,000 字符：
 
 ```bash
-ergora task cancel my-project TASK_ID --request-id stop-one --revision 1 --run-id RUN_ID --reason 'Owner requested stop' --confirm --timeout 20
-ergora task cancellation my-project TASK_ID stop-one
+ergora run development cancel my-project TASK_ID --request-id stop-one --revision 1 --run-id RUN_ID --reason 'Owner requested stop' --confirm --timeout 20
+ergora run development cancellation my-project TASK_ID stop-one
 # 中断后先读取 cancellation，再用其原 intent_sha256 恢复同一请求：
-ergora task resume-cancel my-project TASK_ID stop-one --revision 1 --intent-sha256 CANCELLATION_SHA --confirm --timeout 20
-ergora task status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development resume-cancel my-project TASK_ID stop-one --revision 1 --intent-sha256 CANCELLATION_SHA --confirm --timeout 20
+ergora run development status my-project TASK_ID --run-id RUN_ID --timeout 20
 ```
 
 `cancellation` 仅检查本地记录而不连接 Temporal。`prepared` 尚无派发检查点，显式恢复可继续原取消；`unknown` 已有检查点但投递未确认，只能在原运行历史中核对包含本次操作 SHA 的完整信号，不能仅因原因匹配就认领其他请求，且不重发。重复同一 ID 保留原原因与 actor，不生成第二个请求；切勿换 ID 绕过不确定性，先核对原运行与外部作业事实。
@@ -208,9 +208,9 @@ API：`GET/POST .../tasks/TASK_ID/cancellations/REQUEST_ID`，POST 正文含 `re
 `REVIEW_READY` 表示原候选通过了工作流要求的验证与审查，但关闭工作流不会自动释放工单租约。若采用候选，按[导出精确候选](evidence-and-export.md#导出精确候选与恢复回执)显式导出并检查回执，该入口按原规则释放适用租约。若暂不导出或只需结束本任务，先核查证据再显式对账：
 
 ```bash
-ergora task external-status my-project TASK_ID --run-id RUN_ID --timeout 20
-ergora task reconcile my-project TASK_ID --revision CURRENT_REVISION --run-id RUN_ID --confirm --timeout 20
-ergora task reconciliation my-project TASK_ID
+ergora run development external-status my-project TASK_ID --run-id RUN_ID --timeout 20
+ergora run development reconcile my-project TASK_ID --revision CURRENT_REVISION --run-id RUN_ID --confirm --timeout 20
+ergora run development reconciliation my-project TASK_ID
 ```
 
 先确认原运行闭合、原作业与可信终态回执/产物完整且无额外或未决作业。缺少正确围栏时，初次只读检查的 `external_confirmed` 仍可能为 false，且它既不发布围栏也不释放租约。仅显式 reconcile 建立原执行围栏、重核事实并释放精确 claim；缺证据保持 unknown。外部进程停止与否仍须通过实际执行器核实，可信文件回执不能替代操作系统检查。
@@ -222,10 +222,10 @@ ergora task reconciliation my-project TASK_ID
 原运行闭合后，使用当前项目修订与固定原运行显式授权围栏与外部清理核对：
 
 ```bash
-ergora task reconcile my-project TASK_ID --revision 1 --run-id RUN_ID --confirm --timeout 20
-ergora task reconciliation my-project TASK_ID
+ergora run development reconcile my-project TASK_ID --revision 1 --run-id RUN_ID --confirm --timeout 20
+ergora run development reconciliation my-project TASK_ID
 # 中断或补齐原可信回执后，用上条返回的原 intent_sha256 恢复：
-ergora task resume-reconcile my-project TASK_ID --revision 1 --intent-sha256 RECONCILIATION_SHA --confirm --timeout 20
+ergora run development resume-reconcile my-project TASK_ID --revision 1 --intent-sha256 RECONCILIATION_SHA --confirm --timeout 20
 ```
 
 仅对本控制目录统一入口创建、保留原提交回执且维持原 `local-cli` 工单归属的任务负责。对账前后均校验原运行仍为当前运行、完整原历史与已登记适配器目录；额外请求或孤立回执会阻塞接管该范围。发布原不可变围栏后，逐一确认全部历史作业的原请求、可信终态回执与哈希产物；缺失或损坏证据保持 unknown 并保留租约。可信执行器仍须遵守围栏与独立 walltime，文件协议证据不能替代系统进程扫描。所有协调者必须保持任务 ID 不可复用，不得在协议外为同一任务启动新运行。

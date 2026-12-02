@@ -559,7 +559,7 @@ def test_cli_inspection_reports_required_inventory_failure_with_nonzero_exit(tmp
     import ergora.interfaces.cli as cli
 
     with fake_pool(tmp_path) as (_pool, configuration, _child):
-        arguments = ['gpu-pool', 'inspect', '--config', str(tmp_path / 'config.json')]
+        arguments = ['ops', 'gpu-pool', 'inspect', '--config', str(tmp_path / 'config.json')]
         assert cli.main(arguments) == 0
         healthy = json.loads(capsys.readouterr().out)
         assert healthy['status'] == 'pending'

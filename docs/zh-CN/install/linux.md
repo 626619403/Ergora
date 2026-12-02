@@ -21,7 +21,7 @@ git clone --branch main https://github.com/inferiorMouse/Ergora.git
 cd Ergora
 bash scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
-ergora serve
+ergora ui web
 ```
 
 在本地登录控制台。网页资源与图组件已随 Python 包分发，无需 Node、运行时 CDN 或前端构建。安装脚本将应用装入 `~/.local/share/ergora-app/venv`，并将命令链接至 `~/.local/bin/ergora`。运行数据默认存放在独立的 `~/.local/share/ergora/` 目录；可通过 `ERGORA_HOME` 或全局 `--home` 选项指定持久目录。容器部署应持久化这些目录及业务仓库。详见[控制台登录](../operations/services.md#登录本地控制台)。
@@ -31,7 +31,7 @@ ergora serve
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install '.[web]'
-.venv/bin/ergora serve
+.venv/bin/ergora ui web
 ```
 
 在已有虚拟环境中切换到同一版本号 `0.1.0` 的新提交，或从预发布旧版 `0.2.0` 切换至 `0.1.0` 时，应先确保依赖已满足，再使用 `--force-reinstall --no-deps` 重新安装主包，以免 pip 因版本号未递增而跳过替换：
@@ -50,7 +50,7 @@ python3 -m venv .venv
 |`development`|Web、Temporal|完整六阶段需要 Linux/WSL2 参考运行时、服务与 Agent|
 |`research`|Web、Temporal、GEPA|评价器、提案器与所选资料/实验服务；按任务需要另装 GPU 工具|
 
-安装后运行 `ergora tools profiles` 查看同源配方（本地 API：`GET /api/installation-profiles`）。该描述仅是安装配方，实际状态需另行通过 `ergora tools doctor PROJECT` 与任务验收核查。安装 profile 不会启动服务、登录模型或运行训练；SDK 已安装不证明服务连通、工具已认证或结果已验证。
+安装后运行 `ergora tools profiles` 查看同源配方（本地 API：`GET /api/installation-profiles`）。该描述仅是安装配方，实际状态需另行通过 `ergora tools check PROJECT` 与任务验收核查。安装 profile 不会启动服务、登录模型或运行训练；SDK 已安装不证明服务连通、工具已认证或结果已验证。
 
 原有的 `--with-gepa` 与 `--with-temporal` 选项继续可用，并以集合形式追加到所选 profile（如 `bash scripts/install.sh --profile development --with-gepa`）。在同一目录重跑安装器可升级或补充依赖；改回较小 profile 不会自动卸载已有 SDK。若某源码特性尚未发布，先切换到维护者提供的功能分支。
 
@@ -75,7 +75,7 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$HOME/.local/share/ergora-tools/wheels" \
 当前受支持的源码准备命令为：
 
 ```bash
-ergora reference prepare-training --directory "$HOME/ergora-native/current-source" \
+ergora ops reference prepare-training --directory "$HOME/ergora-native/current-source" \
   --protocol training-executor-admission-v3
 ```
 

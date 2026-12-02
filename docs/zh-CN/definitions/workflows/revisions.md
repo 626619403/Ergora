@@ -7,8 +7,8 @@
 仅修改工作流标准正文时，先用 `show` 取得精确原版本的 `digest` 和 `definition`，将 `definition` 另存为 `new-workflow.json`，再调整版本、节点或依赖引用。将下方 `BASE_DIGEST` 替换为原包摘要：
 
 ```bash
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --check
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --check
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json
 ```
 
 `--check` 不发布版本；省略它才沿现有库发布。两者均复制完整原包；未提供资源参数时仅用 UTF-8、排序键、两空格缩进与末尾换行重写 `workflow.json`，返回候选身份、固定 `base` 与 `published`。指令、上下文、完整 Skill 树、未声明文件和空目录均保留。修改资源请使用下文资源修订或 export/edit/check/import。此入口接受完整 JSON 正文，也支持通过 `--format yaml` 读取 YAML；页面操作见下文。
@@ -46,10 +46,10 @@ HTTP 接口 `POST /api/workflow-definitions/{id}/{version}/revisions/check` 与 
 资源操作遵循与[Agent 资源修订](../resources.md#修订完整资源文件)相同的合同。准备 `resource-changes/changes.json`、`files/<包相对路径>` 与完整 `new-workflow.json`（新声明填入合法占位摘要），先预览、审阅并将建议正文保存到 `new-workflow.json`，再显式接受、检查并发布：
 
 ```bash
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --preview-resources > resource-preview.json
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
-ergora composition revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json
-ergora composition file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --preview-resources > resource-preview.json
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
+ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --document ./new-workflow.json --resources ./resource-changes --accept-candidate ./resource-preview.json
+ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
 ```
 
 显式操作在同一包内派生二进制附件、完整 Skill 树、可执行位与空目录，未改内容原样保留。文件名取自原包 `show` 响应的 `files`；窗口以 base64 返回，须按 `next_offset` 连续读取并合并全部字节。HTTP 入口为 `POST /api/workflow-definitions/{id}/{version}/revisions/preview-resources` 与 `/files/read`，请求结构及最终 `resource_changes`/`accepted_candidate` 字段与 Agent 一致。预览、检查与发布均执行完整递归准入；历史文件读取不要求后端当前可用。完整候选接受同时绑定普通附件与全部目录，正文或操作变化须重新预览；预览不提升权限也不批准执行。页面“资源与附件编辑”支持完整读取/上传文件、暂存操作与显式采用资源摘要，大变更请用 CLI 或完整导出编辑；详见[在页面修订工作流资源](#在页面修订工作流资源)。
@@ -71,7 +71,7 @@ ergora composition file kernel-delivery 1.0.0 instructions.md --base-digest BASE
 
 ### 从已发布替换版本准备父级草稿
 
-发布已编辑的 Agent 与 Workflow 定义后，运行 `ergora composition plan-revisions selection.json`。文件使用 `schema_version: 1`：`roots` 填入与影响预览相同的精确引用与授权，`replacements` 为每个已编辑定义提供精确 `base` 与 `published` 引用，`versions` 为每个受影响父级提供精确 Workflow `base` 与显式下一 `version`。
+发布已编辑的 Agent 与 Workflow 定义后，运行 `ergora workflow plan-revisions selection.json`。文件使用 `schema_version: 1`：`roots` 填入与影响预览相同的精确引用与授权，`replacements` 为每个已编辑定义提供精确 `base` 与 `published` 引用，`versions` 为每个受影响父级提供精确 Workflow `base` 与显式下一 `version`。
 
 计划校验完整父级草稿及带授权的所选根，按依赖顺序为每个父级返回一次原引用、完整新正文与已检查候选摘要。计划只读且不预留版本。按列表顺序保存各项 `definition` 并调用既有 `composition revise` 发布；在使用父级草稿前核对实际发布摘要与候选摘要。正文、回执或授权变动后须基于目标精确输入重新生成计划。
 

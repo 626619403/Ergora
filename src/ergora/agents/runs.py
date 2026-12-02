@@ -50,6 +50,39 @@ _RECALL_HEADING = '\n\nProject observations with provenance (verify their applic
 _TEMPLATE_ROLE_HEADING = '\n\nTemplate role requirements (return exactly one matching JSON object):\n'
 
 
+def _record_pre_launch_stage_timing(
+    document: dict[str, Any],
+    output: Path,
+    mode: str,
+    *,
+    error_kind: str | None = None,
+) -> None:
+    if "stage_timing" in document:
+        return
+    binding = document.get("binding")
+    backend = binding["tool"] if isinstance(binding, dict) and isinstance(binding.get("tool"), str) else "unknown"
+    timing = agents.build_pre_launch_stage_timing(
+        backend,
+        mode,
+        str(document.get("status", "failed")),
+        document.get("started") if isinstance(document.get("started"), str) else None,
+        error_kind,
+    )
+    try:
+        if output.is_dir() and not output.is_symlink():
+            document["stage_timing_sha256"] = agents.write_stage_timing(output, timing)
+            document["stage_timing"] = timing
+        else:
+            document["stage_timing"] = timing
+    except (OSError, ValueError, TypeError, RecursionError) as write_error:
+        document["stage_timing"] = {
+            "available": False,
+            "state": "write_failed",
+            "error": f"Stage timing sidecar unavailable ({type(write_error).__name__})",
+        }
+        document.pop("stage_timing_sha256", None)
+
+
 def _store(state: State, document: dict) -> None:
     with state.connect() as db:
         written = db.execute("INSERT INTO agent_runs VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET document=excluded.document "
@@ -138,6 +171,7 @@ def run_agent(state: State, project_id: str, role: str, prompt: str, timeout: in
                                       state.root / 'runs' / run_id, timeout, schema, codex_config=codex_config))
     except (OSError, ValueError) as error:
         document.update(status='failed', error=str(error))
+        _record_pre_launch_stage_timing(document, state.root / 'runs' / run_id, 'native', error_kind=type(error).__name__)
     document['finished'] = now()
     _store(state, document)
     return document
@@ -419,8 +453,10 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
     except KeyboardInterrupt:
         # SDK preflight runs before the native process owner handles Ctrl+C.
         document.update(status="cancelled", error="Agent preparation or invocation interrupted")
+        _record_pre_launch_stage_timing(document, output, mode)
     except (OSError, ValueError) as error:
         document.update(status="failed", error=str(error))
+        _record_pre_launch_stage_timing(document, output, mode, error_kind=type(error).__name__)
     finally:
         if record_lifecycle and not (output / 'process-cleanup.json').exists():
             try:
@@ -812,6 +848,62 @@ def _observe_process_start(run, saved_input, prompt):
             'process': process, 'receipt_sha256': digest}
 
 
+def _valid_unsigned_pre_launch(recorded: dict[str, Any], document: dict[str, Any], run_dir: Path) -> bool:
+    stages = recorded["stages"]
+    sidecar = run_dir / "stage-timing.json"
+    post_launch_stages = ("first_model_event", "last_successful_read", "last_output", "structured_result")
+    return (
+        not stages["startup"]["process_launched"]
+        and recorded["timing_source"] == "pre_launch"
+        and recorded["stage_durations_available"] is False
+        and all(stages[name] is None for name in post_launch_stages)
+        and not run_dir.is_symlink()
+        and not sidecar.exists()
+        and not sidecar.is_symlink()
+        and document.get("returncode") is None
+        and document.get("output") is None
+        and document.get("result") is None
+        and document.get("result_sha256") is None
+        and document.get("status") != "succeeded"
+    )
+
+
+def _observe_stage_timing(document: dict[str, Any], storage: Path, run_id: str) -> dict[str, Any]:
+    has_inline = "stage_timing" in document
+    has_digest = "stage_timing_sha256" in document
+    if not has_inline and not has_digest:
+        return {"available": False, "state": "not_recorded", "error": "No original stage timing was recorded"}
+    try:
+        if has_digest:
+            digest = document["stage_timing_sha256"]
+            contracts.validate(digest, contracts.COMPOSITION_INPUT["$defs"]["digest"], "Stage timing SHA256")
+            raw = native_sources.artifact(storage / run_id, "stage-timing.json", native_sources.PACKET_BYTES)
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise native_sources.ArtifactIdentityError("Stage timing differs from its original run SHA256")
+            parsed = agents.validate_stage_timing(
+                parse_json(raw.decode("utf-8"), "Agent stage timing", finite=True, bounded=True)
+            )
+            if has_inline and native_sources.encode(document["stage_timing"]) != native_sources.encode(parsed):
+                raise native_sources.ArtifactIdentityError(
+                    "Recorded stage timing differs from its original run artifact"
+                )
+            return {**parsed, "available": True, "state": "available", "sha256": digest, "bytes": len(raw)}
+        inline = document["stage_timing"]
+        if (
+            isinstance(inline, dict)
+            and inline.get("available") is False
+            and inline.get("state") == "write_failed"
+            and isinstance(inline.get("error"), str)
+        ):
+            return {"available": False, "state": "write_failed", "error": inline["error"]}
+        recorded = agents.validate_stage_timing(inline)
+        if not _valid_unsigned_pre_launch(recorded, document, storage / run_id):
+            raise ValueError("Run stage timing lacks its verified artifact SHA256")
+        return {**recorded, "available": True, "state": "pre_launch"}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        return {"available": False, **native_sources.observation_failure(error)}
+
+
 def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes: int = 8_388_608) -> dict:
     """Observe original composition material without current admission or redispatch."""
     contracts.validate(run_id, {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"}, "Run ID")
@@ -860,6 +952,7 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
     except (OSError, ValueError, RecursionError) as error:
         observed["prompt"] = {"available": False, **native_sources.observation_failure(error)}
     observed['process_start'] = _observe_process_start(document, observed['input'], observed['prompt'])
+    observed['stage_timing'] = _observe_stage_timing(document, storage, run_id)
     if document.get("result_sha256") is None:
         observed["result"] = {"available": False, "state": "not_recorded",
                               "error": "No original structured result identity was recorded"}

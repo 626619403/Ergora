@@ -35,10 +35,10 @@ uv pip install --python "$ERGORA_DSH_ENV/bin/python" \
 发布新的 Agent 版本并沿父引用准备新输入，保留完整祖先材料及权限上限，然后调用：
 
 ```bash
-ergora composition check-input my-project ./prepared-review --mode task-mcp
-ergora composition run-input my-project ./prepared-review --mode task-mcp --timeout 300
-ergora agent runs my-project
-ergora agent output my-project RUN_ID
+ergora workflow check-input my-project ./prepared-review --mode task-mcp
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --timeout 300
+ergora run agent runs my-project
+ergora run agent output my-project RUN_ID
 ```
 
 这里使用叶定义的完整后端配置。单独传入 `--backend deepseek-harness` 不会补充所需的解释器、服务地址和凭据变量名。只含内联材料时可显式选择 `text-only`；包含 Skill 附件时使用 `task-mcp`，并按[叶调用与完整读取核验](../definitions/workflows/leaf-calls.md)检查原回执。
@@ -47,16 +47,16 @@ ergora agent output my-project RUN_ID
 
 必须同时核对完成状态、严格 JSON/原结果 schema 以及原 MCP 连接回执；任一原生工具错误均使本次调用失败，不隐式重试或续接会话。上游可能在插件失败或断连后仍返回 completed，因此最终文本本身不能代表成功。失败或结果未知时，须先按原 run ID 检查证据再继续，不能通过新建另一次调用冒充恢复。正式六阶段执行、持久会话和其他平台须分别满足各自支持的后端合同与验收。
 
-对于使用 Chat Completions 且已完成的 `text-only` SDK 调用，`ergora composition inspect-run my-project RUN_ID` 会按原始原生结果的 SHA256 和从零开始的 assistant 事件索引核对 `native_usage`。`sdk_tokens` 保留 SDK 字段名与数值，包括 SDK 同时提供 `cacheReadTokens` 和 `inputTokens` 时的分别记录。端点省略用量或显式报告零时，SDK 会发出相同的全零计数，因此两者均显示为 `zero_or_unreported`。缺少原始用量观察的历史运行省略该字段。计费与工作流总成本需另有证据。
+对于使用 Chat Completions 且已完成的 `text-only` SDK 调用，`ergora run graph leaf my-project RUN_ID` 会按原始原生结果的 SHA256 和从零开始的 assistant 事件索引核对 `native_usage`。`sdk_tokens` 保留 SDK 字段名与数值，包括 SDK 同时提供 `cacheReadTokens` 和 `inputTokens` 时的分别记录。端点省略用量或显式报告零时，SDK 会发出相同的全零计数，因此两者均显示为 `zero_or_unreported`。缺少原始用量观察的历史运行省略该字段。计费与工作流总成本需另有证据。
 
 ### 读取已保存的原生历史
 
 在 Linux/WSL2 上，可在原调用记录页选择“读取原生历史”，逐页查看保存的输入、工具结果和模型回复。读取只访问该 run 的归档，不启动 SDK、不调用模型，也不恢复会话；其他后端报告不支持。原 stdout/stderr 查看方式保持可用。
 
 ```bash
-ergora agent output my-project RUN_ID --native-history
+ergora run agent output my-project RUN_ID --native-history
 # 下一页：使用上一页返回的 next_offset 和 revision
-ergora agent output my-project RUN_ID --native-history \
+ergora run agent output my-project RUN_ID --native-history \
   --history-offset NEXT_OFFSET --history-revision REVISION
 ```
 

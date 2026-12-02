@@ -11,7 +11,7 @@ The CLI can write complete files, explicitly delete files or add empty directori
 The output files below must use UTF-8. In Windows PowerShell 5.1, replace `> file.json` with `| Set-Content -Encoding UTF8 file.json`; see the [Windows guide](../install/windows.md#install-and-authenticate-agents) for input encoding.
 
 ```bash
-ergora agent definition show architecture-reviewer 1.0.0 > base-agent.json
+ergora workflow agents show architecture-reviewer 1.0.0 > base-agent.json
 ```
 
 Run this Python to save the original bundle digest and create `resource-changes/changes.json`, complete content files and the new document. If the version already exists, use a new unpublished version. Resource paths are relative to the entire definition bundle. Initially give new declarations a valid placeholder digest; preview returns the actual digest:
@@ -36,7 +36,7 @@ print(base["digest"])  # Replace BASE_DIGEST below
 ```
 
 ```bash
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --preview-resources > resource-preview.json
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --preview-resources > resource-preview.json
 ```
 
 Preview performs full admission without publishing. Inspect the response's `changes`, `directory_changes`, suggested `definition` and `candidate`. Save the suggested document to `new-agent.json`:
@@ -52,8 +52,8 @@ Path("new-agent.json").write_text(json.dumps(preview["definition"], ensure_ascii
 After confirming the changes, explicitly accept the candidate using the saved preview, then check and publish:
 
 ```bash
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
-ergora agent definition revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json --check
+ergora workflow agents revise architecture-reviewer 1.0.0 --base-digest BASE_DIGEST --document ./new-agent.json --resources ./resource-changes --accept-candidate ./resource-preview.json
 ```
 
 `candidate` contains both the complete bundle `digest` and the complete sorted `directories`. Changes to the document, ordinary attachments, executable bits or directories require a new preview and acceptance; the final check does not refresh resource digests automatically. Preview neither reserves a version nor grants project approval. The same candidate can be retried explicitly. If an existing object with the same digest has different directories, resource publication explicitly rejects it: increment the version and preview again. It does not add missing directories to the old object. Resource declarations and permissions are managed separately; adding a Skill grants no tool or network authority.
@@ -67,7 +67,7 @@ The HTTP equivalent is `POST .../revisions/preview-resources`, with `base_digest
 ## Read files from a pinned version
 
 ```bash
-ergora agent definition file architecture-reviewer 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
+ergora workflow agents file architecture-reviewer 1.0.0 instructions.md --base-digest BASE_DIGEST --offset 0 --limit 65536
 ```
 
 Take the file path from that version's `show` response under `files`; historical reading does not require the backend to remain callable today. The response includes the whole-file SHA, executable bits, size, byte offset, `content_base64`, `next_offset` and `complete`. Read consecutive windows using `next_offset` until null. Only a response containing all bytes starting at zero has `complete:true`; the last page of a later window cannot replace the entire file on its own. Offsets count bytes, so UTF-8 characters can cross page boundaries. Merge all bytes before strict decoding. Each page is 1–65536 bytes; empty files can also be read completely. Ordinary undeclared attachments are readable, while paths outside the bundle or absent from its file inventory are rejected.
