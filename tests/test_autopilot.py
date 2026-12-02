@@ -33,7 +33,11 @@ def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State,
     return state, repo
 
 
-def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path):
+def _deny_session_write(*_args: Any, **_kwargs: Any) -> None:
+    raise PermissionError("session write denied")
+
+
+def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state, _ = _make_project(tmp_path)
 
     # Minimal 3-line YAML config defaults to auto leaves + human final_accept
@@ -103,6 +107,11 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path)
     link.symlink_to(yaml_path)
     with pytest.raises(ValueError, match="symlink"):
         profiles.load_config_file(link)
+    with monkeypatch.context() as without_nofollow:
+        without_nofollow.delattr(os, "O_NOFOLLOW", raising=False)
+        assert profiles.load_config_file(yaml_path, require_goal=True) == cfg
+        with pytest.raises(ValueError, match="symlink"):
+            profiles.load_config_file(link)
 
     # Reject conflicting auto_accept + final_accept human gate
     with pytest.raises(ValueError, match="Conflicting policy"):
@@ -634,6 +643,7 @@ def test_fail_closed_verdict_revise_flows_paused_auto_release_budget_and_list_re
 def test_tui_resume_reload_readonly_error_cli_advance_and_supervisor_edge_cases(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ):
     state, _ = _make_project(tmp_path)
 
@@ -652,20 +662,17 @@ def test_tui_resume_reload_readonly_error_cli_advance_and_supervisor_edge_cases(
     missing_res = reloaded.handle_line("/autopilot load config does-not-exist.yaml")
     assert missing_res.status == "error"
 
-    # Read-only sessions directory must fail cleanly without mutating in-memory goal_state
+    # A denied session write leaves the pending draft intact.
     ro_state = State(tmp_path / "ro-home")
-    sessions_dir = ro_state.root / "autopilot" / "sessions"
-    sessions_dir.mkdir(parents=True)
-    sessions_dir.chmod(0o500)
-    try:
-        ro_tui = tui.TuiSession(ro_state, tui.TuiLaunchConfig(resume_session="ro-sess"), color=False)
-        ro_tui.handle_line("/goal Attempt write under read-only home")
+    ro_tui = tui.TuiSession(ro_state, tui.TuiLaunchConfig(resume_session="ro-sess"), color=False)
+    ro_tui.handle_line("/goal Attempt write under read-only home")
+    with monkeypatch.context() as denied_write:
+        denied_write.setattr(supervisor, "write_atomic_bytes", _deny_session_write)
         res = ro_tui.handle_line("/goal confirm")
-        assert res.status == "error"
-        assert ro_tui.goal_state.status == "draft"
-        assert ro_tui.goal_state.active is None
-    finally:
-        sessions_dir.chmod(0o700)
+    assert res.status == "error"
+    assert "session write denied" in res.output
+    assert ro_tui.goal_state.status == "draft"
+    assert ro_tui.goal_state.active is None
 
     # CLI advance command + Chinese pause on final_accept (no 前/后) + supervisor auto-unblock
     cfg_file = tmp_path / "adv.yaml"
@@ -688,7 +695,9 @@ def test_tui_resume_reload_readonly_error_cli_advance_and_supervisor_edge_cases(
     assert t_auto["run_status"] == "awaiting_acceptance"
 
 
-def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_hardening(tmp_path: Path):
+def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
     state, repo = _make_project(tmp_path)
 
     # P1-A: Allowlist rejects verify-evidence, tool, choose-agent, and unknown instance kinds
@@ -857,17 +866,14 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
 
     # P2-C: TUI --yes rollback leaves zero dangling draft; /autopilot does not clobber profile project; corrupt hydration safe
     ro_state = State(tmp_path / "ro-yes-home")
-    ro_sess_dir = ro_state.root / "autopilot" / "sessions"
-    ro_sess_dir.mkdir(parents=True)
-    ro_sess_dir.chmod(0o500)
-    try:
-        ro_tui = tui.TuiSession(ro_state, tui.TuiLaunchConfig(resume_session="ro-yes"), color=False)
+    ro_tui = tui.TuiSession(ro_state, tui.TuiLaunchConfig(resume_session="ro-yes"), color=False)
+    with monkeypatch.context() as denied_write:
+        denied_write.setattr(supervisor, "write_atomic_bytes", _deny_session_write)
         res = ro_tui.handle_line("/goal Auto confirm under readonly --yes")
-        assert res.status == "error"
-        assert ro_tui.goal_state.draft is None
-        assert ro_tui.goal_state.status == "inactive"
-    finally:
-        ro_sess_dir.chmod(0o700)
+    assert res.status == "error"
+    assert "session write denied" in res.output
+    assert ro_tui.goal_state.draft is None
+    assert ro_tui.goal_state.status == "inactive"
 
     # Corrupt hydration (extreme revisions / invalid types) falls back cleanly
     corrupt_sess = state.root / "autopilot" / "sessions" / "tui-bad-hydrate.json"

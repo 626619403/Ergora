@@ -1,9 +1,12 @@
+import ctypes
 import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,13 +16,108 @@ import ergora.configuration.projects as projects
 import ergora.development.native as development_native
 import ergora.improvement.evaluation as evaluation
 import ergora.improvement.kernel as kernel
+import ergora.native.files as native_files
 import ergora.native.resources as native_resources
 import ergora.operations.tools as tools
+import ergora.storage.assets as assets
 from ergora.storage.state import State
 
-pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Native Windows contracts')
+_NATIVE_WINDOWS = pytest.mark.skipif(os.name != 'nt', reason='Native Windows contracts')
 
 
+@pytest.fixture
+def windows_file_api(monkeypatch):
+    api = Mock()
+    api.CreateFileW.return_value = 101
+    api.GetFileInformationByHandleEx.return_value = 1
+    api.CloseHandle.return_value = 1
+    convert = Mock()
+    crt = ModuleType('msvcrt')
+    monkeypatch.setattr(crt, 'open_osfhandle', convert, raising=False)
+    monkeypatch.setitem(sys.modules, 'msvcrt', crt)
+    monkeypatch.setattr(ctypes, 'WinDLL', Mock(return_value=api), raising=False)
+    monkeypatch.setattr(ctypes, 'get_last_error', lambda: 5, raising=False)
+    monkeypatch.setattr(ctypes, 'WinError', lambda code: OSError(code, 'Simulated Windows API failure'), raising=False)
+    monkeypatch.setattr(os, 'O_BINARY', 0x8000, raising=False)
+    platform = SimpleNamespace(platform='win32')
+    monkeypatch.setattr(assets, 'sys', platform)
+    monkeypatch.setattr(native_files, 'sys', platform)
+    return api, convert
+
+
+def test_windows_nofollow_rejects_nul_before_native_path_conversion(tmp_path, windows_file_api):
+    api, convert = windows_file_api
+    path = tmp_path / 'prefix.json\0suffix'
+    with pytest.raises(ValueError, match='embedded null'):
+        assets.open_windows_nofollow_fd(path, share_write=True)
+    api.CreateFileW.assert_not_called()
+    convert.assert_not_called()
+
+
+@pytest.mark.parametrize('failure', ['reparse', 'attributes', 'crt'])
+def test_windows_control_input_rejects_unsafe_handle_and_closes_it(tmp_path, windows_file_api, failure):
+    api, convert = windows_file_api
+    path = tmp_path / 'ordinary-name.json'
+    path.write_bytes(b'original bytes')
+    if failure == 'reparse':
+        def reparse_attributes(_handle, _kind, out, _size):
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_uint32))[0] = 0x400
+            return 1
+
+        api.GetFileInformationByHandleEx.side_effect = reparse_attributes
+        expected_error = ValueError
+    else:
+        expected_error = OSError
+        if failure == 'attributes':
+            api.GetFileInformationByHandleEx.return_value = 0
+        else:
+            convert.side_effect = OSError('Simulated CRT conversion failure')
+    with pytest.raises(expected_error):
+        assets.read_regular_bytes(path, max_bytes=128)
+    api.CreateFileW.assert_called_once_with(str(path), 0x80000000, 3, None, 3, 0x00200000, None)
+    api.CloseHandle.assert_called_once_with(101)
+    if failure == 'crt':
+        convert.assert_called_once_with(101, os.O_RDONLY | os.O_BINARY)
+    else:
+        convert.assert_not_called()
+
+
+@pytest.mark.parametrize('contract,share_mode', [(False, 3), (True, 1)])
+@pytest.mark.parametrize('limit', [3, 4])
+def test_windows_bounded_read_transfers_handle_to_crt(tmp_path, monkeypatch, windows_file_api, contract, share_mode, limit):
+    api, convert = windows_file_api
+    path = tmp_path.resolve() / 'read.json'
+    raw = b'a\r\nb'
+    path.write_bytes(raw)
+    opened = []
+
+    def open_file(_handle, _flags):
+        fd = os.open(path, os.O_RDONLY | os.O_BINARY) if os.name == 'nt' else os.open(path, os.O_RDONLY)
+        opened.append(fd)
+        return fd
+
+    convert.side_effect = open_file
+    if contract:
+        monkeypatch.syspath_prepend(str(native_resources.ROOT / 'platform/upstream/platform'))
+
+    def read():
+        if contract:
+            return native_files.read_windows_contract(path, limit)
+        return assets.read_regular_bytes(path, max_bytes=limit)
+
+    if limit < len(raw):
+        with pytest.raises(ValueError, match='size limit|byte limit'):
+            read()
+    else:
+        assert read() == raw
+    api.CreateFileW.assert_called_once_with(str(path), 0x80000000, share_mode, None, 3, 0x00200000, None)
+    convert.assert_called_once_with(101, os.O_RDONLY | os.O_BINARY)
+    api.CloseHandle.assert_not_called()
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+
+
+@_NATIVE_WINDOWS
 def test_windows_default_data_and_explicit_home(tmp_path, monkeypatch):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
     monkeypatch.delenv('ERGORA_HOME', raising=False)
@@ -28,6 +126,7 @@ def test_windows_default_data_and_explicit_home(tmp_path, monkeypatch):
     assert State().root == tmp_path / 'custom'
 
 
+@_NATIVE_WINDOWS
 def test_linux_only_tools_and_reference_fail_with_wsl_guidance(tmp_path):
     repo = tmp_path / 'repo'
     subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
@@ -47,6 +146,7 @@ def test_linux_only_tools_and_reference_fail_with_wsl_guidance(tmp_path):
     assert not kernel.listing(state, 'demo')
 
 
+@_NATIVE_WINDOWS
 def test_legacy_codepage_does_not_change_unicode_memory_and_skill_files(tmp_path):
     root = tmp_path / '中文 profile'
     root.mkdir()
@@ -80,12 +180,14 @@ print(json.dumps({'digest':skill_assets.get(state,'demo',item['digest'])['digest
     assert len(json.loads(result.stdout)['digest']) == 64
 
 
+@_NATIVE_WINDOWS
 def test_container_override_cannot_disable_native_windows_sandbox(tmp_path):
     with pytest.raises(ValueError, match='native Codex sandbox'):
         agents.invoke({'tool': 'codex', 'sandbox': 'current-container'}, 'implementer', 'fixture',
                       tmp_path, tmp_path / 'output', 5)
 
 
+@_NATIVE_WINDOWS
 def test_windows_evaluator_uses_project_relative_native_executable(tmp_path):
     repo = tmp_path / 'repo'
     subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
@@ -106,6 +208,7 @@ def test_windows_evaluator_uses_project_relative_native_executable(tmp_path):
         evaluation.register(state, 'demo', {**manifest, 'evaluator_argv': [str(batch)]})
 
 
+@_NATIVE_WINDOWS
 def test_native_workflow_compilation_conversion_and_immutable_export(tmp_path):
     example = native_resources.ROOT / 'platform/upstream/platform/task-types/repository-governance/examples/request.json'
     request = json.loads(example.read_text(encoding='utf-8'))

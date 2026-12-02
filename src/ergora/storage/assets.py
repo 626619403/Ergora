@@ -15,6 +15,10 @@ from typing import Any
 INPUT_LIMIT = 1_048_576
 
 
+class WindowsReparsePointError(ValueError):
+    """The opened Windows handle names a reparse point."""
+
+
 def canonical_json_bytes(value: object) -> bytes:
     """Encode structured JSON deterministically without NaN/Infinity."""
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -164,19 +168,54 @@ def write_atomic_text(path: Path, content: str, *, mode: int = 0o600, exclusive:
     write_atomic_bytes(path, content.encode('utf-8'), mode=mode, exclusive=exclusive)
 
 
-def read_regular_bytes(path: Path, *, max_bytes: int | None = None) -> bytes:
-    """Read a regular non-symlink file using O_NOFOLLOW, O_NONBLOCK and fstat verification."""
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+def open_windows_nofollow_fd(path: Path, *, share_write: bool) -> int:
+    """Open the final Windows path without traversing a reparse point, then transfer it to the CRT."""
+    if sys.platform != 'win32':
+        raise OSError('Windows file opening requires Windows')
+    name = str(path)
+    if '\0' in name:
+        raise ValueError('File path contains an embedded null character')
+    import msvcrt
+
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    handle = ctypes.c_void_p
+    api.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                               handle, ctypes.c_uint32, ctypes.c_uint32, handle]
+    api.CreateFileW.restype = handle
+    api.GetFileInformationByHandleEx.argtypes = [handle, ctypes.c_int, handle, ctypes.c_uint32]
+    api.GetFileInformationByHandleEx.restype = ctypes.c_int
+    api.CloseHandle.argtypes = [handle]
+    api.CloseHandle.restype = ctypes.c_int
+    # The ordinary CRT read shares reads and writes. Frozen contracts share only reads.
+    share_mode = 3 if share_write else 1
+    # GENERIC_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+    native = api.CreateFileW(name, 0x80000000, share_mode, None, 3, 0x00200000, None)
+    if native == handle(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
-        descriptor = os.open(path, flags)
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise ValueError(f'Refusing symlink path: {path.name}') from error
-        raise
+        # FileAttributeTagInfo contains two DWORDs: attributes and reparse tag.
+        attributes = (ctypes.c_uint32 * 2)()
+        if not api.GetFileInformationByHandleEx(native, 9, ctypes.byref(attributes), ctypes.sizeof(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if attributes[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise WindowsReparsePointError(f'Refusing symlink or reparse point: {path.name}')
+        descriptor = msvcrt.open_osfhandle(native, os.O_RDONLY | os.O_BINARY)
+        native = None  # Only the CRT closes the handle after a successful transfer.
+        return descriptor
+    finally:
+        if native is not None:
+            api.CloseHandle(native)
+
+
+def read_regular_bytes(path: Path, *, max_bytes: int | None = None) -> bytes:
+    """Read a bounded regular file while refusing symlinks and reparse points."""
+    descriptor, expected = _open_regular_fd(path)
     with os.fdopen(descriptor, 'rb') as stream:
         details = os.fstat(stream.fileno())
         if not stat.S_ISREG(details.st_mode):
             raise ValueError(f'Expected a regular file: {path.name}')
+        if expected is not None and (not os.path.samestat(expected, details) or is_link(path)):
+            raise ValueError(f'File identity changed during open: {path.name}')
         if max_bytes is not None:
             if details.st_size > max_bytes:
                 raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
@@ -185,6 +224,28 @@ def read_regular_bytes(path: Path, *, max_bytes: int | None = None) -> bytes:
                 raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
             return raw
         return stream.read()
+
+
+def _open_regular_fd(path: Path) -> tuple[int, os.stat_result | None]:
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    expected = None
+    windows = sys.platform == 'win32'
+    if windows or not nofollow:
+        expected = path.lstat()
+        if is_link(path) or not stat.S_ISREG(expected.st_mode):
+            raise ValueError(f'Expected a regular non-symlink file: {path.name}')
+    if windows:
+        # Directory-entry metadata can lack a file ID. The Win32 handle still checks the reparse tag.
+        identity = expected if expected is not None and expected.st_ino else None
+        return open_windows_nofollow_fd(path, share_write=True), identity
+    flags = os.O_RDONLY | nofollow | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f'Refusing symlink path: {path.name}') from error
+        raise
+    return descriptor, expected
 
 
 def decode_record(raw: bytes) -> dict:

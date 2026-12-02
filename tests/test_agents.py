@@ -2847,6 +2847,7 @@ def test_codex_composition_policy_inference_routing_exposes_default_vs_explicit_
     fake_home = tmp_path / 'fake-home'
     fake_home.mkdir()
     monkeypatch.setenv('HOME', str(fake_home))
+    monkeypatch.setenv('USERPROFILE', str(fake_home))
     explicit_cfg = fake_home / 'explicit.toml'
     explicit_cfg.write_text(
         'model_provider = "custom_gw"\n'
@@ -2962,14 +2963,19 @@ def test_codex_restricted_config_rejects_invalid_types_and_literal_credentials(t
     assert 'sk-live-' not in str(exc_info.value)
 
 
-def test_codex_invalid_tilde_config_path_raises_value_error():
+def test_codex_invalid_tilde_config_path_raises_value_error(monkeypatch):
     from ergora.agents import backends as agent_backends
+
+    def fail_home_expansion(path: Path) -> Path:
+        raise RuntimeError(f'Could not expand home directory in {path}')
 
     adapter = agent_backends.for_binding(
         {'tool': 'codex'}, {'codex': {'config': '~nonexistent_ergora_user_99999/codex.toml'}}
     )
-    with pytest.raises(ValueError, match='Invalid Codex configuration path'):
+    monkeypatch.setattr(Path, 'expanduser', fail_home_expansion)
+    with pytest.raises(ValueError, match='Invalid Codex configuration path') as error:
         adapter.inference_routing('text-only')
+    assert isinstance(error.value.__cause__, RuntimeError)
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Persistent native sessions require Linux/WSL2')

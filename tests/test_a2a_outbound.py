@@ -24,6 +24,9 @@ from ergora.agents import a2a_client, a2a_codex_peer
 from ergora.runtime import landlock
 
 _TEST_TOKEN = secrets.token_hex(24)
+_REQUIRES_POSIX_PEER = pytest.mark.skipif(
+    os.name != "posix", reason="Local Codex A2A peer requires POSIX descriptors and process groups"
+)
 
 
 def _child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -121,6 +124,49 @@ def test_url_token_strict_json_and_agent_card_security_validation():
     with pytest.raises(a2a_client.A2ATransportError, match="A2A 1.0 JSONRPC"):
         a2a_client.validate_agent_card(bad_ver_card, "http://127.0.0.1:9000")
 
+    for bad in (float("nan"), float("inf"), float("-inf"), 0, -1, True):
+        with pytest.raises(ValueError):
+            a2a_client.A2AClient("http://127.0.0.1:9999", _TEST_TOKEN, timeout=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="invalid port"):
+        a2a_client.check_origin_url("http://127.0.0.1:99999")
+    with pytest.raises(ValueError, match="control"):
+        a2a_client.check_origin_url("http://127.0.0.1:8080\n")
+    with pytest.raises(ValueError, match="query"):
+        a2a_client.check_origin_url("http://127.0.0.1:8080?")
+    with pytest.raises(ValueError, match="fragment"):
+        a2a_client.check_origin_url("http://127.0.0.1:8080#")
+    fake_task = a2a_client.parse_a2a_task(
+        {
+            "id": "t1",
+            "contextId": "c1",
+            "status": {"state": "TASK_STATE_COMPLETED"},
+            "metadata": {"merge_authorized": "false"},
+        }
+    )
+    assert fake_task.merge_authorized is False
+
+
+def test_local_peer_rejects_native_windows_before_binding(tmp_path, monkeypatch, capsys):
+    config = a2a_codex_peer.CodexPeerConfig(workspace=tmp_path, bearer_token=_TEST_TOKEN)
+    ready_file = tmp_path / "ready.json"
+
+    def forbid_start(*args, **kwargs):
+        pytest.fail("Unsupported native Windows peer tried to start")
+
+    with monkeypatch.context() as platform:
+        platform.setattr(os, "name", "nt")
+        platform.setattr(a2a_codex_peer.ThreadingHTTPServer, "__init__", forbid_start)
+        platform.setattr(a2a_codex_peer.subprocess, "Popen", forbid_start)
+        platform.delenv("ERGORA_A2A_PEER_TOKEN", raising=False)
+        with pytest.raises(ValueError, match="WSL2"):
+            a2a_codex_peer.CodexA2AServer(config)
+        with pytest.raises(SystemExit) as refusal:
+            a2a_codex_peer.main(["--workspace", str(tmp_path), "--ready-file", str(ready_file)])
+    assert refusal.value.code == 2
+    output = capsys.readouterr()
+    assert "WSL2" in output.err and not output.out
+    assert not ready_file.exists()
+
 
 def test_client_rejects_http_redirect_without_forwarding_credentials():
     seen_auth: list[str | None] = []
@@ -150,6 +196,7 @@ def test_client_rejects_http_redirect_without_forwarding_credentials():
         thread.join(timeout=5.0)
 
 
+@_REQUIRES_POSIX_PEER
 def test_peer_guard_enforces_auth_version_encoding_size_json_and_idempotency(tmp_path):
     echo_cmd = (sys.executable, "-c", "import sys; print('echo:' + sys.stdin.read().strip())")
     with _running_peer(tmp_path, worker_cmd=echo_cmd) as (server, client):
@@ -217,6 +264,7 @@ def test_peer_guard_enforces_auth_version_encoding_size_json_and_idempotency(tmp
         assert done.merge_authorized is False
 
 
+@_REQUIRES_POSIX_PEER
 def test_inactivity_watchdog_keeps_active_worker_alive_and_kills_stalled_worker(tmp_path):
     active_script = (
         "import sys, time\n"
@@ -246,6 +294,7 @@ def test_inactivity_watchdog_keeps_active_worker_alive_and_kills_stalled_worker(
         assert failed.metadata["stop_confirmed"] is True
 
 
+@_REQUIRES_POSIX_PEER
 def test_independent_process_codex_peer_end_to_end_and_real_cancel_stop(tmp_path):
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -355,6 +404,7 @@ def test_independent_process_codex_peer_end_to_end_and_real_cancel_stop(tmp_path
             peer_proc.wait(timeout=5.0)
 
 
+@_REQUIRES_POSIX_PEER
 def test_b3_security_regressions_symlink_escape_token_leak_and_localhost_origin(tmp_path):
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -494,29 +544,8 @@ def test_b3_security_regressions_symlink_escape_token_leak_and_localhost_origin(
             peer_proc.wait(timeout=5.0)
 
 
-def test_b3_watchdog_eof_hang_sigterm_ignoring_grandchild_and_finite_validation(tmp_path):
-    # P1 #7 + P2 #9: finite timeout / bool / port / merge_authorized strictness
-    for bad in (float("nan"), float("inf"), float("-inf"), 0, -1, True):
-        with pytest.raises(ValueError):
-            a2a_client.A2AClient("http://127.0.0.1:9999", _TEST_TOKEN, timeout=bad)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="invalid port"):
-        a2a_client.check_origin_url("http://127.0.0.1:99999")
-    with pytest.raises(ValueError, match="control"):
-        a2a_client.check_origin_url("http://127.0.0.1:8080\n")
-    with pytest.raises(ValueError, match="query"):
-        a2a_client.check_origin_url("http://127.0.0.1:8080?")
-    with pytest.raises(ValueError, match="fragment"):
-        a2a_client.check_origin_url("http://127.0.0.1:8080#")
-    fake_task = a2a_client.parse_a2a_task(
-        {
-            "id": "t1",
-            "contextId": "c1",
-            "status": {"state": "TASK_STATE_COMPLETED"},
-            "metadata": {"merge_authorized": "false"},
-        }
-    )
-    assert fake_task.merge_authorized is False
-
+@_REQUIRES_POSIX_PEER
+def test_b3_watchdog_eof_hang_sigterm_ignoring_grandchild(tmp_path):
     # P1 #4: EOF-then-hang must still trigger inactivity timeout promptly
     eof_hang = "import os, time; os.close(1); os.close(2); time.sleep(30)"
     with _running_peer(tmp_path, worker_cmd=(sys.executable, "-c", eof_hang), inactivity_timeout=0.35) as (_, client):

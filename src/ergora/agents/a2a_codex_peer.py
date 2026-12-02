@@ -98,6 +98,14 @@ def _format_origin(host: str, port: int) -> str:
     return f"http://{bracketed}:{port}"
 
 
+def _require_peer_platform() -> None:
+    if os.name != "posix":
+        raise ValueError(
+            "The local Codex A2A peer requires POSIX process groups and directory descriptors. "
+            "Start the peer on Linux or in WSL2."
+        )
+
+
 @dataclass(frozen=True)
 class CodexPeerConfig:
     workspace: Path
@@ -369,6 +377,7 @@ class CodexPeerRuntime:
     """Thread-safe A2A 1.0 task coordinator backed by local Codex child processes."""
 
     def __init__(self, config: CodexPeerConfig) -> None:
+        _require_peer_platform()
         self.config = config
         self._lock = threading.Lock()
         self._tasks: dict[str, _TaskRecord] = {}
@@ -972,7 +981,12 @@ def _token_from_env(env_name: str) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        _require_peer_platform()
+    except ValueError as error:
+        parser.error(str(error))
     bearer_token = _token_from_env(args.token_env)
     os.environ.pop(args.token_env, None)
     config = CodexPeerConfig(
