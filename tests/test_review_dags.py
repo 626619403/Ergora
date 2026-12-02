@@ -150,7 +150,7 @@ def preparation_graph(base, request):
     document = definition('preparation-groups', [child(stage, ref(saved, 'workflow'))
                                                for stage, saved in stages.items()])
     graph = compile_graph(base, document)
-    selection = {'protocol': 'preparation-dag-v1', 'mode': 'text-only', 'repository_paths': ['src'],
+    selection = {'protocol': 'preparation-dag', 'mode': 'text-only', 'repository_paths': ['src'],
         **{stage: {'instance': 'root/' + stage, 'coordinator': 'root/' + stage + '/coordinator'} for stage in stages}}
     return graph, selection
 

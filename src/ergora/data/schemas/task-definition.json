@@ -7,14 +7,15 @@
     "task_id",
     "task_type",
     "issue_id",
-    "input",
-    "composition",
-    "budget"
+    "input"
   ],
   "properties": {
     "schema_version": {
       "type": "integer",
-      "const": 8
+      "enum": [
+        1,
+        8
+      ]
     },
     "task_id": {
       "type": "string",
@@ -53,7 +54,7 @@
       ],
       "properties": {
         "review_protocol": {
-          "const": "dag-v1"
+          "const": "dag"
         },
         "manifest": {
           "type": "string",
@@ -131,7 +132,7 @@
           ],
           "properties": {
             "protocol": {
-              "const": "work-units-v2"
+              "const": "work-units"
             },
             "instance": {
               "type": "string",
@@ -165,7 +166,7 @@
           ],
           "properties": {
             "protocol": {
-              "const": "preparation-dag-v1"
+              "const": "preparation-dag"
             },
             "inventory": {
               "$ref": "#/$defs/preparation_stage"
@@ -201,7 +202,7 @@
           ],
           "properties": {
             "protocol": {
-              "const": "six-stage-v1"
+              "const": "six-stage"
             },
             "instance": {
               "type": "string",
@@ -231,31 +232,96 @@
     "amendment": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["project", "project_revision", "change", "definition_sha256", "predecessor"],
+      "required": [
+        "project",
+        "project_revision",
+        "change",
+        "definition_sha256",
+        "predecessor"
+      ],
       "properties": {
-        "project": {"type": "string", "minLength": 1},
-        "project_revision": {"type": "integer", "minimum": 1},
-        "change": {"type": "string", "maxLength": 4000, "pattern": "\\S"},
-        "definition_sha256": {"$ref": "#/$defs/sha256"},
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "project_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "change": {
+          "type": "string",
+          "maxLength": 4000,
+          "pattern": "\\S"
+        },
+        "definition_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
         "predecessor": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["task_id", "workflow_id", "run_id", "creation_sha256", "submission_sha256", "request_sha256",
-                       "admission_sha256", "budget_sha256", "history_jobs_sha256", "evidence_sha256",
-                       "release_evidence_sha256", "plan_receipt_sha256"],
+          "required": [
+            "task_id",
+            "workflow_id",
+            "run_id",
+            "creation_sha256",
+            "submission_sha256",
+            "request_sha256",
+            "admission_sha256",
+            "budget_sha256",
+            "history_jobs_sha256",
+            "evidence_sha256",
+            "release_evidence_sha256",
+            "plan_receipt_sha256"
+          ],
           "properties": {
-            "task_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"},
-            "workflow_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "run_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "creation_sha256": {"$ref": "#/$defs/sha256"},
-            "submission_sha256": {"$ref": "#/$defs/sha256"},
-            "request_sha256": {"$ref": "#/$defs/sha256"},
-            "admission_sha256": {"$ref": "#/$defs/sha256"},
-            "budget_sha256": {"$ref": "#/$defs/sha256"},
-            "history_jobs_sha256": {"$ref": "#/$defs/sha256"},
-            "evidence_sha256": {"$ref": "#/$defs/sha256"},
-            "release_evidence_sha256": {"$ref": "#/$defs/sha256"},
-            "plan_receipt_sha256": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]}
+            "task_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+            },
+            "workflow_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "run_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "creation_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "submission_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "request_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "admission_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "budget_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "history_jobs_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "evidence_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "release_evidence_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "plan_receipt_sha256": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/sha256"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           }
         }
       }
@@ -303,14 +369,41 @@
         "shared_case": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["library", "id", "revision", "sha256", "instance", "require_current"],
+          "required": [
+            "library",
+            "id",
+            "revision",
+            "sha256",
+            "instance",
+            "require_current"
+          ],
           "properties": {
-            "library": {"type": "string", "minLength": 1, "maxLength": 4096},
-            "id": {"type": "string", "maxLength": 64, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
-            "revision": {"type": "integer", "minimum": 1, "maximum": 999999999},
-            "sha256": {"$ref": "#/$defs/sha256"},
-            "instance": {"type": "string", "minLength": 1, "maxLength": 2048},
-            "require_current": {"type": "boolean"}
+            "library": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "id": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "instance": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "require_current": {
+              "type": "boolean"
+            }
           }
         },
         "memories": {
@@ -366,7 +459,11 @@
         }
       },
       "anyOf": [
-        {"required": ["shared_case"]},
+        {
+          "required": [
+            "shared_case"
+          ]
+        },
         {
           "properties": {
             "memories": {
@@ -384,9 +481,12 @@
       ]
     }
   },
-  "title": "Ergora budgeted native preparation DAG task",
+  "title": "Ergora formal task definition",
   "$defs": {
-    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
     "preparation_stage": {
       "type": "object",
       "additionalProperties": false,
@@ -407,5 +507,56 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 8
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "composition",
+          "budget"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "composition"
+              ]
+            },
+            {
+              "required": [
+                "budget"
+              ]
+            },
+            {
+              "required": [
+                "source"
+              ]
+            },
+            {
+              "required": [
+                "context"
+              ]
+            },
+            {
+              "required": [
+                "amendment"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
 }

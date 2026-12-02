@@ -3,13 +3,13 @@
     "kind": "workflow",
     "id": "ergora-training-proposal",
     "version": "4.2.17",
-    "digest": "5f17fc0c5581da395ff283cf62b68442c1a0eaf09a41f7c41e310b9fc12a0033"
+    "digest": "137bee26ceb64cd86a06e90c7f7aba3592593a858c08b7abc05ac6d930fe0531"
   },
   "policy_files": {
     "skills/ergora-bottleneck-optimization/SKILL.md": {
-      "sha256": "c4a203c94901ce9504b9a3bbabf22c36fe2fa7f3f7ebd136de5323780dcd0dd9",
+      "sha256": "094f8f5233d2903253b6022cb47ee82ba710a886b11801290144ac18af8cff9a",
       "executable_bits": 0,
-      "bytes": 11228
+      "bytes": 11225
     },
     "skills/ergora-bottleneck-optimization/references/direction-catalog.md": {
       "sha256": "1361cc1bf6e4e0699309c16028156f24ceba877a015c637b3aa800bbfb1f2319",
@@ -42,31 +42,31 @@
       "kind": "workflow",
       "id": "ergora-development-preparation",
       "version": "1.3.3",
-      "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+      "digest": "e320f9bddec9ca8d00c3129cfe486b0b52f7982f7e5e555006bda26c9ade87ee"
     },
     "plan": {
       "kind": "workflow",
       "id": "ergora-development-preparation",
       "version": "1.3.3",
-      "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+      "digest": "e320f9bddec9ca8d00c3129cfe486b0b52f7982f7e5e555006bda26c9ade87ee"
     },
     "preparation": {
       "kind": "workflow",
       "id": "ergora-development-preparation",
       "version": "1.3.3",
-      "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+      "digest": "e320f9bddec9ca8d00c3129cfe486b0b52f7982f7e5e555006bda26c9ade87ee"
     },
     "review": {
       "kind": "workflow",
       "id": "ergora-delivery-review",
       "version": "1.2.8",
-      "digest": "5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40"
+      "digest": "a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7"
     },
     "delivery": {
       "kind": "workflow",
       "id": "ergora-large-change-delivery",
       "version": "1.5.9",
-      "digest": "2c0d21fdb150d0e207f7b52602b362578562599b53a59ba31d3a69ca591e5ed7"
+      "digest": "15840b13575891bcb4fcb3cdb2c45a9f50a4417c4af13480c9a03032045df0c8"
     },
     "root": {
       "kind": "workflow",
@@ -80,37 +80,37 @@
       "kind": "workflow",
       "id": "ergora-optimization-inventory",
       "version": "1.1.3",
-      "digest": "bbf70769f154dd89c6c650a3c553858b0df067aad222259f758b6c2284fe09c9"
+      "digest": "10cbabf33420d4d7de2a1ded60aac94de55194c51cf664e420a5debd3252d5aa"
     },
     "plan": {
       "kind": "workflow",
       "id": "ergora-optimization-plan",
       "version": "1.1.3",
-      "digest": "f30edfea8bf549e91d4eab27a19f75d5f956a1f784aee66cdf4b7024eadfe824"
+      "digest": "34f30331a690b579260c2b4dc0bd9fa91bc1987c24b5552a8a74c18e6381b72f"
     },
     "preparation": {
       "kind": "workflow",
       "id": "ergora-development-preparation",
       "version": "1.4.3",
-      "digest": "de0fe06b06717f404343575ec9f0562ccc82a2933aec6b78a6e06c8c807076f1"
+      "digest": "c8a4493778edb248b5d3a2913890cc3b4c2d77417440a59749f743a230253612"
     },
     "review": {
       "kind": "workflow",
       "id": "ergora-delivery-review",
       "version": "1.3.8",
-      "digest": "b78fe6ba3bd23796e91d1db1e1f04d67125177bea412e6f75297ddcb75e9758f"
+      "digest": "e98050fe0dff72547a59c68b87c85f6eb03937517c50f92a0d7f08f4fbad3cd7"
     },
     "delivery": {
       "kind": "workflow",
       "id": "ergora-large-change-delivery",
       "version": "1.6.14",
-      "digest": "f7a310c74453c465970f126370a26810d13707b453b7d6dcc60bec7dcaeb0ac4"
+      "digest": "f4ebdc5af1f6373e7d2b6107afabb7466d05037b0a1eeb73033b017de7394040"
     },
     "root": {
       "kind": "workflow",
       "id": "ergora-selected-moe-development",
       "version": "1.1.14",
-      "digest": "2e9993641fd7d8a904e4b1f464fd291f544a684d7f9b1cb1562ff081e03982a9"
+      "digest": "44dd45dbee5bca2cecb217e29f1acc1836b4857c678b0ebbfa61450c13a2af21"
     }
   }
 }

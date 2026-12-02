@@ -310,7 +310,7 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 |optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.2`|受限症状/兼容读取专家与本地测试设计及测量提案；实际 profile 采集仍归原所有者|
 |training-flow-map|`ergora-training-flow-map`|只读 `root/map` 独立产出算法/执行依赖图谱、状态生命周期与可证伪冗余假设；不自动触发下游专家或训练执行|
 |evidence-report|`ergora-evidence-report`|只读 `root/author` 生成绑定来源的 Markdown/静态 HTML 报告；保留原证据、运行记录与独立审查/放行|
-|optimization-report|`ergora-evidence-report@2.0.2`|同一只读作者接口，附专用优化 Skill 与完整模板上下文：源码流程/冗余 → 可比结果 → 诊断/决定；仅使用明确提供的证据|
+|optimization-report|`ergora-optimization-report`|同一只读作者接口，附专用优化 Skill 与完整模板上下文：源码流程/冗余 → 可比结果 → 诊断/决定；仅使用明确提供的证据|
 |pretraining-review|`ergora-pretraining-review` 1.1.8|原通用三路审查并列预训练专家，required/all-join；四叶共同继承共享后端指导；领域叶可独立调用|
 |posttraining-review|`ergora-posttraining-review` 1.1.8|原通用三路审查并列后训练专家，required/all-join；四叶共同继承共享后端指导；领域叶可独立调用|
 
@@ -326,9 +326,9 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 
 交付祖先提供语义所有权、当前接口、暴露失败的检查、最小提交范围与候选绑定证据等开发规则，每位写者在返回前自检所负责改动。三个开发 preset 共享同一准备默认阵容：`ergora-refactoring-engineer` 担任模块专家，`ergora-compatibility-validator` 担任兼容校验专家，以及各组标准协调者；每组含 3 个实际模型叶。其 Agent 级规划下限为 `gpt-6.2-sol/max`，同样适用于这些可复用 Agent 的工作调用。任务特定的专家选择须在冻结前显式修订，仅凭任务类型名不会切换共享图。[开发专家示例](../../../../examples/composition/development-specialists/README.md)通过真实回执发布跨端修订，共 5 盘点 + 5 规划 + 4 工作 + 3 审查 = 17 槽位。新增必需或建议审查叶会按实际数量增加有限预算。
 
-在显式预览授权下，按[保存和分享完整组合](#保存和分享完整组合)执行 `prepare-manifest` 并代入上述根 ID/版本。正式开发选择沿用[work-units-v2](contracts.md#专长写者与原工作单元)，在所选原生实例内使用 `root/development/work` 与 `root/development/review`；单元 ID 直接映射到同名叶（如 `contract` → `root/development/work/contract`）。通过 `templates copy` 获取的领域输入包含对应单元 ID、路径与依赖；更改单元关系时须同步修订对应工作子模板。工作区写调用仍要求每位写者显式选择受信任的 `current-container`，导入组合不会自动选择该边界。
+在显式预览授权下，按[保存和分享完整组合](#保存和分享完整组合)执行 `prepare-manifest` 并代入上述根 ID/版本。正式开发选择沿用[work-units](contracts.md#专长写者与原工作单元)，在所选原生实例内使用 `root/development/work` 与 `root/development/review`；单元 ID 直接映射到同名叶（如 `contract` → `root/development/work/contract`）。通过 `templates copy` 获取的领域输入包含对应单元 ID、路径与依赖；更改单元关系时须同步修订对应工作子模板。工作区写调用仍要求每位写者显式选择受信任的 `current-container`，导入组合不会自动选择该边界。
 
-`refactoring` 使用[原生六阶段选择](../../development/preparation.md#使用重构配方)：实例为 `root/development`，内部包含 work/review，准备阶段也由独立专家会话执行。其[完整任务示例](../../../../examples/composition/refactoring/task.example.json)提供 definition8、单元分配、预算与显式写者信任，需替换为真实基线、调用方、范围、验收标准与 manifest。父 Skill 提供仓库约定、真实调用方与测试接缝指导；原任务类型保持不变。目录中的 `development-v5` 是既有页面的开发类别标签，实际执行合同由任务定义决定，该标签不会把新任务降级为 input5。图形化任务向导可选择原生六阶段、[准备与预算](../../development/preparation.md)，经 definition8 生成 input12。
+`refactoring` 使用[原生六阶段选择](../../development/preparation.md#使用重构配方)：实例为 `root/development`，内部包含 work/review，准备阶段也由独立专家会话执行。其[完整任务示例](../../../../examples/composition/refactoring/task.example.json)提供任务定义、单元分配、预算与显式写者信任，需替换为真实基线、调用方、范围、验收标准与 manifest。父 Skill 提供仓库约定、真实调用方与测试接缝指导；原任务类型保持不变。目录中的 `development` 类别标签表示原生六阶段开发预设，实际执行合同由任务定义决定。图形化任务向导可选择原生六阶段以及[准备与预算](../../development/preparation.md)。
 
 训练组合的 `root/analysis/design`、`root/analysis/profile`、`root/kernel/assess` 与 `root/measurement/review` 支持[单叶调用](leaf-calls.md#调用准备好的叶)；操作员须在任务文件中提供完整工作负载、基线及前驱输出。独立 `run-input` 不执行图前驱。生成的提案/代码文本及模型审查既非实验结果，也非采用批准。真实 CPU/GPU 工作、Forge 候选与测量仍使用[训练概览](../../training/overview.md)所述的原可信运行器与门禁。目录中的 `runtime` 描述本发行支持的使用范围，不证明后端、服务或硬件已就绪。
 

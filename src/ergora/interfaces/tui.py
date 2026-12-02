@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from io import StringIO
@@ -20,6 +21,7 @@ from threading import Event
 from typing import Any
 
 import ergora.agents.runs as agent_runs
+import ergora.autopilot.supervisor as autopilot_supervisor
 import ergora.configuration.projects as projects
 import ergora.configuration.routing as model_routing
 from ergora import __version__
@@ -49,6 +51,7 @@ SHELL_TIMEOUT_SECONDS = 30
 DIFF_TIMEOUT_SECONDS = 10
 
 SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("/autopilot", "Converse with the persistent Autopilot Template Supervisor"),
     ("/goal", "Manage this session's goal"),
     ("/plan", "Switch to read-only Plan mode before editing"),
     ("/status", "Show workspace, project, and local Goal Lock summary"),
@@ -112,7 +115,7 @@ class ParsedInput:
 
 @dataclass
 class LocalGoalContract:
-    """In-session frozen goal contract aligned with the upcoming ``ERG-GOAL-01`` schema."""
+    """Frozen goal contract persisted with the Autopilot Template Supervisor."""
 
     objective: str
     non_negotiables: tuple[str, ...] = ()
@@ -120,8 +123,8 @@ class LocalGoalContract:
     requested_stop_authority: str = "independent_verifier"
     no_progress_rounds: int = 3
     requested_supervisor_mode: str = "goal_mode"
-    scope: str = "local_session"
-    backend_binding: str = "pending (ERG-GOAL-01)"
+    scope: str = "supervisor_session"
+    backend_binding: str = "autopilot-supervisor"
     contract_revision: int = 1
     created_at: str = field(default_factory=now)
     contract_sha256: str = ""
@@ -160,21 +163,23 @@ class LocalGoalContract:
 
 @dataclass
 class LocalGoalState:
-    """In-session lifecycle state for the local TUI Goal Lock."""
+    """Lifecycle state for the TUI Goal Lock persisted to the Autopilot Supervisor."""
 
     status: str = "inactive"  # inactive | draft | locked | paused | stopped
-    enforcement: str = "inactive"  # inactive | local_session_only
+    enforcement: str = "inactive"  # inactive | supervisor_persisted
     draft: LocalGoalContract | None = None
     active: LocalGoalContract | None = None
     stop_reason: str | None = None
+    supervisor_session_id: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "enforcement": self.enforcement,
-            "scope": "local_session",
-            "backend_binding": "pending (ERG-GOAL-01)",
+            "scope": "supervisor_session",
+            "backend_binding": "autopilot-supervisor",
+            "supervisor_session_id": self.supervisor_session_id,
             "draft": self.draft.to_dict() if self.draft else None,
             "active": self.active.to_dict() if self.active else None,
             "stop_reason": self.stop_reason,
@@ -247,13 +252,89 @@ class TuiSession:
         self.allow_shell = cfg.allow_shell
         self.color = color
         self.verbose_transcript = False
-        self.goal_state = LocalGoalState()
+        self.supervisor_session_id = self._resolve_supervisor_session_id(cfg.resume_session)
+        self.goal_state = self._hydrate_goal_state(cfg.resume_session)
+        if self.goal_state.status == "locked" and cfg.initial_mode == "guided":
+            self.mode = "goal_lock"
         self.pinned_refs: list[str] = []
         self.constraints: list[str] = []
         self.queued_prompts: list[str] = []
         self.shell_stop = Event()
         self.transcript: list[dict[str, str]] = []
         self.checkpoints: list[dict[str, Any]] = []
+
+    @staticmethod
+    def _resolve_supervisor_session_id(resume_session: str | None) -> str:
+        if resume_session:
+            try:
+                return autopilot_supervisor.validate_session_id(resume_session)
+            except ValueError:
+                pass
+        return f"tui-{uuid.uuid4().hex[:10]}"
+
+    @staticmethod
+    def _contract_from_dict(raw: Any) -> LocalGoalContract | None:
+        if not isinstance(raw, dict) or not isinstance(raw.get("objective"), str):
+            return None
+        return LocalGoalContract(
+            objective=raw["objective"],
+            non_negotiables=tuple(str(x) for x in raw.get("non_negotiables", ())),
+            verification_checks=tuple(str(x) for x in raw.get("verification_checks", ())),
+            requested_stop_authority=str(raw.get("requested_stop_authority", "independent_verifier")),
+            no_progress_rounds=int(raw.get("no_progress_rounds", 3)),
+            requested_supervisor_mode=str(raw.get("requested_supervisor_mode", "goal_mode")),
+            scope=str(raw.get("scope", "supervisor_session")),
+            backend_binding=str(raw.get("backend_binding", "autopilot-supervisor")),
+            contract_revision=int(raw.get("contract_revision", 1)),
+            created_at=str(raw.get("created_at") or now()),
+            contract_sha256=str(raw.get("contract_sha256", "")),
+        )
+
+    def _hydrate_goal_state(self, resume_session: str | None) -> LocalGoalState:
+        empty = LocalGoalState(supervisor_session_id=self.supervisor_session_id)
+        if not resume_session:
+            return empty
+        try:
+            persisted = autopilot_supervisor.load_session(self.state, self.supervisor_session_id)
+            raw_goal = persisted.get("goal_contract")
+            if not isinstance(raw_goal, dict):
+                return empty
+            status = str(raw_goal.get("status", "inactive"))
+            enforcement = str(raw_goal.get("enforcement", "inactive"))
+            if status not in ("inactive", "draft", "locked", "paused", "stopped"):
+                return empty
+            if enforcement not in ("inactive", "supervisor_persisted"):
+                enforcement = "inactive"
+            active = self._contract_from_dict(raw_goal.get("active"))
+            draft = self._contract_from_dict(raw_goal.get("draft"))
+            if status in ("locked", "paused") and active is None:
+                return empty
+            raw_revs = raw_goal.get("revisions", 0)
+            revisions = max(0, min(100, int(raw_revs))) if type(raw_revs) is int else 0
+            history = [active.to_dict()] * revisions if active is not None and revisions > 0 else []
+            return LocalGoalState(
+                status=status,
+                enforcement=enforcement,
+                draft=draft,
+                active=active,
+                stop_reason=raw_goal.get("stop_reason") if isinstance(raw_goal.get("stop_reason"), str) else None,
+                supervisor_session_id=self.supervisor_session_id,
+                history=history,
+            )
+        except (OSError, ValueError, TypeError):
+            return empty
+
+    def _persist_goal_contract(self, candidate: LocalGoalState) -> str | None:
+        try:
+            autopilot_supervisor.sync_goal_contract(
+                self.state,
+                self.supervisor_session_id,
+                candidate.to_dict(),
+                project=self.project,
+            )
+        except (OSError, ValueError) as error:
+            return f"Failed to persist Goal Lock to Autopilot Supervisor: {error}"
+        return None
 
     def _infer_default_project(self) -> str | None:
         try:
@@ -298,7 +379,7 @@ class TuiSession:
         if self.goal_state.status == "locked" and self.goal_state.active is not None:
             short_sha = self.goal_state.active.contract_sha256[:8]
             pending_note = " +amend-draft" if self.goal_state.draft is not None else ""
-            goal_tag = f"LOCAL GOAL LOCK rev.{self.goal_state.active.contract_revision} ({short_sha}){pending_note} [in-session]"
+            goal_tag = f"GOAL LOCK rev.{self.goal_state.active.contract_revision} ({short_sha}){pending_note} [supervisor]"
         elif self.goal_state.status == "draft":
             goal_tag = "LOCAL GOAL DRAFT (awaiting /goal confirm)"
         elif self.goal_state.status == "paused" and self.goal_state.active is not None:
@@ -322,15 +403,19 @@ class TuiSession:
             verification_checks=("independent_acceptance_evidence", "no_unverified_stop"),
             contract_revision=next_rev,
         )
+        prev_draft = self.goal_state.draft
         self.goal_state.draft = draft
         if auto_confirm:
-            return self.confirm_goal_draft()
+            result = self.confirm_goal_draft()
+            if result.status == "error":
+                self.goal_state.draft = prev_draft
+            return result
         if self.goal_state.active is None:
             self.goal_state.status = "draft"
         lines = [
-            "Local Goal Contract Draft (Step 1/2 — not yet locked; in-session until ERG-GOAL-01 backend binds):",
+            "Goal Contract Draft (Step 1/2 — not yet locked; persists to Autopilot Supervisor on confirm):",
             f"  Objective         : {draft.objective}",
-            f"  Scope             : {draft.scope} ({draft.backend_binding})",
+            f"  Scope             : {draft.scope} ({draft.backend_binding}, session={self.supervisor_session_id})",
             f"  Requested Mode    : {draft.requested_supervisor_mode} (stop_authority={draft.requested_stop_authority})",
             f"  No-Progress Limit : {draft.no_progress_rounds} rounds",
             f"  Revision          : rev.{draft.contract_revision}",
@@ -338,26 +423,33 @@ class TuiSession:
         ]
         if draft.non_negotiables:
             lines.append("  Non-Negotiables   : " + "; ".join(draft.non_negotiables))
-        lines.append("Run `/goal confirm` (or `/approve`) to activate the local session Goal Lock, or `/goal cancel`.")
+        lines.append("Run `/goal confirm` (or `/approve`) to activate the Goal Lock, or `/goal cancel`.")
         return CommandResult(output="\n".join(lines), data={"goal": self.goal_state.to_dict()})
 
     def confirm_goal_draft(self) -> CommandResult:
-        """Step 2/2: freeze pending draft as the active local-session Goal Lock."""
+        """Step 2/2: freeze pending draft and persist it to the Autopilot Supervisor session."""
         if self.goal_state.draft is None:
             return CommandResult(output="No pending goal draft. Run `/goal <objective>` first.", status="error")
         frozen = self.goal_state.draft
-        self.goal_state.draft = None
-        self.goal_state.active = frozen
-        self.goal_state.status = "locked"
-        self.goal_state.enforcement = "local_session_only"
-        self.goal_state.stop_reason = None
-        self.goal_state.history.append(frozen.to_dict())
+        candidate = LocalGoalState(
+            status="locked",
+            enforcement="supervisor_persisted",
+            draft=None,
+            active=frozen,
+            stop_reason=None,
+            supervisor_session_id=self.supervisor_session_id,
+            history=[*self.goal_state.history, frozen.to_dict()],
+        )
+        error = self._persist_goal_contract(candidate)
+        if error is not None:
+            return CommandResult(output=error, status="error", data={"goal": self.goal_state.to_dict()})
+        self.goal_state = candidate
         self.mode = "goal_lock"
         self.snapshot_checkpoint(f"goal-lock-rev-{frozen.contract_revision}")
         output = (
-            f"LOCAL GOAL LOCKED (rev.{frozen.contract_revision}, sha={frozen.contract_sha256[:12]}).\n"
-            f"Scope: in-session TUI guard active (blocks accidental /exit and preserves contract digest; "
-            f"persistent backend Supervisor enforcement attaches with ERG-GOAL-01).\n"
+            f"GOAL LOCKED (rev.{frozen.contract_revision}, sha={frozen.contract_sha256[:12]}).\n"
+            f"Scope: TUI exit guard active and contract persisted to Autopilot Supervisor session "
+            f"`{self.supervisor_session_id}`.\n"
             f"Objective: {frozen.objective}"
         )
         return CommandResult(output=output, data={"goal": self.goal_state.to_dict()})
@@ -395,37 +487,69 @@ class TuiSession:
 
     def _goal_pause(self, _rest: str) -> CommandResult:
         if self.goal_state.status != "locked" or self.goal_state.active is None:
-            return CommandResult(output="No locked local Goal Lock to pause.", status="error")
-        self.goal_state.status = "paused"
+            return CommandResult(output="No locked Goal Lock to pause.", status="error")
+        candidate = LocalGoalState(
+            status="paused",
+            enforcement=self.goal_state.enforcement,
+            draft=self.goal_state.draft,
+            active=self.goal_state.active,
+            stop_reason=self.goal_state.stop_reason,
+            supervisor_session_id=self.supervisor_session_id,
+            history=list(self.goal_state.history),
+        )
+        error = self._persist_goal_contract(candidate)
+        if error is not None:
+            return CommandResult(output=error, status="error", data={"goal": self.goal_state.to_dict()})
+        self.goal_state = candidate
         return CommandResult(
-            output="Local Goal Lock paused (contract preserved; run `/goal resume` to re-lock).",
+            output="Goal Lock paused (contract preserved in Supervisor session; run `/goal resume` to re-lock).",
             data={"goal": self.goal_state.to_dict()},
         )
 
     def _goal_resume(self, _rest: str) -> CommandResult:
         if self.goal_state.status != "paused" or self.goal_state.active is None:
             return CommandResult(
-                output="No paused local Goal Lock to resume. Run `/goal <objective>` to draft a new one.",
+                output="No paused Goal Lock to resume. Run `/goal <objective>` to draft a new one.",
                 status="error",
             )
-        self.goal_state.status = "locked"
-        self.goal_state.enforcement = "local_session_only"
+        candidate = LocalGoalState(
+            status="locked",
+            enforcement="supervisor_persisted",
+            draft=self.goal_state.draft,
+            active=self.goal_state.active,
+            stop_reason=None,
+            supervisor_session_id=self.supervisor_session_id,
+            history=list(self.goal_state.history),
+        )
+        error = self._persist_goal_contract(candidate)
+        if error is not None:
+            return CommandResult(output=error, status="error", data={"goal": self.goal_state.to_dict()})
+        self.goal_state = candidate
         self.mode = "goal_lock"
+        assert self.goal_state.active is not None
         return CommandResult(
-            output=f"Local Goal Lock resumed (rev.{self.goal_state.active.contract_revision}, in-session).",
+            output=f"Goal Lock resumed (rev.{self.goal_state.active.contract_revision}, supervisor={self.supervisor_session_id}).",
             data={"goal": self.goal_state.to_dict()},
         )
 
     def _goal_stop(self, rest: str) -> CommandResult:
         reason = rest or "explicit user stop"
-        self.goal_state.status = "stopped"
-        self.goal_state.enforcement = "inactive"
-        self.goal_state.stop_reason = reason
-        self.goal_state.active = None
-        self.goal_state.draft = None
+        candidate = LocalGoalState(
+            status="stopped",
+            enforcement="inactive",
+            draft=None,
+            active=None,
+            stop_reason=reason,
+            supervisor_session_id=self.supervisor_session_id,
+            history=list(self.goal_state.history),
+        )
+        error = self._persist_goal_contract(candidate)
+        if error is not None:
+            return CommandResult(output=error, status="error", data={"goal": self.goal_state.to_dict()})
+        self.goal_state = candidate
         self.mode = "guided"
         return CommandResult(
-            output=f"Local Goal Lock stopped by human override (reason: {reason}). Re-locking requires a new `/goal` draft.",
+            output=f"Goal Lock stopped by human override (reason: {reason}). Re-locking requires a new `/goal` draft.",
             data={"goal": self.goal_state.to_dict()},
         )
 
@@ -501,13 +625,31 @@ class TuiSession:
             lines.append(f"  - {run.get('id', '?')} [{run.get('role', '?')}] status={run.get('status', '?')}")
         return CommandResult(output="\n".join(lines), data={"runs": runs, "goal": self.goal_state.to_dict()})
 
+    def _cmd_autopilot(self, args: str) -> CommandResult:
+        message = args.strip() or "status"
+        try:
+            try:
+                autopilot_supervisor.load_session(self.state, self.supervisor_session_id)
+            except ValueError:
+                autopilot_supervisor.open_session(
+                    self.state,
+                    autopilot_supervisor.OpenSessionOptions(
+                        session_id=self.supervisor_session_id,
+                        project=self.project,
+                    ),
+                )
+            turn = autopilot_supervisor.handle_message(self.state, self.supervisor_session_id, message)
+        except (ValueError, OSError) as error:
+            return CommandResult(output=str(error), status="error")
+        return CommandResult(output=turn["reply"], data={"autopilot": turn})
+
     def _cmd_review(self, _args: str) -> CommandResult:
         return CommandResult(
             output=(
                 "Independent verification & review gates:\n"
                 "  - Review packets  : ergora run review ...\n"
                 "  - Task acceptance : ergora run campaign ...\n"
-                f"  - Local Goal Lock : {self.goal_state.status} (backend binding pending ERG-GOAL-01)"
+                f"  - Goal Lock       : {self.goal_state.status} (autopilot-supervisor session={self.supervisor_session_id})"
             )
         )
 
@@ -893,6 +1035,7 @@ class TuiSession:
 
     def _dispatch_command(self, parsed: ParsedInput) -> CommandResult:
         handlers: dict[str, Callable[[str], CommandResult]] = {
+            "/autopilot": self._cmd_autopilot,
             "/goal": self._cmd_goal,
             "/plan": self._cmd_plan,
             "/status": self._cmd_status,

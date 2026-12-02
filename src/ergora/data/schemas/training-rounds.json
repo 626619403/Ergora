@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ergora.dev/schemas/training-rounds-v1.json",
+  "$id": "https://ergora.dev/schemas/training-rounds.json",
   "title": "Immutable training round observations and advisory annotations",
   "$ref": "#/$defs/request",
   "$defs": {

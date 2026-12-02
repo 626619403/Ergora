@@ -1,4 +1,4 @@
-"""Shared local issue-tracker HTTP fixture and issue-task/writeback test helpers (ERG-TEST-01)."""
+"""Shared local issue-tracker HTTP fixture and issue-task/writeback test helpers."""
 
 from __future__ import annotations
 
@@ -176,7 +176,7 @@ def make_source_submission(issue_creation, monkeypatch):
     binding = {
         "tool": "command",
         "argv": [sys.executable, "-c", "pass"],
-        "protocol": "stage-json-v1",
+        "protocol": "stage-json",
         "capabilities": agents.GENERAL_CAPABILITIES,
     }
     for role in ("inspector", "planner", "implementer", "reviewer"):

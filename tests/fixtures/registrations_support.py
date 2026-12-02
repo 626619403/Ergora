@@ -1,4 +1,4 @@
-"""Shared registration, installation, and training experiment fixture factories (ERG-TEST-01)."""
+"""Shared registration, installation, and training experiment fixture factories."""
 
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ pathlib.Path(sys.argv[2]).write_text(json.dumps(result), encoding="utf-8")
     item = {"text": text, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "executable_bits": 0}
     return {
         "configuration-integrity": {
-            "format": "fixed-text-observations-v1",
+            "format": "fixed-text-observations",
             "coverage": "Every node ID is unique and every edge endpoint names an existing node.",
             "entrypoint": "oracle.py",
             "source": {
@@ -139,7 +139,7 @@ def design_policy() -> dict:
         "schema_version": 1,
         "kind": "task-design-policy-profile",
         "id": "fixture-policy-v1",
-        "protocol": "design-knowledge-v1",
+        "protocol": "design-knowledge",
         "change_kinds": ["structural-refactoring", "ordinary-repair"],
         "required_sections": ["design-and-tradeoffs", "acceptance"],
         "minimum_questions": [
@@ -173,7 +173,7 @@ def design_policy() -> dict:
     }
     policy = {
         "schema_version": 1,
-        "protocol": "design-knowledge-v1",
+        "protocol": "design-knowledge",
         "profile": profile,
         "profile_sha256": registrations._sha(profile),
         "owner_source": {"owner_id": "fixture:owner", "source_requirement": "protected-owner-channel"},

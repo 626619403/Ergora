@@ -1,4 +1,4 @@
-"""Tests for ERG-W3-02: optional/relaxed Linux Landlock LSM filesystem isolation."""
+"""Tests for optional/relaxed Linux Landlock LSM filesystem isolation."""
 
 from __future__ import annotations
 

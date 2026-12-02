@@ -32,7 +32,7 @@ def project(tmp_path):
 
 def binding():
     return {"tool": "command", "argv": [sys.executable, str(Path(__file__).parent / "fixtures/stage_agent.py")],
-            "protocol": "stage-json-v1", "capabilities": agents.GENERAL_CAPABILITIES}
+            "protocol": "stage-json", "capabilities": agents.GENERAL_CAPABILITIES}
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised Linux subtree owner')
@@ -51,7 +51,7 @@ import ergora.agents.invocation as agents
 from ergora.runtime import processes
 root=Path(sys.argv[1]);started=time.monotonic()
 binding={'tool':'command','argv':[sys.executable,str(root/'model.py')],
-         'protocol':'stage-json-v1','capabilities':agents.GENERAL_CAPABILITIES}
+         'protocol':'stage-json','capabilities':agents.GENERAL_CAPABILITIES}
 try:
     result=agents.invoke(binding,'inspector','fixed packet',root,root/'output',30,
         agents.result_schema(['response']),supervised=True,record_lifecycle=True,

@@ -453,7 +453,7 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
                  "requested binding differs"),
             ]
         elif fault == "unsupported-mode":
-            alternatives = [({"binding": {"tool": "command", "argv": ["must-not-run"], "protocol": "stage-json-v1",
+            alternatives = [({"binding": {"tool": "command", "argv": ["must-not-run"], "protocol": "stage-json",
                             "capabilities": ["baseline-inspection", "repository-read"]}}, "does not support recorded text-only mode")]
         else:
             alternatives = [({"binding": {"tool": "codex", "model": "\ud800"}}, "saved validation observation")]

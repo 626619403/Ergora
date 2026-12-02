@@ -33,7 +33,7 @@ This guide lists verified failure modes, root causes, and exact fixes encountere
 ### `prepare-from-manifest` fails on prompt byte cap
 
 - **Symptom**: `ergora workflow prepare-from-manifest` rejects `root/flow/map` when `--max-prompt-bytes` is `32768` or omitted.
-- **Cause**: `ergora-training-proposal@4.2.17` inherits root instructions, two bundled Skills, and `task.json`, producing ~`36` KiB (`36386` bytes in verification).
+- **Cause**: `ergora-training-proposal@4.2.17` inherits root instructions, two bundled Skills, and `task.json`, producing ~`36` KiB (`36377` bytes in verification).
 - **Fix**: Pass `--max-prompt-bytes 65536`:
 
 ```bash
@@ -63,9 +63,9 @@ ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
 
 ### Database schema mismatch after switching Ergora builds
 
-- **Symptom**: Ergora reports `Unsupported database schema ...; expected 6`.
-- **Cause**: Older releases reject databases written by newer schema versions.
-- **Fix**: Never downgrade an application directly against a newer database. Restore both the matching Ergora release and its corresponding offline backup from [State migrations](../architecture/state-migrations.md) and [Backup and recovery](../operations/backup-recovery.md).
+- **Symptom**: Ergora reports `Unsupported database schema ...; this Ergora supports consolidated schema 1`.
+- **Cause**: Both legacy pre-consolidation databases and newer schema versions are refused without mutating existing files or WAL sidecars.
+- **Fix**: Never downgrade an application directly against an incompatible database. Keep or back up the existing home directory, initialize a fresh home for this release, or restore both the matching Ergora release and its corresponding offline backup from [State migrations](../architecture/state-migrations.md) and [Backup and recovery](../operations/backup-recovery.md).
 
 ## 4. TUI, Keybindings, and Custom Pet Issues
 

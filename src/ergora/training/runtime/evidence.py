@@ -401,7 +401,7 @@ def _managed_screen_decision(payload):
 
     project = _TrainingProject(payload)
     chain, actual = _selected_managed_result(project, payload['locator'], 'training screen')
-    if protocol.managed_operation(chain.intent) != 'training-screen-v1':
+    if protocol.managed_operation(chain.intent) != 'training-screen':
         raise ValueError('Selected managed attempt is outside the original screen operation')
     stopped = chain.records['stopped']
     if stopped is None:
@@ -666,11 +666,11 @@ def _recover_profile_capture(project, experiment, payload):
     if chain.sha(config.get('context')) != chain.owner['context_sha256']:
         raise ValueError('Original profile configuration has a different managed context')
     policy = plan.get('profile')
-    phase = 'screen' if plan['operation'] == 'training-screen-v1' else 'baseline'
+    phase = 'screen' if plan['operation'] == 'training-screen' else 'baseline'
     capability = (runner.get('configuration_readback') or {}).get('profile')
     if (policy is None or not capability or ordinal >= policy['captures']
             or (policy['tool'], policy['reader'], policy['source_operation'], policy['ranks'])
-            != ('cprofile-json', 'cprofile-json-v1', 'cpu-diagnostic-v1', [0])
+            != ('cprofile-json', 'cprofile-json', 'cpu-diagnostic', [0])
             or policy['source_operation'] not in capability['operations']):
         raise ValueError('Original policy has no matching supported CPU profile capture')
     identity = {'binding': binding, 'managed': config['managed'], 'source': runner['configuration_readback']['source'],
@@ -1275,7 +1275,7 @@ def _profile_contents(output, policy, *, request=None, inventory=None, receipt_r
         for key, expected in {'binding': request['binding'], 'managed': request['managed'],
                 'source': request['configuration_readback']['source'],
                 'configuration_request_sha256': request['_raw_sha256'],
-                'phase': 'screen' if request['execution']['operation'] == 'training-screen-v1' else 'baseline'}.items():
+                'phase': 'screen' if request['execution']['operation'] == 'training-screen' else 'baseline'}.items():
             if receipt[key] != expected:
                 raise ValueError('Profile receipt differs from its original managed ' + key)
     if (receipt['status'] not in ('complete', 'unavailable', 'not_run', 'failed')
@@ -1316,7 +1316,7 @@ def _profile_contents(output, policy, *, request=None, inventory=None, receipt_r
         raise ValueError('Failed diagnostic cannot claim complete readback')
     raw_items, derived_items = [], []
     if receipt['captures']:
-        if policy['tool'] != 'cprofile-json' or policy['reader'] != 'cprofile-json-v1' or policy['source_operation'] != 'cpu-diagnostic-v1' or policy['ranks'] != [0]:
+        if policy['tool'] != 'cprofile-json' or policy['reader'] != 'cprofile-json' or policy['source_operation'] != 'cpu-diagnostic' or policy['ranks'] != [0]:
             raise ValueError('Profile receipt claims an unsupported actual operation')
         raw_items, derived_items, total_raw, total_derived, elapsed, selections = [], [], 0, 0, 0, set()
         for item in receipt['captures']:

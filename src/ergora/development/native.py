@@ -109,7 +109,7 @@ def _checked_design_result(result: dict) -> dict:
     from ..configuration.validation import validate
 
     read = result.pop('design_read')
-    schema = json.loads((DATA / 'schemas/task-design-v1.json').read_text(encoding='utf-8'))
+    schema = json.loads((DATA / 'schemas/task-design.json').read_text(encoding='utf-8'))
     profile, packet = read['profile'], read['packet']
     validate(profile, {'$defs': schema['$defs'], '$ref': '#/$defs/profile'}, 'Design inspection profile')
     limits = profile['limits']
@@ -138,9 +138,9 @@ def _validate_design_packet(packet, profile, schema):
 def validate_design_source_submission(value, operation, design_schema=None, profile=None):
     from ..configuration.validation import validate
 
-    design_schema = design_schema or json.loads((DATA / 'schemas/task-design-v1.json').read_text())
-    profile = profile or json.loads((DATA / 'design-profiles/framework-development-v1.json').read_text())
-    source_schema = json.loads((DATA / 'schemas/task-design-source-v1.json').read_text())
+    design_schema = design_schema or json.loads((DATA / 'schemas/task-design.json').read_text())
+    profile = profile or json.loads((DATA / 'design-profiles/framework-development.json').read_text())
+    source_schema = json.loads((DATA / 'schemas/task-design-source.json').read_text())
     definitions = {**design_schema['$defs'], **source_schema['$defs']}
     if isinstance(value, dict) and set(value) & {'recorded_by', 'recorded_at', 'actor', 'recorded_actor', 'principal_type', 'role', 'attestation'}:
         raise ValueError('human_channel_unavailable: source submissions cannot provide recorder/owner evidence')
@@ -152,7 +152,7 @@ def validate_design_source_submission(value, operation, design_schema=None, prof
     if branch is None:
         raise ValueError('Unsupported design source submission operation')
     validate(value, {'$defs': definitions, '$ref': '#/$defs/' + branch}, 'Design source submission')
-    storage = json.loads((DATA / 'design-profiles/design-source-storage-v1.json').read_text())
+    storage = json.loads((DATA / 'design-profiles/design-source-storage.json').read_text())
     for name, limit in value.get('storage_limits', {}).items():
         if limit > storage['limits'][name]:
             raise ValueError('Design source storage limits may only tighten the built-in profile')
@@ -173,11 +173,11 @@ def _validate_source_read(result, schema, profile):
     from ..configuration.validation import validate
 
     view, validation = result['design_source_read'], result['design_source_validation']
-    source_schema = json.loads((DATA / 'schemas/task-design-source-v1.json').read_text())
+    source_schema = json.loads((DATA / 'schemas/task-design-source.json').read_text())
     definitions = {**schema['$defs'], **source_schema['$defs']}
     validate(view, {'$defs': definitions, '$ref': '#/$defs/journal_view'}, 'Complete design source view')
     validate(validation, {'$defs': definitions, '$ref': '#/$defs/validation_handoff'}, 'Design source validation handoff')
-    storage = json.loads((DATA / 'design-profiles/design-source-storage-v1.json').read_text())
+    storage = json.loads((DATA / 'design-profiles/design-source-storage.json').read_text())
     saved = view['storage_profile']
     from .envelopes import identity
 

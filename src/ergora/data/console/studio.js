@@ -307,7 +307,7 @@ async function hydrateOptionalUiAssets() {
         brandImg.src = animatedUrl;
       }
     } catch {
-      // B-ERG-UI-01A /api/ui/brand is optional; keep static /assets/favicon.svg.
+      // /api/ui/brand is optional; keep static /assets/favicon.svg.
     }
   }
   try {
@@ -326,7 +326,7 @@ async function hydrateOptionalUiAssets() {
       restartCharTimer();
     }
   } catch {
-    // B-ERG-UI-01A /api/ui/animations routes are optional; keep pure-Unicode fallback.
+    // /api/ui/animations routes are optional; keep pure-Unicode fallback.
   }
   try {
     const kb = await api("/api/ui/keybindings");

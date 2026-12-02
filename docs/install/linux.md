@@ -70,7 +70,7 @@ The supported current source-preparation command is:
 
 ```bash
 ergora ops reference prepare-training --directory "$HOME/ergora-native/current-source" \
-  --protocol training-executor-admission-v3
+  --protocol training-executor-admission
 ```
 
 This materializes a new current training-native source tree and descriptor, verifies its complete source identity, and reports `dependencies_installed: false`, `runtime_started: false` and `execution_authorized: false`. It does not create a complete native environment, initialize all configuration/services or install every bootstrap prerequisite. The Ergora CLI exposes no general current-native provisioning command; source preparation alone is not a runnable installation. Missing or mismatched prerequisites fail the actual admission checks rather than falling back to older sources.

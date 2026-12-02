@@ -71,7 +71,7 @@
         "kind": "agent",
         "id": "ergora-architecture-test-author",
         "version": "2.0.3",
-        "digest": "74a83f8ba91e468d541585b15da55773d9a04ce727c234f8eccc32a8d9d4228d"
+        "digest": "6c1988d42237ec634fba49ba74c9b4924157d8669ce9ed2e71092bb1f0785108"
       },
       "role": "implementer",
       "depends_on": [],

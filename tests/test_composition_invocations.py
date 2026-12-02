@@ -3649,7 +3649,7 @@ def test_text_only_refuses_unsupported_permissions_before_creating_a_run(prepare
 
 
 def test_command_cannot_claim_text_only_capability(prepared):
-    state, _, source = prepared(binding={"tool": "command", "argv": ["must-not-run"], "protocol": "stage-json-v1",
+    state, _, source = prepared(binding={"tool": "command", "argv": ["must-not-run"], "protocol": "stage-json",
                                          "capabilities": agents.GENERAL_CAPABILITIES})
     for operation in (agent_runs.check_input, agent_runs.run_input):
         with pytest.raises(ValueError, match="does not support text-only"):

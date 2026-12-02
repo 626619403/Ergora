@@ -38,8 +38,8 @@ def validate_agent_binding(role: str, binding: dict, *, formal: bool = False) ->
     elif tool == "command":
         if "protocol" in binding and not set(components.ROLE_CAPABILITIES[role]) <= set(binding.get("capabilities", [])):
             raise ValueError(f"Command lacks capabilities for {role}: {components.ROLE_CAPABILITIES[role]}")
-        if formal and binding.get("protocol") != "stage-json-v1":
-            raise ValueError("Formal stages require command protocol stage-json-v1 and capabilities")
+        if formal and binding.get("protocol") != "stage-json":
+            raise ValueError("Formal stages require command protocol stage-json and capabilities")
 
 
 def validate_kernel_binding(binding: dict) -> None:

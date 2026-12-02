@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ergora.dev/schemas/training-cycle-v2.json",
+  "$id": "https://ergora.dev/schemas/training-cycle.json",
   "title": "Finite original training candidates and immutable budget policy",
   "$ref": "#/$defs/request",
   "$defs": {
@@ -33,7 +33,7 @@
           ],
           "properties": {
             "operation": {
-              "const": "training-screen-v1"
+              "const": "training-screen"
             },
             "plan": {
               "type": "object"
@@ -72,7 +72,7 @@
       },
       "properties": {
         "protocol": {
-          "const": "training-configuration-driver-v1"
+          "const": "training-configuration-driver"
         },
         "source": {
           "type": "object",
@@ -104,7 +104,7 @@
         "prepared_json_format": {
           "enum": [
             null,
-            "json-v1"
+            "json"
           ]
         },
         "manifest_configuration_role": {
@@ -117,7 +117,7 @@
         "baseline_reference_protocol": {
           "enum": [
             null,
-            "baseline-reference-v1"
+            "baseline-reference"
           ]
         },
         "screen": {
@@ -132,7 +132,7 @@
           ],
           "properties": {
             "protocol": {
-              "const": "training-screen-v1"
+              "const": "training-screen"
             },
             "scheme": {
               "type": "string",
@@ -144,7 +144,7 @@
           "type": "object"
         },
         "guarded_launch_preflight": {
-          "const": "training-guarded-launch-preflight-v1"
+          "const": "training-guarded-launch-preflight"
         },
         "local_gpu_pool": {
           "type": "object",

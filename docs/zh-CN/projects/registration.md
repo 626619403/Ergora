@@ -43,7 +43,7 @@ ergora project config my-project
 ergora project registration my-project
 ```
 
-新项目使用 revision `0`；升级已有轻量项目时传入 `project show` 返回的当前修订。已有项目须保留同一 Git 根目录，未指定的工具绑定保持不变。可选 `bindings` 与 `project bind` 格式相同，缺少正式角色能力或 `stage-json-v1` 协议会被拒绝。可选 `base_sha` 固定已有提交，省略时采用 HEAD。未知字段/版本会被拒绝，项目定义不保存 API 密钥。
+新项目使用 revision `0`；升级已有轻量项目时传入 `project show` 返回的当前修订。已有项目须保留同一 Git 根目录，未指定的工具绑定保持不变。可选 `bindings` 与 `project bind` 格式相同，缺少正式角色能力或 `stage-json` 协议会被拒绝。可选 `base_sha` 固定已有提交，省略时采用 HEAD。未知字段/版本会被拒绝，项目定义不保存 API 密钥。
 
 `large-change` 另需 `integration`、`compatibility` 与 `migration-rollback` 检查，`scope` 与 `baseline-regression` 由执行器提供。可同时登记多个模板，检查集合须满足全部开发模板。`training-optimization` 登记三种训练角色与执行位置；runner、工作负载、基线与实验另按[Agent 后端指南](../agents/backends.md)与[训练概览](../training/overview.md)配置，登记不表示训练已初始化或验收。
 
@@ -59,7 +59,7 @@ ergora project registration my-project
 
 首次 schema1 统一登记除普通 argv `checks` 外，还可包含非空 `trusted_checks` 映射。此时四份原生投影文件必须均不存在；不支持向已有登记追加声明或从原生文件导入。中断的原登记须用保存的意图恢复。包含此类声明的项目强制走当前 Definition8/Input12 路由，原始及旧版任务创建会在写文件前失败。
 
-每项检查声明 `format: "fixed-text-observations-v1"`、`coverage` 义务、`entrypoint`、精确 `candidate_paths`、包含唯一 `id`/`input`/`expected` 的 `cases` 以及 1–60 秒的 `wall_seconds`。其 `source` 含 `files`（将普通相对路径映射到完整 UTF-8 `text`、原始 `sha256` 与 `executable_bits`）及既有文件清单 `digest`；`runtime` 将 `executable` 固定为所选安装的 `.venv/bin/python`、规范 `resolved` 目标及完整二进制 `sha256`。登记会校验这些身份并冻结完整声明，候选代码不能替换脚本或预期值。
+每项检查声明 `format: "fixed-text-observations"`、`coverage` 义务、`entrypoint`、精确 `candidate_paths`、包含唯一 `id`/`input`/`expected` 的 `cases` 以及 1–60 秒的 `wall_seconds`。其 `source` 含 `files`（将普通相对路径映射到完整 UTF-8 `text`、原始 `sha256` 与 `executable_bits`）及既有文件清单 `digest`；`runtime` 将 `executable` 固定为所选安装的 `.venv/bin/python`、规范 `resolved` 目标及完整二进制 `sha256`。登记会校验这些身份并冻结完整声明，候选代码不能替换脚本或预期值。
 
 支持范围为使用 Python 标准库的受信任本地 CPU 文本观察。执行器从候选 Git 对象直接读取每个精确选中文件，保留完整 UTF-8/CRLF、blob 身份与文件模式，并以 `-I -S INPUT_PATH RESULT_PATH` 调用冻结入口；输入包含原主题、候选材料与用例输入，结果必须仅含 `observations: [{"case_id": "CASE", "value": VALUE}]`。预期值保留在可信比对所有者处。每项检查与每个用例均为强制项；常规候选自定义测试、范围/基线门禁与独立审查照常执行。
 
@@ -69,7 +69,7 @@ ergora project registration my-project
 
 ## 设计策略登记的当前限制
 
-上例使用登记 schema1。schema2 可为真正的首次统一登记保存完整 `design_policy` 及其 profile/policy 摘要，`project registration` 返回生效的最低问题/知识要求及 `execution_supported: false`；配置 owner 不构成人类身份认证。已有统一登记（含空 schema1）不能升级为 schema2，schema2 登记也不能重新登记、替换或降级，已有原生投影不算首次登记。完整输入格式见[登记 schema2](../../../src/ergora/data/schemas/project-registration-v2.json)。
+上例使用登记 schema1。schema2 可为真正的首次统一登记保存完整 `design_policy` 及其 profile/policy 摘要，`project registration` 返回生效的最低问题/知识要求及 `execution_supported: false`；配置 owner 不构成人类身份认证。已有统一登记（含空 schema1）不能升级为 schema2，schema2 登记也不能重新登记、替换或降级，已有原生投影不算首次登记。完整输入格式见[登记 schema2](../../../src/ergora/data/schemas/project-registration.json)。
 
 当前 schema2 项目不能创建或执行旧任务输入：普通/预算任务创建与受管原生执行准入均以 `design_policy_execution_unsupported` / `human_channel_unavailable` 拒绝。这并非可执行设计批准流程；来源日志、可信所有者决策与后续门禁在[当前计划](../PLAN.md)中分阶段交付。切勿通过删除登记、改回 schema1 或切换控制目录绕过拒绝。schema1 示例保留原有任务与恢复合同。
 

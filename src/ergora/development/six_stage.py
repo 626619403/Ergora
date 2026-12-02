@@ -12,7 +12,7 @@ def invocation(graph: dict, selection: dict, task_type: str) -> dict:
     """Return the exact parent chain for a single direct six-stage call."""
     native = selection['native']
     if (not isinstance(native, dict) or set(native) != {'protocol', 'instance'}
-            or native['protocol'] != 'six-stage-v1' or not isinstance(native['instance'], str)):
+            or native['protocol'] != 'six-stage' or not isinstance(native['instance'], str)):
         raise ValueError('Native six-stage selection requires its protocol and instance')
     instances = {item['path']: item for item in graph['instances']}
     position = native['instance']

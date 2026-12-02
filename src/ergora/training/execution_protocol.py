@@ -21,12 +21,12 @@ from ergora.runtime import budget_clock, processes
 from ergora.storage.assets import decode_record as _decode_record
 
 _CYCLE_LIMIT = 32_768
-_REQUEST_RETENTION_PROTOCOL = 'ergora-training-cycle-request-retention-v1'
+_REQUEST_RETENTION_PROTOCOL = 'ergora-training-cycle-request-retention'
 
 
-PROTOCOL = 'ergora-training-execution-v1'
-FULL_TRACKING_CHECKPOINT = 'training-full-tracking-checkpoint-v1'
-BUDGET_TASK_QUEUE = 'ergora-training-budget-v1'
+PROTOCOL = 'ergora-training-execution'
+FULL_TRACKING_CHECKPOINT = 'training-full-tracking-checkpoint'
+BUDGET_TASK_QUEUE = 'ergora-training-budget'
 CYCLE_MEMO_KEY = 'ergora.training_cycle_sha256'
 CYCLE_MEASUREMENT_MODES = ('collect-round', 'reconcile-round')
 CYCLE_START_MODES = ('prepare-candidate', 'confirm-candidate', 'dispatch-candidate')
@@ -54,31 +54,28 @@ GATE_SOURCES = (
     'configuration/registrations.py',
     'configuration/validation.py',
     'data/components.json',
-    'data/native-runtime/training-executor-admission-v3.json',
+    'data/native-runtime/training-executor-admission.json',
     'data/reference-manifest.json',
-    'data/schemas/agent-definition-v1.json',
-    'data/schemas/candidate-review-context-v1.json',
-    'data/schemas/composition-input-v1.json',
-    'data/schemas/composition-manifest-v1.json',
-    'data/schemas/document-correction-proposal-v1.json',
-    'data/schemas/evaluation-manifest-v1.json',
-    'data/schemas/evaluation-result-v1.json',
-    'data/schemas/issue-observation-v1.json',
-    'data/schemas/project-registration-v1.json',
-    'data/schemas/project-registration-v2.json',
-    'data/schemas/retrospective-memory-proposal-v1.json',
-    'data/schemas/retrospective-proposal-v1.json',
-    'data/schemas/retrospective-workflow-proposal-v1.json',
-    'data/schemas/state-backup-v1.json',
-    'data/schemas/task-definition-v1.json',
-    'data/schemas/task-definition-v8.json',
-    'data/schemas/task-handoff-v1.json',
-    'data/schemas/task-mcp-scope-v1.json',
-    'data/schemas/training-cycle-v2.json',
-    'data/schemas/training-rounds-v1.json',
-    'data/schemas/training-search-v2.json',
-    'data/schemas/workflow-definition-v1.json',
-    'data/schemas/workflow-definition-v2.json',
+    'data/schemas/agent-definition.json',
+    'data/schemas/candidate-review-context.json',
+    'data/schemas/composition-input.json',
+    'data/schemas/composition-manifest.json',
+    'data/schemas/document-correction-proposal.json',
+    'data/schemas/evaluation-manifest.json',
+    'data/schemas/evaluation-result.json',
+    'data/schemas/issue-observation.json',
+    'data/schemas/project-registration.json',
+    'data/schemas/retrospective-memory-proposal.json',
+    'data/schemas/retrospective-proposal.json',
+    'data/schemas/retrospective-workflow-proposal.json',
+    'data/schemas/state-backup.json',
+    'data/schemas/task-definition.json',
+    'data/schemas/task-handoff.json',
+    'data/schemas/task-mcp-scope.json',
+    'data/schemas/training-cycle.json',
+    'data/schemas/training-rounds.json',
+    'data/schemas/training-search.json',
+    'data/schemas/workflow-definition.json',
     'definitions/__init__.py',
     'definitions/agents.py',
     'definitions/bundles.py',
@@ -653,12 +650,12 @@ def validate_cycle_operation_completion(operation_id, authorization, *, receipt_
 
 
 def cycle_workflow_type(protocol: str) -> str:
-    if protocol != 'ergora-training-cycle-v3':
+    if protocol != 'ergora-training-cycle':
         raise ValueError('Historical controller runtime is unavailable for current execution')
-    return 'TrainingCycleWorkflowV3'
+    return 'TrainingCycleWorkflow'
 
 
-TRIAL_PROTOCOL = 'ergora-training-trial-v1'
+TRIAL_PROTOCOL = 'ergora-training-trial'
 D_SCOPE = 'bounded-screen-profile-skip'
 FULL_SCOPE = 'ordered-selected-native-once'
 
@@ -800,7 +797,7 @@ def read_trial_reference(ref: dict) -> dict:
 def trial_failure_fingerprint(manifest: dict, runner: dict, screen_policy: dict, *, actual_identity: dict) -> str:
     """Project semantic and execution identity, excluding incidental experiment IDs."""
     execution = manifest['execution']
-    if execution['operation'] != 'training-screen-v1':
+    if execution['operation'] != 'training-screen':
         raise ValueError('Known failure reuse requires a typed screen contract')
     plan = {key: value for key, value in execution['plan'].items()
             if key != 'verification_experiment_id'}
@@ -1088,7 +1085,7 @@ def validate_budget_binding(value):
         controller = value['controller']
         version = controller.get('protocol') if isinstance(controller, dict) else None
         _exact(controller, ('protocol', 'workflow_id', 'run_id', 'intent_sha256', 'ordinal', 'predecessor'), 'Controller binding')
-        if (version != 'ergora-training-cycle-v3'
+        if (version != 'ergora-training-cycle'
                 or not isinstance(controller['workflow_id'], str) or not controller['workflow_id']
                 or not isinstance(controller['run_id'], str) or not 1 <= len(controller['run_id']) <= 128
                 or controller['run_id'].strip() != controller['run_id']
@@ -1619,7 +1616,7 @@ def validate_round_observation(value: dict) -> None:
     identity = value['identity']
     _exact(identity, ('protocol', 'operation_id', 'mode', 'control_home', 'project', 'cycle_id',
                      'input_sha256', 'authorization_sha256', 'ordinal', 'parent'), 'Round observation identity')
-    if (identity['protocol'] not in ('ergora-training-cycle-operation-v2', 'ergora-training-cycle-operation-v3') or identity['mode'] not in CYCLE_MEASUREMENT_MODES
+    if (identity['protocol'] != 'ergora-training-cycle-operation' or identity['mode'] not in CYCLE_MEASUREMENT_MODES
             or not isinstance(identity['operation_id'], str) or re.fullmatch('[a-f0-9]{32}', identity['operation_id']) is None
             or type(identity['ordinal']) is not int or not 0 <= identity['ordinal'] < 32):
         raise ValueError('Round observation has no original measurement operation')
@@ -1628,9 +1625,7 @@ def validate_round_observation(value: dict) -> None:
         _digest(identity[key])
     validate_cycle_activity_context(value['activity_context'], measurement_action=identity['mode'])
     original = value['activity_context']['workflow_input']
-    expected_protocol = {'ergora-training-cycle-operation-v2': 'ergora-training-cycle-v2',
-                         'ergora-training-cycle-operation-v3': 'ergora-training-cycle-v3'}[identity['protocol']]
-    if original['protocol'] != expected_protocol or any(identity[key] != original[key] for key in ('control_home', 'project', 'cycle_id', 'input_sha256', 'authorization_sha256')):
+    if original['protocol'] != 'ergora-training-cycle' or any(identity[key] != original[key] for key in ('control_home', 'project', 'cycle_id', 'input_sha256', 'authorization_sha256')):
         raise ValueError('Round observation differs from its complete original Workflow input')
     validate_round_predecessor(value['predecessor'], identity['ordinal'])
     selection = value['selection']
@@ -1807,11 +1802,11 @@ class PhaseFrames:
             self.problem = 'Incomplete training phase frame exceeds its complete response capacity'
 
 
-CYCLE_ACTIVITY_NAMES = {action: 'ergora.training_cycle.' + action + '.v4' for action in (
+CYCLE_ACTIVITY_NAMES = {action: 'ergora.training_cycle.' + action for action in (
     'start', 'reconcile', 'request-execution-or-observe', 'observe-candidate',
     'collect-round', 'reconcile-round', 'stop')}
-CYCLE_TASK_QUEUE_V3 = 'ergora-training-cycle-v3'
-CYCLE_STOP_TASK_QUEUE_V3 = 'ergora-training-cycle-stop-v3'
+CYCLE_TASK_QUEUE = 'ergora-training-cycle'
+CYCLE_STOP_TASK_QUEUE = 'ergora-training-cycle-stop'
 
 
 def cycle_activity_names() -> dict:
@@ -1823,7 +1818,7 @@ def validate_cycle_activity_request(value: dict, action: str) -> None:
     _exact(workflow_input, ('protocol', 'control_home', 'project', 'cycle_id', 'input_sha256', 'authorization_sha256'), 'Cycle workflow input')
     assert isinstance(workflow_input, dict)
     names = cycle_activity_names()
-    if workflow_input['protocol'] != 'ergora-training-cycle-v3' or action not in names:
+    if workflow_input['protocol'] != 'ergora-training-cycle' or action not in names:
         raise ValueError('Unsupported cycle workflow protocol or action')
     ordinary = action != 'stop'
     fields = ('workflow_input', *(('ordinal', 'predecessor') if ordinary else ('reason',)))
@@ -1864,7 +1859,7 @@ def validate_cycle_activity_context(value: dict, *, measurement_action: str | No
         request['ordinal'] = 0
         request['predecessor'] = None
     validate_cycle_activity_request(request, action)
-    queue = CYCLE_STOP_TASK_QUEUE_V3 if action == 'stop' else CYCLE_TASK_QUEUE_V3
+    queue = CYCLE_STOP_TASK_QUEUE if action == 'stop' else CYCLE_TASK_QUEUE
     if source['workflow_type'] != cycle_workflow_type(original['protocol']) or source['task_queue'] != queue or (not isinstance(value['service_namespace'], str)) or (not value['service_namespace']) or (source['namespace'] != value['service_namespace']) or (source['workflow_namespace'] != value['service_namespace']) or (type(source['attempt']) is not int) or (source['attempt'] < 1):
         raise ValueError('SDK activity type, queue, namespace or attempt differs')
 
@@ -1874,7 +1869,7 @@ def validate_cycle_operation(payload: dict) -> None:
     if not isinstance(payload, dict) or not isinstance(payload.get('identity'), dict):
         raise ValueError('Cycle operation requires its complete identity')
     measurement = payload['identity'].get('mode') in CYCLE_MEASUREMENT_MODES
-    input_protocol = 'ergora-training-cycle-v3'
+    input_protocol = 'ergora-training-cycle'
     candidate = payload['identity'].get('mode') in (*CYCLE_CANDIDATE_MODES, *CYCLE_MEASUREMENT_MODES)
     _exact(payload, ('identity', 'snapshot', 'bootstrap', 'reason', *(('start_context',) if candidate else ()), *(('activity_context',) if 'activity_context' in payload else ())), 'Cycle operation')
     identity = payload['identity']
@@ -1897,7 +1892,7 @@ def validate_cycle_operation(payload: dict) -> None:
     if identity.get('mode') in (*CYCLE_EXECUTION_MODES, *CYCLE_MEASUREMENT_MODES) and 'activity_context' not in payload:
         raise ValueError('Candidate execution observation requires its actual SDK activity context')
     _exact(identity, ('protocol', 'operation_id', 'mode', 'control_home', 'project', 'cycle_id', 'input_sha256', 'authorization_sha256', 'ordinal', 'parent'), 'Cycle operation identity')
-    if identity['protocol'] != 'ergora-training-cycle-operation-v3' or not isinstance(identity['operation_id'], str) or re.fullmatch('[a-f0-9]{32}', identity['operation_id']) is None or (identity['mode'] not in ('inspect', 'inspect-controller-activity', 'prepare-controller', 'submit-controller', 'reconcile-controller', 'stop-writer', 'notify-owner', 'drain', 'observe-execution', *CYCLE_CANDIDATE_MODES, *CYCLE_MEASUREMENT_MODES)):
+    if identity['protocol'] != 'ergora-training-cycle-operation' or not isinstance(identity['operation_id'], str) or re.fullmatch('[a-f0-9]{32}', identity['operation_id']) is None or (identity['mode'] not in ('inspect', 'inspect-controller-activity', 'prepare-controller', 'submit-controller', 'reconcile-controller', 'stop-writer', 'notify-owner', 'drain', 'observe-execution', *CYCLE_CANDIDATE_MODES, *CYCLE_MEASUREMENT_MODES)):
         raise ValueError('Unsupported cycle operation or observation identity')
     for name, maximum in (('project', 63), ('cycle_id', 79)):
         if not isinstance(identity[name], str) or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,' + str(maximum) + '}', identity[name]) is None:
@@ -1969,7 +1964,7 @@ def validate_cycle_operation(payload: dict) -> None:
 def cycle_operation_remaining(payload: dict) -> float:
     """Consume one fixed window, original compute or original stop total, never renew."""
     mode = payload['identity']['mode']
-    bounded_stop = payload['identity']['protocol'] == 'ergora-training-cycle-operation-v3'
+    bounded_stop = payload['identity']['protocol'] == 'ergora-training-cycle-operation'
     window = float('inf')
     if mode in (*CYCLE_OBSERVATION_MODES, *CYCLE_WORK_MODES) or bounded_stop:
         bootstrap = payload['bootstrap']
@@ -2036,7 +2031,7 @@ def cycle_execution_source(payload: dict, intent: dict) -> None:
 def validate_cycle_root_request(value: dict) -> None:
     """Check the bounded root envelope without reading business files in its caller."""
     _exact(value, ('protocol', 'origin_operation_id', 'parent', 'window', 'submission'), 'Controller root request')
-    if (value['protocol'] != 'ergora-training-cycle-root-v1'
+    if (value['protocol'] != 'ergora-training-cycle-root'
             or not isinstance(value['origin_operation_id'], str)
             or re.fullmatch('[a-f0-9]{32}', value['origin_operation_id']) is None):
         raise ValueError('Controller root requires its one original prepare identity')
@@ -2439,7 +2434,7 @@ class CycleAdmission:
         authorization = self.authorization
         if (binding['cycle_id'] != authorization['cycle_id']
                 or binding['authorization_sha256'] != authorization['sha256']
-                or controller['protocol'] != 'ergora-training-cycle-v3'
+                or controller['protocol'] != 'ergora-training-cycle'
                 or controller['protocol'] != parent['protocol']
                 or controller['workflow_id'] != parent['workflow_id']
                 or controller['intent_sha256'] != expected['intent_sha256']
@@ -2448,7 +2443,7 @@ class CycleAdmission:
         _frozen_cycle_materials(plan, self.directory)
         _frozen_stage_sources(plan)
         selected = plan['admissions'][controller['ordinal']]
-        expected_operation = 'training-screen-v1' if authorization['controller']['execution_scope'] == D_SCOPE else 'full-verify'
+        expected_operation = 'training-screen' if authorization['controller']['execution_scope'] == D_SCOPE else 'full-verify'
         if (authorization['controller']['execution_scope'] != plan['definition']['execution_scope'] or
                 selected['observation']['experiment']['manifest']['execution']['operation'] != expected_operation):
             raise ValueError('Controller birth cannot acquire a different prepared stage execution scope')
@@ -3183,7 +3178,7 @@ class _CycleOperation:
             bootstrap = {'boot_id': boot, 'started_ns': ticks,
                 'deadline_ns': min(ticks + int(seconds * 1_000_000_000), clock['boottime_ns']
                     + (policy['wall_seconds'] - policy['cleanup_seconds']) * 1_000_000_000)}
-        self.identity = {'protocol': 'ergora-training-cycle-operation-v3', 'operation_id': uuid.uuid4().hex,
+        self.identity = {'protocol': 'ergora-training-cycle-operation', 'operation_id': uuid.uuid4().hex,
             'mode': mode, 'control_home': str(home), 'project': project, 'cycle_id': cycle_id,
             'input_sha256': snapshot['plan_ref']['sha256'] if snapshot is not None else None,
             'authorization_sha256': authorization_sha256, 'ordinal': ordinal, 'parent': processes.identity(os.getpid())}
@@ -3476,7 +3471,7 @@ def _cycle_snapshot_bytes(plan: dict, authorization: dict, plan_raw: bytes, auth
             or plan['project']['id'] != authorization['project']
             or plan['project']['revision'] != authorization['project_revision']
             or plan['project']['registration']['definition']['execution'] != authorization['execution']
-            or authorization['controller']['protocol'] != 'ergora-training-cycle-v3'
+            or authorization['controller']['protocol'] != 'ergora-training-cycle'
             or plan['definition']['execution_scope'] != authorization['controller']['execution_scope']):
         raise ValueError('Cycle snapshot requires the complete original current plan and authorization')
     count = len(plan['definition']['candidates'])
@@ -3512,7 +3507,7 @@ def resolve_cycle_snapshot(payload: dict) -> tuple[dict, dict]:
             or plan.get('kind') != 'training-cycle-plan'
             or type(plan.get('schema_version')) is not int or plan['schema_version'] != 2
             or plan['definition']['execution_scope'] != authorization['controller']['execution_scope']
-            or authorization['controller']['protocol'] != 'ergora-training-cycle-v3'
+            or authorization['controller']['protocol'] != 'ergora-training-cycle'
             or snapshot['budget']['policy'] != plan['definition']['budget']
             or type(snapshot['candidate_count']) is not int
             or snapshot['candidate_count'] != len(plan['definition']['candidates'])
@@ -3539,11 +3534,11 @@ def admit_cycle_capacity(plan: dict, home: str, project: str, cycle_id: str, pla
         'authorization_ref': {'bytes': 1, 'sha256': digest},
         'budget': {'clock': {}, 'policy': plan['definition']['budget']},
         'candidate_count': len(plan['definition']['candidates'])}
-    identity = {'protocol': 'ergora-training-cycle-operation-v3', 'operation_id': '0' * 32,
+    identity = {'protocol': 'ergora-training-cycle-operation', 'operation_id': '0' * 32,
         'mode': 'submit-controller', 'control_home': home, 'project': project, 'cycle_id': cycle_id,
         'input_sha256': digest, 'authorization_sha256': digest, 'ordinal': None, 'parent': {}}
     request = {'identity': identity, 'snapshot': snapshot, 'bootstrap': {}, 'reason': None}
-    workflow_input = {'protocol': 'ergora-training-cycle-v3', 'control_home': home, 'project': project,
+    workflow_input = {'protocol': 'ergora-training-cycle', 'control_home': home, 'project': project,
         'cycle_id': cycle_id, 'input_sha256': digest, 'authorization_sha256': digest}
     shapes = {'request': request,
         'cold-result': {**identity, 'event': 'result', 'result': {'status': 'inspected', 'snapshot': snapshot}},
@@ -3565,7 +3560,7 @@ def admit_cycle_capacity(plan: dict, home: str, project: str, cycle_id: str, pla
     environment = {'PYTHONPATH': os.pathsep.join(map(str, (IMPORT_ROOT, installation / 'local',
         installation / 'upstream/platform', installation / 'upstream/temporal', installation / 'upstream'))),
         'AGENTFLOW_CONFIG_DIR': execution['config_directory'], 'AGENTFLOW_STATE_DIR': execution['state_directory']}
-    roots = [{'protocol': 'ergora-training-cycle-root-v1', 'origin_operation_id': '0' * 32, 'parent': {}, 'window': {},
+    roots = [{'protocol': 'ergora-training-cycle-root', 'origin_operation_id': '0' * 32, 'parent': {}, 'window': {},
         'submission': {'project': plan['project'], 'control_home': home, 'experiment_id': candidate['experiment_id'],
             'timeout': plan['definition']['budget']['control_timeout_seconds'], 'intent_sha256': digest,
             'mode': 'controller-owner'}} for candidate in plan['definition']['candidates']]

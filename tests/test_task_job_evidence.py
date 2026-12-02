@@ -207,7 +207,7 @@ def test_candidate_verification_requires_original_ci_receipt_and_complete_valida
     data = original_job
     project_revision = data.creation.project['revision'] - 1
     fixed = {'project': 'demo', 'project_revision': project_revision, 'checks': {'frozen-configuration': {}}}
-    preparation = {'protocol': 'preparation-dag-v1', 'members': {},
+    preparation = {'protocol': 'preparation-dag', 'members': {},
                    'inventory': {'instance': 'root/inventory', 'coordinator': 'root/inventory/expert'},
                    'plan': {'instance': 'root/plan', 'coordinator': 'root/plan/expert'}}
     preparation['members'] = {preparation[stage]['coordinator']: {} for stage in ('inventory', 'plan')}

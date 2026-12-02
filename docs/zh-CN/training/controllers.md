@@ -6,7 +6,7 @@
 
 ## 冻结有限候选与预算策略
 
-在 Linux/WSL2 上，将 1–32 个已准备、尚未提交的原实验保存为一份完整的 [schema2 输入](../../../src/ergora/data/schemas/training-cycle-v2.json)。下方示例选择完整执行；有界筛选搜索还需额外冻结其已准备好的搜索、诊断、分析师及受支持的 CPU 资源选择。先用 `training show` 获取每个实验的完整清单 SHA，将下方两处占位符替换为各自的 64 位小写十六进制 SHA，并保存为 `cycle-request.json`。实验 ID 也必须与已准备的原件一致：
+在 Linux/WSL2 上，将 1–32 个已准备、尚未提交的原实验保存为一份完整的 [schema2 输入](../../../src/ergora/data/schemas/training-cycle.json)。下方示例选择完整执行；有界筛选搜索还需额外冻结其已准备好的搜索、诊断、分析师及受支持的 CPU 资源选择。先用 `training show` 获取每个实验的完整清单 SHA，将下方两处占位符替换为各自的 64 位小写十六进制 SHA，并保存为 `cycle-request.json`。实验 ID 也必须与已准备的原件一致：
 
 ```json
 {
@@ -90,7 +90,7 @@ ergora run training cycle-start my-project cycle-01 trial-a --authorization-sha2
 ergora run training submission my-project trial-a
 ```
 
-`training-budget-worker` 是一个可选的独立服务，运行在已安装 Ergora 与 `temporal` extra 的应用 Python 环境中。它只消费 `ergora-training-budget-v1` 队列，在写入请求前先在原生注册表锁下核验完整原授权、当前项目、原 Experiment、存活 owner 和计算截止时间。原 `training-worker` 与旧队列仍独立运行。如果预算 Worker 未运行，请求会留在新队列中，同时截止时间 owner 仍会建立原围栏，不会回退到旧队列。Supervisor 显示 `RUNNING` 仅表示服务进程存活；`submission.status=submitted` 仅表示已取得原控制面 `run_id`。
+`training-budget-worker` 是一个可选的独立服务，运行在已安装 Ergora 与 `temporal` extra 的应用 Python 环境中。它只消费 `ergora-training-budget` 队列，在写入请求前先在原生注册表锁下核验完整原授权、当前项目、原 Experiment、存活 owner 和计算截止时间。原 `training-worker` 与旧队列仍独立运行。如果预算 Worker 未运行，请求会留在新队列中，同时截止时间 owner 仍会建立原围栏，不会回退到旧队列。Supervisor 显示 `RUNNING` 仅表示服务进程存活；`submission.status=submitted` 仅表示已取得原控制面 `run_id`。
 
 `cycle-start` 通过原 `training start` 保存不可变意图与预算引用，在首次尝试前确认独立监督进程就绪。原尝试会消耗该实验的一次性启动机会；失败、回复丢失、`NOT_FOUND`、取消、更换周期或重启绝不退还。随后对同一意图的普通 `start`/`resume` 会自动保留预算绑定；已有无预算意图不能被接管。未绑定的旧启动和手动 `run-local` 不获得自动保护。
 
@@ -113,7 +113,7 @@ ergora ops services logs my-project training-budget-worker --bytes 4096
 
 ## 独立周期服务的集成入口
 
-`training-cycle-worker` 在应用环境和所选原生安装下提供当前唯一的控制器接口，与预算 Worker 保持分离。现有常规队列为 `ergora-training-cycle-v3`，停止队列为 `ergora-training-cycle-stop-v3`；它们是当前不透明标识，并非版本选择项。
+`training-cycle-worker` 在应用环境和所选原生安装下提供当前唯一的控制器接口，与预算 Worker 保持分离。现有常规队列为 `ergora-training-cycle`，停止队列为 `ergora-training-cycle-stop`；它们是当前不透明标识，并非版本选择项。
 
 ```bash
 ergora ops services start my-project temporal training-budget-worker training-cycle-worker --revision REVISION --timeout 60
@@ -123,13 +123,13 @@ ergora ops services logs my-project training-cycle-worker --bytes 4096
 
 | 当前 Activity 名称 | 职责 |
 | --- | --- |
-| `ergora.training_cycle.start.v4` | 仅消耗冻结的当前候选机会。 |
-| `ergora.training_cycle.reconcile.v4` | 在回复丢失后观察该原机会。 |
-| `ergora.training_cycle.request-execution-or-observe.v4` | 请求或观察原托管执行。 |
-| `ergora.training_cycle.observe-candidate.v4` | 读取原候选事实。 |
-| `ergora.training_cycle.collect-round.v4` | 收集原完整验证/试验证据及固定诊断。 |
-| `ergora.training_cycle.reconcile-round.v4` | 核对同一收集操作。 |
-| `ergora.training_cycle.stop.v4` | 发布原停止否决、排空许可并观察清理。 |
+| `ergora.training_cycle.start` | 仅消耗冻结的当前候选机会。 |
+| `ergora.training_cycle.reconcile` | 在回复丢失后观察该原机会。 |
+| `ergora.training_cycle.request-execution-or-observe` | 请求或观察原托管执行。 |
+| `ergora.training_cycle.observe-candidate` | 读取原候选事实。 |
+| `ergora.training_cycle.collect-round` | 收集原完整验证/试验证据及固定诊断。 |
+| `ergora.training_cycle.reconcile-round` | 核对同一收集操作。 |
+| `ergora.training_cycle.stop` | 发布原停止否决、排空许可并观察清理。 |
 
 业务输入不能自行声称工作流、运行、命名空间或尝试权限；仍须依赖 SDK 自有上下文与完整原绑定。控制器启动采用 schema5，而 `cycle-authorize` 仍是手动 schema1 入口。启动服务不会创建实验或 runner；历史记录也不会经由该 Worker 分发旧运行时。
 

@@ -44,7 +44,7 @@
         "kind": "agent",
         "id": "ergora-api-contract-author",
         "version": "2.0.3",
-        "digest": "38f6bb458b172a61935895b11ad713523cf7b5b8667a5c462ffd42ca88527b7a"
+        "digest": "2014de99d9d3373b989930078690861dc84c2072db2cf24d64146acd44795727"
       },
       "role": "implementer",
       "depends_on": [],
@@ -71,7 +71,7 @@
         "kind": "agent",
         "id": "ergora-server-implementer",
         "version": "2.0.3",
-        "digest": "0081ffd4de67b3a1f80f10f7ce49f23e9c875a301d8206504e47dbee87f75692"
+        "digest": "b2c2b99a757bf1360bcb37ee05e73eb5efe781532dd399ee6baf926c2887dc1a"
       },
       "role": "implementer",
       "depends_on": [
@@ -101,7 +101,7 @@
         "kind": "agent",
         "id": "ergora-client-implementer",
         "version": "2.0.2",
-        "digest": "1c60c3ddb5e9ba1ee5843147058d350f77c566e0eae7754e90daf4ecf5347d87"
+        "digest": "d22a3258f77958c2199bcc6568d9effdfb289fe590bc660cca143eaed5805fc7"
       },
       "role": "implementer",
       "depends_on": [

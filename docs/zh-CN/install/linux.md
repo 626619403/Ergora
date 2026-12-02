@@ -76,7 +76,7 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$HOME/.local/share/ergora-tools/wheels" \
 
 ```bash
 ergora ops reference prepare-training --directory "$HOME/ergora-native/current-source" \
-  --protocol training-executor-admission-v3
+  --protocol training-executor-admission
 ```
 
 该命令物化一份新的当前训练原生源码树与描述符，校验其完整源码身份，并明确报告 `dependencies_installed: false`、`runtime_started: false` 与 `execution_authorized: false`。它不会建立完整原生环境、初始化所有配置/服务，也不安装全部引导前置依赖。Ergora CLI 未提供通用的当前原生自动部署命令，仅完成源码准备并不构成可运行安装。缺失或不匹配的前置条件会在实际准入检查中显式失败，不会回退到旧源码。

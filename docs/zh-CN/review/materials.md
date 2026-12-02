@@ -35,7 +35,7 @@ ergora run review verify ./reviews/candidate-01 --sha256 PACKET_SHA256
 ergora run review read ./reviews/candidate-01 --sha256 PACKET_SHA256 > ./review-material.json
 ```
 
-`verify` 输出提交身份、文件数量、显式上下文与覆盖边界；`read` 输出相同的摘要与完整材料包。应用的 JSON Schema 为 `data/schemas/local-review-packet-v1.json`。文本和 Git blob 采用内容寻址，不重复存储相同内容；`source` 中的 `base / diff_base / head` 通过 `git_object` 引用完整的 `blobs` 表。`requirements`、每份 `evidence`、diff 以及每个 blob 都保留 SHA256 值；blob 还会校验该仓库对象格式对应的 Git ID。
+`verify` 输出提交身份、文件数量、显式上下文与覆盖边界；`read` 输出相同的摘要与完整材料包。应用的 JSON Schema 为 `data/schemas/local-review-packet.json`。文本和 Git blob 采用内容寻址，不重复存储相同内容；`source` 中的 `base / diff_base / head` 通过 `git_object` 引用完整的 `blobs` 表。`requirements`、每份 `evidence`、diff 以及每个 blob 都保留 SHA256 值；blob 还会校验该仓库对象格式对应的 Git ID。
 
 校验会检查内容摘要、来源引用，以及变更清单与所选前后文件之间的一致性。它能证明收到的字节在内部是一致的；结合独立获得的整包摘要，还能确认这是同一个材料包。但它不能证明仓库来源、提交祖先关系、采集者身份、未遗漏任何仓库路径，或已选全所有调用方。diff 正文摘要能检测未同步更新摘要的字节改动；该命令不会离线重放 Git diff，也不会用正文摘要来证明 diff 与树成员的实际对应关系。相同的提交标签必须拥有相同的文件表，但提交内的源路径成员资格仍由原始采集与独立整包摘要绑定。没有独立摘要的内部自洽文件可以被重新构造，不能用于认证来源。
 

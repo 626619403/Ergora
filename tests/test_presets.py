@@ -39,7 +39,7 @@ def optimization_proposal_authoring_copy(tmp_path):
     generator = tmp_path / script
     generator.parent.mkdir()
     shutil.copyfile(project / script, generator)
-    schema = Path('src/ergora/data/schemas/workflow-definition-v2.json')
+    schema = Path('src/ergora/data/schemas/workflow-definition.json')
     (tmp_path / schema.parent).mkdir(parents=True)
     shutil.copyfile(project / schema, tmp_path / schema)
     presets = 'src/ergora/data/presets'
@@ -178,9 +178,9 @@ def test_selected_review_members_are_fixed_slots_in_existing_development_project
     grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
     graph = workflows.preview(state.root, root['id'], root['version'], grant)
     units = native_resources.template_details('repository-governance')['input']['work_units']
-    execution = {'protocol': 'work-units-v2', 'instance': 'root/work', 'mode': 'workspace-task-mcp',
+    execution = {'protocol': 'work-units', 'instance': 'root/work', 'mode': 'workspace-task-mcp',
                  'assignments': {unit['id']: 'root/work/' + unit['id'] for unit in units}}
-    preparation = {'protocol': 'preparation-dag-v1', 'mode': 'task-mcp', 'repository_paths': ['.'],
+    preparation = {'protocol': 'preparation-dag', 'mode': 'task-mcp', 'repository_paths': ['.'],
         **{stage: {'instance': 'root/preparation/' + stage, 'coordinator': 'root/preparation/' + stage + '/coordinator'}
            for stage in ('inventory', 'plan')}}
     delivery = WorkDelivery(graph, execution, 'root/review', units, preparation=preparation)
@@ -331,7 +331,7 @@ def test_selected_moe_example_prepares_exact_eighteen_slots_on_original_native_o
     assert document['schema_version'] == 12 and len(document['budget']['slots']) == 18
     assert document['budget']['instance'] == prepared['budget']
     assert document['composition']['native']['instance'] == 'root/development'
-    assert document['composition']['preparation']['protocol'] == 'preparation-dag-v1'
+    assert document['composition']['preparation']['protocol'] == 'preparation-dag'
     created = tasks.create(state, 'demo', definition, 1, preview['preview_sha256'],
                            prepare_sha256=prepared['prepare_sha256'])
     assert created['status'] == 'published' and created['execution_started_by_operation'] is False
@@ -367,9 +367,9 @@ def test_bundled_recipe_is_restartable_and_freezes_complete_ancestors(tmp_path, 
         selected = 'root/analysis/design'
     else:
         units = native_resources.template_details(kind)['input']['work_units']
-        execution = {'protocol': 'work-units-v2', 'instance': 'root/development/work', 'mode': 'workspace-task-mcp',
+        execution = {'protocol': 'work-units', 'instance': 'root/development/work', 'mode': 'workspace-task-mcp',
                      'assignments': {unit['id']: 'root/development/work/' + unit['id'] for unit in units}}
-        preparation = {'protocol': 'preparation-dag-v1',
+        preparation = {'protocol': 'preparation-dag',
             **{stage: {'instance': 'root/development/preparation/' + stage,
                        'coordinator': 'root/development/preparation/' + stage + '/coordinator'}
                for stage in ('inventory', 'plan')}, 'mode': 'task-mcp',
@@ -547,14 +547,14 @@ def test_development_preset_creates_original_unit_contract_without_starting(regi
     assignments = {unit['id']: 'root/development/work/' + unit['id'] for unit in original['work_units']}
     definition = {'schema_version': 8, 'task_id': 'preset-task', 'task_type': kind, 'issue_id': '1', 'input': original,
         'composition': {'manifest': manifest['path'], 'manifest_digest': manifest['digest'],
-            'review_protocol': 'dag-v1', 'review_instance': 'root/development/review', 'mode': 'task-mcp',
-            'native': {'protocol': 'six-stage-v1', 'instance': 'root/development'},
-            'preparation': {'protocol': 'preparation-dag-v1',
+            'review_protocol': 'dag', 'review_instance': 'root/development/review', 'mode': 'task-mcp',
+            'native': {'protocol': 'six-stage', 'instance': 'root/development'},
+            'preparation': {'protocol': 'preparation-dag',
                             **{stage: {'instance': 'root/development/preparation/' + stage,
                                        'coordinator': 'root/development/preparation/' + stage + '/coordinator'}
                                for stage in ('inventory', 'plan')}, 'mode': 'task-mcp',
                             'repository_paths': original['allowed_paths']},
-            'execution': {'protocol': 'work-units-v2', 'instance': 'root/development/work',
+            'execution': {'protocol': 'work-units', 'instance': 'root/development/work',
                           'mode': 'workspace-task-mcp', 'assignments': assignments},
             'backend_overrides': {path: {'binding': {**requested[path], 'sandbox': 'current-container'},
                                          'reason': 'Explicit trusted-container selection for this acceptance'}
@@ -605,7 +605,7 @@ def test_development_preset_creates_original_unit_contract_without_starting(regi
     created = tasks.create(state, 'demo', definition, 1, preview['preview_sha256'],
                            prepare_sha256=prepared['prepare_sha256'])
     assert created['status'] == 'published' and created['execution_started_by_operation'] is False
-    assert not (Path(project['execution']['state_directory']) / 'requests-composition-v12').exists()
+    assert not (Path(project['execution']['state_directory']) / 'requests-composition').exists()
 
 
 def test_refactoring_preset_freezes_complete_parent_materials(tmp_path):
@@ -685,7 +685,7 @@ def test_refactoring_preset_prepares_the_original_large_change_native_contract(r
     assert document['schema_version'] == 12
     assert document['legacy_spec']['request']['task_type'] == 'large-change'
     assert document['legacy_spec']['request']['input'] == definition['input']
-    assert selected.request_root(Path('requests')) == Path('requests-composition-v12')
+    assert selected.request_root(Path('requests')) == Path('requests-composition')
     composition = document['composition']
     assert [item['instance'] for item in composition['native']['lineage']] == ['root', 'root/development']
     assert composition['native']['task_type'] == 'large-change'
@@ -711,7 +711,7 @@ def test_refactoring_preset_prepares_the_original_large_change_native_contract(r
             task_envelopes.unwrap(changed)
     runtime = Path(project['execution']['state_directory'])
     assert not (runtime / 'tasks' / definition['task_id']).exists()
-    assert not (runtime / 'requests-composition-v12').exists()
+    assert not (runtime / 'requests-composition').exists()
 
 
 def test_cross_end_revision_freezes_real_experts_complete_ports_and_unchanged_default(tmp_path):
@@ -892,7 +892,7 @@ def test_cross_end_revision_prepares_exact_member_slots_on_the_original_native_o
         execution_input(document).require_submission()
         assert document['schema_version'] == 12 and len(document['budget']['slots']) == slots
         assert document['budget']['instance'] == prepared['budget']
-        assert document['composition']['preparation']['protocol'] == 'preparation-dag-v1'
+        assert document['composition']['preparation']['protocol'] == 'preparation-dag'
         graph = task_envelopes.manifest_graph(document['composition']['manifest'])
         assert {item['path'] for item in graph['instances'] if item['kind'] == 'agent'} == (
             document['composition']['preparation']['members'].keys()
@@ -900,3 +900,101 @@ def test_cross_end_revision_prepares_exact_member_slots_on_the_original_native_o
         created = tasks.create(state, 'demo', definition, 1, preview['preview_sha256'], prepare_sha256=prepared['prepare_sha256'])
         assert created['status'] == 'published' and created['execution_started_by_operation'] is False
         assert tasks.show(state, 'demo', definition['task_id'])['admission_envelope'] == document
+
+
+def test_development_and_review_presets_compile_updated_skill_bundles_and_digests(tmp_path):
+    """Installed development, refactoring, and review presets compile matching Skill bundles and references within budget."""
+    import ergora.definitions.agents as agents
+
+    state = State(tmp_path / 'state')
+    expected_agent_files = {
+        'ergora-development-preparer': {
+            'skills/ergora-development-preparer/SKILL.md',
+            'skills/ergora-development-preparer/references/design-and-glossary.md',
+        },
+        'ergora-refactoring-engineer': {
+            'skills/ergora-refactoring-engineer/SKILL.md',
+        },
+        'ergora-api-contract-author': {
+            'skills/ergora-api-contract-author/SKILL.md',
+            'skills/ergora-api-contract-author/references/contract-and-glossary.md',
+        },
+        'ergora-server-implementer': {
+            'skills/ergora-server-implementer/SKILL.md',
+            'skills/ergora-server-implementer/references/durability-and-seams.md',
+        },
+        'ergora-client-implementer': {
+            'skills/ergora-client-implementer/SKILL.md',
+        },
+        'ergora-architecture-test-author': {
+            'skills/ergora-architecture-test-author/SKILL.md',
+            'skills/ergora-architecture-test-author/references/static-fitness-gates.md',
+        },
+        'ergora-structure-reviewer': {
+            'skills/ergora-structure-reviewer/SKILL.md',
+            'skills/ergora-structure-reviewer/references/fowler-smells-and-gates.md',
+        },
+    }
+    observed_agents: set[str] = set()
+    for preset_id in (
+        'repository-governance',
+        'large-change',
+        'refactoring',
+        'engineering-review',
+        'pretraining-review',
+        'posttraining-review',
+    ):
+        installed = workflows.install_preset(state, preset_id)
+        root_ref = installed['root']
+        root_doc = workflows.get(state, root_ref['id'], root_ref['version'], material=True)
+        definition = root_doc['definition']
+        grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+        previewed = workflows.preview(state.root, root_ref['id'], root_ref['version'], grant)
+        assert 0 < previewed['usage']['material_bytes'] <= definition['limits']['material_bytes']
+
+        root_skill_digests = {
+            res['id']: res['digest']
+            for res in definition['resources']
+            if res.get('kind') == 'skill'
+        }
+        if preset_id == 'refactoring':
+            assert {
+                'skills/ergora-codebase-quality/SKILL.md',
+                'skills/ergora-codebase-quality/references/module-design.md',
+                'skills/ergora-codebase-quality/references/test-seams.md',
+            } <= set(root_doc['files'])
+            assert 'ergora-codebase-quality-skill' in root_skill_digests
+
+        for inst in previewed['instances']:
+            if inst.get('kind') != 'agent':
+                continue
+            if preset_id == 'refactoring':
+                inherited_root_skills = {
+                    res['id']: res['digest']
+                    for res in inst['resources']
+                    if res.get('kind') == 'skill'
+                    and any(src.get('instance') == 'root' for src in res.get('sources', ()))
+                }
+                assert inherited_root_skills == root_skill_digests
+            ref = inst['ref']
+            agent_id = ref['id']
+            if agent_id not in expected_agent_files:
+                continue
+            observed_agents.add(agent_id)
+            agent_doc = agents.get(state, agent_id, ref['version'], material=True)
+            assert agent_doc['digest'] == ref['digest']
+            assert expected_agent_files[agent_id] <= set(agent_doc['files'])
+            expected_skills = {
+                res['id']: res['digest']
+                for res in agent_doc['definition']['resources']
+                if res.get('kind') == 'skill'
+            }
+            own_compiled_skills = {
+                res['id']: res['digest']
+                for res in inst['resources']
+                if res.get('kind') == 'skill'
+                and any(src.get('instance') == inst['path'] for src in res.get('sources', ()))
+            }
+            assert own_compiled_skills == expected_skills
+
+    assert observed_agents == set(expected_agent_files)

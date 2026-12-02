@@ -369,7 +369,7 @@ export function taskComposition({ tools, projectId, base, input, active, invalid
       }));
       const composition = {
         manifest: manifest.path, manifest_digest: manifest.digest, review_instance: review.value,
-        mode: mode.value, review_protocol: "dag-v1", backend_overrides,
+        mode: mode.value, review_protocol: "dag", backend_overrides,
         diversity: { policy: diversity.value },
       };
       const reason = diversityReason.querySelector("textarea").value;
@@ -377,13 +377,13 @@ export function taskComposition({ tools, projectId, base, input, active, invalid
       if (["delivery", "native"].includes(source.value)) {
         if (!assigned) throw new Error("请从当前任务输入载入并分配工作单元。");
         composition.execution = {
-          protocol: "work-units-v2", instance: work.value, mode: "workspace-task-mcp",
+          protocol: "work-units", instance: work.value, mode: "workspace-task-mcp",
           assignments: Object.fromEntries(assigned.map(({ id, choice }) => [id, choice.value])),
         };
       }
       if (hasPreparation()) {
         composition.preparation = {
-          protocol: "preparation-dag-v1",
+          protocol: "preparation-dag",
           inventory: { instance: inventory.value, coordinator: inventoryCoordinator.value },
           plan: { instance: plan.value, coordinator: planCoordinator.value },
           mode: preparationMode.value,
@@ -391,7 +391,7 @@ export function taskComposition({ tools, projectId, base, input, active, invalid
         };
       }
       if (source.value === "native") {
-        composition.native = { protocol: "six-stage-v1", instance: native.value };
+        composition.native = { protocol: "six-stage", instance: native.value };
         const budget = Object.fromEntries([...budgetSection.querySelectorAll("input")]
           .map((item) => [item.name, item.valueAsNumber]));
         if (contextMode.value === "selected") {

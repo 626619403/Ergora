@@ -67,11 +67,11 @@
   "composition": {
     "manifest": "REPLACE_WITH_MANIFEST_DIRECTORY",
     "manifest_digest": "REPLACE_WITH_MANIFEST_DIGEST",
-    "review_protocol": "dag-v1",
+    "review_protocol": "dag",
     "review_instance": "root/development/review",
     "mode": "task-mcp",
     "preparation": {
-      "protocol": "preparation-dag-v1",
+      "protocol": "preparation-dag",
       "inventory": {
         "instance": "root/development/preparation/inventory",
         "coordinator": "root/development/preparation/inventory/coordinator"
@@ -88,7 +88,7 @@
       ]
     },
     "execution": {
-      "protocol": "work-units-v2",
+      "protocol": "work-units",
       "instance": "root/development/work",
       "mode": "workspace-task-mcp",
       "assignments": {
@@ -99,7 +99,7 @@
       }
     },
     "native": {
-      "protocol": "six-stage-v1",
+      "protocol": "six-stage",
       "instance": "root/development"
     },
     "backend_overrides": {

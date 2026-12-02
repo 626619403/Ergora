@@ -1,4 +1,4 @@
-"""Shared document-correction test helpers and project factory (ERG-TEST-01)."""
+"""Shared document-correction test helpers and project factory."""
 
 from __future__ import annotations
 

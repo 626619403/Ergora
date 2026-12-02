@@ -300,7 +300,11 @@ def check_input(state: State, project_id: str, source: Path, *, backend: str | N
     return document
 
 
-def run_input(state: State, project_id: str, source: Path, timeout: int = 300, *,
+DEFAULT_LEAF_INACTIVITY_TIMEOUT = 600
+
+
+def run_input(state: State, project_id: str, source: Path, timeout: int | None = None, *,
+              inactivity_timeout: int | None = None,
               backend: str | None = None, model: str | None = None, effort: str | None = None,
               reason: str | None = None, codex_config: Path | None = None, mode: str = "text-only",
               use_project_bindings: bool = False, routing_profile: str | None = None,
@@ -312,7 +316,13 @@ def run_input(state: State, project_id: str, source: Path, timeout: int = 300, *
               expected_revision: int | None = None, _fixed_check_proof: dict | None = None,
               _allow_omitted_response: bool = False) -> dict:
     """Run a restricted leaf through explicit admission and retain its original authority."""
-    contracts.validate(timeout, {"type": "integer", "minimum": 1, "maximum": 3600}, "Agent timeout")
+    limits = {"type": "integer", "minimum": 1, "maximum": 3600}
+    if timeout is not None:
+        contracts.validate(timeout, limits, "Agent timeout")
+    if inactivity_timeout is not None:
+        contracts.validate(inactivity_timeout, limits, "Agent inactivity timeout")
+    if timeout is None and inactivity_timeout is None and deadline is None and remaining is None and not supervised:
+        inactivity_timeout = DEFAULT_LEAF_INACTIVITY_TIMEOUT
     prepared, document = _admit_input(state, project_id, source, backend=backend, model=model, effort=effort,
                                       reason=reason, mode=mode, codex_config=codex_config,
                                       use_project_bindings=use_project_bindings, routing_profile=routing_profile,
@@ -329,7 +339,7 @@ def run_input(state: State, project_id: str, source: Path, timeout: int = 300, *
     return _run_prepared(state, prepared, document, timeout, mode=mode, codex_config=codex_config,
         result_schema=result_schema, env=env, codex_bin=codex_bin, supervised=supervised,
         stop_requested=stop_requested, remaining=remaining, record_lifecycle=record_lifecycle, deadline=deadline,
-        observe_direct_child_start=observe_direct_child_start,
+        observe_direct_child_start=observe_direct_child_start, inactivity_timeout=inactivity_timeout,
         **({'allow_omitted_response': True} if _allow_omitted_response else {}))
 
 
@@ -365,7 +375,7 @@ def run_workspace(state: State, project_id: str, source: Path, cwd: Path, author
 def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, result_schema, env,
                   codex_bin, supervised, workspace=None, stop_requested=None, remaining=None,
                   record_lifecycle=False, deadline=None, observe_direct_child_start=False,
-                  allow_omitted_response=False):
+                  allow_omitted_response=False, inactivity_timeout=None):
     """One immutable snapshot, MCP lifecycle and native invocation evidence owner."""
     run_id = document.get("id") or uuid.uuid4().hex
     output = state.root / "runs" / run_id
@@ -374,6 +384,8 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         raise ValueError("Run storage cannot be inside the prepared input directory")
     schema = result_schema or agents.result_schema(["response"], document["role"] == "reviewer")
     document.update(kind="composition-agent-run", id=run_id, started=now(), status="preparing", template=None)
+    if inactivity_timeout is not None:
+        document["inactivity_timeout"] = inactivity_timeout
     _store(state, document)
 
     def active():
@@ -430,15 +442,19 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
             invoke_kwargs['stop_requested'] = stop_requested
         if deadline is not None:
             invoke_kwargs['deadline'] = deadline
+        if inactivity_timeout is not None:
+            invoke_kwargs['inactivity_timeout'] = inactivity_timeout
         if record_lifecycle:
             invoke_kwargs['record_lifecycle'] = True
         if observe_direct_child_start:
             invoke_kwargs['observe_direct_child_start'] = True
         if allow_omitted_response:
             invoke_kwargs['allow_omitted_response'] = True
+        if remaining is not None:
+            parent_budget = remaining()
+            timeout = parent_budget if timeout is None else min(timeout, parent_budget)
         invoked = agents.invoke(document["binding"], document["role"], saved["prompt"], working, output,
-            min(timeout, remaining()) if remaining is not None else timeout,
-            schema, codex_config=codex_config, mode=mode, task_mcp=native_mcp, env=env, codex_bin=codex_bin,
+            timeout, schema, codex_config=codex_config, mode=mode, task_mcp=native_mcp, env=env, codex_bin=codex_bin,
             supervised=supervised, **invoke_kwargs)
         start = invoked.pop('direct_child_start', None)
         document.update(invoked)
@@ -448,7 +464,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         if mode in ("task-mcp", "workspace-task-mcp") and document["status"] == "succeeded":
             assert native_audit is not None and scope is not None
             document["task_mcp"]["native"] = task_mcp.verify_native(native_audit, scope["sha256"])
-        if deadline is None or document['status'] != 'cancelled':
+        if document['status'] != 'cancelled' or (deadline is None and document['returncode'] is None):
             active()
     except KeyboardInterrupt:
         # SDK preflight runs before the native process owner handles Ctrl+C.

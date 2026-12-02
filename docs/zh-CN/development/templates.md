@@ -21,7 +21,7 @@
 
 重构使用[重构配方指南](preparation.md#使用重构配方)与[完整示例](../../../examples/composition/refactoring/README.md)。下方两域页面步骤涵盖独立盘点/规划与原工作/审查合同；重构可在同一表单选择“完整 manifest · 原生六阶段”，配置准备叶、原生实例、工作/审查子图与预算，显式授权准备后再预览创建。选用前先固定真实调用方、须保持的行为、迁移顺序与回退检查；沿用原任务/运行/候选身份与批准。如需纳入项目记忆或活动 Skill，通过[正式任务材料选择](preparation.md#为正式任务选择项目记忆与活动-skill)冻结精确当前来源。
 
-Ergora 维护这些工程角色、初始指令与组合，详见[内置专家定义](../definitions/agents.md#内置专家)；它们与具体的 Codex/Claude Code 后端分别版本化与选择。完整优化方向表见[优化专家指南](../training/specialists.md)，并非每个模板都直接导入上游原生 Agent。
+Ergora 维护这些工程角色、初始指令与组合，详见[内置专家定义](../definitions/agents.md#内置专家)；它们与具体的 Codex/Claude Code 后端分别版本化与选择。开发、治理、重构与工程审查预设同时约束 `1 -> 2 -> N` 多态扩展时的文件/目录拓扑按比例协同演进（显式 fail-fast `__init__` 构造契约、单一 fail-closed 注册表/工厂、两步迁移以及跨成员共享契约测试）。完整优化方向表见[优化专家指南](../training/specialists.md)，并非每个模板都直接导入上游原生 Agent。
 
 ## 当前执行边界
 

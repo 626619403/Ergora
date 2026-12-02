@@ -22,7 +22,17 @@ from ergora.configuration import validation as contracts
 from ergora.definitions.bundles import parse_json
 from ergora.storage.assets import fsync_directory, publish_directory, read_regular_bytes, write_atomic_text
 from ergora.storage.assets import is_link as _is_link
-from ergora.storage.state import SCHEMA_VERSION, State, file_lock, now, resolve_home
+from ergora.storage.state import (
+    APPLICATION_ID,
+    SCHEMA_VERSION,
+    State,
+    file_lock,
+    inspect_schema,
+    now,
+    peek_header_ids,
+    resolve_home,
+    tracked_connection,
+)
 
 _SOURCE_EXCLUSIONS = frozenset({".schema.lock", "ergora.sqlite3", "ergora.sqlite3-wal", "ergora.sqlite3-shm", "ergora.sqlite3-journal"})
 _MAX_MANIFEST_BYTES = 16 * 1_048_576
@@ -112,7 +122,7 @@ def _database(path: Path, *, writable: bool = False):
         raise ValueError(f"No regular state database at {path}")
     try:
         uri = path.resolve().as_uri() + ("?mode=rw" if writable else "?mode=ro")
-        with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db:
+        with tracked_connection(path, lambda: sqlite3.connect(uri, uri=True, timeout=15)) as db:
             db.row_factory = sqlite3.Row
             yield db
     except sqlite3.Error as error:
@@ -120,10 +130,17 @@ def _database(path: Path, *, writable: bool = False):
 
 
 def info(root: Path) -> dict:
-    with _database(root / "ergora.sqlite3") as db:
-        version = db.execute("PRAGMA user_version").fetchone()[0]
+    database = root / "ergora.sqlite3"
+    if not database.is_file() or _is_link(database):
+        raise ValueError(f"No regular state database at {database}")
+    header = peek_header_ids(database)
+    if header is not None and header[:2] not in ((0, 0), (SCHEMA_VERSION, APPLICATION_ID)):
+        return {"home": str(root), "database_schema_version": header[0], "current_schema_version": SCHEMA_VERSION,
+                "supported": False, "upgrade_required": False}
+    with _database(database) as db:
+        status, version, _ = inspect_schema(db)
     return {"home": str(root), "database_schema_version": version, "current_schema_version": SCHEMA_VERSION,
-            "supported": 0 <= version <= SCHEMA_VERSION, "upgrade_required": 0 <= version < SCHEMA_VERSION}
+            "supported": status in ("current", "uninitialized"), "upgrade_required": status == "uninitialized"}
 
 
 @contextmanager
@@ -359,8 +376,8 @@ def verify(backup: Path) -> dict:
     if directories != manifest["directories"]:
         raise ValueError("State backup directory inventory changed")
     with _database(data / "ergora.sqlite3") as db:
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version != manifest["database_schema_version"] or not 0 <= version <= SCHEMA_VERSION:
+        status, version, _ = inspect_schema(db)
+        if version != manifest["database_schema_version"] or status not in ("current", "uninitialized"):
             raise ValueError("State backup database version is mismatched or unsupported")
         if [row[0] for row in db.execute("PRAGMA integrity_check")] != ["ok"]:
             raise ValueError("State backup database integrity check failed")
@@ -379,16 +396,20 @@ def create(root: Path, destination: Path, *, offline: bool = False) -> dict:
     destination = destination.resolve()
     if destination.is_relative_to(root):
         raise ValueError("Choose a backup directory outside the state home")
+    database = root / "ergora.sqlite3"
+    header = peek_header_ids(database)
+    if header is not None and header[:2] not in ((0, 0), (SCHEMA_VERSION, APPLICATION_ID)):
+        raise ValueError(f"Unsupported state database schema {header[0]}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".ergora-backup-", dir=destination.parent) as temporary:
         bundle = Path(temporary) / "bundle"
         data = bundle / "data"
         data.mkdir(parents=True, mode=0o700)
         bundle.chmod(0o700)
-        with file_lock(root / ".schema.lock"), _database(root / "ergora.sqlite3", writable=True) as db, db:
+        with file_lock(root / ".schema.lock"), _database(database, writable=True) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if not 0 <= version <= SCHEMA_VERSION:
+            status, version, _ = inspect_schema(db)
+            if status not in ("current", "uninitialized"):
                 raise ValueError(f"Unsupported state database schema {version}")
             files, directories = _inventory(root, _SOURCE_EXCLUSIONS)
             with closing(sqlite3.connect(data / "ergora.sqlite3")) as snapshot:

@@ -45,7 +45,7 @@ def test_effective_sources_keep_legacy_choices_without_writing_defaults(legacy_p
     for layer, tool in expected.items():
         assert configuration["layers"][layer] == {
             "binding": {"tool": tool},
-            "source": {"kind": "legacy-default", "path": f"legacy-missing-bindings-v1.{layer}"},
+            "source": {"kind": "default", "path": f"default-bindings.{layer}"},
             "validation": {"valid": True},
         }
     for layer in components.LAYERS:

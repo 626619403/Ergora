@@ -40,7 +40,7 @@ Output and exit-code rules:
 | `ergora tools check` | Check registered project tool readiness | Project ID |
 | `ergora tools remote-github` | Read GitHub repositories, issues, pull requests or exact branch refs | `--repo` on the selected action |
 | `ergora ops cluster` | Inspect cluster jobs, resource release and capacity | `list`, `probe`, `job-release`, `quota` |
-| `ergora ops state info` | Inspect database schema version (`6`) without mutating state | — |
+| `ergora ops state info` | Inspect database schema version (`1`) without mutating state | — |
 | `ergora ops state backup` | Create an offline checked backup of `$ERGORA_HOME` | `--offline` |
 | `ergora ops state verify-backup` | Check an offline backup directory digest and structure | Backup path |
 | `ergora ops state restore` | Restore a checked backup into an empty original `$ERGORA_HOME` | `--offline` |
@@ -86,6 +86,7 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 
 | Command | Purpose | Key Flags |
 |---|---|---|
+| `ergora workflow autopilot` | Run config-driven profiles, pluggable `auto`/`human` checkpoints, and Supervisor chat | `profile`, `start`, `advance`, `status`, `runs`, `decide`, `stop`, `checkpoint`, `chat` |
 | `ergora workflow templates list` | List bundled templates (`repository-governance`, `large-change`, `training-optimization`) | — |
 | `ergora workflow templates copy` | Copy one template bundle and `agent-contract.json` into a target directory | Template ID, target path |
 | `ergora workflow templates agents` | Inspect role capability requirements for a template | Template ID |
@@ -98,7 +99,7 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 | `ergora workflow prepare-from-manifest` | Assemble one specialist leaf input bundle and digest | `--task FILE`, `--directory`, `--max-prompt-bytes` |
 | `ergora workflow verify-input` | Check a prepared leaf input bundle offline | Input directory |
 | `ergora workflow check-input` | Run static admission checks for one project and leaf input | `--input-digest`, `--mode`, `--backend`, `--model`, `--effort`, `--use-project-bindings`, `--routing-profile`, `--allow-provider-switch`, `--backend-reason`, `--codex-config` |
-| `ergora workflow run-input` | Invoke one admitted leaf under strict read-only policy | `--input-digest`, `--mode`, `--backend`, `--model`, `--effort`, `--use-project-bindings`, `--routing-profile`, `--allow-provider-switch`, `--backend-reason`, `--codex-config`, `--timeout` |
+| `ergora workflow run-input` | Invoke one admitted leaf under strict read-only policy | `--input-digest`, `--mode`, `--backend`, `--model`, `--effort`, `--use-project-bindings`, `--routing-profile`, `--allow-provider-switch`, `--backend-reason`, `--codex-config`, `--inactivity-timeout`, `--timeout` |
 | `ergora run graph leaf` | Inspect original input, prompt, and result receipts for one run ID | `--max-result-bytes` |
 | `ergora workflow revise` / `plan-revisions` | Revise versioned definitions and inspect downstream impact | `--base-digest`, `--document`, `--check`, `--impact` |
 

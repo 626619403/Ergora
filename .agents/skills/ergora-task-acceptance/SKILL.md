@@ -6,7 +6,7 @@ description: Bind Work Unit acceptance verdicts, named successors, explicit wait
 # Bind task acceptance and durable continuation
 
 Use this Skill whenever you complete, review, or triage a Work Unit under an Ergora Task Contract.
-The contract schema is `src/ergora/data/schemas/task-acceptance-contract-v1.json`.
+The contract schema is `src/ergora/data/schemas/task-acceptance-contract.json`.
 The shared validator and replay adapter is `src/ergora/campaigns/task_acceptance.py`.
 
 ## Follow the four-step sequence

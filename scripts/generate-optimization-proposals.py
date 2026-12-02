@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 
 PRESETS = Path(__file__).resolve().parents[1] / "src/ergora/data/presets"
-WORKFLOW_SCHEMA = PRESETS.parent / "schemas/workflow-definition-v2.json"
+WORKFLOW_SCHEMA = PRESETS.parent / "schemas/workflow-definition.json"
 DESCRIPTION = "Limited readonly {} proposal; complete optimization requires a shared training-proposal ancestor."
 INSTRUCTIONS = "instructions.md"
 

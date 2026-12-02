@@ -48,7 +48,7 @@
         "kind": "workflow",
         "id": "ergora-delivery-review",
         "version": "1.2.8",
-        "digest": "5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40"
+        "digest": "a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7"
       },
       "depends_on": [],
       "inputs": {

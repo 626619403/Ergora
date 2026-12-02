@@ -36,8 +36,8 @@ Ergora never executes an unreviewed graph directly from a preset name. Every sta
 In the [Getting Started guide](../getting-started.md), `ergora-training-proposal@4.2.17` expands to five specialist leaves (`root/flow/map`, `root/analysis/design`, `root/analysis/profile`, `root/kernel/assess`, and `root/measurement/review`):
 
 ```text
-preview_sha256: ea132672f669dff57028f8dfba98572fdb04d25b064f93059319b7821b60c66f
-manifest digest: a5c00ba306b9174846950abb01c092f16d487fc16ad5ea8cb5c8c238a069c49d
+preview_sha256: 0f4f65f599aafb38ad7dde70f1b6f1d50b2f87ad05dd0e8aaf71be21ec6451e2
+manifest digest: 46f56617bd8143a4e1b3cac83f16f70fd34b8fd953056d5c6f06bba1f87cafb7
 execution_authorized: false
 ```
 

@@ -2,7 +2,7 @@
 
 English · [简体中文](../../zh-CN/architecture/decisions/0007-agent-harness-and-two-tier-documentation.md) · [Documentation](../../README.md)
 
-- **Status**: Accepted (`ERG-OPS-04`, updated `2026-12-01`)
+- **Status**: Accepted (updated `2026-12-01`)
 - **Date**: 2026-11-30
 
 ## Context

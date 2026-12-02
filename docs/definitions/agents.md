@@ -4,7 +4,7 @@ English · [简体中文](../zh-CN/definitions/agents.md) · [Documentation](../
 
 An Agent definition bundle stores one specialist's roles, specialties, backend, initial instructions, context and Skill resources. One backend can have several complementary definitions; one definition can later serve multiple templates. The current entry points provide static checking, import, inspection and sharing. Importing a bundle does not run its commands or scripts.
 
-Project-role calls use [role bindings](../agents/backends.md#project-selection-and-standalone-calls). [Workflow definitions](workflows/compose.md) can reference Agent definitions, preview the complete ancestor chain and explicitly invoke a pinned leaf through `composition run-input`. Formal six-stage tasks can [freeze a review composition](../development/preparation.md#freeze-a-review-composition-for-a-formal-task), running one reviewer or several nested read-only reviewers in sequence or parallel with an explicit all-join. [work-units-v2](workflows/contracts.md#specialist-writers-and-original-work-units) can also assign complementary implementation specialists to the original work units, followed by overall review. The original v1 protocol and sealed tasks retain their contracts. See the [workflow guide](workflows/permissions.md#complete-inheritance-and-conflicts) for other role topologies.
+Project-role calls use [role bindings](../agents/backends.md#project-selection-and-standalone-calls). [Workflow definitions](workflows/compose.md) can reference Agent definitions, preview the complete ancestor chain and explicitly invoke a pinned leaf through `composition run-input`. Formal six-stage tasks can [freeze a review composition](../development/preparation.md#freeze-a-review-composition-for-a-formal-task), running one reviewer or several nested read-only reviewers in sequence or parallel with an explicit all-join. [work-units](workflows/contracts.md#specialist-writers-and-original-work-units) can also assign complementary implementation specialists to the original work units, followed by overall review. The original v1 protocol and sealed tasks retain their contracts. See the [workflow guide](workflows/permissions.md#complete-inheritance-and-conflicts) for other role topologies.
 
 ## Current availability and runtime limits
 
@@ -42,7 +42,7 @@ The [kernel implementer](../../examples/agents/kernel-implementer/agent.json) fo
 
 ## Create and modify definitions
 
-A bundle must contain `agent.json`, using [schema v1](../../src/ergora/data/schemas/agent-definition-v1.json). Only JSON is currently accepted. Use UTF-8; a BOM is accepted. Definition fields are:
+A bundle must contain `agent.json`, using [schema v1](../../src/ergora/data/schemas/agent-definition.json). Only JSON is currently accepted. Use UTF-8; a BOM is accepted. Definition fields are:
 
 |Field|Purpose and constraints|
 |---|---|

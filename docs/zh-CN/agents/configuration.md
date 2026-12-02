@@ -72,7 +72,7 @@ python3 "/PATH/TO/CURRENT_NATIVE/bootstrap/configure-model.py" \
 
 `ergora project config PROJECT_ID` 与 `GET /api/projects/PROJECT_ID/configuration` 返回同一份只读结果，`project show` 仍返回保存的原始文档。轻量项目的有效视图使用 `schema_version: 1`、`resolution_version: 1` 和 `scope: project-bindings`。统一注册项目使用 `scope: registered-project`，并在 `registration` 中包含规范化定义、摘要与发布状态，涵盖模板、执行目录及检查/策略。模板输入、工具内部默认值、认证和服务连接仍由各自入口负责。统一注册、旧注册只读预览/显式导入及恢复命令见[项目登记](../projects/registration.md)。
 
-`project` 包含 ID、Git 根目录和当前 revision；`layers` 中每项含 `binding`、`source` 与 `validation`。来源 `project` 标识已保存字段；`inherited` 表示旧项目缺少角色时继承 `bindings.implementer`；`legacy-default` 表示缺少支持层时采用固定兼容默认值：memory=sqlite、research=urls，其余支持层=manual。新建项目仍保存创建当时生效的完整推荐绑定。
+`project` 包含 ID、Git 根目录和当前 revision；`layers` 中每项含 `binding`、`source` 与 `validation`。来源 `project` 标识已保存字段；`inherited` 表示项目缺少角色时继承 `bindings.implementer`；`default` 表示缺少支持层时采用固定默认值：memory=sqlite、research=urls，其余支持层=manual。新建项目仍保存创建当时生效的完整推荐绑定。
 
 `sha256` 在移除自身字段后计算，采用排序键、紧凑分隔符、保留 Unicode 且拒绝非有限数字的 UTF-8 JSON。它仅标识该视图内容，不能替代正式任务、产物或可信检查的证据摘要。视图校验不调用工具；无效继承会报告精确的层错误，须显式保存兼容绑定。认证与可用性另通过 doctor 检查。
 

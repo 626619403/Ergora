@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ergora.dev/schemas/training-search-v2.json",
+  "$id": "https://ergora.dev/schemas/training-search.json",
   "title": "Finite dual-stage training search preparation request",
   "$ref": "#/$defs/request",
   "$defs": {
@@ -179,7 +179,7 @@
       ],
       "properties": {
         "format": {
-          "const": "json-v1"
+          "const": "json"
         },
         "utf8": {
           "type": "string"
@@ -225,7 +225,7 @@
       ],
       "properties": {
         "format": {
-          "const": "json-v1"
+          "const": "json"
         },
         "template": {
           "type": "object"
@@ -279,8 +279,8 @@
       "properties": {
         "algorithm": {
           "enum": [
-            "ordered_grid_v1",
-            "seeded_without_replacement_v1"
+            "ordered_grid",
+            "seeded_without_replacement"
           ]
         },
         "seed": {
@@ -305,7 +305,7 @@
       ],
       "properties": {
         "version": {
-          "const": "fixed_family_v1"
+          "const": "fixed_family"
         },
         "family_error_budget": {
           "type": "string",
@@ -419,7 +419,7 @@
       ],
       "properties": {
         "kind": {
-          "const": "unchanged_baseline_v1"
+          "const": "unchanged_baseline"
         }
       }
     },
@@ -437,7 +437,7 @@
       ],
       "properties": {
         "kind": {
-          "const": "exported_six_stage_v1"
+          "const": "exported_six_stage"
         },
         "task_id": {
           "$ref": "#/$defs/identifier"
@@ -606,7 +606,7 @@
       ],
       "properties": {
         "protocol": {
-          "const": "training-profile-v1"
+          "const": "training-profile"
         },
         "tool": {
           "type": "string",

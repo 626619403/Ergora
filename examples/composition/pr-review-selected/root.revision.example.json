@@ -20,7 +20,7 @@
         }
       },
       "ref": {
-        "digest": "a14d343691153bfadf8a6071eb01dfe6485f9e793ef741fe43a3250c75d2e974",
+        "digest": "7b95b97c4c8e3e8b286e3c8f4b29f5eefc38b52f0672dd0691e2249944e0305a",
         "id": "ergora-structure-review",
         "kind": "workflow",
         "version": "1.0.3"

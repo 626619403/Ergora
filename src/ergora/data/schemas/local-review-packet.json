@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ergora.dev/schemas/local-review-packet-v1.json",
+  "$id": "https://ergora.dev/schemas/local-review-packet.json",
   "title": "Local advisory source review packet (not formal approval)",
   "type": "object",
   "additionalProperties": false,

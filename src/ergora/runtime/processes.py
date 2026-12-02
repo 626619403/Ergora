@@ -202,6 +202,12 @@ def _notify_observer(observer: Any, method: str) -> None:
             callback(time.monotonic())
 
 
+def _wait_deadline(timeout: float | None, deadline: float | None) -> float | None:
+    if deadline is None and timeout is not None:
+        return time.monotonic() + timeout
+    return deadline
+
+
 def _run_windows(argv, cwd, output, timeout, stdin, env, deadline=None, stop_requested=None, *,
                  inactivity_timeout=None, stream_observer=None):
     from ergora.runtime.windows_job import Job
@@ -227,7 +233,7 @@ def _run_windows(argv, cwd, output, timeout, stdin, env, deadline=None, stop_req
                     job.assign(process.pid)
                     if tailer is not None:
                         _notify_observer(stream_observer, "on_launch")
-                    wait_deadline = deadline if deadline is not None else time.monotonic() + timeout
+                    wait_deadline = _wait_deadline(timeout, deadline)
                     activity = (None if inactivity_timeout is None
                                 else _InactivityClock(inactivity_timeout, stdout, stderr))
                     poll_step = 0.05 if tailer is not None else 0.2
@@ -239,27 +245,28 @@ def _run_windows(argv, cwd, output, timeout, stdin, env, deadline=None, stop_req
                         if stop_requested is not None and stop_requested():
                             status = "cancelled"
                             break
-                        remaining = wait_deadline - time.monotonic()
-                        if remaining <= 0:
+                        interval = poll_step if wait_deadline is None else min(poll_step, wait_deadline - time.monotonic())
+                        if interval <= 0:
                             status = "timed_out"
                             break
                         if idle_remaining is not None:
                             if idle_remaining <= 0:
                                 status, inactivity_expired = "timed_out", True
                                 break
-                            remaining = min(remaining, idle_remaining)
+                            interval = min(interval, idle_remaining)
                         try:
                             # Windows native waits can defer Python signal handlers.
                             # Return to Python regularly so Ctrl+C can close the job.
-                            process.communicate(payload, timeout=min(poll_step, remaining))
+                            process.communicate(payload, timeout=interval)
                             if stop_requested is not None and stop_requested():
                                 status = "cancelled"
-                            elif (deadline is not None or activity is not None) and time.monotonic() >= wait_deadline:
+                            elif ((deadline is not None or activity is not None)
+                                  and wait_deadline is not None and time.monotonic() >= wait_deadline):
                                 status = "timed_out"
                             break
                         except subprocess.TimeoutExpired:
                             payload = None  # communicate must receive stdin only once.
-                            if time.monotonic() >= wait_deadline:
+                            if wait_deadline is not None and time.monotonic() >= wait_deadline:
                                 status = "timed_out"
                                 break
                         except KeyboardInterrupt:
@@ -401,7 +408,7 @@ def _record_cleanup(output: Path, value: dict) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "",
+def run(argv: list[str], cwd: Path, output: Path, timeout: float | None, stdin: str = "",
         env: dict | None = None, *, supervised: bool = False, lock_fd: int | None = None,
         command_record: Path | None = None, stop_requested: Callable[[], bool] | None = None,
         record_lifecycle: bool = False, deadline: float | None = None,
@@ -413,6 +420,8 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
     if inactivity_timeout is not None and (type(inactivity_timeout) not in (int, float)
             or not math.isfinite(inactivity_timeout) or inactivity_timeout <= 0):
         raise ValueError("Process inactivity timeout must be finite and positive")
+    if timeout is None and deadline is None and inactivity_timeout is None and not supervised:
+        raise ValueError("Process requires a deadline or an inactivity timeout")
     if inactivity_timeout is not None and stdio_exchange is not None:
         raise ValueError("The synchronous stdio exchange owns its activity and timeout")
     if stream_observer is not None and stdio_exchange is not None:
@@ -425,7 +434,8 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
     if deadline is not None:
         if supervised:
             raise ValueError('Supervised processes require their original stop owner, not an ordinary deadline')
-        deadline = min(deadline, time.monotonic() + timeout)
+        if timeout is not None:
+            deadline = min(deadline, time.monotonic() + timeout)
     def should_stop():
         signalled = supervised and _cancel_requested
         if payload_executable is not None:
@@ -512,7 +522,7 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
                         stdio_exchange(process, stdout)
                     if supervised or stop_requested is not None or inactivity_timeout is not None or tailer is not None:
                         # TERM only requests cancellation, including during final cleanup.
-                        wait_deadline = None if supervised else (deadline if deadline is not None else time.monotonic() + timeout)
+                        wait_deadline = None if supervised else _wait_deadline(timeout, deadline)
                         activity = (None if inactivity_timeout is None
                                     else _InactivityClock(inactivity_timeout, stdout, stderr))
                         poll_step = 0.05 if tailer is not None else 0.2
@@ -541,7 +551,7 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float, stdin: str = "
                             on_supervised_stop(process.pid)
                     else:
                         remaining = timeout if deadline is None else deadline - time.monotonic()
-                        if remaining <= 0:
+                        if remaining is not None and remaining <= 0:
                             status = "timed_out"
                         else:
                             process.wait(timeout=remaining)

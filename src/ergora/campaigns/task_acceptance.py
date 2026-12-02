@@ -1,4 +1,4 @@
-"""Task acceptance contract, template policies, and shared-queue replay adapter (ERG-REL-07)."""
+"""Task acceptance contract, template policies, and shared-queue replay adapter."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from ergora.configuration.validation import validate as validate_schema
 from ergora.storage.assets import canonical_sha256
 
 CONTRACT_SCHEMA: dict[str, Any] = json.loads(
-    (DATA_ROOT / "schemas/task-acceptance-contract-v1.json").read_text(encoding="utf-8")
+    (DATA_ROOT / "schemas/task-acceptance-contract.json").read_text(encoding="utf-8")
 )
 TASK_CONTRACT_SCHEMA: dict[str, Any] = {"$defs": CONTRACT_SCHEMA["$defs"], "$ref": "#/$defs/task_contract"}
 DECISION_COMMAND_SCHEMA: dict[str, Any] = {"$defs": CONTRACT_SCHEMA["$defs"], "$ref": "#/$defs/decision_command"}

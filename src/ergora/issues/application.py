@@ -339,7 +339,7 @@ def validate_storage(db) -> dict:
     """Verify domain records in an offline backup without State or external I/O."""
     counts = {'issue_snapshots': 0, 'issue_task_links': 0, 'candidate_review_links': 0}
     version = db.execute('PRAGMA user_version').fetchone()[0]
-    if version < 2:
+    if version == 0:
         return counts
     for row in db.execute('SELECT * FROM issue_snapshots'):
         snapshot_from_row(row)
@@ -352,8 +352,7 @@ def validate_storage(db) -> dict:
     if orphan or db.execute('''SELECT 1 FROM issue_snapshots s LEFT JOIN projects p
         ON s.project=p.id WHERE p.id IS NULL LIMIT 1''').fetchone():
         raise ValueError('Saved issue context has a missing snapshot or project')
-    if version >= 4:
-        for row in db.execute('SELECT * FROM candidate_review_links'):
-            _review_link(row, db)
-            counts['candidate_review_links'] += 1
+    for row in db.execute('SELECT * FROM candidate_review_links'):
+        _review_link(row, db)
+        counts['candidate_review_links'] += 1
     return counts

@@ -1,4 +1,4 @@
-"""Repository-level governance, glossary, package-cycle, Ruff ratchet, Pyright, and CLI parity checks (ERG-OPS-04)."""
+"""Repository-level governance, glossary, package-cycle, Ruff ratchet, Pyright, and CLI parity checks."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ TESTS_DIR = ROOT / "tests"
 # Monotonic debt ratchets — lower these numbers as cleanup lands; never raise them.
 CROSS_TEST_IMPORT_RATCHET = 0
 
-# Frozen baseline of legacy mutual top-level package cycles (ERG-ARCH-02 / ADR 0008).
+# Frozen baseline of legacy mutual top-level package cycles (ADR 0008).
 # Neither runtime/ nor storage/ may depend on any other ergora package, and interfaces/
 # and native/ may never enter a 2-cycle or 3+-cycle SCC.
 ALLOWED_LEGACY_PACKAGE_CYCLE_PAIRS = frozenset(
@@ -460,7 +460,7 @@ def test_contextive_glossary_yaml_is_valid_and_disambiguates_core_terms():
     }
     missing = sorted(required - set(terms))
     assert not missing, f"Missing canonical glossary terms: {missing}"
-    for leak in ("TrainingCycleWorkflowV3", ".composition-v12", "SO_PEERCRED"):
+    for leak in ("TrainingCycleWorkflow", ".composition", "SO_PEERCRED"):
         assert leak not in raw_glossary, f"Glossary must stay implementation-agnostic (found {leak})"
 
 

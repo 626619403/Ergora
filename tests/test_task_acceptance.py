@@ -1,4 +1,4 @@
-"""Offline replay and contract acceptance tests for ERG-REL-07."""
+"""Offline replay and contract acceptance tests for task acceptance."""
 
 from __future__ import annotations
 

@@ -47,9 +47,9 @@ def prepare(root, state, task_input, kind, examples, mode):
         task_input['work_units'][0]['instructions'] += ' fixture-work-' + mode.rsplit('-', 1)[1]
     definition = {'schema_version': 8, 'task_id': 'task-1', 'task_type': kind, 'issue_id': '1', 'input': task_input,
         'budget': {'wall_seconds': 300, 'cleanup_seconds': 15, 'model_invocations': 11},
-        'composition': {'manifest': manifest['path'], 'manifest_digest': manifest['digest'], 'review_protocol': 'dag-v1',
+        'composition': {'manifest': manifest['path'], 'manifest_digest': manifest['digest'], 'review_protocol': 'dag',
             'review_instance': 'root/review', 'mode': 'text-only', 'diversity': {'policy': 'allow-same'},
-            'execution': {'protocol': 'work-units-v2',
+            'execution': {'protocol': 'work-units',
                 'instance': 'root/work', 'mode': 'workspace-task-mcp',
                 'assignments': {unit['id']: 'root/work/' + unit['id'] for unit in task_input['work_units']}},
             'backend_overrides': {path: {'binding': {'tool': 'codex', 'sandbox': 'current-container'},
@@ -83,8 +83,8 @@ def prepare(root, state, task_input, kind, examples, mode):
     option['execution']['instance'] = nested(option['execution']['instance'])
     option['execution']['assignments'] = {key: nested(path) for key, path in option['execution']['assignments'].items()}
     option['backend_overrides'] = {nested(path): value for path, value in option['backend_overrides'].items()}
-    option.update(native={'protocol': 'six-stage-v1', 'instance': 'root/development'},
-        preparation={'protocol': 'preparation-dag-v1', 'mode': 'task-mcp', 'repository_paths': ['src'],
+    option.update(native={'protocol': 'six-stage', 'instance': 'root/development'},
+        preparation={'protocol': 'preparation-dag', 'mode': 'task-mcp', 'repository_paths': ['src'],
             **{stage: {'instance': 'root/development/preparation/' + stage,
                        'coordinator': 'root/development/preparation/' + stage + '/coordinator'}
                for stage in ('inventory', 'plan')}})
@@ -193,7 +193,7 @@ async def exercise(root, case, app, activities, installation, state, runtime, re
         if 'issue-source' in case:
             assert materials['issue_source'] == app.admission['issue_source']
             assert json.loads((folder / 'input/task.txt').read_text().splitlines()[-1])['issue_source'] == app.admission['issue_source']
-            assert materials['artifact_protocol'] == 'stage-artifacts-v1'
+            assert materials['artifact_protocol'] == 'stage-artifacts'
         assert materials['effective_write_paths'] == materials['context']['unit']['paths']
         leaf = next(item for item in prepared['composition']['instances'] if item['path'] == read(folder / 'formal-call.json')['member'])
         assert all(resource['text'] in prepared['prompt'] for resource in leaf['resources'])
@@ -341,7 +341,7 @@ async def exercise(root, case, app, activities, installation, state, runtime, re
             assert materials['issue_source'] == app.admission['issue_source']
             prepared = workflows.inspect_input(folder / 'input', material=True)
             assert json.loads((folder / 'input/task.txt').read_text().splitlines()[-1])['issue_source'] == app.admission['issue_source']
-            assert materials['artifact_protocol'] == 'stage-artifacts-v1'
+            assert materials['artifact_protocol'] == 'stage-artifacts'
         producer = 'integration-tests' if selected else 'validation'
         original = app.admission['composition']['execution']['assignments'][producer]
         assert materials['review_inputs']['results'][original]['receipt'] == records['work:' + producer]

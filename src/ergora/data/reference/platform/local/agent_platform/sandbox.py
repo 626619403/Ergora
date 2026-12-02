@@ -26,7 +26,7 @@ def container_identity() -> dict | None:
 
 def process_deadline(deadline: dict | None, binding: dict | None = None) -> float | None:
     if binding is not None:
-        require(isinstance(binding, dict) and binding.get('kind') == 'fixed-text-verification-process-v1',
+        require(isinstance(binding, dict) and binding.get('kind') == 'fixed-text-verification-process',
                 'Unsupported native process binding')
         require(deadline is not None, 'Fixed verification requires its original process deadline')
     if deadline is None:

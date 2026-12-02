@@ -27,7 +27,7 @@ from ergora.runtime import budget_clock, processes
 
 FRAME_LIMIT = 65_536
 JOURNAL_LIMIT = 8 * 1_048_576
-PROTOCOL = 'ergora-local-gpu-pool-v1'
+PROTOCOL = 'ergora-local-gpu-pool'
 READY_KIND = 'ergora-local-gpu-guard-ready'
 STOPPED_KIND = 'ergora-local-gpu-guard-stopped'
 _CONFIG_FIELDS = {'schema_version', 'kind', 'pool_id', 'coordination_directory',
@@ -303,7 +303,7 @@ def _artifact(value):
 
 def _origin(value):
     _fields(value, _ORIGIN_FIELDS, 'original execution origin')
-    if value['kind'] != 'supervised-command-v1' or not isinstance(value['operation_id'], str) or not value['operation_id']:
+    if value['kind'] != 'supervised-command' or not isinstance(value['operation_id'], str) or not value['operation_id']:
         raise ValueError('Unsupported original execution protocol')
     _artifact(value['attempt_ref'])
     _artifact(value['authorization_ref'])
@@ -364,7 +364,7 @@ def runtime_source_sha256():
 
 
 def _lease_id(request_id):
-    return _sha({'kind': 'local-gpu-child-lease-v1', 'request_id': _digest(request_id)})
+    return _sha({'kind': 'local-gpu-child-lease', 'request_id': _digest(request_id)})
 
 
 def inventory_observation():

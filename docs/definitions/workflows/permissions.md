@@ -8,7 +8,7 @@ Each leaf assembles every ancestor's Skill instructions/context and each level's
 
 A logical resource ID with different content or kinds is refused. Same-named Skills are checked by their actual frontmatter loading name; different trees are refused. Matching names/trees may be merged while preserving every logical ID/source and verifying every source is readable. Last-writer-wins does not replace ancestors. Sibling/predecessor Skills are not inherited; predecessors supply only port data. Repeated references do not share mutable sessions.
 
-A preview of complete static-material delivery does not establish model understanding, compliance or actual reading. Actual calls fix the original instance and current task body, check complete input capacity and retain loading evidence; insufficient capacity is refused without silent truncation. Formal `dag-v1` adds explicitly bound predecessor artifacts according to its frozen version (the [material contract](contracts.md#specialist-writers-and-original-work-units) supplies declared artifacts and trusted checks/opinions); independent `run-input` still calls one leaf only.
+A preview of complete static-material delivery does not establish model understanding, compliance or actual reading. Actual calls fix the original instance and current task body, check complete input capacity and retain loading evidence; insufficient capacity is refused without silent truncation. Formal `dag` adds explicitly bound predecessor artifacts according to its frozen version (the [material contract](contracts.md#specialist-writers-and-original-work-units) supplies declared artifacts and trusted checks/opinions); independent `run-input` still calls one leaf only.
 
 ## Permission paths and budgets
 

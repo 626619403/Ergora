@@ -18,21 +18,23 @@ ergora workflow verify-input ./prepared-review --material
 
 `max-prompt-bytes` 必须为 1–1,000,000，按完整用户 prompt 的 UTF-8 字节计数，超限直接拒绝且不截断；它不证明模型 token 容量或后端额外系统提示的余量。完整输入包上限为 10 MB、500 文件、1,000 目录和 48 层深度，并在复制过程中同步校验，失败不发布半成品。只能保存到不可变定义库之外的新目录。原子无覆盖发布支持 Linux（需 `renameat2`）与 Windows，不支持时显式失败。核验前后会校验整树一致性；操作员应保持输入目录稳定，此检查不隔离同用户进程。输入摘要覆盖任务、组合、prompt 与全部资产，仅证明内容一致，不认证作者或授予执行权。跨平台可执行位与同平台字节保留限制与定义包一致。
 
-输入元数据使用 [composition-input v1](../../../../src/ergora/data/schemas/composition-input-v1.json)，包内保留所引用 Agent v1 与 Workflow v1/v2 的原始格式。实际调用须通过下方独立入口再次准入。
+输入元数据使用 [composition-input v1](../../../../src/ergora/data/schemas/composition-input.json)，包内保留所引用 Agent v1 与 Workflow v1/v2 的原始格式。实际调用须通过下方独立入口再次准入。
 
 ## 调用准备好的叶
 
 先完成[项目登记](../../projects/registration.md)并安装认证所选 [Agent CLI](../../agents/configuration.md#安装与认证-agent-cli)。`prepared-review` 即上一步准备的完整输入包：
 
 ```bash
-ergora workflow run-input my-project ./prepared-review --timeout 300
-ergora workflow run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --timeout 300
-ergora workflow run-input my-project ./prepared-review --backend claude-code --timeout 300
+ergora workflow run-input my-project ./prepared-review
+ergora workflow run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --inactivity-timeout 900
+ergora workflow run-input my-project ./prepared-review --backend claude-code
 ergora run agent runs my-project
 ergora run agent output my-project RUN_ID
 ```
 
-精确叶定义提供默认后端；`--backend` 与 `--model` 仅覆盖本次调用。切换后端时须重新选择模型，切勿沿用另一后端的模型名。执行与审查应优先选用不同后端；当 Claude 不可用时，显式选择 Codex/ChatGPT 并通过 `--backend-reason` 记录原因。失败不会暗中切换后端重试。超时范围为 1–3600 秒；退出码 0 表示成功，1 表示模型失败/超时/启动配置或结构错误，2 表示输入包或模式准入错误。
+精确叶定义提供默认后端；`--backend` 与 `--model` 仅覆盖本次调用。切换后端时须重新选择模型，切勿沿用另一后端的模型名。执行与审查应优先选用不同后端；当 Claude 不可用时，显式选择 Codex/ChatGPT 并通过 `--backend-reason` 记录原因。失败不会暗中切换后端重试。退出码 0 表示成功，1 表示模型失败、超时、启动配置或结构错误，2 表示输入包或模式准入错误。
+
+独立叶默认在后端连续 600 秒没有标准输出或标准错误输出时超时。后端启动后，每次有新输出都重新计时。用 `--inactivity-timeout` 设置无活动时限，或用 `--timeout` 设置后端的固定执行时限。两个参数同时设置时，先达到的时限结束调用。每个参数可设为 1–3600 秒。无活动超时在原 Run 中记录为 `timeout_reason: "inactivity"`。
 
 也可以在精确叶定义中配置 [DeepSeek Harness 只读叶后端](../../agents/deepseek-harness.md#deepseek-harness-只读叶后端)，保留完整解释器、模型、API 服务与凭据变量引用，避免仅用不完整的 `--backend` 覆盖。它支持本节的两种只读模式；原生工作区执行、正式任务恢复与持久会话仍不受该后端支持。持久项目会话遵循[项目原生开发会话合同](../../agents/deepseek-harness.md#项目原生开发会话)。
 
@@ -87,13 +89,13 @@ ergora workflow check-input my-project ./prepared-review --mode task-mcp --backe
 
 ```bash
 python -m pip install '.[task-mcp]'
-ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml --timeout 300
-ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend claude-code --timeout 300
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend claude-code
 ```
 
 此模式保留祖先指令、上下文与 Skill 说明的完整内联交付，并额外向模型提供 `ergora_task` 服务的 `list` 与 `read` 工具。先用 `list` 查看虚拟 URI，再用 `read` 读取本叶及全部结构祖先声明的材料与 Skill 附件。普通正文仅开放已声明文件，Skill 开放其完整的冻结目录。兄弟模板、未声明邻近文件、整个输入资产库与实时项目文件均不可访问。材料不作为程序执行；write、shell 与工具 network 请求仍在调用前被拒绝。
 
-每次调用生成独立的 [task-mcp-scope v1](../../../../src/ergora/data/schemas/task-mcp-scope-v1.json)，保存原始字节、摘要与来源；上限为 10 MB / 500 文件，完整序列化 scope 上限为 16 MB，超限拒绝。服务校验 scope 后仅查询内存，绝不将模型提供的 URI 当作宿主路径。Linux 上的固定资源读取在每一层级使用不跟随链接的文件描述符，拒绝符号链接、硬链接与特殊文件。Windows 上此模式目前给出 Linux/WSL2 提示，既有 Windows 功能保持可用。
+每次调用生成独立的 [task-mcp-scope v1](../../../../src/ergora/data/schemas/task-mcp-scope.json)，保存原始字节、摘要与来源；上限为 10 MB / 500 文件，完整序列化 scope 上限为 16 MB，超限拒绝。服务校验 scope 后仅查询内存，绝不将模型提供的 URI 当作宿主路径。Linux 上的固定资源读取在每一层级使用不跟随链接的文件描述符，拒绝符号链接、硬链接与特殊文件。Windows 上此模式目前给出 Linux/WSL2 提示，既有 Windows 功能保持可用。
 
 `list(path="",offset=0,max_entries=100)` 分页返回授权 URI（每页条目元数据最多约 64 KiB）及 `inlined_in_prompt` 布尔标记（`true` 表示已在 `prompt.txt` 原文内联的 instructions、context 与 `SKILL.md`，`false` 表示附加 Skill 附件）；`read(path,offset=0,max_bytes=65536)` 按字节分页读取。响应包含文件大小、SHA256 与 `next_offset`；可解码块使用 UTF-8，二进制块或跨编码边界切分显式使用 base64。须按 `next_offset` 读完全部内容，不能将单次工具响应当作整个目录或文件，并使单叶任务正文范围与 `reasoning_effort` 与 `--timeout` 预算相匹配。
 

@@ -392,7 +392,7 @@ def test_cycle_wrapper_failure_does_not_export_original_error(cycle_sdk_completi
     import ergora.training.runtime.worker as worker
 
     activities = worker.create_cycle_activities(SimpleNamespace(namespace='default', data_converter=DataConverter.default))
-    original = {'protocol': 'ergora-training-cycle-v3', 'control_home': '/', 'project': 'demo',
+    original = {'protocol': 'ergora-training-cycle', 'control_home': '/', 'project': 'demo',
         'cycle_id': 'first', 'input_sha256': 'a' * 64, 'authorization_sha256': 'b' * 64}
     raw = 'Complete original small error marker'
     if source == 'request':
@@ -544,7 +544,7 @@ def test_cycle_execution_sdk_rejects_untrusted_input_before_any_operation(monkey
 
     monkeypatch.setattr(worker, '_CycleOperation', forbidden)
     activities = worker.create_cycle_activities(SimpleNamespace(namespace='default', data_converter=DataConverter.default))
-    original = {'protocol': 'ergora-training-cycle-v3', 'control_home': str(tmp_path),
+    original = {'protocol': 'ergora-training-cycle', 'control_home': str(tmp_path),
         'project': 'demo', 'cycle_id': 'first', 'input_sha256': 'a' * 64, 'authorization_sha256': 'b' * 64}
     for action in ('request-execution-or-observe', 'observe-candidate'):
         valid = {'workflow_input': original, 'ordinal': 0, 'predecessor': None}
@@ -556,8 +556,8 @@ def test_cycle_execution_sdk_rejects_untrusted_input_before_any_operation(monkey
                 (valid, {'activity_type': worker.protocol.CYCLE_ACTIVITY_NAMES['start']})):
             environment = ActivityEnvironment()
             environment.info = replace(environment.info, workflow_id='original', workflow_run_id='run',
-                workflow_type='TrainingCycleWorkflowV3', workflow_namespace='default', namespace='default',
-                activity_type=worker.protocol.CYCLE_ACTIVITY_NAMES[action], task_queue=worker.protocol.CYCLE_TASK_QUEUE_V3)
+                workflow_type='TrainingCycleWorkflow', workflow_namespace='default', namespace='default',
+                activity_type=worker.protocol.CYCLE_ACTIVITY_NAMES[action], task_queue=worker.protocol.CYCLE_TASK_QUEUE)
             environment.info = replace(environment.info, **changes)
             with pytest.raises(ApplicationError) as failed:
                 asyncio.run(environment.run(activities[action], request))
@@ -663,8 +663,8 @@ def test_cycle_service_closes_peers_with_real_sdk_lifecycle(monkeypatch, tmp_pat
                 while len(workers) < 2:
                     await asyncio.sleep(0)
             await asyncio.wait_for(registered(), 2)
-            assert [item._config['task_queue'] for item in workers] == [service.protocol.CYCLE_TASK_QUEUE_V3,
-                service.protocol.CYCLE_STOP_TASK_QUEUE_V3]
+            assert [item._config['task_queue'] for item in workers] == [service.protocol.CYCLE_TASK_QUEUE,
+                service.protocol.CYCLE_STOP_TASK_QUEUE]
             assert workers[0]._client is workers[1]._client
             assert workers[0]._client is not client and workers[0]._client.service_client is client.service_client
             assert client.data_converter is DataConverter.default
@@ -790,7 +790,7 @@ def test_cycle_workflow_final_facts_cannot_bypass_the_stop_guard(cycle_workflow,
     commands = h.result(observe, final, at=received, **changes)
     assert not any(c.HasField('complete_workflow_execution') for c in commands), (h.query(), len(h.scheduled('stop')))
     stop = h.activity(commands)
-    assert stop.schedule_activity.task_queue == 'ergora-training-cycle-stop-v3'
+    assert stop.schedule_activity.task_queue == 'ergora-training-cycle-stop'
     assert stop.schedule_activity.schedule_to_close_timeout.ToTimedelta().total_seconds() > 0
     commands = h.result(stop, h.envelope('stop'), at=received + remaining)
     outcome = h.converter.from_payloads([next(c.complete_workflow_execution.result for c in commands
@@ -807,7 +807,7 @@ def test_cycle_workflow_stop_bypasses_pending_normal_and_survives_repeated_cance
     commands = h.cancel() if cancel else h.signal({'workflow_input': h.original, 'reason': 'Stop original candidate'})
     assert any(c.HasField('request_cancel_activity') and c.request_cancel_activity.seq == normal.schedule_activity.seq for c in commands)
     stop = h.activity(commands)
-    assert stop.schedule_activity.task_queue == 'ergora-training-cycle-stop-v3'
+    assert stop.schedule_activity.task_queue == 'ergora-training-cycle-stop'
     assert not h.cancel()
     assert not h.cancel()
     commands = h.result(stop, h.envelope('stop'), at=3)
@@ -837,7 +837,7 @@ def test_cycle_workflow_evicts_after_stop_before_normal_cancellation_ack(cycle_w
 
     def workflow_task(at):
         scheduled = event('WORKFLOW_TASK_SCHEDULED', {'workflowTaskScheduledEventAttributes': {
-            'taskQueue': {'name': 'ergora-training-cycle-v3'}, 'startToCloseTimeout': '10s', 'attempt': 1}}, at)
+            'taskQueue': {'name': 'ergora-training-cycle'}, 'startToCloseTimeout': '10s', 'attempt': 1}}, at)
         started = event('WORKFLOW_TASK_STARTED', {'workflowTaskStartedEventAttributes': {
             'scheduledEventId': str(scheduled), 'identity': 'test-worker'}}, at)
         return event('WORKFLOW_TASK_COMPLETED', {'workflowTaskCompletedEventAttributes': {
@@ -847,8 +847,8 @@ def test_cycle_workflow_evicts_after_stop_before_normal_cancellation_ack(cycle_w
     def activity(action, ident, request, completed_task, timeout, at):
         return event('ACTIVITY_TASK_SCHEDULED', {'activityTaskScheduledEventAttributes': {
             'activityId': ident, 'activityType': {'name': 'ergora.training_cycle.' + action},
-            'taskQueue': {'name': 'ergora-training-cycle-stop-v3' if action.startswith('stop.')
-                          else 'ergora-training-cycle-v3'}, 'input': payloads(request),
+            'taskQueue': {'name': 'ergora-training-cycle-stop' if action == 'stop'
+                          else 'ergora-training-cycle'}, 'input': payloads(request),
             'scheduleToCloseTimeout': f'{timeout}s', 'startToCloseTimeout': f'{timeout}s',
             'workflowTaskCompletedEventId': str(completed_task), 'retryPolicy': {'maximumAttempts': 1}}}, at)
 
@@ -862,11 +862,11 @@ def test_cycle_workflow_evicts_after_stop_before_normal_cancellation_ack(cycle_w
     # cancellation result. The server has not acknowledged normal cancellation.
     event('WORKFLOW_EXECUTION_STARTED', {'workflowExecutionStartedEventAttributes': {
         'workflowType': {'name': h.workflow_type}, 'workflowId': 'parent',
-        'taskQueue': {'name': 'ergora-training-cycle-v3'}, 'input': payloads(h.original),
+        'taskQueue': {'name': 'ergora-training-cycle'}, 'input': payloads(h.original),
         'workflowTaskTimeout': '10s', 'originalExecutionRunId': 'parent-run',
         'firstExecutionRunId': 'parent-run', 'attempt': 1}})
     request = {'workflow_input': h.original, 'ordinal': 0, 'predecessor': None}
-    suffix = '.v4'
+    suffix = ''
     cold = activity('observe-candidate' + suffix, 'candidate-0-1', request, workflow_task(0), 10, 0)
     complete_activity(cold, h.trial_envelope() if bounded else h.envelope(), 1)
     normal = activity('start' + suffix, 'candidate-0-2', request, workflow_task(1), 30, 1)
@@ -910,7 +910,7 @@ def test_cycle_workflow_history_bound_reserves_only_stop(cycle_workflow, bound):
     h = cycle_workflow()
     cold = h.activity(h.start())
     stop = h.activity(h.result(cold, h.envelope(), at=1, **bound))
-    assert stop.schedule_activity.activity_type.endswith('.stop.v4')
+    assert stop.schedule_activity.activity_type.endswith('.stop')
     assert not h.scheduled('start') and not h.scheduled('request-execution-or-observe')
 
 
@@ -1012,14 +1012,14 @@ def test_cycle_bounded_skip_no_gain_promising_keeps_full_acceptance_separate(cyc
         request = h.converter.from_payloads(observe.schedule_activity.arguments)[0]
         assert request == {'workflow_input': h.original, 'ordinal': ordinal, 'predecessor': predecessor}
         start = h.activity(h.result(observe, h.trial_envelope(ordinal=ordinal), at=ordinal * 10 + 1))
-        assert start.schedule_activity.activity_type.endswith('.start.v4')
+        assert start.schedule_activity.activity_type.endswith('.start')
         if kind == 'skipped_known_failure':
             collect = h.activity(h.result(start, h.trial_envelope('start', ordinal=ordinal, kind=kind), at=2))
             assert not h.scheduled('request-execution-or-observe')
         else:
             execute = h.activity(h.result(start, h.trial_envelope('start', ordinal=ordinal,
                 submitted=True, queued=True), at=ordinal * 10 + 2))
-            assert execute.schedule_activity.activity_type.endswith('.request-execution-or-observe.v4')
+            assert execute.schedule_activity.activity_type.endswith('.request-execution-or-observe')
             collect = h.activity(h.result(execute, h.trial_envelope('request-execution-or-observe',
                 ordinal=ordinal, kind=kind), at=ordinal * 10 + 3))
         assert collect.schedule_activity.activity_id == 'candidate-' + str(ordinal) + '-collect'
@@ -1094,7 +1094,7 @@ def test_cycle_bounded_incomplete_trial_never_advances(cycle_workflow, fault):
     else:
         value['facts']['measurement']['prefix']['path'] += '.late'
     stop = h.activity(h.result(collect, value, at=2))
-    assert stop.schedule_activity.activity_type.endswith('.stop.v4')
+    assert stop.schedule_activity.activity_type.endswith('.stop')
     status = h.query()
     assert status['sequence_trials'] == status['executed_trials'] == status['confirmed_rounds'] == 0
     assert len(h.scheduled('collect-round')) == 1 and not h.scheduled('start')
@@ -1127,7 +1127,7 @@ def test_cycle_bounded_completed_trial_cannot_bypass_stop_guard(cycle_workflow, 
     commands = h.result(collect, value, **changes)
     assert not any(command.HasField('complete_workflow_execution') for command in commands)
     stop = h.activity(commands)
-    assert stop.schedule_activity.activity_type.endswith('.stop.v4')
+    assert stop.schedule_activity.activity_type.endswith('.stop')
     assert h.query()['sequence_trials'] == h.query()['executed_trials'] == 0
 
 
@@ -1158,7 +1158,7 @@ def test_cycle_bounded_lost_collect_reconciles_same_trial_and_original_operation
         result=ar.ActivityResolution(failed=ar.Failure(failure=failure))))
     for at in (2, 4):
         reconcile = h.activity(h.timer(commands, at=at))
-        assert reconcile.schedule_activity.activity_type.endswith('.reconcile-round.v4')
+        assert reconcile.schedule_activity.activity_type.endswith('.reconcile-round')
         assert h.converter.from_payloads(reconcile.schedule_activity.arguments)[0] == {
             'workflow_input': h.original, 'ordinal': 0, 'predecessor': None}
         if at == 2:
@@ -1189,7 +1189,7 @@ def test_cycle_lost_collect_completion_only_reconciles_existing_index(cycle_work
     commands = h.activate(resolve_activity=wa.ResolveActivity(seq=collect.schedule_activity.seq,
         result=ar.ActivityResolution(failed=ar.Failure(failure=failure))))
     reconcile = h.activity(h.timer(commands, at=2))
-    assert reconcile.schedule_activity.activity_type.endswith('.reconcile-round.v4')
+    assert reconcile.schedule_activity.activity_type.endswith('.reconcile-round')
     commands = h.result(reconcile, h.envelope('reconcile-round', completed=True), at=3)
     reconcile = h.activity(h.timer(commands, at=4))
     commands = h.result(reconcile, h.envelope('reconcile-round', completed=True, accepted=True), at=5)
@@ -1212,7 +1212,7 @@ def test_cycle_rejects_unbound_or_oversized_received_envelope(cycle_workflow, fa
     else:
         value['facts']['measurement']['acceptance']['runtime']['job_id'] = 'other-job'
     stop = h.activity(h.result(collect, value, at=2))
-    assert stop.schedule_activity.activity_type.endswith('.stop.v4')
+    assert stop.schedule_activity.activity_type.endswith('.stop')
     assert h.query()['confirmed_rounds'] == 0 and h.query()['ordinal'] == 0
 
 
@@ -1258,7 +1258,7 @@ def test_cycle_received_aggregate_capacity_preserves_opportunities(cycle_workflo
     else:
         assert status['confirmed_rounds'] == status['ordinal'] == 0 and status['prefix'] is None
         assert all(status[key] for key in ('start_scheduled', 'request_scheduled', 'collect_scheduled'))
-        assert h.activity(commands).schedule_activity.activity_type.endswith('.stop.v4')
+        assert h.activity(commands).schedule_activity.activity_type.endswith('.stop')
 
 
 @pytest.mark.parametrize('size', [32767, 32768, 32769])
@@ -1298,7 +1298,7 @@ def test_cycle_query_and_run_encode_full_status_or_failure(
     from temporalio.api.common.v1 import Payloads
     from temporalio.bridge.proto import workflow_activation as wa
 
-    converter = cycle_capacity_converter('ergora-training-cycle-workflow-v3', size)
+    converter = cycle_capacity_converter('ergora-training-cycle-workflow', size)
     h = cycle_workflow(data_converter=converter)
     observe = h.activity(h.start())
     collect = h.activity(h.result(observe, h.envelope(completed=True), at=1))
@@ -1340,7 +1340,7 @@ def test_cycle_initial_input_counts_actual_converter_metadata(
         cycle_workflow, cycle_capacity_converter, tmp_path, size):
     from temporalio.api.common.v1 import Payloads
 
-    converter = cycle_capacity_converter('ergora-training-cycle-v3', size)
+    converter = cycle_capacity_converter('ergora-training-cycle', size)
     h = cycle_workflow(data_converter=converter)
     incoming = converter.payload_converter.to_payloads_wrapper([h.original])
     assert incoming.ByteSize() == size
@@ -1375,7 +1375,7 @@ def test_cycle_completion_counts_assembled_measurement_and_all_operations(
     from ergora.runtime import budget_clock
 
     h = cycle_workflow()
-    wire = 'ergora-training-cycle-activity-v4'
+    wire = 'ergora-training-cycle-activity'
     clock = budget_clock.authorize(120)
     authorization = {'schema_version': 5, 'control_home': str(tmp_path), 'project': 'demo', 'cycle_id': 'first',
                      'input_sha256': 'a' * 64, 'clock': clock}
@@ -1439,7 +1439,7 @@ def test_cycle_round_change_never_renews_work_deadline(cycle_workflow):
     observe = h.activity(h.timer(commands, at=3))
     assert observe.schedule_activity.schedule_to_close_timeout.seconds == 2
     stop = h.activity(h.result(observe, h.envelope(ordinal=1, work=1000, total=1100), at=5))
-    assert stop.schedule_activity.activity_type.endswith('.stop.v4')
+    assert stop.schedule_activity.activity_type.endswith('.stop')
     assert stop.schedule_activity.schedule_to_close_timeout.seconds == 3
 
 
@@ -1492,16 +1492,16 @@ def test_cycle_activity_routes_actual_sdk_source_without_reclaiming_retry(
     monkeypatch.setattr(worker.State, 'project', forbidden)
     activities = worker.create_cycle_activities(SimpleNamespace(namespace='default', data_converter=DataConverter.default))
     env, now = ActivityEnvironment(), datetime.now(UTC)
-    env.info = replace(env.info, workflow_id='parent', workflow_run_id='parent-run', workflow_type='TrainingCycleWorkflowV3',
-        workflow_namespace='default', namespace='default', task_queue=(worker.protocol.CYCLE_STOP_TASK_QUEUE_V3
-            if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE_V3), attempt=attempt,
+    env.info = replace(env.info, workflow_id='parent', workflow_run_id='parent-run', workflow_type='TrainingCycleWorkflow',
+        workflow_namespace='default', namespace='default', task_queue=(worker.protocol.CYCLE_STOP_TASK_QUEUE
+            if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE), attempt=attempt,
         activity_type=worker.protocol.CYCLE_ACTIVITY_NAMES[action], scheduled_time=now, started_time=now,
         schedule_to_close_timeout=timedelta(seconds=30), start_to_close_timeout=timedelta(seconds=30))
     request = {'workflow_input': original, **({'reason': 'fixture-stop'} if action == 'stop' else {'ordinal': 0, 'predecessor': None})}
     value = asyncio.run(env.run(activities[action], request))
-    assert value['schema_version'] == 4 and value['protocol'] == 'ergora-training-cycle-activity-v4'
+    assert value['schema_version'] == 4 and value['protocol'] == 'ergora-training-cycle-activity'
     modes = [item.identity['mode'] for item in seen]
-    assert all(item.identity['protocol'] == 'ergora-training-cycle-operation-v3' for item in seen)
+    assert all(item.identity['protocol'] == 'ergora-training-cycle-operation' for item in seen)
     if action == 'stop':
         assert modes[1:] == ['stop-writer', 'drain', 'notify-owner', 'observe-execution', 'notify-owner', 'observe-execution']
         assert value['facts'] is None and len(value['operations']) == 6
@@ -1561,8 +1561,8 @@ def test_cycle_sdk_start_inspects_selected_ordinal_before_preparation(cycle_work
     monkeypatch.setattr(worker._CycleOperation, 'run', observed)
     actions = worker.create_cycle_activities(SimpleNamespace(namespace='default', data_converter=DataConverter.default))
     env, now = ActivityEnvironment(), datetime.now(UTC)
-    env.info = replace(env.info, workflow_id='parent', workflow_run_id='parent-run', workflow_type='TrainingCycleWorkflowV3',
-        workflow_namespace='default', namespace='default', task_queue=worker.protocol.CYCLE_TASK_QUEUE_V3,
+    env.info = replace(env.info, workflow_id='parent', workflow_run_id='parent-run', workflow_type='TrainingCycleWorkflow',
+        workflow_namespace='default', namespace='default', task_queue=worker.protocol.CYCLE_TASK_QUEUE,
         activity_type=worker.protocol.CYCLE_ACTIVITY_NAMES['start'], scheduled_time=now, started_time=now,
         schedule_to_close_timeout=timedelta(seconds=30), start_to_close_timeout=timedelta(seconds=30))
     value = asyncio.run(env.run(actions['start'], {'workflow_input': h.original, 'ordinal': 1, 'predecessor': predecessor}))
@@ -1596,7 +1596,7 @@ def test_cycle_lost_start_or_request_never_returns_its_opportunity(cycle_workflo
     assert len(h.scheduled(effect)) == 1
     assert h.query()['start_scheduled' if effect == 'start' else 'request_scheduled'] is True
     if effect == 'start':
-        assert h.activity(commands).schedule_activity.activity_type.endswith('.stop.v4')
+        assert h.activity(commands).schedule_activity.activity_type.endswith('.stop')
     else:
         observe = h.activity(h.timer(commands, at=4))
         h.result(observe, h.envelope(submitted=True, queued=True), at=5)
@@ -1608,7 +1608,7 @@ def test_cycle_stop_has_its_own_queue_and_never_invents_cycle_stop_proof(cycle_w
     cold = h.activity(h.start())
     pending = h.activity(h.result(cold, h.envelope(), at=1))
     stop = h.activity(h.signal({'workflow_input': h.original, 'reason': 'fixture-stop'}, at=2))
-    assert stop.schedule_activity.task_queue == 'ergora-training-cycle-stop-v3'
+    assert stop.schedule_activity.task_queue == 'ergora-training-cycle-stop'
     assert stop.schedule_activity.activity_id == 'cycle-stop'
     assert stop.schedule_activity.seq != pending.schedule_activity.seq
     assert not h.scheduled('request-execution-or-observe')
@@ -1630,11 +1630,11 @@ def test_cycle_declared_command_window_uses_authenticated_original_policy(
     normal = h.activity(h.result(cold, value, at=1)).schedule_activity
     assert normal.schedule_to_close_timeout.seconds == normal.start_to_close_timeout.seconds == expected
     assert normal.activity_id == 'candidate-0-2'
-    assert normal.activity_type == 'ergora.training_cycle.start.v4'
-    assert normal.task_queue == 'ergora-training-cycle-v3'
+    assert normal.activity_type == 'ergora.training_cycle.start'
+    assert normal.task_queue == 'ergora-training-cycle'
     status = h.query()
     assert status['schema_version'] == 3
-    assert status['protocol'] == 'ergora-training-cycle-workflow-v3'
+    assert status['protocol'] == 'ergora-training-cycle-workflow'
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='SDK windows retain the original Linux boot clock')
@@ -1677,7 +1677,7 @@ def test_cycle_sdk_windows_charge_queue_and_inspection_to_one_origin(
         'authorization_ref': {'bytes': 1, 'sha256': '0' * 64}, 'candidate_count': 2,
         'budget': {'clock': clock, 'policy': {'wall_seconds': work + 10, 'cleanup_seconds': 10, 'control_timeout_seconds': control}}}
     original = {key: authorization[key] for key in ('control_home', 'project', 'cycle_id', 'input_sha256')}
-    original.update(protocol='ergora-training-cycle-v3', authorization_sha256=authorization['sha256'])
+    original.update(protocol='ergora-training-cycle', authorization_sha256=authorization['sha256'])
     ticks, seen, admitted = [clock['boottime_ns']], [], []
     monkeypatch.setattr(budget_clock, '_clock', lambda: (clock['boot_id'], ticks[0]))
     class SimulatedDatetime(datetime):
@@ -1713,10 +1713,10 @@ def test_cycle_sdk_windows_charge_queue_and_inspection_to_one_origin(
     options = {'normal_permit': permit, 'stop_permit': permit} if permit_enabled else {}
     actions = worker.create_cycle_activities(SimpleNamespace(namespace='default', data_converter=DataConverter.default), **options)
     env, now = ActivityEnvironment(), datetime.now(UTC)
-    env.info = replace(env.info, workflow_id='parent', workflow_run_id='parent-run', workflow_type='TrainingCycleWorkflowV3',
+    env.info = replace(env.info, workflow_id='parent', workflow_run_id='parent-run', workflow_type='TrainingCycleWorkflow',
         workflow_namespace='default', namespace='default', attempt=1,
         activity_type=worker.protocol.CYCLE_ACTIVITY_NAMES[action],
-        task_queue=worker.protocol.CYCLE_STOP_TASK_QUEUE_V3 if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE_V3,
+        task_queue=worker.protocol.CYCLE_STOP_TASK_QUEUE if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE,
         scheduled_time=now - timedelta(seconds=5), started_time=now,
         schedule_to_close_timeout=timedelta(seconds=sdk_remaining + 5),
         start_to_close_timeout=timedelta(seconds=sdk_remaining + 15))
@@ -1730,9 +1730,9 @@ def test_cycle_sdk_windows_charge_queue_and_inspection_to_one_origin(
         assert len(seen) == (0 if expected == 'sdk_wait_expired' else 1)
         return
     value = asyncio.run(env.run(actions[action], request))
-    assert value['schema_version'] == 4 and value['protocol'] == 'ergora-training-cycle-activity-v4'
+    assert value['schema_version'] == 4 and value['protocol'] == 'ergora-training-cycle-activity'
     assert value['status'] == ('observed' if expected == 'admitted' else 'unknown')
-    assert all(operation.identity['protocol'] == 'ergora-training-cycle-operation-v3' for operation in seen)
+    assert all(operation.identity['protocol'] == 'ergora-training-cycle-operation' for operation in seen)
     cold = seen[0].payload['bootstrap']
     assert cold['started_ns'] == clock['boottime_ns']
     charged_wait = queue_wait if permit_enabled else 0

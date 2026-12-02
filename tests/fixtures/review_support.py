@@ -1,4 +1,4 @@
-"""Shared advisory-review, review-packet, and review-association test helpers (ERG-TEST-01)."""
+"""Shared advisory-review, review-packet, and review-association test helpers."""
 
 from __future__ import annotations
 

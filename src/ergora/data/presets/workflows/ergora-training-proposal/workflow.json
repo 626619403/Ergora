@@ -5,7 +5,7 @@
   "description": "Readonly shared optimization policy and explicit stage handoffs; selected topic descendants inherit complete methods and environment records. Independent leaves require caller-supplied predecessors.",
   "resources": [
     {
-      "id": "ergora-training-proposal-v4-instructions",
+      "id": "ergora-training-proposal-instructions",
       "kind": "instructions",
       "path": "instructions.md",
       "sha256": "c3f1b485543f15c0f38b7d682e356fcc7294e3e435d82469361eedae99d64c00"
@@ -14,7 +14,7 @@
       "id": "ergora-bottleneck-optimization-skill",
       "kind": "skill",
       "path": "skills/ergora-bottleneck-optimization",
-      "digest": "e51c17e9f6e4e496638d4cf2558e438b3c41c35198cfc1e101d0c5394f460cb7"
+      "digest": "227ec14dfd7e973e1a2ffd54c78da56ae8428fb92b3cfbca5979baf0246f6040"
     },
     {
       "id": "ergora-library-environment-optimization-skill",

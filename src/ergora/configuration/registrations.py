@@ -20,18 +20,19 @@ from ergora.storage import assets
 from ergora.storage.assets import canonical_sha256, is_link, parse_json, read_regular_bytes, write_atomic_bytes
 from ergora.storage.state import State, file_lock
 
-_SCHEMAS = {version: json.loads((DATA_ROOT / f"schemas/project-registration-v{version}.json").read_text(encoding="utf-8"))
-            for version in (1, 2)}
-_SCHEMA = _SCHEMAS[1]
+_SCHEMA = json.loads((DATA_ROOT / "schemas/project-registration.json").read_text(encoding="utf-8"))
+_VERSION_ONE = {"type": "integer", "const": 1}
 _IMPORT_FIELDS = ("schema_version", "id", "repo", "templates", "execution", "bindings")
 _IMPORT_SCHEMA = {"type": "object", "additionalProperties": False,
                   "required": list(_IMPORT_FIELDS[:-1]),
-                  "properties": {key: _SCHEMA["properties"][key] for key in _IMPORT_FIELDS}}
+                  "properties": {**{key: _SCHEMA["properties"][key] for key in _IMPORT_FIELDS},
+                                 "schema_version": _VERSION_ONE}}
 _LEGACY_FIELDS = ("schema_version", "repo", "tracker", "base_sha", "allowed_paths", "checks")
 _LEGACY_PROJECT_SCHEMA = {"type": "object", "additionalProperties": False,
                           "required": ["name", *_LEGACY_FIELDS],
                           "properties": {"name": _SCHEMA["properties"]["id"],
-                                         **{key: _SCHEMA["properties"][key] for key in _LEGACY_FIELDS}}}
+                                         **{key: _SCHEMA["properties"][key] for key in _LEGACY_FIELDS},
+                                         "schema_version": _VERSION_ONE}}
 MAX_RECOVERY_BYTES = 32 * 1_048_576
 
 
@@ -82,12 +83,10 @@ def _design_requirements(policy: dict) -> dict:
 
 
 def _validate_definition(definition: dict, context: str) -> dict | None:
-    version = definition.get('schema_version') if isinstance(definition, dict) else None
-    schema = _SCHEMAS.get(version, _SCHEMA) if type(version) is int else _SCHEMA
-    contracts.validate(definition, schema, context)
+    contracts.validate(definition, _SCHEMA, context)
     if 'trusted_checks' in definition:
         verification.validate_checks(definition['trusted_checks'])
-    if version == 2:
+    if definition['schema_version'] == 2:
         policy = definition['design_policy']
         requirements = _design_requirements(policy)
         if set(policy['applicable_task_types']) - set(definition['templates']):
@@ -170,7 +169,7 @@ def published_project(control_home: str | Path, project_id: str, operation_id: s
                 or record['source']['kind'] not in ('registration', 'reference-import')
                 or type(project['schema_version']) is not int or project['schema_version'] != 1
                 or project['id'] != project_id or type(project['revision']) is not int or project['revision'] < 1
-                or type(registration['schema_version']) is not int or registration['schema_version'] not in _SCHEMAS
+                or type(registration['schema_version']) is not int or registration['schema_version'] not in (1, 2)
                 or registration['status'] != 'pending' or registration['operation_id'] != operation_id
                 or registration['sha256'] != digest or _sha(record) != intent_sha256
                 or _sha(result) != _sha({'schema_version': 1, 'status': 'published', 'operation_id': operation_id,

@@ -21,14 +21,14 @@ flowchart LR
   Run -->|"超时 / 中断 / 失败"| Recover["按原始 ID 或 intent_sha256 对账恢复"]
 ```
 
-## Goal Mode 当前诚实边界（`ERG-GOAL-01`）
+## Goal Mode 当前诚实边界
 
 目标模式（Goal Mode）将上述两步锁定契约延伸到顶层目标监管。请明确区分已落地的 Campaign 固定检查合同、TUI 本地会话锁定与剩余后端工作：
 
 - **`ergora run campaign` 与 Obsidian 控制台中的固定检查 Goal Mode**：
   - 操作员沿用 Campaign 命令创建、确认、观测并记录一个固定检查目标的验收决策（`campaign preview`、`campaign create --confirm`、`campaign observe-check --confirm`、`campaign record-acceptance --confirm`、`campaign status --online`），详见[用固定检查记录目标](../improvement/campaigns.md#用固定检查记录目标)。
   - 在 Web 控制台目标抽屉中输入原 Campaign ID，可只读查询 `GET /api/projects/{project_id}/campaigns/{campaign_id}/goal?online=true`，由后端返回保存的目标以及可见的原运行与 Workflow 状态（`status`、`parent_task_id`、`task_id`、`receipt_sha256`、`state_source`）。
-- **TUI 本地会话范围与剩余后端工作（`ERG-GOAL-01`）**：
+- **TUI 本地会话范围与剩余后端工作**：
   - `ergora ui terminal` 中的 `/goal <目标>` 与 `/goal confirm` 保持**本地会话级**草稿与锁定契约（`scope: local_session`、`enforcement: local_session_only`），锁定期间保护 `/exit` 退出。
   - 更广泛的模板目标传播与外部已认证验收发布方仍在[活动计划](../PLAN.md)跟踪。TUI 与浏览器控制台绝不伪造后端 Goal Mode 状态。
 

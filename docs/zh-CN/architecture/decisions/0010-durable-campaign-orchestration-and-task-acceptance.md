@@ -14,7 +14,7 @@
 1. **单一权威写入网关（`campaigns/application.py` → `campaigns/workflow.py`）**：
    - 全部变更 Campaign 状态的写操作（`start`、`send_check`、`send_stop`、`send_rollover`、`send_screen_owner_notice`、`send_acceptance`、`send_claim`）均唯一经由 `campaigns/application.py` 路由（由 `_AUTHORITATIVE_WRITE_GATES` 静态强制守护）。
    - 共享文件锁（`files.lock`）严格限定为同步本地预留临界区（锁内零 `await`、零网络 RPC）；并发冲突裁决全部在 Temporal Workflow Updates 内确定性完成。
-2. **四事实分离的任务验收与后继认领契约（`task-acceptance-contract-v1.json`）**：
+2. **四事实分离的任务验收与后继认领契约（`task-acceptance-contract.json`）**：
    - 执行状态、验收决策、后继续接以及所有者核验的资源释放被严格拆分为四项独立事实。
    - 规范证据身份（`evidence_ref_id`）、后继去重键（`successor_dedup_key`）、冲突拒绝规则（`require_same_successor`，覆盖 `verifiable_endpoint` 与 `required_resource_releases`）以及终态结果集合统一归属单一所有者（`campaigns/records.py`），由 Temporal 工作流与离线回放模块（`campaigns/task_acceptance.py`）共同复用。
    - 消费方自报的资源释放绝不解锁冲突工作，只有经所有者核验的释放回执才具备解锁效力。在 `STOP`、暂停、撤销或过期状态下，已提交裁决与处于 `claimed` 状态的后继记录仍保持可读，同时阻断任何新启动。

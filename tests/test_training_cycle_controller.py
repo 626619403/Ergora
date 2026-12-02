@@ -239,9 +239,9 @@ def test_controller_birth_consent_retains_original_actor_clock_and_mode(controll
     controller = authorization['controller']
     assert controller['actor_id'] == f'unix:{os.getuid()}:{training_cycles.getpass.getuser()}'
     identity = {key: authorization[key] for key in ('control_home', 'project', 'cycle_id', 'input_sha256')}
-    assert controller == {'protocol': 'ergora-training-cycle-v3',
-        'workflow_id': 'ergora-training-cycle-v3/' + training_cycles._sha(identity),
-        'task_queue': 'ergora-training-cycle-v3', 'execution_scope': 'ordered-selected-native-once',
+    assert controller == {'protocol': 'ergora-training-cycle',
+        'workflow_id': 'ergora-training-cycle/' + training_cycles._sha(identity),
+        'task_queue': 'ergora-training-cycle', 'execution_scope': 'ordered-selected-native-once',
         'continuation': 'accepted-archive-pass', 'actor_id': controller['actor_id'], 'confirmation': True}
     assert authorization['sha256'] == training_cycles._sha({k: v for k, v in authorization.items() if k != 'sha256'})
     save_controller_binding(admission)
@@ -2207,8 +2207,8 @@ def test_current_controller_birth_retains_sources_bytes_and_one_clock(controller
         name: hashlib.sha256((package / name).read_bytes()).hexdigest() for name in MEASUREMENT_SOURCES}
     controller = authorization['controller']
     identity = {key: authorization[key] for key in ('control_home', 'project', 'cycle_id', 'input_sha256')}
-    assert controller['protocol'] == controller['task_queue'] == 'ergora-training-cycle-v3'
-    assert controller['workflow_id'] == 'ergora-training-cycle-v3' + '/' + training_cycles._sha(identity)
+    assert controller['protocol'] == controller['task_queue'] == 'ergora-training-cycle'
+    assert controller['workflow_id'] == 'ergora-training-cycle' + '/' + training_cycles._sha(identity)
     original = {p: p.read_bytes() for p in admission.directory.rglob('*') if p.is_file()}
     (source / 'cycle.json').unlink()
     source.rmdir()
@@ -2298,8 +2298,8 @@ def test_schema5_saved_recovery_keeps_original_map_and_clock(tmp_path, monkeypat
         'project': 'demo', 'cycle_id': 'saved-cycle', 'project_revision': project['revision'],
         'input_sha256': input_sha, 'registration': {'operation_id': 'saved-registration', 'intent_sha256': 'd' * 64},
         'execution': execution, 'measurement_sources': saved_sources, 'clock': clock,
-        'controller': {'protocol': protocol.CYCLE_TASK_QUEUE_V3, 'task_queue': protocol.CYCLE_TASK_QUEUE_V3,
-            'workflow_id': protocol.CYCLE_TASK_QUEUE_V3 + '/' + cycles._sha({'control_home': str(home),
+        'controller': {'protocol': protocol.CYCLE_TASK_QUEUE, 'task_queue': protocol.CYCLE_TASK_QUEUE,
+            'workflow_id': protocol.CYCLE_TASK_QUEUE + '/' + cycles._sha({'control_home': str(home),
                 'project': 'demo', 'cycle_id': 'saved-cycle', 'input_sha256': input_sha}),
             'execution_scope': protocol.FULL_SCOPE, 'continuation': 'accepted-archive-pass',
             'actor_id': 'unix:1000:static-data', 'confirmation': True}}
@@ -3105,7 +3105,7 @@ def test_unqualified_cpu_observations_reject_reuse_and_isolation_ports_remain_se
     runtime, output = tmp_path / 'runtime', tmp_path / 'old-job/run-output'
     output.mkdir(parents=True)
     screen['output'] = str(output)
-    descriptor = {'kind': 'prepared-json', 'format': 'json-v1'}
+    descriptor = {'kind': 'prepared-json', 'format': 'json'}
     observations = {}
     for arm in ('baseline', 'candidate'):
         raw = json.dumps({'original': arm}).encode()
@@ -3120,11 +3120,11 @@ def test_unqualified_cpu_observations_reject_reuse_and_isolation_ports_remain_se
     if change == 'window':
         new_plan['window']['minimum_work'] = 64
     (output / 'configuration-receipt.json').write_text(json.dumps({'observations': observations}))
-    (output.parent / 'configuration-request.json').write_text(json.dumps({'execution': {'operation': 'training-screen-v1', 'plan': old_plan}}))
+    (output.parent / 'configuration-request.json').write_text(json.dumps({'execution': {'operation': 'training-screen', 'plan': old_plan}}))
     (output / 'baseline-reference-read.json').write_text(json.dumps({'projection': {'allowed_deltas': [], 'relations': [
         {'field': 'initialization', 'relation': 'matched'}]}}))
     runner = {'configuration_readback': {'source': source}, 'command': ['/original/python'], 'timeout_seconds': 20}
-    current_manifest = {'experiment_id': 'current', 'execution': {'operation': 'training-screen-v1', 'plan': new_plan},
+    current_manifest = {'experiment_id': 'current', 'execution': {'operation': 'training-screen', 'plan': new_plan},
         'baseline_reference': {'reference_sha256': 'd' * 64}}
     admitted = {'manifest': current_manifest, 'current_runner': runner}
     plan = {'control_home': str(tmp_path / 'control'), 'project': {'registration': {'definition': {'execution': {'state_directory': str(runtime)}}}},
@@ -3159,7 +3159,7 @@ def test_unqualified_cpu_observations_reject_reuse_and_isolation_ports_remain_se
     assert reads == ['current'] and current is not historical
     assert historical['cpu_execution'] == snapshot(original_raw)['identity']
     assert current['cpu_execution'] == current_snapshot['identity']
-    old_manifest = {**current_manifest, 'execution': {'operation': 'training-screen-v1', 'plan': old_plan}}
+    old_manifest = {**current_manifest, 'execution': {'operation': 'training-screen', 'plan': old_plan}}
     assert protocol.trial_failure_fingerprint(current_manifest, runner, {}, actual_identity=current) != protocol.trial_failure_fingerprint(
         old_manifest, runner, {}, actual_identity=historical)
     # Missing original typed/window proof is rejected before the independent reader;
@@ -3263,10 +3263,10 @@ def test_cpu_role_material_preserves_original_preview_intent_and_confirmation(tm
     source = {'repo': str(tmp_path / 'source'), 'commit': 'a' * 40, 'inventory_sha256': 'b' * 64, 'entrypoint': 'driver.py'}
     runner = {'schema_version': 2, 'runner_template_id': 'selected', 'project': 'demo', 'repo': source['repo'],
         'command': ['/original/python'], 'timeout_seconds': 20, 'configuration_readback': {
-            'protocol': 'training-configuration-driver-v1', 'source': source, 'observation_scheme': 'data-only-domain'}}
-    value = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic-v1',
+            'protocol': 'training-configuration-driver', 'source': source, 'observation_scheme': 'data-only-domain'}}
+    value = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic',
         'implementation': {'source': {**source, 'entrypoint_sha256': 'c' * 64},
-            'driver_protocol': 'training-configuration-driver-v1', 'observation_scheme': 'data-only-domain',
+            'driver_protocol': 'training-configuration-driver', 'observation_scheme': 'data-only-domain',
             'runner_sha256': materials.observation_sha256(runner), 'wrapper_entry': 'ergora.training.configuration:main',
             'core_sources_sha256': 'd' * 64}, 'conformance': deepcopy(materials.CPU_CONFORMANCE),
         'input_domain': {'type': 'object', 'properties': {'batch': {'type': 'integer', 'minimum': 1, 'maximum': 8}},
@@ -3742,10 +3742,10 @@ def original_owner_context_ports(tmp_path, monkeypatch, request):
             'definition': {'execution': native}, 'files': {}}}
     source = {'repo': project['repo'], 'commit': 'a' * 40, 'inventory_sha256': 'b' * 64, 'entrypoint': 'driver.py'}
     runner = {'project': 'demo', 'repo': project['repo'], 'configuration_readback': {
-        'source': source, 'protocol': 'training-configuration-driver-v1', 'observation_scheme': 'static-data'}}
-    body = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic-v1',
+        'source': source, 'protocol': 'training-configuration-driver', 'observation_scheme': 'static-data'}}
+    body = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic',
         'implementation': {'source': {**source, 'entrypoint_sha256': 'c' * 64},
-            'driver_protocol': 'training-configuration-driver-v1', 'observation_scheme': 'static-data',
+            'driver_protocol': 'training-configuration-driver', 'observation_scheme': 'static-data',
             'runner_sha256': sha(runner), 'wrapper_entry': 'ergora.training.configuration:main', 'core_sources_sha256': 'd' * 64},
         'conformance': deepcopy(materials.CPU_CONFORMANCE), 'input_domain': {
             'type': 'object', 'properties': {'batch': {'type': 'integer', 'minimum': 1, 'maximum': 8}},
@@ -3802,7 +3802,7 @@ def original_owner_context_ports(tmp_path, monkeypatch, request):
     (cycle / 'cycle.json').write_bytes(raw_plan)
     (cycle / 'authorization.json').write_text(json.dumps(authorization))
     (cycle / 'ready.json').write_text(json.dumps(ready))
-    descriptor_raw = (native_resources.DATA / 'native-runtime/training-executor-admission-v3.json').read_bytes()
+    descriptor_raw = (native_resources.DATA / 'native-runtime/training-executor-admission.json').read_bytes()
     installation.mkdir()
     (installation / 'ergora-native-runtime.json').write_bytes(descriptor_raw)
     interpreter = installation / '.venv/bin/python'
@@ -3817,7 +3817,7 @@ def original_owner_context_ports(tmp_path, monkeypatch, request):
     parent_id = {'pid': os.getppid(), 'start_ticks': '100', 'boot_id': boot}
     binding = {'intent_sha256': sha(intent), 'authorization_sha256': authorization['sha256']}
     def frame(role, identity, parent_pid):
-        return {'protocol': 'training-cpu-context-v1', 'contract_sha256': contract['sha256'], 'role': role,
+        return {'protocol': 'training-cpu-context', 'contract_sha256': contract['sha256'], 'role': role,
             'binding': binding, 'subject': {**identity, 'start_ticks': int(identity['start_ticks']),
                 'tid': identity['pid'], 'parent_pid': parent_pid}, 'snapshot': None, 'state': 'unsupported',
             'reason': 'Static input only; CPU facts were not collected'}
@@ -4090,13 +4090,13 @@ def capacity_reference_case(tmp_path, monkeypatch):
         source = {'repo': project['repo'], 'commit': 'b' * 40, 'inventory_sha256': 'c' * 64, 'entrypoint': 'driver.py'}
         runner = {'schema_version': 2, 'runner_template_id': 'capacity', 'project': project_id,
             'repo': project['repo'], 'command': ['/never-executed/python', '{configuration_driver}', '{configuration_request}'],
-            'timeout_seconds': 60, 'configuration_readback': {'protocol': 'training-configuration-driver-v1',
+            'timeout_seconds': 60, 'configuration_readback': {'protocol': 'training-configuration-driver',
                 'source': source, 'prepared_json_format': None, 'manifest_configuration_role': 'source-bytes',
-                'observation_scheme': 'capacity', 'baseline_reference_protocol': 'baseline-reference-v1',
-                'screen': {'protocol': 'training-screen-v1', 'scheme': 'capacity'}}}
-        body = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic-v1',
+                'observation_scheme': 'capacity', 'baseline_reference_protocol': 'baseline-reference',
+                'screen': {'protocol': 'training-screen', 'scheme': 'capacity'}}}
+        body = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic',
             'implementation': {'source': {**source, 'entrypoint_sha256': 'd' * 64},
-                'driver_protocol': 'training-configuration-driver-v1', 'observation_scheme': 'capacity',
+                'driver_protocol': 'training-configuration-driver', 'observation_scheme': 'capacity',
                 'runner_sha256': sha(runner), 'wrapper_entry': 'ergora.training.configuration:main',
                 'core_sources_sha256': core_sha}, 'conformance': deepcopy(materials.CPU_CONFORMANCE),
             'input_domain': {'type': 'object', 'properties': {'batch': {'type': 'integer', 'minimum': 1, 'maximum': 8}},
@@ -4105,8 +4105,8 @@ def capacity_reference_case(tmp_path, monkeypatch):
         baseline = {'baseline_id': 'capacity-baseline', 'commit': 'e' * 40,
             'config_sha256': 'f' * 64, 'workload_fingerprint': '0' * 64}
         selector = {'experiment_id': 'baseline', 'evidence_sha256': '1' * 64, 'reference_sha256': '2' * 64}
-        profile = {'protocol': 'training-profile-v1', 'tool': 'cprofile-json', 'reader': 'cprofile-json-v1',
-            'source_operation': 'cpu-diagnostic-v1', 'phases': ['baseline', 'screen'], 'ranks': [0],
+        profile = {'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
+            'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
             'window': {'unit': 'source_samples', 'work': 1, 'warmup_work': 0}, 'captures': 1,
             'maximum_seconds': 1, 'max_raw_bytes': 1000, 'max_derived_bytes': 1000, 'required': True}
         prefix = 'state/training/projects/' + project_id + '/perf/'
@@ -4179,7 +4179,7 @@ def capacity_reference_case(tmp_path, monkeypatch):
         stages = []
         for ordinal in range(count):
             ident = ('selected-' + str(ordinal)).ljust(80, 'x')
-            stages.append({'screen': admitted(ident, 'training-screen-v1', 'full-' + str(ordinal)),
+            stages.append({'screen': admitted(ident, 'training-screen', 'full-' + str(ordinal)),
                 'full': admitted('full-' + str(ordinal))} if scope == protocol.D_SCOPE else {'selected': admitted(ident)})
         admissions = [pair['screen' if scope == protocol.D_SCOPE else 'selected'] for pair in stages]
         request = {'schema_version': 2, 'execution_scope': scope,
@@ -4276,13 +4276,13 @@ def test_cycle_reference_public32_complete_originals_and_control_envelopes(
             'workflow_type': protocol.cycle_workflow_type(f.original['protocol']), 'workflow_namespace': 'capacity Ω',
             'namespace': 'capacity Ω', 'activity_id': 'candidate-0-' + action,
             'activity_type': protocol.cycle_activity_names()[action],
-            'task_queue': protocol.CYCLE_STOP_TASK_QUEUE_V3 if action == 'stop' else protocol.CYCLE_TASK_QUEUE_V3,
+            'task_queue': protocol.CYCLE_STOP_TASK_QUEUE if action == 'stop' else protocol.CYCLE_TASK_QUEUE,
             'attempt': 1}}
     execution = f.authorization['execution']
     owner = {'schema_version': 2, 'intent_sha256': '1' * 64, 'authorization_sha256': f.authorization['sha256'],
         'context_sha256': '2' * 64, **f.parent, 'execution_capability': {'protocol': protocol.PROTOCOL,
             'admission_protocol': native_resources.TRAINING_PROTOCOL,
-            'descriptor_sha256': hashlib.sha256((PACKAGE_ROOT / 'data/native-runtime/training-executor-admission-v3.json').read_bytes()).hexdigest(),
+            'descriptor_sha256': hashlib.sha256((PACKAGE_ROOT / 'data/native-runtime/training-executor-admission.json').read_bytes()).hexdigest(),
             'installation': execution['installation'], 'native_python': str(Path(execution['installation']) / '.venv/bin/python'),
             'cycle_ready_sha256': '3' * 64, 'gate_sources': {name: hashlib.sha256((PACKAGE_ROOT / name).read_bytes()).hexdigest()
                 for name in protocol.GATE_SOURCES}}}
@@ -4436,7 +4436,7 @@ def test_cycle_reference_public32_complete_originals_and_control_envelopes(
     assert len(outcome['operations']) == len(records) == 66
     assert {item['ordinal'] for item in records if item['mode'] == 'notify-owner'} == set(range(32))
     assert protocol.cycle_operation_remaining(prepared.payload) == 20
-    envelope = {'schema_version': 4, 'protocol': 'ergora-training-cycle-activity-v4', 'action': 'stop',
+    envelope = {'schema_version': 4, 'protocol': 'ergora-training-cycle-activity', 'action': 'stop',
         'status': 'unknown', 'workflow_input': f.original, 'controller': controller,
         'observation': inspection['observation'], 'inspection': worker._activity_operation_result(cold,
             cold.observation(inspection)), 'operations': records, 'runtime_status': 'not_queried', 'facts': None}
@@ -4593,7 +4593,7 @@ def test_cycle_reference_missing_sources_refuse_new_root_and_preserve_owned_clea
     candidate = worker._CycleCandidate(f.state.root, f.project['id'], f.authorization['cycle_id'],
         f.authorization['sha256'], snapshot=f.snapshot, controller=controller)
     preparation = candidate.preparation
-    request = {'protocol': 'ergora-training-cycle-root-v1', 'origin_operation_id': preparation.identity['operation_id'],
+    request = {'protocol': 'ergora-training-cycle-root', 'origin_operation_id': preparation.identity['operation_id'],
         'parent': preparation.identity['parent'], 'window': preparation.payload['bootstrap'],
         'submission': {'project': f.project, 'control_home': str(f.state.root),
             'experiment_id': f.plan['definition']['candidates'][0]['experiment_id'], 'timeout': 20,
@@ -4642,7 +4642,7 @@ def test_cycle_reference_structural_projection_does_not_reject_fitting_complete_
         start_context={'controller': controller})
     execution = f.authorization['execution']
     installation = Path(execution['installation'])
-    launch = {'request': {'protocol': 'ergora-training-cycle-root-v1',
+    launch = {'request': {'protocol': 'ergora-training-cycle-root',
         'origin_operation_id': operation.identity['operation_id'], 'parent': operation.identity['parent'],
         'window': operation.payload['bootstrap'], 'submission': {'project': plan['project'],
             'control_home': str(f.state.root), 'experiment_id': plan['definition']['candidates'][0]['experiment_id'],

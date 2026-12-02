@@ -378,7 +378,7 @@ def test_v1_history_keeps_status_and_resume_after_input_schema_tightening(regist
     definition['tracker']['project'] += '\n'
     # 4ffcfdde added this exact input restriction. Replay its predecessor's
     # accepted schema while writing a real journal, then reopen with today's.
-    historical_schema = deepcopy(registrations._SCHEMAS[1])
+    historical_schema = deepcopy(registrations._SCHEMA)
     historical_schema['properties']['tracker']['properties']['project'].pop('not')
     original_io = native_registration.registration_io
 
@@ -388,7 +388,7 @@ def test_v1_history_keeps_status_and_resume_after_input_schema_tightening(regist
         return original_io(execution, project_id, **kwargs)
 
     with monkeypatch.context() as historical:
-        historical.setitem(registrations._SCHEMAS, 1, historical_schema)
+        historical.setattr(registrations, '_SCHEMA', historical_schema)
         if boundary == 'resume':
             historical.setattr(native_registration, 'registration_io', interrupt)
             with pytest.raises(OSError, match='historical publication interrupted'):
@@ -424,7 +424,7 @@ def test_policy_identity_and_effective_minimum_conflicts_fail_before_registratio
         policy['profile']['limits']['questions'] = 1
         policy['profile_sha256'] = registrations._sha(policy['profile'])
     else:
-        policy['profile'] = json.loads((Path(ergora.__file__).parent / 'data/design-profiles/framework-development-v1.json').read_bytes())
+        policy['profile'] = json.loads((Path(ergora.__file__).parent / 'data/design-profiles/framework-development.json').read_bytes())
         policy['profile_sha256'] = registrations._sha(policy['profile'])
     if damage not in ('profile-sha', 'policy-sha'):
         policy['sha256'] = registrations._sha({key: value for key, value in policy.items() if key != 'sha256'})
@@ -546,8 +546,8 @@ def test_training_only_registration_keeps_plain_command_bindings(registration):
     (lambda d: d["scope_policy"].update(max_changed_files=True), "max_changed_files"),
     (lambda d: d["checks"].pop("behavior"), "Missing trusted checks"),
     (lambda d: d["checks"].update(behavior=["invalid\0argument"]), "behavior"),
-    (lambda d: d.update(bindings={"inspector": {"tool": "command", "argv": ["echo"]}}), "stage-json-v1"),
-    (lambda d: d.update(bindings={"reviewer": {"tool": "command", "argv": ["echo"], "protocol": "stage-json-v1", "capabilities": []}}), "capabilities"),
+    (lambda d: d.update(bindings={"inspector": {"tool": "command", "argv": ["echo"]}}), "stage-json"),
+    (lambda d: d.update(bindings={"reviewer": {"tool": "command", "argv": ["echo"], "protocol": "stage-json", "capabilities": []}}), "capabilities"),
     (lambda d: d["tracker"].update(project="local/../demo"), "traversal"),
     pytest.param(lambda d: d["tracker"].update(project="local/demo\n"), "tracker", id="tracker-newline"),
     (lambda d: d["tracker"].update(kind="github", project="group/sub/demo"), "owner/repository"),

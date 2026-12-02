@@ -35,7 +35,7 @@ def inspect(data):
 def pending_design(pending_plan):
     data = pending_plan
     package = PACKAGE_ROOT
-    profile = json.loads((package / 'data/design-profiles/framework-development-v1.json').read_text())
+    profile = json.loads((package / 'data/design-profiles/framework-development.json').read_text())
     data.design_profile = profile
     sha = data.creation.sha
     report = '# Design\n\n完整设计、取舍与验收原文。\n'.encode()
@@ -1057,7 +1057,7 @@ def test_source_bad_chain_never_falls_back_or_repairs_on_get(native_design, faul
 @pytest.mark.parametrize('boundary', ['intent', 'inspection', 'journal'])
 def test_source_full_aggregate_capacity_rejects_before_publication(native_design, boundary):
     data = native_design
-    contract = json.loads((Path(ergora.__file__).parent / 'data/design-profiles/design-source-storage-v1.json').read_text())
+    contract = json.loads((Path(ergora.__file__).parent / 'data/design-profiles/design-source-storage.json').read_text())
     if boundary == 'inspection':
         length = contract['limits']['artifact_bytes']
         texts = {record['id']: 'x' * length for record in data['packet']['source_records'] if record['access'] == 'full'}
@@ -1075,7 +1075,7 @@ def test_source_full_aggregate_capacity_rejects_before_publication(native_design
 
 def test_source_actual_native_intent_above_old_default_read_limit_round_trips(native_design):
     data = native_design
-    contract = json.loads((Path(ergora.__file__).parent / 'data/design-profiles/design-source-storage-v1.json').read_text())
+    contract = json.loads((Path(ergora.__file__).parent / 'data/design-profiles/design-source-storage.json').read_text())
     length = contract['limits']['artifact_bytes']
     texts = {record['id']: 'x' * length for record in data['packet']['source_records'] if record['access'] == 'full'}
     body = source_submission(data, texts=texts)
@@ -1221,7 +1221,7 @@ def test_public_first_source_prepare_itself_reads_the_original_live_seed(native_
 def test_source_anchor_and_offline_read_keep_the_actual_composition_request_root(native_composed_design):
     data = native_composed_design
     assert data['input_version'] == 12
-    assert data['request_path'].parent.parent.name == 'requests-composition-v12'
+    assert data['request_path'].parent.parent.name == 'requests-composition'
     legacy = data['root'] / 'requests' / data['task']['task_id'] / data['request_path'].name
     assert not legacy.exists()
     result = publish_source(data)

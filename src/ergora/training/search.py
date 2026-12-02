@@ -40,7 +40,7 @@ from ergora.training.materials import (
 MAX_REQUEST_BYTES = 1_048_576
 MAX_CONFIG_BYTES = 1_048_576
 MAX_PACKAGE_BYTES = 10_000_000
-_SCHEMA = json.loads((DATA_ROOT / 'schemas/training-search-v2.json').read_text())
+_SCHEMA = json.loads((DATA_ROOT / 'schemas/training-search.json').read_text())
 _COVERAGE = {'operation': 'preparation-only', 'origin_authenticated': False,
              'runtime_status': 'not_queried', 'execution_authorized': False,
              'budget_started': False, 'configuration_execution': 'requires-original-managed-execution'}
@@ -183,7 +183,7 @@ def _request(value):
                    (value['experiment_template']['baseline_id'], 80),
                    (value['preparation_materials']['task_id'], 80)]
     identifiers.extend((item['name'], 64) for item in value['dimensions'])
-    if value['candidate_source']['kind'] == 'exported_six_stage_v1':
+    if value['candidate_source']['kind'] == 'exported_six_stage':
         identifiers.append((value['candidate_source']['task_id'], 80))
     if any(re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,' + str(limit - 1) + '}', name) is None
            for name, limit in identifiers):
@@ -203,8 +203,8 @@ def _request(value):
         if key.endswith('_sha256'):
             _digest(item)
     selection = value['selection']
-    if ((selection['algorithm'] == 'ordered_grid_v1' and selection['seed'] is not None)
-            or (selection['algorithm'] == 'seeded_without_replacement_v1' and type(selection['seed']) is not int)):
+    if ((selection['algorithm'] == 'ordered_grid' and selection['seed'] is not None)
+            or (selection['algorithm'] == 'seeded_without_replacement' and type(selection['seed']) is not int)):
         raise ValueError('Search order requires its exact explicit seed contract')
     if value['budget']['cleanup_seconds'] >= value['budget']['wall_seconds']:
         raise ValueError('Search cleanup reserve must be inside its planned wall allowance')
@@ -259,11 +259,11 @@ def _request(value):
         for index, item in enumerate(dimension['values']):
             if any(_same(item, previous) for previous in dimension['values'][:index]):
                 raise ValueError('Duplicate scalar values in a search dimension')
-    _legacy_performance_policy_v1(value)
+    _performance_policy(value)
     return value, base, cardinality
 
 
-def _legacy_performance_policy_v1(request):
+def _performance_policy(request):
     """Project the frozen family allocation into the original three-key ABI."""
     measurement = request['measurement']
     thresholds = {}
@@ -289,14 +289,14 @@ def _legacy_performance_policy_v1(request):
             'statistics': {**measurement['statistics'], 'confidence': confidence}, 'thresholds': thresholds}
 
 
-def _selected_v1(request):
+def _selected(request):
     dimensions = request['dimensions']
     values = itertools.product(*(dimension['values'] for dimension in dimensions))
     combinations = [(index, [[dimension['name'], item] for dimension, item in zip(dimensions, chosen, strict=True)])
                     for index, chosen in enumerate(values)]
-    if request['selection']['algorithm'] == 'seeded_without_replacement_v1':
+    if request['selection']['algorithm'] == 'seeded_without_replacement':
         seed = request['selection']['seed']
-        combinations.sort(key=lambda item: (_sha(['seeded_without_replacement_v1', seed, item[1]]), item[0]))
+        combinations.sort(key=lambda item: (_sha(['seeded_without_replacement', seed, item[1]]), item[0]))
     return combinations[:request['selection']['max_trials']]
 
 
@@ -307,7 +307,7 @@ def _binding(project):
 
 def _source(request, project, records):
     source = request['candidate_source']
-    if source['kind'] == 'unchanged_baseline_v1':
+    if source['kind'] == 'unchanged_baseline':
         if records is not None or request['experiment_template']['candidate_commit'] != request['experiment_template']['baseline_commit']:
             raise ValueError('Unchanged source must retain the exact baseline implementation')
         return
@@ -331,7 +331,7 @@ def _capture_source(state, project, request):
 
     source = request['candidate_source']
     records = None
-    if source['kind'] == 'exported_six_stage_v1':
+    if source['kind'] == 'exported_six_stage':
         records = {'creation': tasks.creation(state, project['id'], source['task_id']),
                    'task': tasks.show(state, project['id'], source['task_id']),
                    'export': tasks.export_status(state, project['id'], source['task_id'])}
@@ -351,15 +351,15 @@ def _choice(request, project, ordinal, grid_ordinal, combination):
     if len(raw) > MAX_CONFIG_BYTES:
         raise ValueError('Complete generated candidate configuration exceeds 1 MiB')
     digest = _raw_sha(raw)
-    variant = _sha(['training-search-v2', project, _sha(request), ordinal, grid_ordinal, combination, digest])
+    variant = _sha(['training-search', project, _sha(request), ordinal, grid_ordinal, combination, digest])
     stem = request['search_id'] + '-' + f'{ordinal:02d}' + '-' + variant[:16]
     full_id = stem + '-full'
-    policy = _legacy_performance_policy_v1(request)
+    policy = _performance_policy(request)
     stages = {}
     for stage in ('screen', 'full'):
         ident = stem + '-' + stage
         execution = {'operation': 'full-verify'} if stage == 'full' else {
-            'operation': 'training-screen-v1',
+            'operation': 'training-screen',
             'plan': {**request['screen_policy'], 'verification_experiment_id': full_id},
             'profile': request['profile_policy']}
         if request.get('cpu_execution_contract') is not None:
@@ -367,7 +367,7 @@ def _choice(request, project, ordinal, grid_ordinal, combination):
         # Normalize before the first native preview, preserving original native bytes.
         native = _document(_encode({'experiment': {**request['experiment_template'], 'experiment_id': ident,
                      'candidate_config_sha256': digest, 'performance_policy': policy, 'execution': execution},
-                     **request['runner'], 'configuration_materials': {'format': 'json-v1',
+                     **request['runner'], 'configuration_materials': {'format': 'json',
                          'baseline': {'utf8': request['baseline_configuration']['utf8'],
                                       'sha256': request['baseline_configuration']['sha256']},
                          'candidate': {'utf8': raw.decode('utf-8'), 'sha256': digest}}}).decode(),
@@ -503,12 +503,12 @@ def _check_native(packet, choice):
            'frozen configuration readback')
     if ((capability['screen'] is not None and (not isinstance(capability['screen'], dict)
             or set(capability['screen']) != {'protocol', 'scheme'}
-            or capability['screen']['protocol'] != 'training-screen-v1'
+            or capability['screen']['protocol'] != 'training-screen'
             or not isinstance(capability['screen']['scheme'], str)))
-            or capability['baseline_reference_protocol'] not in (None, 'baseline-reference-v1')
-            or capability['protocol'] != 'training-configuration-driver-v1'
+            or capability['baseline_reference_protocol'] not in (None, 'baseline-reference')
+            or capability['protocol'] != 'training-configuration-driver'
             or capability['manifest_configuration_role'] != 'source-bytes'
-            or capability['prepared_json_format'] != 'json-v1'
+            or capability['prepared_json_format'] != 'json'
             or not isinstance(capability['observation_scheme'], str)
             or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', capability['observation_scheme']) is None):
         raise ValueError('Frozen configuration execution declaration is unavailable or unsupported')
@@ -600,7 +600,7 @@ def _packet(packet, files, materials):
     if (not _identical(packet['preparation_materials'], original_materials)
             or _raw_sha(files[_MATERIAL_PATH]) != materials['packet_sha256']):
         raise ValueError('Frozen preparation materials differ from their complete original packet')
-    policy = _legacy_performance_policy_v1(request)
+    policy = _performance_policy(request)
     allocation = {'max_trials': request['selection']['max_trials'],
                   'enabled_thresholds': sum(value is not None for key, value in policy['thresholds'].items() if key != 'mode')}
     _exact(packet['family_allocation'], allocation, 'family allocation')
@@ -613,7 +613,7 @@ def _packet(packet, files, materials):
     baseline = {'path': 'baseline-config.json', 'sha256': _raw_sha(raw), 'bytes': len(raw)}
     if not _identical(packet['baseline_configuration'], baseline) or files.get(baseline['path']) != raw:
         raise ValueError('Frozen baseline configuration does not preserve its original raw bytes')
-    selected = _selected_v1(request)  # Verify this frozen algorithm; never replace saved choices.
+    selected = _selected(request)  # Verify this frozen algorithm; never replace saved choices.
     if not isinstance(packet['choices'], list) or len(packet['choices']) != len(selected):
         raise ValueError('Frozen search must retain the exact complete selected sequence')
     expected_files, seen_ids, seen_configs, sources = {'baseline-config.json', _MATERIAL_PATH}, set(), set(), None
@@ -709,7 +709,7 @@ def preview(state: State, project_id: str, request: dict) -> dict:
     project = training._project(state, project_id)
     request = _cpu_request(project, request)
     binding = _binding(project)
-    policy = _legacy_performance_policy_v1(request)
+    policy = _performance_policy(request)
     materials, material_raw = _capture_materials(state, project, request)
     packet = {'schema_version': 2, 'kind': 'training-search-preparation', 'control_home': str(state.root),
               'project': binding, 'request': request, 'request_sha256': _sha(request),
@@ -726,7 +726,7 @@ def preview(state: State, project_id: str, request: dict) -> dict:
     files = {'baseline-config.json': request['baseline_configuration']['utf8'].encode('utf-8'),
              _MATERIAL_PATH: material_raw}
     observations = []
-    for ordinal, (grid, combination) in enumerate(_selected_v1(request)):
+    for ordinal, (grid, combination) in enumerate(_selected(request)):
         choice, raw = _choice(request, binding, ordinal, grid, combination)
         stage_observations = {}
         for name, stage in choice['stages'].items():

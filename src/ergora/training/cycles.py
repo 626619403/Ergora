@@ -55,7 +55,7 @@ def _build_v1_schema(base_schema: dict) -> dict:
     return schema
 
 
-_SCHEMA = json.loads((PACKAGE_ROOT / 'data/schemas/training-cycle-v2.json').read_text(encoding='utf-8'))
+_SCHEMA = json.loads((PACKAGE_ROOT / 'data/schemas/training-cycle.json').read_text(encoding='utf-8'))
 _SCHEMA_V1 = _build_v1_schema(_SCHEMA)
 _COMMON = training_execution_protocol.ROUND_COMMON
 _READY_PUBLICATION_PENDING = 'Original admission checks or durable publication are still in progress'
@@ -172,7 +172,7 @@ def _decode(raw: bytes) -> dict:
             operation_contract = {'operation': execution['operation']}
             if 'cpu_contract' in execution:
                 operation_contract['cpu_contract'] = execution['cpu_contract']
-            if execution['operation'] == 'training-screen-v1':
+            if execution['operation'] == 'training-screen':
                 verification = execution['plan']['verification_experiment_id']
                 if verification in verification_ids:
                     raise ValueError('Screen choices require distinct frozen verification experiment IDs')
@@ -751,8 +751,8 @@ def _controller(home: Path, project_id: str, cycle_id: str, digest: str, actor: 
     if not isinstance(actor, str) or re.fullmatch('unix:[0-9]+:[^\r\n]+', actor) is None:
         raise ValueError('Controller authorization requires its original Unix actor')
     identity = {'control_home': str(home), 'project': project_id, 'cycle_id': cycle_id, 'input_sha256': digest}
-    protocol = {2: 'ergora-training-cycle-v1', 3: 'ergora-training-cycle-v2', 4: 'ergora-training-cycle-v3', 5: 'ergora-training-cycle-v3'}[version]
-    prefix = {2: 'ergora-training-cycle/', 3: 'ergora-training-cycle-v2/', 4: 'ergora-training-cycle-v3/', 5: 'ergora-training-cycle-v3/'}[version]
+    protocol = 'ergora-training-cycle'
+    prefix = 'ergora-training-cycle/'
     return {'protocol': protocol, 'workflow_id': prefix + _sha(identity),
         'task_queue': protocol, 'execution_scope': scope,
         'continuation': 'typed-trial-completion' if scope == training_execution_protocol.D_SCOPE else 'accepted-archive-pass', 'actor_id': actor, 'confirmation': True}

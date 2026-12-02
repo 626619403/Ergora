@@ -432,7 +432,7 @@ def _observation(row) -> dict:
 def validate_storage(db) -> dict:
     """Check canonical records and references in an offline state backup."""
     counts = {'issue_writebacks': 0, 'issue_writeback_observations': 0}
-    if db.execute('PRAGMA user_version').fetchone()[0] < 3:
+    if db.execute('PRAGMA user_version').fetchone()[0] == 0:
         return counts
     for row in db.execute('SELECT * FROM issue_writebacks'):
         _load(db, row['project'], row['sha'])

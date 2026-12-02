@@ -11,7 +11,7 @@ const sessions = new Map();
 const HISTORY_STEPS = 50, HISTORY_BYTES = 4 * 1024 * 1024;
 const dictionary = (value = {}) => Object.assign(Object.create(null), value);
 const textOf = (input) => JSON.stringify(input, null, 2);
-const sessionKey = (project, home = app.bootstrap.state_directory) => JSON.stringify(["ergora-editor-v1", home, project]);
+const sessionKey = (project, home = app.bootstrap.state_directory) => JSON.stringify(["ergora-editor", home, project]);
 const pendingText = (current) => current.jsonText !== textOf(current.input) || Object.keys(current.unitBuffers).length > 0;
 const changed = (current) => current.input && (pendingText(current) || textOf(current.input) !== current.cleanText || current.draftId !== current.cleanId);
 

@@ -1,4 +1,4 @@
-"""Shared training-cycle submission, preparation, evidence, and SDK runtime test helpers (ERG-TEST-01)."""
+"""Shared training-cycle submission, preparation, evidence, and SDK runtime test helpers."""
 
 from __future__ import annotations
 
@@ -103,13 +103,13 @@ def make_cycle_sdk_completion():
             async def complete_activity_task(self, completion):
                 completions.append(completion)
 
-        worker = _ActivityWorker(bridge_worker=Bridge, task_queue=source.pop('task_queue', 'ergora-training-cycle-v3'),
+        worker = _ActivityWorker(bridge_worker=Bridge, task_queue=source.pop('task_queue', 'ergora-training-cycle'),
             activities=[fn], activity_executor=None, shared_state_manager=None, data_converter=converter,
             interceptors=[], metric_meter=MetricMeter.noop, client=SimpleNamespace(namespace='default'),
             encode_headers=False)
         definition = activity._Definition.must_from_callable(fn)
         start = Start(activity_id='candidate-0-1', activity_type=definition.name, attempt=1,
-            workflow_namespace='default', workflow_type='TrainingCycleWorkflowV3',
+            workflow_namespace='default', workflow_type='TrainingCycleWorkflow',
             workflow_execution=WorkflowExecution(workflow_id='parent', run_id='parent-run'),
             input=await converter.encode([value]))
         from datetime import datetime
@@ -153,14 +153,14 @@ def make_cycle_workflow():
     class Harness:
         def __init__(self, *, data_converter=None):
             self.original = {
-                'protocol': 'ergora-training-cycle-v3',
+                'protocol': 'ergora-training-cycle',
                 'control_home': str(Path.cwd().anchor),
                 'project': 'demo',
                 'cycle_id': 'first',
                 'input_sha256': 'a' * 64,
                 'authorization_sha256': 'b' * 64,
             }
-            self.workflow_type = 'TrainingCycleWorkflowV3'
+            self.workflow_type = 'TrainingCycleWorkflow'
             if data_converter is None:
                 from ergora.training.runtime.worker import _CycleFailureConverter
 
@@ -182,7 +182,7 @@ def make_cycle_workflow():
                     interceptor_classes=[], defn=defn,
                     info=replace(_fake_info, workflow_id='parent', run_id='parent-run',
                         workflow_type=self.workflow_type, namespace='default',
-                        task_queue='ergora-training-cycle-v3'), randomness_seed=1, extern_functions={},
+                        task_queue='ergora-training-cycle'), randomness_seed=1, extern_functions={},
                     disable_eager_activity_execution=False, worker_level_failure_exception_types=[],
                     patch_activation_callback=None, last_completion_result=Payloads(), last_failure=Failure()))
             self.instance = asyncio.run(create())
@@ -230,7 +230,7 @@ def make_cycle_workflow():
             import ergora.training.execution_protocol as protocol
 
             source = '1' * 32
-            value = {'schema_version': 4, 'protocol': 'ergora-training-cycle-activity-v4', 'action': action,
+            value = {'schema_version': 4, 'protocol': 'ergora-training-cycle-activity', 'action': action,
                 'status': 'observed', 'workflow_input': deepcopy(self.original),
                 'controller': {'workflow_id': 'parent', 'run_id': 'parent-run', 'intent_sha256': 'c' * 64},
                 'observation': {'total_remaining_seconds': total, 'boot_id': 'original-boot'},
@@ -369,7 +369,7 @@ def make_cycle_workflow():
             return next(command for command in commands if command.HasField('schedule_activity'))
 
         def scheduled(self, action):
-            suffix = '.' + action + '.v4'
+            suffix = '.' + action
             return [c.schedule_activity for c in self.commands if c.HasField('schedule_activity')
                     and c.schedule_activity.activity_type.endswith(suffix)]
 
@@ -412,7 +412,7 @@ def synthetic_execution(prepared, *, controller=None, ident='alpha', omit_readba
         'workflow_id': 'perf-experiment/' + ident, 'project_revision': project['revision'],
         'operation_id': '0' * 32, 'observation': training_native.training_files(project, experiment_id=ident)}
     intent['budget'] = {'cycle_id': 'historical', 'authorization_sha256': 'a' * 64,
-                        'task_queue': 'ergora-training-budget-v1'}
+                        'task_queue': 'ergora-training-budget'}
     if controller is not None:
         plan, admission, ready, binding = controller
         intent['budget'] = binding
@@ -807,7 +807,7 @@ def make_cycle_sdk_activity(controller_dispatch, request):
             workflow_type=worker.protocol.cycle_workflow_type(admission.controller_intent()['protocol']),
             workflow_namespace='default', namespace='default',
             activity_type=worker.protocol.cycle_activity_names()[action],
-            task_queue=worker.protocol.CYCLE_STOP_TASK_QUEUE_V3 if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE_V3)
+            task_queue=worker.protocol.CYCLE_STOP_TASK_QUEUE if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE)
         env.info = replace(env.info, **changes)
         policy = training_cycles._load(state.root, 'demo', 'controller', admission.directory)[0]['definition']['budget']
         observed = datetime.now(UTC)

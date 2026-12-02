@@ -15,7 +15,7 @@ from ergora.storage.assets import is_link, publish_directory
 from ergora.storage.git import GitMaterials, text_blob
 
 MAX_PACKET_BYTES = 10_000_000
-_SCHEMA = json.loads((DATA_ROOT / "schemas/local-review-packet-v1.json").read_text(encoding="utf-8"))
+_SCHEMA = json.loads((DATA_ROOT / "schemas/local-review-packet.json").read_text(encoding="utf-8"))
 _COVERAGE = {"changed_sources": "complete", "context": "explicit-files-only",
              "instructions": "ancestor-AGENTS.md", "checks": "operator-supplied-unverified",
              "execution_authorized": False, "platform_approval": False}

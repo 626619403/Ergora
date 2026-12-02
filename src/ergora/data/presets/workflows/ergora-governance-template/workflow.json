@@ -44,7 +44,7 @@
         "kind": "workflow",
         "id": "ergora-governance-delivery",
         "version": "1.2.9",
-        "digest": "7f342b85fd08af6dcf3583524d9bef2c3ee5c2c9f4483be99ed189d6f5602784"
+        "digest": "f0b58582f2b1bef12f60ac585ea70eb04dc3b1e72436206da965a3fc34d73860"
       },
       "depends_on": [],
       "inputs": {

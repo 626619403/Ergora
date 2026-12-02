@@ -29,7 +29,7 @@
       "id": "ergora-api-contract-author-skill",
       "kind": "skill",
       "path": "skills/ergora-api-contract-author",
-      "digest": "2e93b9e5ec8b5721fc6dec27dea07c44768a4c974b11d983365ca7d31c8b3bc7"
+      "digest": "601eecb560722061b3afc903a319fa1854144c979dd9b03148c148f182911843"
     }
   ],
   "invocation_minimum": {

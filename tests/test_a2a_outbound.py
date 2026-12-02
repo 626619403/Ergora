@@ -1,4 +1,4 @@
-"""Tests for ERG-W3-05A: outbound A2A 1.0 JSON-RPC client and independent Codex peer."""
+"""Tests for outbound A2A 1.0 JSON-RPC client and independent Codex peer."""
 
 from __future__ import annotations
 

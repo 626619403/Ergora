@@ -47,11 +47,11 @@ elif payload['operation'] == 'native-approve':
     runner_path = native.CONFIG / 'training-runners' / (manifest['runner_template_id'] + '.json')
     runner = native.read(runner_path)
     if payload['profiled']:
-        manifest['execution']['profile'] = {'protocol': 'training-profile-v1', 'tool': 'cprofile-json',
-            'reader': 'cprofile-json-v1', 'source_operation': 'cpu-diagnostic-v1',
+        manifest['execution']['profile'] = {'protocol': 'training-profile', 'tool': 'cprofile-json',
+            'reader': 'cprofile-json', 'source_operation': 'cpu-diagnostic',
             'phases': ['baseline'], 'ranks': [0], 'window': {'unit': 'source_samples', 'work': 3, 'warmup_work': 0},
             'captures': 1, 'maximum_seconds': 2, 'max_raw_bytes': 100000, 'max_derived_bytes': 10000, 'required': True}
-        runner['configuration_readback'] = {'profile': {'protocol': 'training-profile-v1', 'operations': ['cpu-diagnostic-v1']}}
+        runner['configuration_readback'] = {'profile': {'protocol': 'training-profile', 'operations': ['cpu-diagnostic']}}
     native.write(manifest_path, manifest, replace=True)
     spec_path = native.TRAINING / 'specs/alpha.json'
     spec = native.read(spec_path)

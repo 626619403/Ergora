@@ -1,4 +1,4 @@
-"""Repository-wide shared pytest fixtures (ERG-TEST-01).
+"""Repository-wide shared pytest fixtures.
 
 Shared fixtures live here so test modules never import sibling `test_*` modules.
 Domain-specific helper functions live under `tests/fixtures/*_support.py`.

@@ -26,7 +26,7 @@ from ergora.storage.assets import fsync_directory, is_link, publish_directory
 from ergora.storage.git import GitMaterials, text_blob
 from ergora.storage.state import State, file_lock, now
 
-_SCHEMA = json.loads((DATA_ROOT / 'schemas/document-correction-proposal-v1.json').read_bytes())
+_SCHEMA = json.loads((DATA_ROOT / 'schemas/document-correction-proposal.json').read_bytes())
 MAX_MATERIAL_BYTES = 1_048_576
 _RECORD_LIMIT = 16_777_216
 _SHA = {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}

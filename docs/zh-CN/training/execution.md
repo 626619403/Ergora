@@ -70,7 +70,7 @@ CLI `start`/`resume-start` 仅在状态为 `submitted` 时退出码为 0；`prep
 
 ### 显式托管执行与离线停止观察
 
-使用[当前原生源码](prepare-experiments.md#准备版本化原生源码)、其独立的完整依赖以及可信 Linux 容器。请先为[独立配置的当前安装](../install/linux.md)完成显式可信执行配置；冻结的原安装器或源码准备回执本身不构成该环境。此配置允许同用户下的 Agent 访问当前用户文件，不在 Agent 之间提供操作系统级隔离。启动原 `temporal`、`training-budget-worker` 及所需 `mlflow` 服务。在单独完成[原预算授权与启动](controllers.md#启动本地训练预算并恢复原授权)后，等待原运行进入 `QUEUED` 且同一 job 的 `request.json` 生成。owner 在创建时冻结当前 `ergora-training-execution-v1` 能力、完整源码与上下文。源码缺失或漂移会拒绝执行；不能重新采样源码，也不能通过重启或续期 owner 来接管。
+使用[当前原生源码](prepare-experiments.md#准备版本化原生源码)、其独立的完整依赖以及可信 Linux 容器。请先为[独立配置的当前安装](../install/linux.md)完成显式可信执行配置；冻结的原安装器或源码准备回执本身不构成该环境。此配置允许同用户下的 Agent 访问当前用户文件，不在 Agent 之间提供操作系统级隔离。启动原 `temporal`、`training-budget-worker` 及所需 `mlflow` 服务。在单独完成[原预算授权与启动](controllers.md#启动本地训练预算并恢复原授权)后，等待原运行进入 `QUEUED` 且同一 job 的 `request.json` 生成。owner 在创建时冻结当前 `ergora-training-execution` 能力、完整源码与上下文。源码缺失或漂移会拒绝执行；不能重新采样源码，也不能通过重启或续期 owner 来接管。
 
 ```bash
 ergora run training execute my-project trial-a --revision REVISION \

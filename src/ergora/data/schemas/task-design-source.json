@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Inspection-only task design source submission",
-  "$comment": "The application composes the immutable task-design-v1 $defs and validates packet/complete response with their original schemas.",
+  "$comment": "The application composes the immutable task-design $defs and validates packet/complete response with their original schemas.",
   "oneOf": [
     {
       "$ref": "#/$defs/publish"
@@ -229,7 +229,7 @@
           "const": "task-design-source-storage-profile"
         },
         "id": {
-          "const": "design-source-storage-v1"
+          "const": "design-source-storage"
         },
         "limits": {
           "type": "object",

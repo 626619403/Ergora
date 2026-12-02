@@ -29,7 +29,7 @@
       "id": "ergora-server-implementer-skill",
       "kind": "skill",
       "path": "skills/ergora-server-implementer",
-      "digest": "6bf4dcd32dd894045fc9f88c25e572b124add0441e36a2b02b3858d6ca86be6a"
+      "digest": "c9d8844a4b66f4b0e9bca4e17c64ec487fdce67d005c9251937e3e98093461aa"
     }
   ],
   "invocation_minimum": {

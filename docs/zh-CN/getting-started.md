@@ -108,7 +108,7 @@ flowchart LR
   S2 --> S3["2.3 安装预设并冻结静态 manifest"]
   S3 --> S4["2.4 构建 task.json 并核验 root/flow/map"]
   S4 --> S5["2.5 执行叶节点并读取保存结果"]
-  S3 -. "提案合同" .-> R1["manifest 摘要 a5c00ba3"]
+  S3 -. "提案合同" .-> R1["manifest 摘要 46f56617"]
   S4 -. "准入回执" .-> R2["policy.mode=text-only"]
   S5 -. "参考性模型回执" .-> R3["succeeded + training-flow-map"]
 ```
@@ -188,7 +188,7 @@ ergora workflow install-preset training-optimization
 - `"id"`: `"training-optimization"`
 - `"runtime"`: `"proposal-leaves"`
 - `"execution_authorized"`: `false`
-- `"root"`: `ergora-training-proposal` 版本 `4.2.17`（摘要 `5f17fc0c5581da395ff283cf62b68442c1a0eaf09a41f7c41e310b9fc12a0033`）
+- `"root"`: `ergora-training-proposal` 版本 `4.2.17`（摘要 `137bee26ceb64cd86a06e90c7f7aba3592593a858c08b7abc05ac6d930fe0531`）
 
 该预设导入五个只读专家 Agent（`ergora-training-flow-analyst@1.1.1`、`ergora-experiment-designer@2.1.1`、`ergora-performance-analyst@2.3.1`、`ergora-kernel-designer@2.2.1` 与 `ergora-measurement-reviewer@2.0.2`）。
 
@@ -228,7 +228,7 @@ PREVIEW_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["
 echo "$PREVIEW_SHA"
 ```
 
-预期摘要：`ea132672f669dff57028f8dfba98572fdb04d25b064f93059319b7821b60c66f`。
+预期摘要：`0f4f65f599aafb38ad7dde70f1b6f1d50b2f87ad05dd0e8aaf71be21ec6451e2`。
 
 按该精确预览摘要冻结静态 manifest。
 
@@ -249,7 +249,7 @@ ergora workflow verify-manifest "$MANIFEST_PATH"
 
 预期回执字段：
 
-- `"digest"`: `"a5c00ba306b9174846950abb01c092f16d487fc16ad5ea8cb5c8c238a069c49d"`
+- `"digest"`: `"46f56617bd8143a4e1b3cac83f16f70fd34b8fd953056d5c6f06bba1f87cafb7"`
 - `"manifest.execution_authorized"`: `false`
 
 ### 2.4 构建含源码与摘要的任务并准备 `root/flow/map`
@@ -306,7 +306,7 @@ task = {
 PY
 ```
 
-从冻结的 manifest 准备首个专家叶节点（`root/flow/map`，对应 `ergora-training-flow-analyst@1.1.1`）。因为包含随包 Skill 与 `task.json` 在内的完整继承提示词约 `36` KiB（实测 `36386` 字节），请将 `--max-prompt-bytes` 设为 `65536`。
+从冻结的 manifest 准备首个专家叶节点（`root/flow/map`，对应 `ergora-training-flow-analyst@1.1.1`）。因为包含随包 Skill 与 `task.json` 在内的完整继承提示词约 `36` KiB（实测 `36377` 字节），请将 `--max-prompt-bytes` 设为 `65536`。
 
 ```bash
 ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
@@ -509,8 +509,8 @@ flowchart TD
 
 ```text
 # demo-opt 提案与首叶执行回执链（第 2.3 节至第 2.5 节）
-preview_sha256 (ea132672...)
-  -> manifest digest (a5c00ba3..., execution_authorized: false)
+preview_sha256 (0f4f65f5...)
+  -> manifest digest (46f56617..., execution_authorized: false)
   -> leaf input_digest (pins task.json + prompt + Skills, formal_execution_authorized: false)
   -> inspect-run (run.status: succeeded, input.available: true, result.available: true, kind: training-flow-map)
 ```
@@ -562,7 +562,7 @@ Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授
 
 在第 2.4 节中，`root/flow/map` 生成了约 `36` KiB 的提示词，因为 Ergora 显式展开了三类图关系：
 
-- **结构继承**：根工作流 `ergora-training-proposal@4.2.17` 将自身说明（`ergora-training-proposal-v4-instructions`）、两个随包 Skill（`ergora-bottleneck-optimization-skill` 与 `ergora-library-environment-optimization-skill`）以及 `ergora-environment-change-record` 完整附加到每个子节点。子节点权限只能收窄，不能放宽。
+- **结构继承**：根工作流 `ergora-training-proposal@4.2.17` 将自身说明（`ergora-training-proposal-instructions`）、两个随包 Skill（`ergora-bottleneck-optimization-skill` 与 `ergora-library-environment-optimization-skill`）以及 `ergora-environment-change-record` 完整附加到每个子节点。子节点权限只能收窄，不能放宽。
 - **控制依赖**：`depends_on` 规定执行顺序为 `flow`、`analysis`、`kernel`、`measurement` 与 `gather`。
 - **命名数据端口**：`flow` 将 `result` 传入 `analysis` 与 `measurement`；`analysis` 将 `result` 传入 `kernel` 与 `measurement`；`kernel` 将 `result` 传入 `measurement`。
 

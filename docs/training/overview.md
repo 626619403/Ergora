@@ -6,7 +6,7 @@ Training templates freeze the workload, experiment inputs, correctness requireme
 
 Follow the [three-template walkthrough](../development/templates.md) for installing expert compositions, preparing read-only leaves, selecting backends and handing off development work. Real experiments use a [trusted runner](prepare-experiments.md#preview-and-register-a-trusted-runner) and [exact evidence approval](evidence-and-approval.md#exact-owner-approval-and-delivery-recovery).
 
-Training compositions still provide read-only proposal leaves; the operator supplies workload and predecessor materials. Development tasks' `work-units-v2` does not automatically schedule training experiments or approve candidates. All ancestor Skills/context must still be delivered in full. Real device execution and result adoption continue through this guide's runner/gate.
+Training compositions still provide read-only proposal leaves; the operator supplies workload and predecessor materials. Development tasks' `work-units` does not automatically schedule training experiments or approve candidates. All ancestor Skills/context must still be delivered in full. Real device execution and result adoption continue through this guide's runner/gate.
 
 |Current goal|Entry point|
 |---|---|

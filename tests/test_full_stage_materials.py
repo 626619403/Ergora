@@ -214,7 +214,7 @@ finally:
     for value in (document, original.document):
         result = isolated(value)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert result.stdout.strip() == 'dev.composition-v12'
+        assert result.stdout.strip() == 'dev.composition'
     for field, value in (('project', 'different-project'), ('project_revision', owner['project_revision'] + 1),
                          ('registration_sha256', '0' * 64)):
         replacement = deepcopy(document)
@@ -347,8 +347,8 @@ def test_frozen_preparation_survives_source_removal_and_keeps_its_original_route
     selected = execution_input(document)
     selected.require_submission()
     assert document['schema_version'] == 12 and preview['schema_version'] == 8
-    assert selected.task_queue('dev') == 'dev.composition-v12'
-    assert selected.request_root(Path('requests')) == Path('requests-composition-v12')
+    assert selected.task_queue('dev') == 'dev.composition'
+    assert selected.request_root(Path('requests')) == Path('requests-composition')
     sdk_definition = _Definition.must_from_run_fn(selected.entrypoint)
     assert sdk_definition.name == 'ErgoraCompositionWorkflowV12'
     import asyncio
@@ -373,7 +373,7 @@ def test_frozen_preparation_survives_source_removal_and_keeps_its_original_route
     isolated = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code], input=json.dumps(document),
                               capture_output=True, text=True, timeout=20)
     assert isolated.returncode == 0, isolated.stderr
-    assert isolated.stdout.strip() == 'dev.composition-v12'
+    assert isolated.stdout.strip() == 'dev.composition'
     assert {member['role'] for member in document['composition']['preparation']['members'].values()} == {'inspector', 'planner'}
     created = tasks.create(state, 'demo', definition, 1, preview['preview_sha256'],
                            prepare_sha256=preview['prepare_sha256'])

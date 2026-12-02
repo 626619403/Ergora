@@ -73,15 +73,16 @@ TUI 输入框支持 5 种快捷前缀：
 | 命令 | 用途 |
 |---|---|
 | `/status`、`/doctor`、`/config` | 查看项目状态、可选扩展、主题与当前配置 |
+| `/autopilot` | 与持久化的 Autopilot 模板监管者对话（`profiles`、`use profile`、`start`、`status`、`pause`、`auto`、`approve`、`revise`、`stop`） |
 | `/plan`、`/permissions`、`/backend`、`/model` | 切换只读规划模式、核查权限边界、按 `preview_sha256` 预览或应用角色后端与模型，或查看绑定与设置会话模型 |
-| `/goal`、`/approve`、`/stop` | 起草、批准或停止本地会话目标锁定 |
+| `/goal`、`/approve`、`/stop` | 起草、确认、暂停、恢复或停止持久化至 Autopilot 监管者会话的目标锁定契约 |
 | `/dag`、`/agents`、`/review`、`/evidence`、`/diff` | 查看任务图、Agent 运行、审查队列、证据与工作区差异 |
 | `/context`、`/compact`、`/rewind`、`/clear` | 查看固定上下文、压缩历史、回溯检查点或清空对话记录 |
 | `/theme`、`/pet`、`/keymap`、`/console`、`/help`、`/exit` | 管理主题、本地宠物包、快捷键、Web 控制台地址、帮助与退出 |
 
-### 本地目标锁定边界
+### 持久化目标锁定边界
 
-在当前版本中，`/goal` 与 `--goal` 在 TUI 中创建的是**本地会话级**目标锁定契约。本地目标锁定仅在当前终端会话中固定你的目标与 `#` 约束条件，不会启动后台执行器、不会突破只读权限上限，也不会授权真实 GPU 训练。后端 Supervisor 持久化执行在 [当前计划与边界](../PLAN.md) 中独立推进。
+`/goal` 与 `--goal` 会将当前目标锁定契约与修订摘要持久化到 `$ERGORA_HOME/autopilot/sessions/` 下的 Autopilot 监管者会话中；使用 `ergora ui terminal --resume SESSION_ID` 重启终端时会自动重载锁定状态与 `/exit` 防误退护栏。配合 `/autopilot`（或 `ergora workflow autopilot`）可在只读叶准入边界内驱动配置化工作流；`/goal` 不会静默放宽只读权限，也不会授权真实 GPU 训练。详见[配置化 Autopilot 与模板监管者](autopilot.md)。
 
 ## 3. 自定义快捷键
 

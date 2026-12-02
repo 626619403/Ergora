@@ -27,6 +27,7 @@ import ergora.improvement.memory as memory
 import ergora.improvement.optimization as optimization
 import ergora.improvement.research as research
 import ergora.improvement.skill_adoption as skills
+import ergora.interfaces.autopilot_cli as autopilot_cli
 import ergora.interfaces.cluster_cli as cluster_cli
 import ergora.interfaces.ui_cli as ui_cli
 import ergora.issues.application as issues
@@ -367,7 +368,10 @@ def _register_composition_execution_parsers(operations) -> None:
             ),
         )
         if name == "run-input":
-            operation.add_argument("--timeout", type=int, default=300)
+            operation.add_argument("--timeout", type=int, help="Maximum backend runtime in seconds")
+            operation.add_argument("--inactivity-timeout", type=int, help=(
+                "Seconds without backend output "
+                f"(default: {agent_runs.DEFAULT_LEAF_INACTIVITY_TIMEOUT} when neither limit is set)"))
     graph = operations.add_parser("run", help="Start a frozen workflow")
     graph.add_argument("project")
     graph.add_argument("manifest", type=Path)
@@ -463,6 +467,7 @@ def _register_composition_parser(commands) -> None:
     workflow = commands.add_parser("workflow", help="Manage templates and start workflows")
     workflow.set_defaults(command="workflow")
     operations = workflow.add_subparsers(dest="operation", required=True, metavar="ACTION")
+    autopilot_cli.register_autopilot_parser(operations)
     _register_templates_parser(operations)
     _register_agent_definition_parsers(operations)
     _register_compiler_parsers(operations)
@@ -2264,6 +2269,7 @@ def _handle_composition(args) -> int:
         "check-input": lambda: _composition_check_input(args),
         "run-input": lambda: agent_runs.run_input(
             State(args.home), args.project, args.directory, args.timeout,
+            inactivity_timeout=args.inactivity_timeout,
             backend=args.backend, model=args.model, effort=args.effort, reason=args.backend_reason,
             codex_config=args.codex_config, mode=args.mode, input_digest=args.input_digest,
             use_project_bindings=args.use_project_bindings, routing_profile=args.routing_profile,
@@ -2641,6 +2647,7 @@ def _handle_research(args) -> int:
 
 
 _COMMAND_HANDLERS = {
+    "autopilot": autopilot_cli.handle_autopilot,
     "cluster": cluster_cli.handle_cluster,
     "remote-github": cluster_cli.handle_remote_github,
     "campaign": _handle_campaign,

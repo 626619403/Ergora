@@ -173,10 +173,10 @@ class PreparationDAGInput(WorkflowInput):
     """One native six-stage admission schedules its frozen preparation groups."""
 
     version = 12
-    queue_suffix = '.composition-v12'
-    requests_suffix = '-composition-v12'
+    queue_suffix = '.composition'
+    requests_suffix = '-composition'
     complete_resources = True
-    artifact_protocol = 'stage-artifacts-v1'
+    artifact_protocol = 'stage-artifacts'
     submit_activity = task_envelopes.WORK_SUBMIT
 
     @classmethod

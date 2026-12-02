@@ -19,7 +19,7 @@ BLOB_LIMIT = 16_777_216
 PAYLOAD_LIMIT = 67_108_864
 PACKET_LIMIT = 75_497_472
 MEMBER_LIMIT = 4096
-_SCHEMA = json.loads((DATA_ROOT / 'schemas/task-handoff-v1.json').read_text(encoding='utf-8'))
+_SCHEMA = json.loads((DATA_ROOT / 'schemas/task-handoff.json').read_text(encoding='utf-8'))
 
 
 def _canonical(value) -> bytes:

@@ -673,7 +673,7 @@ def _training_records(payload: dict) -> dict:
             assert screen_report is not None
             if (files['state/' + screen_name] != screen_ref['report_sha256']
                     or screen_report['binding'] != asdict(binding) or gate_ref is not None
-                    or manifest.get('execution', {}).get('operation') != 'training-screen-v1'):
+                    or manifest.get('execution', {}).get('operation') != 'training-screen'):
                 raise ValueError('Screen result raw, operation or binding changed')
         item = {'experiment_id': ident, 'binding': asdict(binding), 'track': manifest['track'],
                 'baseline_id': manifest['baseline_id'], 'workload_fingerprint': manifest['workload_fingerprint'],

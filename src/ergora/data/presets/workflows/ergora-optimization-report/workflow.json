@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "id": "ergora-evidence-report",
-  "version": "2.0.2",
+  "id": "ergora-optimization-report",
+  "version": "1.0.0",
   "description": "Readonly optimization-report author with a bundled progressive template; source evidence, execution and adoption remain separately owned.",
   "resources": [
     {
-      "id": "ergora-evidence-report-instructions",
+      "id": "ergora-optimization-report-instructions",
       "kind": "instructions",
       "path": "instructions.md",
       "sha256": "f6a7a6a87a17acd22cc621cf64ca9ba6b5b3f3be52bb035c887999a245bb2a8e"
@@ -39,9 +39,9 @@
       "id": "author",
       "ref": {
         "kind": "agent",
-        "id": "ergora-evidence-report-author",
-        "version": "2.0.2",
-        "digest": "5bd03fad0215878d50ba12ce0a445c873e523dcf5a48e03da0cefe4a23b60aff"
+        "id": "ergora-optimization-report-author",
+        "version": "1.0.0",
+        "digest": "a401ae202401c39270e694a9c52e76818a6b7197902fbbf4f6ce169783f90613"
       },
       "role": "implementer",
       "depends_on": [],

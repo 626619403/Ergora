@@ -14,7 +14,7 @@
       "id": "ergora-codebase-quality-skill",
       "kind": "skill",
       "path": "skills/ergora-codebase-quality",
-      "digest": "da1e44ccfe144c1d561e76e626bd016d1ffcce089e9cdc1b917f118bd9185da3"
+      "digest": "90cf77cf7c5255a93649ba0504fe3c4e1be7f65bc2234300a19de49a60f6fef8"
     }
   ],
   "permissions": {
@@ -50,7 +50,7 @@
         "kind": "workflow",
         "id": "ergora-refactoring-delivery",
         "version": "1.2.9",
-        "digest": "d98fa1b7679b648cfb94e0cf687693fbbb4b0a6c5d65e7c343ed949d4b2a4160"
+        "digest": "9bcef5ff14d678d60cc06cee24fa725743cf4517db0f05f1dcdcd17a3b428498"
       },
       "depends_on": [],
       "inputs": {

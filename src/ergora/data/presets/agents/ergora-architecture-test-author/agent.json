@@ -29,7 +29,7 @@
       "id": "ergora-architecture-test-author-skill",
       "kind": "skill",
       "path": "skills/ergora-architecture-test-author",
-      "digest": "f4f938107bd8211ee6ca847e0a43e5f0e1cd4ea4953a50c8475b601e7d615f74"
+      "digest": "e70ad0107f45efa09242c8e56d409686881a4c9b77d2a91a91f50febadf680fe"
     }
   ],
   "invocation_minimum": {

@@ -26,7 +26,7 @@ Structural inheritance supplies all ancestor resources; control dependencies ord
 
 ## Execution materials and recovery
 
-`development.runtime.executor` binds stage requests, original jobs, claims, receipts, invocations and exact Git baseline/candidate objects. Material v2/`stage-artifacts-v1` passes complete declared artifacts, trusted checks and opinions without recursively copying predecessor prompts. Current12 retains complete selected structural resources and preparation expert results. Required Skill attachments must have continuous actual MCP read coverage; inline complete bodies need no duplicate read.
+`development.runtime.executor` binds stage requests, original jobs, claims, receipts, invocations and exact Git baseline/candidate objects. Material v2/`stage-artifacts` passes complete declared artifacts, trusted checks and opinions without recursively copying predecessor prompts. Current12 retains complete selected structural resources and preparation expert results. Required Skill attachments must have continuous actual MCP read coverage; inline complete bodies need no duplicate read.
 
 `agents.runs` owns invocation records, and `agents.mcp` delivers only fixed declared resources. Backend loading/capability requests, resource delivery and actual model reading/quality remain distinct facts. Capacity is checked using the original contract's [scoped limits](../contracts/formats.md#supported-task-routes-and-material-limits); no complete material is silently truncated. Current bindings, clocks or active library heads do not replace saved task selections during recovery.
 

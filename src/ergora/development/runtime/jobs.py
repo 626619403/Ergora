@@ -150,7 +150,7 @@ class BudgetedJob(Job):
                 binding = request['binding']
                 subject = binding['subject']
                 terminal = json.loads(read_raw(folder / 'terminal.json'))
-                confirmed = (binding['kind'] == 'fixed-text-verification-process-v1'
+                confirmed = (binding['kind'] == 'fixed-text-verification-process'
                     and all(subject[key] == self.identity[key] for key in ('job_id', 'job_sha256', 'admission_sha256'))
                     and terminal['name'] == request['name'] == folder.name
                     and canonical_sha(terminal['binding']) == canonical_sha(binding)

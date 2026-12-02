@@ -52,7 +52,7 @@ ergora ops services shutdown my-project --revision 1 --confirm --timeout 30
 
 首次启动会在执行状态目录下创建 `ergora-services/`，记录控制目录归属、独立 socket 与配置，复制原 Supervisor 程序定义并关闭全部 autostart，原 ini 保持不变。若原 Supervisor socket 已存在则拒绝接管：先用原 `agentflow services stop` 停止并核查原栈后再切入新入口；陈旧 socket/PID 同样须先对账。登记投影漂移或控制目录归属冲突会显式失败；若新 Supervisor 守护进程的临时 Unix socket 路径余量不足以容纳 PID 后缀，请选用更短的持久执行状态目录。软件升级前先 shutdown 受管栈，升级后再以原参数显式重启。
 
-`training-cycle-worker` 的普通队列与停止队列拥有独立 Activity 槽位，其 PID 独立于预算服务，提供四个 Activity 消费者。集成范围、显式启动与 70 秒停止观察见[有限训练控制器](../training/controllers.md)；同一 Worker 也承载有限 V2/V3 所选候选控制器，使用[显式控制器授权与提交命令](../training/controllers.md)。启动服务本身不授权执行。
+`training-cycle-worker` 的普通队列与停止队列拥有独立 Activity 槽位，其 PID 独立于预算服务，提供四个 Activity 消费者。集成范围、显式启动与 70 秒停止观察见[有限训练控制器](../training/controllers.md)；同一 Worker 也承载有限所选候选控制器，使用[显式控制器授权与提交命令](../training/controllers.md)。启动服务本身不授权执行。
 
 单个 Campaign 队列使用专用 Campaign 服务命令，沿用同一 Supervisor 控制路径并独立于进程状态报告队列轮询，见[Campaign 操作指南](../improvement/campaigns.md)。
 

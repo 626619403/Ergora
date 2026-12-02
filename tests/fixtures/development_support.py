@@ -1,4 +1,4 @@
-"""Shared development, submission, budget, and composition test fixtures & helpers (ERG-TEST-01)."""
+"""Shared development, submission, budget, and composition test fixtures & helpers."""
 
 from __future__ import annotations
 
@@ -139,7 +139,7 @@ def make_work_graph(tmp_path: Path):
     grant = json.loads((EXAMPLES / "composition/preview-grant.json").read_bytes())
     graph = workflows.preview(state.root, "specialist-delivery", "1.0.0", grant)
     execution = {
-        "protocol": "work-units-v2",
+        "protocol": "work-units",
         "instance": "root/work",
         "mode": "workspace-task-mcp",
         "assignments": {"implementation": "root/work/implementation", "validation": "root/work/validation"},
@@ -161,7 +161,7 @@ def make_work_creation(creation_project, work_graph, tmp_path: Path):
         composition={
             "manifest": manifest["path"],
             "manifest_digest": manifest["digest"],
-            "review_protocol": "dag-v1",
+            "review_protocol": "dag",
             "review_instance": "root/review",
             "mode": "text-only",
             "execution": execution,
@@ -186,7 +186,7 @@ def _fixed_observation_checks(cases: list[dict]) -> dict:
     inventory = {"observe.py": {key: entry[key] for key in ("sha256", "executable_bits")}}
     return {
         "configuration": {
-            "format": "fixed-text-observations-v1",
+            "format": "fixed-text-observations",
             "coverage": "Observe every declared configuration case without candidate-defined expected values.",
             "entrypoint": "observe.py",
             "source": {"files": {"observe.py": entry}, "digest": manifest_digest(inventory)},
@@ -213,12 +213,12 @@ def make_full_graph(work_graph, tmp_path: Path, request):
 
     execution = {
         **execution,
-        "protocol": "work-units-v2",
+        "protocol": "work-units",
         "instance": nested(execution["instance"]),
         "assignments": {key: nested(path) for key, path in execution["assignments"].items()},
     }
     preparation = {
-        "protocol": "preparation-dag-v1",
+        "protocol": "preparation-dag",
         "mode": "task-mcp",
         "repository_paths": ["src"],
         **{
@@ -252,7 +252,7 @@ def make_full_creation(request, tmp_path: Path):
         execution=execution,
         preparation=preparation,
         review_instance="root/development/review",
-        native={"protocol": "six-stage-v1", "instance": "root/development"},
+        native={"protocol": "six-stage", "instance": "root/development"},
     )
     option["backend_overrides"] = {
         "root/development/" + path.removeprefix("root/"): value for path, value in option["backend_overrides"].items()
@@ -299,12 +299,12 @@ def make_budget_graph(work_graph, tmp_path: Path):
 
     execution = {
         **execution,
-        "protocol": "work-units-v2",
+        "protocol": "work-units",
         "instance": nested(execution["instance"]),
         "assignments": {key: nested(path) for key, path in execution["assignments"].items()},
     }
     preparation = {
-        "protocol": "preparation-dag-v1",
+        "protocol": "preparation-dag",
         "mode": "task-mcp",
         "repository_paths": ["src"],
         **{
@@ -335,7 +335,7 @@ def make_budget_creation(work_creation, budget_graph, tmp_path: Path):
         execution=execution,
         preparation=preparation,
         review_instance="root/development/review",
-        native={"protocol": "six-stage-v1", "instance": "root/development"},
+        native={"protocol": "six-stage", "instance": "root/development"},
     )
     option["backend_overrides"] = {
         "root/development/" + path.removeprefix("root/"): value for path, value in option["backend_overrides"].items()

@@ -36,7 +36,7 @@ const standaloneOperations = new Map([
   [verifyEvidence, "证据验证"], [chooseAgent, "条件分派"], [verifyFixedCheck, "固定检查凭证核验"],
   [toolOperation, "第三方工具"],
 ]);
-const editorKey = (home, kind, base, starter) => JSON.stringify(["ergora-definition-editor-v1", home, kind, base.id, base.version,
+const editorKey = (home, kind, base, starter) => JSON.stringify(["ergora-definition-editor", home, kind, base.id, base.version,
   base.digest, ...(starter ? [starter.id, starter.version] : [])]);
 const currentEditor = () => library.detail && editors.get(editorKey(library.controlDirectory, library.selection.kind,
   { ...library.selection, digest: library.detail.digest }, library.selection.starter));
@@ -1274,7 +1274,7 @@ export function definitionsView(render) {
     panel("内置领域组合", "导入版本化定义以供后续选择；执行时另行确认项目授权与后端能力。后端工具的安装和认证在工具绑定中处理。",
       table(["组合", "支持范围", "操作"], library.presets.map((item) => [
         node("div", {}, node("strong", {}, item.id), node("p", {}, item.description)),
-        item.runtime === "development-v5" ? "原六阶段开发运行；writer 信任须显式选择" : "静态组合与只读提案叶；实验由可信 runner 执行",
+        item.runtime === "development" ? "原六阶段开发运行；writer 信任须显式选择" : "静态组合与只读提案叶；实验由可信 runner 执行",
         button(library.installing === item.id ? "正在导入…" : `导入 ${item.id}`, () => installPreset(item.id, render),
           "secondary", { disabled: Boolean(library.installing) }),
       ])),

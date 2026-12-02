@@ -44,7 +44,7 @@
         "kind": "agent",
         "id": "ergora-refactoring-engineer",
         "version": "2.0.2",
-        "digest": "41589887045da34d582d1cec1e43569c3364d029528dba3fe665e5467346c9a7"
+        "digest": "2a732fda3148e7d4c0a41c2a6c5995f5085883ae966a6875e6b6977250153527"
       },
       "role": "implementer",
       "depends_on": [],

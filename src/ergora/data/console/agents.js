@@ -537,7 +537,8 @@ export function compositionDialog(data, base, origin, onResult) {
     field("Codex 推理配置路径（可选）", "codex_config", "", "text", { autocomplete: "off" }), row(checkButton));
   const checkForm = node("form", { onsubmit: (event) => { event.preventDefault(); return check(); } }, checkFields);
   const runFields = node("fieldset", { disabled: true }, node("legend", {}, "明确调用这个叶"),
-    field("单叶超时（秒）", "timeout", 300, "number", { required: true, min: 1, max: 3600, step: 1 }),
+    field("无活动时限（秒，可选）", "inactivity_timeout", "", "number", { min: 1, max: 3600, step: 1 }),
+    field("总执行时限（秒，可选）", "timeout", "", "number", { min: 1, max: 3600, step: 1 }),
     row(node("button", { type: "submit", className: "primary" }, "明确调用这个只读叶")));
   const runForm = node("form", { onsubmit: (event) => { event.preventDefault(); return invoke(); } }, runFields);
   const records = node("div", { "aria-live": "polite" });
@@ -592,13 +593,16 @@ export function compositionDialog(data, base, origin, onResult) {
   async function invoke() {
     if (!active() || running || !selected) return;
     const selection = selected;
-    const timeout = Number(new FormData(runForm).get("timeout"));
+    const limits = Object.fromEntries(new FormData(runForm));
+    const payload = { ...selection.payload,
+      inactivity_timeout: limits.inactivity_timeout ? Number(limits.inactivity_timeout) : null,
+      timeout: limits.timeout ? Number(limits.timeout) : null };
     running = true;
     checkFields.disabled = runFields.disabled = true;
-    attempted.textContent = `上次明确提交：${selection.payload.directory} · ${selection.payload.input_digest} · ${timeout} 秒。原后端参数见下方；页面变化不取消已发起的调用。`;
-    callStatus.replaceChildren(pre({ ...selection.payload, timeout }), empty("原 owner 正在保存输入并调用单叶；可以明确读取原调用记录。"));
+    attempted.textContent = `上次明确提交：${selection.payload.directory} · ${selection.payload.input_digest}。调用参数见下方。`;
+    callStatus.replaceChildren(pre(payload), empty("原 owner 正在保存输入并调用单叶；可以明确读取原调用记录。"));
     try {
-      const run = await api(`${base}/composition-inputs/run`, { ...selection.payload, timeout });
+      const run = await api(`${base}/composition-inputs/run`, payload);
       if (!active()) return;
       callStatus.replaceChildren(panel(selected === selection ? "单叶调用已返回原记录" : "上次输入的单叶调用已返回",
         "请核对原 status、result 路径／SHA及实际后端；进程成功不等于质量通过或候选采用。", status(run.status), pre(run), row(resultAction(run))));

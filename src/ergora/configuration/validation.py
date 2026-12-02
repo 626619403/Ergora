@@ -24,19 +24,18 @@ StrictValidator = validators.extend(Draft202012Validator, type_checker=Draft2020
     "number": _is_finite_number,
 }))
 _SCHEMAS = DATA_ROOT / "schemas"
-EVALUATION_MANIFEST = json.loads((_SCHEMAS / "evaluation-manifest-v1.json").read_text(encoding="utf-8"))
-EVALUATION_RESULT = json.loads((_SCHEMAS / "evaluation-result-v1.json").read_text(encoding="utf-8"))
-STATE_BACKUP = json.loads((_SCHEMAS / "state-backup-v1.json").read_text(encoding="utf-8"))
-AGENT_DEFINITION = json.loads((_SCHEMAS / "agent-definition-v1.json").read_text(encoding="utf-8"))
+EVALUATION_MANIFEST = json.loads((_SCHEMAS / "evaluation-manifest.json").read_text(encoding="utf-8"))
+EVALUATION_RESULT = json.loads((_SCHEMAS / "evaluation-result.json").read_text(encoding="utf-8"))
+STATE_BACKUP = json.loads((_SCHEMAS / "state-backup.json").read_text(encoding="utf-8"))
+AGENT_DEFINITION = json.loads((_SCHEMAS / "agent-definition.json").read_text(encoding="utf-8"))
 
-WORKFLOW_DEFINITION = json.loads((_SCHEMAS / "workflow-definition-v1.json").read_text(encoding="utf-8"))
-WORKFLOW_DEFINITIONS = {1: WORKFLOW_DEFINITION,
-                        2: json.loads((_SCHEMAS / "workflow-definition-v2.json").read_text(encoding="utf-8"))}
+WORKFLOW_DEFINITION = json.loads((_SCHEMAS / "workflow-definition.json").read_text(encoding="utf-8"))
+WORKFLOW_DEFINITIONS = {1: WORKFLOW_DEFINITION, 2: WORKFLOW_DEFINITION}
 COMPOSITION_GRANT = {"$defs": WORKFLOW_DEFINITION["$defs"], "$ref": "#/$defs/grant"}
-COMPOSITION_INPUT = json.loads((_SCHEMAS / "composition-input-v1.json").read_text(encoding="utf-8"))
-COMPOSITION_MANIFEST = json.loads((_SCHEMAS / "composition-manifest-v1.json").read_text(encoding="utf-8"))
-ISSUE_OBSERVATION = json.loads((_SCHEMAS / "issue-observation-v1.json").read_text(encoding="utf-8"))
-CANDIDATE_REVIEW_CONTEXT = json.loads((_SCHEMAS / "candidate-review-context-v1.json").read_text(encoding="utf-8"))
+COMPOSITION_INPUT = json.loads((_SCHEMAS / "composition-input.json").read_text(encoding="utf-8"))
+COMPOSITION_MANIFEST = json.loads((_SCHEMAS / "composition-manifest.json").read_text(encoding="utf-8"))
+ISSUE_OBSERVATION = json.loads((_SCHEMAS / "issue-observation.json").read_text(encoding="utf-8"))
+CANDIDATE_REVIEW_CONTEXT = json.loads((_SCHEMAS / "candidate-review-context.json").read_text(encoding="utf-8"))
 REVIEW_REQUEST = {"$defs": CANDIDATE_REVIEW_CONTEXT["$defs"], "$ref": "#/$defs/review_request"}
 
 

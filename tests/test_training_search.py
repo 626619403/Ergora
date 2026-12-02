@@ -188,10 +188,10 @@ def test_ordered_and_seeded_choices_use_declared_order_without_changing_sources(
     assert [(item['ordinal'], item['grid_ordinal'], item['combination']) for item in choices] == [
         (0, 0, [['batch', 512], ['micro', 2]]), (1, 1, [['batch', 512], ['micro', 8]]),
         (2, 2, [['batch', 256], ['micro', 2]])]
-    request['selection'].update(algorithm='seeded_without_replacement_v1', seed=-19)
+    request['selection'].update(algorithm='seeded_without_replacement', seed=-19)
     selected = training_search.preview(state, 'demo', request)
     # Independently calculated from the specified SHA ordering for these four combinations.
-    assert [item['grid_ordinal'] for item in selected['plan']['choices']] == [3, 2, 1]
+    assert [item['grid_ordinal'] for item in selected['plan']['choices']] == [0, 1, 3]
     assert training_search.preview(state, 'demo', deepcopy(request)) == selected
     assert original_request['configuration'] == request['configuration']
     assert _files(runtime, Path(definition['execution']['config_directory'])) == before
@@ -272,7 +272,7 @@ def test_invalid_requests_fail_before_native_preview_or_any_publication(search_i
     changed()['measurement']['statistics']['confidence'] = 0.95
     changed()['experiment_template']['contract_approved'] = False
     changed()['experiment_template']['candidate_commit'] = 'f' * 40
-    changed()['candidate_source'] = {'kind': 'exported_six_stage_v1', 'task_id': 'missing-task', 'run_id': 'missing-run',
+    changed()['candidate_source'] = {'kind': 'exported_six_stage', 'task_id': 'missing-task', 'run_id': 'missing-run',
                                    'creation_sha256': '1' * 64, 'request_sha256': '2' * 64,
                                    'profile_sha256': '3' * 64, 'export_intent_sha256': '4' * 64}
     changed()['unknown'] = 'not an extension point'
@@ -410,16 +410,16 @@ def test_completed_original_six_stage_export_binds_source_without_another_export
     write(config / 'training-runners/trusted.json', {
         'schema_version': 2, 'runner_template_id': 'trusted', 'project': 'demo', 'repo': definition['repo'],
         'command': [sys.executable, '{configuration_driver}', '{configuration_request}'], 'timeout_seconds': 30,
-        'configuration_readback': {'protocol': 'training-configuration-driver-v1',
-            'source': configuration_source['reference'], 'prepared_json_format': 'json-v1',
-                  'baseline_reference_protocol': 'baseline-reference-v1',
-                  'screen': {'protocol': 'training-screen-v1', 'scheme': 'fixture-cpu-screen-v1'},
-                  'profile': {'protocol': 'training-profile-v1', 'operations': ['cpu-diagnostic-v1']},
+        'configuration_readback': {'protocol': 'training-configuration-driver',
+            'source': configuration_source['reference'], 'prepared_json_format': 'json',
+                  'baseline_reference_protocol': 'baseline-reference',
+                  'screen': {'protocol': 'training-screen', 'scheme': 'fixture-cpu-screen-v1'},
+                  'profile': {'protocol': 'training-profile', 'operations': ['cpu-diagnostic']},
             'manifest_configuration_role': 'source-bytes',
             'observation_scheme': 'fixture-cpu-configuration-v1'}})
     search_request['experiment_template'].update(baseline_commit=commit, candidate_commit=exported['candidate_sha'])
     search_request['candidate_source'] = {
-        'kind': 'exported_six_stage_v1', 'task_id': 'new-task', 'run_id': exported['run_id'],
+        'kind': 'exported_six_stage', 'task_id': 'new-task', 'run_id': exported['run_id'],
         'creation_sha256': created['intent_sha256'], 'request_sha256': original['request_sha256'],
         'profile_sha256': original['profile_sha256'], 'export_intent_sha256': exported['intent_sha256']}
     search_request['screen_policy'] = {key: value for key, value in configuration_source['screen_plan'].items()
@@ -435,7 +435,7 @@ def test_completed_original_six_stage_export_binds_source_without_another_export
     monkeypatch.setattr(tasks, 'exported_source_candidate', no_new_source_effect)
     preview = training_search.preview(state, 'demo', search_request)
     source = preview['plan']['candidate_source']
-    assert source['kind'] == 'exported_six_stage_v1'
+    assert source['kind'] == 'exported_six_stage'
     assert source['records']['creation'] == created and source['records']['task'] == original
     assert source['records']['export']['intent_sha256'] == exported['intent_sha256']
     assert _prepare(state, search_request, preview, tmp_path / 'source search')['status'] == 'prepared'
@@ -1643,12 +1643,12 @@ def test_logical_trial_budget_produces_64_distinct_stage_ids_at_the_maximum_sear
     request, _, cardinality = training_search._request(request)
     project = {'id': 'demo', 'repo': '/frozen/project', 'revision': 7, 'registration_sha256': 'a' * 64}
     choices = [training_search._choice(request, project, ordinal, grid, combination)[0]
-        for ordinal, (grid, combination) in enumerate(training_search._selected_v1(request))]
+        for ordinal, (grid, combination) in enumerate(training_search._selected(request))]
     stages = _stages({'choices': choices})
     assert cardinality == len(choices) == 32 and len(stages) == 64
     assert len({stage['experiment_id'] for stage in stages}) == 64
     assert all(len(stage['experiment_id']) <= 80 for stage in stages)
-    projected = training_search._legacy_performance_policy_v1(request)
+    projected = training_search._performance_policy(request)
     assert projected['statistics']['confidence'] == float(1 - Fraction(12, 100) / (32 * 2))
     for choice in choices:
         screen, full = (choice['stages'][name] for name in ('screen', 'full'))
@@ -1891,7 +1891,7 @@ def test_original_baseline_profile_is_frozen_once_and_two_screens_use_separate_a
 
 def _cpu_contract_declaration():
     from ergora.training.materials import CPU_CONFORMANCE
-    return {'kind': 'training-cpu-execution-declaration', 'operation': 'cpu-diagnostic-v1',
+    return {'kind': 'training-cpu-execution-declaration', 'operation': 'cpu-diagnostic',
         'conformance': dict(CPU_CONFORMANCE), 'input_domain': {'type': 'object', 'additionalProperties': False,
             'required': ['global_batch', 'microbatch', 'strategy'], 'properties': {
                 'global_batch': {'type': 'integer', 'minimum': 1}, 'microbatch': {'type': 'integer', 'minimum': 1},

@@ -15,7 +15,7 @@ from ergora.issues import identity as issue_sources
 from ergora.storage.assets import is_link, publish_directory
 
 _MAX_SOURCE_BYTES = 2_000_000
-_SCHEMA = json.loads((DATA_ROOT / "schemas/external-review-source-v1.json").read_text(encoding="utf-8"))
+_SCHEMA = json.loads((DATA_ROOT / "schemas/external-review-source.json").read_text(encoding="utf-8"))
 _COVERAGE = {"platform": "repository-and-single-review-observation", "source": "local-exact-Git-objects",
              "comments_and_ci": "not-collected", "checks": "operator-supplied-unverified",
              "execution_authorized": False, "platform_approval": False}

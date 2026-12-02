@@ -258,7 +258,7 @@ def test_versioned_input_contract_imports_without_sdk_or_native_modules():
               'from ergora.development.inputs import execution_input,PreparationDAGInput;'
               'selected=execution_input({"request": {"task_id": "offline"}});'
               'assert selected.task_queue("q")=="q";'
-              'assert PreparationDAGInput.task_queue("q")=="q.composition-v12";'
+              'assert PreparationDAGInput.task_queue("q")=="q.composition";'
               'assert not any(n.split(".")[0] in ("temporalio","dev_platform","agent_platform") for n in sys.modules)')
     result = subprocess.run([sys.executable, '-I', '-S', '-c', script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
@@ -297,7 +297,7 @@ worker.Worker=Probe
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     registered = json.loads(result.stdout)
-    assert registered['queue'] == 'ergora-training-budget-v1'
+    assert registered['queue'] == 'ergora-training-budget'
     assert registered['adapter'] == 'BudgetAdapter'
     assert registered['factory'] == 'ergora.training.runtime.worker:create_adapter'
     assert registered['workflows'] == ['ExperimentWorkflow']
@@ -431,7 +431,7 @@ def test_source_capability_pins_complete_current_gate_and_offline_saved_shape(
     venv.EnvBuilder(with_pip=False).create(root / '.venv')
     cap = protocol.source_capability(root, {'original': 'ready'})
     assert {'training/configuration.py', 'training/runtime/setup.py', 'training/runtime/preparation.py',
-            'data/schemas/training-cycle-v2.json', 'data/native-runtime/training-executor-admission-v3.json'} <= set(cap['gate_sources'])
+            'data/schemas/training-cycle.json', 'data/native-runtime/training-executor-admission.json'} <= set(cap['gate_sources'])
     protocol.validate_sources(cap)
     owner = {'schema_version': 2, 'intent_sha256': 'a' * 64, 'authorization_sha256': 'b' * 64,
         'pid': 1, 'start_ticks': '0', 'boot_id': '0' * 36, 'context_sha256': 'c' * 64,

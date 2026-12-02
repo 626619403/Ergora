@@ -81,7 +81,7 @@ def _monitor_frame(tmp_path, *, cutoff_seconds=1.25, timeout=1.25):
         'timeout': timeout, 'model': None, 'protocol': None, 'policy': None,
         'deadline': {'monotonic': time.monotonic() + cutoff_seconds,
                      'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()},
-        'binding': {'kind': 'fixed-text-verification-process-v1',
+        'binding': {'kind': 'fixed-text-verification-process',
                     'subject': {'job_sha256': '8' * 64}, 'input_sha256': '2' * 64}}
     (folder / 'request.json').write_text(json.dumps(request))
     return runtime, folder, request, marker, finished
@@ -241,7 +241,7 @@ assert ordinary['command'] == ['true'] and ordinary['writable'] is False and ord
 assert 'deadline' not in ordinary and 'binding' not in ordinary
 deadline = {'monotonic': time.monotonic() - 31,
             'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
-binding = {'kind': 'fixed-text-verification-process-v1', 'subject': {}, 'input_sha256': '4' * 64}
+binding = {'kind': 'fixed-text-verification-process', 'subject': {}, 'input_sha256': '4' * 64}
 name = 'af-oracle-' + '5' * 64 + '-' + '6' * 64
 folder = STATE / 'processes' / name
 def forbidden(*args, **kwargs):
@@ -280,7 +280,7 @@ def test_original_process_monitor_preserves_started_without_terminal_as_unknown(
     marker = tmp_path / 'forbidden-second-body'
     request = {'name': folder.name, 'output': str(tmp_path / 'output'),
         'command': [sys.executable, '-c', f'from pathlib import Path;Path({str(marker)!r}).touch()'],
-        'binding': {'kind': 'fixed-text-verification-process-v1', 'subject': {}, 'input_sha256': '2' * 64}}
+        'binding': {'kind': 'fixed-text-verification-process', 'subject': {}, 'input_sha256': '2' * 64}}
     request_raw = json.dumps(request).encode()
     started_raw = json.dumps({'name': folder.name, 'binding': request['binding'], 'monitor_pid': 99999999}).encode()
     (folder / 'request.json').write_bytes(request_raw)
@@ -392,7 +392,7 @@ from agent_platform.core import read,write
 from agent_platform.sandbox import Sandbox
 from ergora.development import verification
 def nested(envelope, home):
-    binding = {{'kind': 'fixed-text-verification-process-v1', 'subject': {{
+    binding = {{'kind': 'fixed-text-verification-process', 'subject': {{
         'job_id': envelope['job_id'], 'job_sha256': envelope['job_sha256'],
         'admission_sha256': envelope['context']['admission']['sha256']}}, 'input_sha256': '4' * 64}}
     name = verification.process_name(binding)
@@ -412,7 +412,7 @@ reference_executor._execute = nested
     assert process.returncode != 0 and 'fixed process outcome unknown despite confirmed outer cleanup' in stderr, stdout + stderr
     assert marker.exists()
     runtime = Path(env['AGENTFLOW_STATE_DIR'])
-    binding = {'kind': 'fixed-text-verification-process-v1', 'subject': {
+    binding = {'kind': 'fixed-text-verification-process', 'subject': {
         'job_id': job['job_id'], 'job_sha256': job['job_sha256'],
         'admission_sha256': document['sha256']}, 'input_sha256': '4' * 64}
     process_folder = runtime / 'processes' / verification.process_name(binding)
@@ -498,7 +498,7 @@ def test_unconfirmed_nested_fixed_process_retains_owned_job_after_outer_cleanup(
 
     state, document, _, job, path, env, folder = _prepare_fixed_verify_job(budget_creation, monkeypatch)
     runtime = Path(env['AGENTFLOW_STATE_DIR'])
-    binding = {'kind': 'fixed-text-verification-process-v1', 'subject': {
+    binding = {'kind': 'fixed-text-verification-process', 'subject': {
         'job_id': job['job_id'], 'job_sha256': job['job_sha256'],
         'admission_sha256': document['sha256']}, 'input_sha256': '4' * 64}
     process_folder = runtime / 'processes' / verification.process_name(binding)
@@ -511,7 +511,7 @@ def lost_nested(envelope, home):
     receipt = actual_pending(envelope, home)
     receipt['state'] = 'FAILED'
     receipt['detail'] = 'Controlled missing nested outcome; this original failure cannot become success'
-    binding = {'kind': 'fixed-text-verification-process-v1', 'subject': {
+    binding = {'kind': 'fixed-text-verification-process', 'subject': {
         'job_id': envelope['job_id'], 'job_sha256': envelope['job_sha256'],
         'admission_sha256': envelope['context']['admission']['sha256']}, 'input_sha256': '4' * 64}
     process_folder = STATE / 'processes' / verification.process_name(binding)
@@ -985,7 +985,7 @@ publish(CONFIG / 'adapter.json', {'trusted_receipts': True, **{key: str(STATE / 
 publish(CONFIG / 'platform.json', {'stage_walltime_seconds': 30, 'max_parallel_jobs': 1})
 adapter = fixed_checks.check_adapter()
 checker = {'text': 'pass\\n', 'sha256': hashlib.sha256(b'pass\\n').hexdigest(), 'executable_bits': 0}
-checks = {'test': {'format': 'fixed-text-observations-v1', 'coverage': 'Test the original owner boundary',
+checks = {'test': {'format': 'fixed-text-observations', 'coverage': 'Test the original owner boundary',
     'entrypoint': 'probe.py', 'source': {'files': {'probe.py': checker},
         'digest': manifest_digest({'probe.py': {key: checker[key] for key in ('sha256', 'executable_bits')}})},
     'runtime': verification.runtime_identity(Path(sys.executable)), 'candidate_paths': ['probe.json'],

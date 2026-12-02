@@ -81,7 +81,7 @@ New backend/tool integration uses its actual family owner and supported modes. N
 
 ## Versioned native training sources
 
-`training-executor-admission-v3` uses current training implementation, runner examples, reference-manifest and a fixed descriptor at `data/native-runtime/training-executor-admission-v3.json`; its reference manifest is `data/reference-manifest.json`. The same reference owner owns source preparation and complete-byte validation. Preparation first syncs an empty descriptor, checks complete platform files after copying, then syncs the final declaration bound by current manifest; missing/tampered declarations fail visibly. Ordinary task installations still verify their actual Python-source contracts.
+`training-executor-admission` uses current training implementation, runner examples, reference-manifest and a fixed descriptor at `data/native-runtime/training-executor-admission.json`; its reference manifest is `data/reference-manifest.json`. The same reference owner owns source preparation and complete-byte validation. Preparation first syncs an empty descriptor, checks complete platform files after copying, then syncs the final declaration bound by current manifest; missing/tampered declarations fail visibly. Ordinary task installations still verify their actual Python-source contracts.
 
 ```mermaid
 flowchart LR

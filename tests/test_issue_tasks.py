@@ -37,9 +37,9 @@ def test_offline_publication_preserves_full_origin_and_uses_a_distinct_input(iss
     selected = execution_input(document)
     assert selected.spec == preview['files']['compiled.json']['spec']
     assert selected.stage_material() == {'issue_source': saved}
-    assert selected.artifact_protocol == 'stage-artifacts-v1'
-    assert selected.task_queue('dev') == 'dev.composition-v12'
-    assert selected.request_root(Path('requests')) == Path('requests-composition-v12')
+    assert selected.artifact_protocol == 'stage-artifacts'
+    assert selected.task_queue('dev') == 'dev.composition'
+    assert selected.request_root(Path('requests')) == Path('requests-composition')
     selected.require_submission()
     assert not (Path(registered['execution']['state_directory']) / 'tasks').exists()
     created = publish_prepared(state, definition, 3, preview)
@@ -56,7 +56,7 @@ def test_offline_publication_preserves_full_origin_and_uses_a_distinct_input(iss
     assert tasks.resume_create(state, 'demo', definition['task_id'], 4, created['intent_sha256'])['status'] == 'published'
     assert tasks.show(state, 'demo', definition['task_id'])['admission_envelope']['issue_source'] == saved
     assert _files(runtime) == original and len(source.calls) == 1
-    assert not any((runtime / name).exists() for name in ('requests', 'requests-composition-v12', 'receipts'))
+    assert not any((runtime / name).exists() for name in ('requests', 'requests-composition', 'receipts'))
 
 
 @pytest.mark.parametrize('difference', ['host', 'api-path', 'namespace', 'local-id', 'native-id'])

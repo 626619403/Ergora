@@ -30,7 +30,8 @@ class CompositionInputPayload(Payload):
 
 
 class CompositionRunPayload(CompositionInputPayload):
-    timeout: int = Field(strict=True, ge=1, le=3600)
+    timeout: int | None = Field(default=None, strict=True, ge=1, le=3600)
+    inactivity_timeout: int | None = Field(default=None, strict=True, ge=1, le=3600)
 
 
 class AgentPayload(Payload):

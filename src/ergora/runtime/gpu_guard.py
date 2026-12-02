@@ -68,7 +68,7 @@ def _verify_input(value):
         raise ValueError('Unsupported owned guard input')
     origin = value['origin']
     resources._origin(origin)
-    if origin['kind'] != 'supervised-command-v1' or value['owner_identity'] != origin['owner_identity']:
+    if origin['kind'] != 'supervised-command' or value['owner_identity'] != origin['owner_identity']:
         raise ValueError('Guard input differs from the original execution owner')
     resources._remaining(origin)
     _exact(value['command'], {'argv', 'cwd', 'env'}, 'guard command')

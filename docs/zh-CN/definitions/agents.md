@@ -4,7 +4,7 @@
 
 Agent 定义包保存一名专家的角色、专长、后端、初始指令、上下文和 Skill 资源。同一个后端可拥有多份互补定义；同一份定义之后也可服务多个模板。当前入口提供静态检查、导入、查看和分享功能；导入定义包不会运行其中的命令或脚本。
 
-项目角色调用使用[角色绑定](../agents/backends.md)。[工作流定义](workflows/compose.md)可以引用 Agent 定义、预览完整祖先链，并通过 `composition run-input` 显式调用固定叶。正式六阶段任务可[冻结审查组合](../development/preparation.md)，按顺序或并行（带显式 all-join）运行单个或多个嵌套只读审查者；[work-units-v2](workflows/contracts.md) 还可将互补实现专家分配给原工作单元，再承接总审查。原 v1 协议与已封存任务保持各自合同。其他角色拓扑见[继承与权限指南](workflows/permissions.md)。
+项目角色调用使用[角色绑定](../agents/backends.md)。[工作流定义](workflows/compose.md)可以引用 Agent 定义、预览完整祖先链，并通过 `composition run-input` 显式调用固定叶。正式六阶段任务可[冻结审查组合](../development/preparation.md)，按顺序或并行（带显式 all-join）运行单个或多个嵌套只读审查者；[work-units](workflows/contracts.md) 还可将互补实现专家分配给原工作单元，再承接总审查。原 v1 协议与已封存任务保持各自合同。其他角色拓扑见[继承与权限指南](workflows/permissions.md)。
 
 ## 当前可用性与运行边界
 
@@ -42,7 +42,7 @@ ergora workflow agents export architecture-reviewer 1.0.0 ./shared-architecture-
 
 ## 创建与修改定义
 
-定义包必须包含 `agent.json`，遵循 [schema v1](../../../src/ergora/data/schemas/agent-definition-v1.json)；当前只接受 JSON，编码为 UTF-8（接受 BOM）。定义字段如下：
+定义包必须包含 `agent.json`，遵循 [schema v1](../../../src/ergora/data/schemas/agent-definition.json)；当前只接受 JSON，编码为 UTF-8（接受 BOM）。定义字段如下：
 
 |字段|用途与约束|
 |---|---|

@@ -22,7 +22,7 @@ export function toolsView(data, base, { refresh, render }) {
       Object.entries(app.layers).map(([layer, [title, description, icon]]) => {
         const binding = bindingFor(data, layer);
         const resolved = data.configuration.layers[layer];
-        const source = { project: "项目绑定", inherited: "继承实现者", "legacy-default": "旧项目兼容默认" }[resolved.source.kind];
+        const source = { project: "项目绑定", inherited: "继承实现者", default: "默认绑定" }[resolved.source.kind];
         const check = data.tools.checks.find((item) => item.layer === layer);
         const detailSummary =
           binding.model || binding.reasoning_effort || binding.effort

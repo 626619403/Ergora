@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "id": "ergora-evidence-report",
-  "version": "3.0.3",
+  "id": "ergora-optimization-report-concise",
+  "version": "1.0.0",
   "description": "Readonly explicitly selected concise optimization-report author with six-section evidence-linked template; collection, quality acceptance and adoption remain separately owned.",
   "resources": [
     {
-      "id": "ergora-evidence-report-instructions",
+      "id": "ergora-optimization-report-concise-instructions",
       "kind": "instructions",
       "path": "instructions.md",
       "sha256": "c0969629afbb8f9cdae7cffb0058f591ad09c6928c6b259d5807e78d41599426"
@@ -39,9 +39,9 @@
       "id": "author",
       "ref": {
         "kind": "agent",
-        "id": "ergora-evidence-report-author",
-        "version": "3.0.3",
-        "digest": "f19268978ce534544c44d82572bd80f8ecd4974836f1ffc0b80c1ca7bc7f0fb2"
+        "id": "ergora-optimization-report-concise-author",
+        "version": "1.0.0",
+        "digest": "e5beeb0ef36f752d0487fd9d52c9565fad8d751cd969a792dbbf326736798050"
       },
       "role": "implementer",
       "depends_on": [],

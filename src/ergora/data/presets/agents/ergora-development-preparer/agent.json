@@ -28,7 +28,7 @@
       "id": "ergora-development-preparer-skill",
       "kind": "skill",
       "path": "skills/ergora-development-preparer",
-      "digest": "8e0204a7d4e7e4af67bf27f739c0d7447e2b43fb1b3d63ea7002b6355aae39d2"
+      "digest": "9a55898b912a2b07673241ef9d85fc76880fe23da26236f99920c37be669774d"
     }
   ],
   "invocation_minimum": {

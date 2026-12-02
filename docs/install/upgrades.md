@@ -4,9 +4,9 @@ English · [简体中文](../zh-CN/install/upgrades.md) · [Documentation](../RE
 
 ## Upgrades and persistent data
 
-Before upgrading, stop the console, workers, executors and other CLI work, check in-flight task status, and back up the complete persistent directories and business repository. Opening an old control-plane database for the first time upgrades it transactionally and automatically saves a pre-upgrade database snapshot. That snapshot excludes Skills, sources and run files and cannot replace a complete backup. Newer databases reject writes from older applications; rollback requires restoring matching database and files as well as the code. See [Database upgrades](../architecture/state-migrations.md) for specific versions, error handling and rollback steps.
+Before upgrading, stop the console, workers, executors and other CLI work, check in-flight task status, and back up the complete persistent directories and business repository. Check the data home with `ergora ops state info`. This release uses a fresh control home if the original database belongs to another baseline. Keep the original data home and matching application available to read or recover earlier runs. See [Database upgrades](../architecture/state-migrations.md) for specific versions, error handling and rollback steps.
 
-If data already exists, stop the relevant work before running the following commands (see the [Windows guide](windows.md#upgrade-back-up-and-uninstall) for PowerShell path examples):
+If data already exists, use the application that supports that data home and stop the relevant work before running the following commands (see the [Windows guide](windows.md#upgrade-back-up-and-uninstall) for PowerShell path examples):
 
 ```bash
 ergora ops state info
@@ -18,7 +18,7 @@ The backup directory must be a new directory outside the data home. The tool sav
 
 Before restoring, move the existing home elsewhere to retain it, then run `ergora ops state restore BACKUP_DIRECTORY --offline`; for a custom home, use the global option in `ergora --home ORIGINAL_HOME ops state restore ...`. The first version requires the same platform and original home, and the target must not exist. It publishes the directory only after verification, copying and a second successful check, without overwriting an existing target. It preserves absolute paths and evidence digests in JSON. Restore and reconcile business repositories and external services separately; ReMe can rebuild its retrieval projection with `ergora project memory sync PROJECT --rebuild`.
 
-Installation and data versions are managed separately. The current database schema is 6; even if two installations both report `0.1.0` (or pre-release legacy `0.2.0` builds), retain the full source commit, installation profile, interpreter and dependency versions. Keep a copy of both the application and data from before the upgrade: update the application by rerunning the original installer from the selected pinned source; for rollback, use a compatible old application and its corresponding complete state backup. If the new version has produced data, save that state separately first so the old snapshot is not the only copy. The complete application directory may contain interpreter links; a venv directory cannot simply be moved to a new path and reused.
+Installation and data versions are managed separately. The current database uses schema 1 with the `ERG1` application ID. Retain the full source commit, installation profile, interpreter and dependency versions, even when two installations report the same package version. Keep a copy of both the application and data from before the upgrade: update the application by rerunning the original installer from the selected pinned source; for rollback, use a compatible old application and its corresponding complete state backup. If the new version has produced data, save that state separately first so the old snapshot is not the only copy. The complete application directory may contain interpreter links; a venv directory cannot simply be moved to a new path and reused.
 
 ## Move to another machine or rebuild a new project
 

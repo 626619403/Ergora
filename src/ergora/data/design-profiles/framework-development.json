@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "kind": "task-design-inspection-profile",
-  "id": "framework-development-v1",
-  "protocol": "design-knowledge-v1",
+  "id": "framework-development",
+  "protocol": "design-knowledge",
   "inspection_only": true,
   "runtime_enforced": false,
   "change_kinds": [

@@ -18,13 +18,13 @@ Adding resources still requires access along the complete parent chain; permissi
 
 ## Definitions and data flow
 
-The package entry point is `workflow.json`; see [schema v1](../../../src/ergora/data/schemas/workflow-definition-v1.json) and [schema v2](../../../src/ergora/data/schemas/workflow-definition-v2.json). Only JSON is accepted, with an optional UTF-8 BOM; duplicate JSON keys and unknown fields are refused. Package trees and resources follow the [Agent package](../resources.md#resource-and-storage-boundaries) contract for digests, paths, sizes, directory limits and same-platform recovery.
+The package entry point is `workflow.json`; see [workflow schema](../../../src/ergora/data/schemas/workflow-definition.json). Only JSON is accepted, with an optional UTF-8 BOM; duplicate JSON keys and unknown fields are refused. Package trees and resources follow the [Agent package](../resources.md#resource-and-storage-boundaries) contract for digests, paths, sizes, directory limits and same-platform recovery.
 
 |Field|Consumer and meaning|
 |---|---|
 |`schema_version`, `id`, `version`, `description`|Version-library and CLI display; format version is strictly integer 1 or 2, IDs use lowercase kebab case, versions have three exact numeric parts, with no implicit latest.|
 |`resources`|Ordered local instructions/context/Skills; may be empty. Reuses Agent resource formats and complete digest checks.|
-|`inputs`|Array of input-port names; mappings are checked statically, and formal `dag-v1` projects the root task or completed predecessors' named outputs using frozen bindings.|
+|`inputs`|Array of input-port names; mappings are checked statically, and formal `dag` projects the root task or completed predecessors' named outputs using frozen bindings.|
 |`outputs`|Output port → source binding, from this workflow's inputs or local nodes' outputs.|
 |`nodes`|Agent references, Workflow references, all-join and the Workflow v2 `verify-evidence` and `choose-agent` operations determine instances and the local graph.|
 |`permissions`|This workflow's request/child ceilings; checked along the complete structural ancestor chain and against the project grant.|
@@ -95,7 +95,7 @@ ergora workflow prepare-manifest serial-review 1.0.0 --grant examples/compositio
 ergora workflow verify-manifest ./serial-review-manifest
 ```
 
-Embed `serial-review` under the selected native six-stage instance. In a [definition8 task](../../development/preparation.md#prepare-under-a-single-budget-authorization), set `review_protocol` to `dag-v1` and select the full manifest and the review subtree's instance path. Review follows integration and verification of the original candidate.
+Embed `serial-review` under the selected native six-stage instance. In a [definition8 task](../../development/preparation.md#prepare-under-a-single-budget-authorization), set `review_protocol` to `dag` and select the full manifest and the review subtree's instance path. Review follows integration and verification of the original candidate.
 
 The structural parent determines ancestor resources and permissions; `depends_on` controls order alone, and `inputs/outputs` select data sources. Reviews connected only by control dependencies still enter the final aggregate but do not automatically become downstream prompts or Skills. A nested Workflow publishes named outputs only after all its nodes finish and may have multiple outputs. The selected review subtree has one terminal output; its projection chain must end at explicit all-join, and the transitive closure of completion dependencies must cover every reviewer, including serial upstream reviewers.
 
@@ -122,11 +122,11 @@ Use task-definition v8 and select the work and review subtrees under the native 
 
 ```json
 {
-  "review_protocol": "dag-v1",
+  "review_protocol": "dag",
   "review_instance": "root/review",
   "mode": "task-mcp",
   "execution": {
-    "protocol": "work-units-v2",
+    "protocol": "work-units",
     "instance": "root/work",
     "assignments": {
       "implementation": "root/work/implementation",
@@ -143,9 +143,9 @@ Retain the actual `manifest` path and `manifest_digest`. Keys in `assignments` m
 
 Work inherits and narrows the complete permission chain; every path in each original unit must fall wholly within its effective write scope (logical prefix `workspace/`). The Executor still owns independent checkouts, dependency-commit merging, path gates, deterministic checks, cancellation fences and trusted commits. Agents cannot commit or move HEAD; invalid results do not reach successors. Every writer simultaneously obeys original unit concurrency, executor capacity and all structural ancestor limits.
 
-`work-units-v2` is the work-unit contract inside Input12. The worker uses `.composition-v12` and the executor uses `requests-composition-v12`. `composition check-input/run-input` is the independent read-only leaf interface. The writable executor uses Git and scope gates within the registered Linux/WSL2 container. Native workspace tools retain the operating-system access of their execution environment.
+`work-units` is the work-unit contract inside Input12. The worker uses `.composition` and the executor uses `requests-composition`. `composition check-input/run-input` is the independent read-only leaf interface. The writable executor uses Git and scope gates within the registered Linux/WSL2 container. Native workspace tools retain the operating-system access of their execution environment.
 
-Actual work input contains all ancestor instructions, context, Skill bodies/attachment entry points and the approved plan. `stage-artifacts-v1` passes every declared stage artifact and trusted check/opinion: the profile's `artifacts_by_stage`, work's trusted `test-results`, verify's trusted `check-results`, every checks reference in the receipt, and review's trusted `composition-review-decision`. These bodies are fully inlined; model summaries are not the artifacts promised by this contract. Complete originals such as logs, previous prompts and MCP audits remain in original receipt indexes, `task evidence` and offline handoff, without recursively copying them again as downstream results. Retaining an index does not establish that downstream models read the complete audit.
+Actual work input contains all ancestor instructions, context, Skill bodies/attachment entry points and the approved plan. `stage-artifacts` passes every declared stage artifact and trusted check/opinion: the profile's `artifacts_by_stage`, work's trusted `test-results`, verify's trusted `check-results`, every checks reference in the receipt, and review's trusted `composition-review-decision`. These bodies are fully inlined; model summaries are not the artifacts promised by this contract. Complete originals such as logs, previous prompts and MCP audits remain in original receipt indexes, `task evidence` and offline handoff, without recursively copying them again as downstream results. Retaining an index does not establish that downstream models read the complete audit.
 
 `work_inputs.results` stores the union of port sources and direct work dependencies by instance path; `dependencies` maps unit IDs to instance paths. Each source is delivered once. Control dependencies without bound data ports still deliver their declared artifacts/trusted checks; control edges add no ancestor Skills. Review still receives the original plan/verification and bound sources.
 
@@ -155,7 +155,7 @@ Original attempt/monitor/unknown and cancellation-recovery rules remain. Recover
 
 ## Complete inventory and planning materials
 
-Use current [task-definition schema8](../../../src/ergora/data/schemas/task-definition-v8.json), producing formal input12. Inventory and plan each select a readonly workflow subtree and a canonical coordinator. The original six-stage owner runs ready experts within the frozen ancestor concurrency limits, passes complete predecessor originals to the coordinator, waits for owner approval of the canonical plan, and retains trusted checks, candidate identity and cleanup.
+Use current [task-definition schema8](../../../src/ergora/data/schemas/task-definition.json), producing formal input12. Inventory and plan each select a readonly workflow subtree and a canonical coordinator. The original six-stage owner runs ready experts within the frozen ancestor concurrency limits, passes complete predecessor originals to the coordinator, waits for owner approval of the canonical plan, and retains trusted checks, candidate identity and cleanup.
 
 After the specialist-work and parallel-review dependencies, import the preparation Agent, both current groups, their wrapper and native parent:
 
@@ -173,9 +173,9 @@ The complete schema8 definition includes `budget`, original work/review selectio
 
 ```json
 {
-  "native": {"protocol": "six-stage-v1", "instance": "root/development"},
+  "native": {"protocol": "six-stage", "instance": "root/development"},
   "preparation": {
-    "protocol": "preparation-dag-v1",
+    "protocol": "preparation-dag",
     "inventory": {"instance": "root/development/preparation/inventory", "coordinator": "root/development/preparation/inventory/coordinator"},
     "plan": {"instance": "root/development/preparation/plan", "coordinator": "root/development/preparation/plan/coordinator"},
     "mode": "task-mcp",
@@ -196,7 +196,7 @@ Non-coordinator inventory specialists use supplied source and existing evidence.
 
 Required non-inlined Skill attachments use task-MCP's original complete-read coverage checks. Complete inlined bodies need no duplicate read. Coverage proves byte delivery, not model understanding. The complete context/prompt ceiling remains 1,000,000 bytes, with the original plan-material item limit; overflow rejects before the successor model.
 
-Run [budgeted prepare → preview → dual-digest create](../../development/preparation.md#prepare-under-a-single-budget-authorization), then the original start/approval/cancellation/recovery operations. The one birth clock covers compilation, queues, human waiting, every finite member slot and cleanup. Current workers consume `.composition-v12` / `requests-composition-v12`. Optional issue sources and selected project context stay on this same schema8/input12 contract. Existing frozen records retain their original identities; this current installation does not execute removed preparation inputs8–11. Finish, cancel or reconcile them with their original installation before upgrading.
+Run [budgeted prepare → preview → dual-digest create](../../development/preparation.md#prepare-under-a-single-budget-authorization), then the original start/approval/cancellation/recovery operations. The one birth clock covers compilation, queues, human waiting, every finite member slot and cleanup. Current workers consume `.composition` / `requests-composition`. Optional issue sources and selected project context stay on this same schema8/input12 contract. Existing frozen records retain their original identities; this current installation does not execute removed preparation inputs8–11. Finish, cancel or reconcile them with their original installation before upgrading.
 
 The [formal selected-MoE example](../../../examples/composition/optimization-selected-moe/README.md) fixes source/profile/topic inventory experts, experiment/topic/kernel planning and four final reviews in one 18-leaf native tree. Its common policy snapshot is inherited from one development ancestor. The nineteen independent topic presets retain their explicit readonly proposal interface; selecting a topic root does not automatically execute training.
 

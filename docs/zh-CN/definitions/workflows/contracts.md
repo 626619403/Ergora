@@ -18,13 +18,13 @@
 
 ## 定义与数据流
 
-包入口为 `workflow.json`，格式见 [schema v1](../../../../src/ergora/data/schemas/workflow-definition-v1.json) 与 [schema v2](../../../../src/ergora/data/schemas/workflow-definition-v2.json)。仅接受 JSON，允许可选 UTF-8 BOM；重复 JSON 键和未知字段会被拒绝。包目录树与资源遵循[Agent 定义资源与存储边界](../resources.md#资源与存储边界)的摘要、路径、大小、目录限制及同平台恢复合同。
+包入口为 `workflow.json`，格式见 [工作流 schema](../../../../src/ergora/data/schemas/workflow-definition.json)。仅接受 JSON，允许可选 UTF-8 BOM；重复 JSON 键和未知字段会被拒绝。包目录树与资源遵循[Agent 定义资源与存储边界](../resources.md#资源与存储边界)的摘要、路径、大小、目录限制及同平台恢复合同。
 
 |字段|消费者与含义|
 |---|---|
 |`schema_version`、`id`、`version`、`description`|版本库与 CLI 展示；格式版本为严格整数 1 或 2，ID 使用小写 kebab 格式，版本由三段精确数字组成，无隐式 latest。|
 |`resources`|有序本地 instructions/context/Skill，可为空；复用 Agent 资源格式与完整摘要检查。|
-|`inputs`|输入端口名称数组；静态检查映射，正式 `dag-v1` 按冻结绑定投影根任务或已完成前驱的具名输出。|
+|`inputs`|输入端口名称数组；静态检查映射，正式 `dag` 按冻结绑定投影根任务或已完成前驱的具名输出。|
 |`outputs`|输出端口 → 来源绑定，取自本工作流输入或本地节点输出。|
 |`nodes`|Agent 引用、Workflow 引用、all-join，以及 Workflow v2 的 `verify-evidence` 和 `choose-agent` 操作，共同决定实例与本地图。|
 |`permissions`|本工作流的请求/子级上限；沿完整结构祖先链并与项目授权共同检查。|
@@ -95,7 +95,7 @@ ergora workflow prepare-manifest serial-review 1.0.0 --grant examples/compositio
 ergora workflow verify-manifest ./serial-review-manifest
 ```
 
-将 `serial-review` 嵌入所选原生六阶段实例下。在 [definition8 任务](../../development/preparation.md#在单次预算授权下完成准备)中将 `review_protocol` 设为 `dag-v1`，并选择完整 manifest 与审查子树的实例路径；审查在原候选集成与验证之后执行。
+将 `serial-review` 嵌入所选原生六阶段实例下。在 [definition8 任务](../../development/preparation.md#在单次预算授权下完成准备)中将 `review_protocol` 设为 `dag`，并选择完整 manifest 与审查子树的实例路径；审查在原候选集成与验证之后执行。
 
 结构父级决定祖先资源与权限，`depends_on` 仅控制顺序，`inputs`/`outputs` 选择数据来源。仅由控制依赖连接的审查仍进入最终聚合，但不会自动成为下游提示或 Skill。嵌套工作流在全部节点完成后才发布具名输出，可包含多个输出。所选审查子树具有单个终结输出，其投影链终点必须为显式 all-join，且完成依赖的传递闭包必须覆盖每位审查者（含串行上游审查者）。
 
@@ -122,11 +122,11 @@ ergora workflow verify-manifest ./specialist-delivery-manifest
 
 ```json
 {
-  "review_protocol": "dag-v1",
+  "review_protocol": "dag",
   "review_instance": "root/review",
   "mode": "task-mcp",
   "execution": {
-    "protocol": "work-units-v2",
+    "protocol": "work-units",
     "instance": "root/work",
     "assignments": {
       "implementation": "root/work/implementation",
@@ -143,9 +143,9 @@ ergora workflow verify-manifest ./specialist-delivery-manifest
 
 工作节点完整继承并收窄权限链；每个原单元的所有路径必须完全落在其有效写范围（逻辑前缀 `workspace/`）内。Executor 继续拥有独立 checkout、依赖提交合并、路径门禁、确定性检查、取消围栏与可信提交。Agent 不能提交或移动 HEAD；无效结果不会传给后继。每位写者同时受原单元并发、执行器容量及全部结构祖先配额约束。
 
-`work-units-v2` 是 Input12 内的工作单元合同，worker 使用 `.composition-v12`，executor 使用 `requests-composition-v12`。`composition check-input/run-input` 仍是独立只读叶接口。可写执行器在已登记的 Linux/WSL2 容器内使用 Git 与范围门禁；原生工作区工具保留其执行环境的操作系统访问权限。
+`work-units` 是 Input12 内的工作单元合同，worker 使用 `.composition`，executor 使用 `requests-composition`。`composition check-input/run-input` 仍是独立只读叶接口。可写执行器在已登记的 Linux/WSL2 容器内使用 Git 与范围门禁；原生工作区工具保留其执行环境的操作系统访问权限。
 
-实际工作输入包含全部祖先指令、上下文、Skill 正文/附件入口及已批准计划。`stage-artifacts-v1` 传递全部声明阶段产物与可信检查/意见：profile 的 `artifacts_by_stage`、work 的可信 `test-results`、verify 的可信 `check-results`、回执中的全部检查引用，以及 review 的可信 `composition-review-decision`。这些正文全部内联；模型摘要不能替代本合同承诺的产物。日志、先前 prompt 与 MCP 审计等完整原件留在原回执索引、`task evidence` 与离线交接中，不作为下游结果递归重复复制；保留索引也不证明下游模型已读完整审计。
+实际工作输入包含全部祖先指令、上下文、Skill 正文/附件入口及已批准计划。`stage-artifacts` 传递全部声明阶段产物与可信检查/意见：profile 的 `artifacts_by_stage`、work 的可信 `test-results`、verify 的可信 `check-results`、回执中的全部检查引用，以及 review 的可信 `composition-review-decision`。这些正文全部内联；模型摘要不能替代本合同承诺的产物。日志、先前 prompt 与 MCP 审计等完整原件留在原回执索引、`task evidence` 与离线交接中，不作为下游结果递归重复复制；保留索引也不证明下游模型已读完整审计。
 
 `work_inputs.results` 按实例路径保存端口来源与直接工作依赖的并集，`dependencies` 将单元 ID 映射到实例路径，每个来源只交付一次。未绑定数据端口的控制依赖仍交付其声明产物与可信检查，控制边不增加祖先 Skill。审查仍接收原计划/验证结果及绑定来源。
 
@@ -155,7 +155,7 @@ ergora workflow verify-manifest ./specialist-delivery-manifest
 
 ## 盘点与规划的完整材料
 
-使用当前 [task-definition schema8](../../../../src/ergora/data/schemas/task-definition-v8.json)，生成正式 input12。inventory 与 plan 各自选择一个只读工作流子树与一个标准协调者。原六阶段所有者在冻结的祖先并发上限内运行就绪专家，将完整前驱原件交给协调者，等待所有者批准标准计划，并保留可信检查、候选身份与清理机制。
+使用当前 [task-definition schema8](../../../../src/ergora/data/schemas/task-definition.json)，生成正式 input12。inventory 与 plan 各自选择一个只读工作流子树与一个标准协调者。原六阶段所有者在冻结的祖先并发上限内运行就绪专家，将完整前驱原件交给协调者，等待所有者批准标准计划，并保留可信检查、候选身份与清理机制。
 
 在导入专长工作与并行审查依赖之后，导入准备 Agent、两个准备组、包装器与原生父包：
 
@@ -173,9 +173,9 @@ ergora workflow prepare-manifest native-development 1.1.0 --grant examples/compo
 
 ```json
 {
-  "native": {"protocol": "six-stage-v1", "instance": "root/development"},
+  "native": {"protocol": "six-stage", "instance": "root/development"},
   "preparation": {
-    "protocol": "preparation-dag-v1",
+    "protocol": "preparation-dag",
     "inventory": {"instance": "root/development/preparation/inventory", "coordinator": "root/development/preparation/inventory/coordinator"},
     "plan": {"instance": "root/development/preparation/plan", "coordinator": "root/development/preparation/plan/coordinator"},
     "mode": "task-mcp",
@@ -196,7 +196,7 @@ ergora workflow prepare-manifest native-development 1.1.0 --grant examples/compo
 
 必需的非内联 Skill 附件沿用 task-MCP 原完整读取覆盖检查；已完整内联的正文无需重复读取。覆盖检查证明字节送达，而非模型理解。完整上下文/prompt 上限维持 1,000,000 字节并沿用原计划材料条目上限，超限会在进入后继模型前直接拒绝。
 
-按[在单次预算授权下完成准备](../../development/preparation.md#在单次预算授权下完成准备)依次执行带预算准备 → 预览 → 双摘要创建，再进行原启动/批准/取消/恢复操作。同一个出生时钟覆盖编译、队列、人工等待、全部有限成员槽位与清理。当前 worker 消费 `.composition-v12` / `requests-composition-v12`。可选工单来源与所选项目上下文沿用同一 schema8/input12 合同。既有冻结记录保留原身份；当前安装不执行已移除的旧准备输入 8–11，升级前须使用原安装完成、取消或对账。
+按[在单次预算授权下完成准备](../../development/preparation.md#在单次预算授权下完成准备)依次执行带预算准备 → 预览 → 双摘要创建，再进行原启动/批准/取消/恢复操作。同一个出生时钟覆盖编译、队列、人工等待、全部有限成员槽位与清理。当前 worker 消费 `.composition` / `requests-composition`。可选工单来源与所选项目上下文沿用同一 schema8/input12 合同。既有冻结记录保留原身份；当前安装不执行已移除的旧准备输入 8–11，升级前须使用原安装完成、取消或对账。
 
 [正式所选 MoE 示例](../../../../examples/composition/optimization-selected-moe/README.md)在单棵 18 叶原生树（`ergora-selected-moe-development@1.1.14`）中固定源码/profile/主题盘点专家、实验/主题/kernel 规划与四路最终审查，公共策略快照从同一开发祖先继承。十九个独立主题 preset 保留其显式只读提案接口，选择主题根不会自动执行训练。
 

@@ -33,7 +33,7 @@ def test_each_input_version_starts_its_registered_entrypoint_with_the_complete_o
     assert native.start_workflow.call_args.args == (selected.entrypoint, document)
     options = native.start_workflow.call_args.kwargs
     assert options['id'] == 'original-id'
-    assert options['task_queue'] == 'original-queue' + ('.composition-v12' if version == 12 else '')
+    assert options['task_queue'] == 'original-queue' + ('.composition' if version == 12 else '')
     if version == 12:
         assert 0 < options['rpc_timeout'].total_seconds() <= 20
     else:

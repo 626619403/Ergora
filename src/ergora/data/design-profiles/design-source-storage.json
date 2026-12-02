@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "task-design-source-storage-profile",
-  "id": "design-source-storage-v1",
+  "id": "design-source-storage",
   "limits": {
     "artifact_bytes": 262144,
     "inspection_bytes": 1048576,

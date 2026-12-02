@@ -16,7 +16,7 @@ from ergora.storage.assets import inventory_tree, write_atomic_bytes
 
 MAX_SCOPE_BYTES = 16_000_000
 TOOLS = ["list", "read"]
-_SCHEMA = json.loads((DATA_ROOT / "schemas/task-mcp-scope-v1.json").read_text(encoding="utf-8"))
+_SCHEMA = json.loads((DATA_ROOT / "schemas/task-mcp-scope.json").read_text(encoding="utf-8"))
 
 
 def check_available() -> None:

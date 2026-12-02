@@ -511,7 +511,7 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
     composition = document['composition']
     fields = {'manifest', 'root', 'preview_sha256', 'review_instance', 'members', 'diversity',
               'review_protocol', 'execution', 'preparation', 'native'}
-    if not isinstance(composition, dict) or set(composition) != fields or composition['review_protocol'] != 'dag-v1':
+    if not isinstance(composition, dict) or set(composition) != fields or composition['review_protocol'] != 'dag':
         raise ValueError('Invalid formal composition selection')
     manifest_identity(composition['manifest'])
     graph = manifest_graph(composition['manifest'])
@@ -551,7 +551,7 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
     preparation = composition['preparation']
     if (not isinstance(preparation, dict)
             or set(preparation) != {'protocol', 'inventory', 'plan', 'mode', 'repository_paths', 'members'}
-            or preparation['protocol'] != 'preparation-dag-v1'
+            or preparation['protocol'] != 'preparation-dag'
             or preparation['mode'] not in ('text-only', 'task-mcp')
             or not isinstance(preparation['members'], dict)):
         raise ValueError('Invalid formal preparation selection')
@@ -572,7 +572,7 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
         _policy(member['policy'], member['mode'])
     execution = composition['execution']
     if (not isinstance(execution, dict) or set(execution) != {'protocol', 'instance', 'assignments', 'mode', 'members'}
-            or execution['protocol'] != 'work-units-v2'
+            or execution['protocol'] != 'work-units'
             or execution['mode'] != 'workspace-task-mcp'
             or not isinstance(execution['assignments'], dict) or not isinstance(execution['members'], dict)):
         raise ValueError('Invalid formal work execution selection')

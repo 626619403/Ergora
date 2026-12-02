@@ -1,4 +1,4 @@
-"""Shared training runner and prepared-installation fixture factories (ERG-TEST-01)."""
+"""Shared training runner and prepared-installation fixture factories."""
 
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ def make_configuration_project(registration, configuration_source: dict) -> dict
         ],
         "timeout_seconds": 20,
         "configuration_readback": {
-            "protocol": "training-configuration-driver-v1",
+            "protocol": "training-configuration-driver",
             "source": selected,
             "prepared_json_format": None,
             "baseline_reference_protocol": None,

@@ -36,8 +36,9 @@ from ergora.runtime import action_observations
 from ergora.storage.assets import inventory_tree
 from ergora.storage.state import State
 
-_DEFINITIONS = {version: json.loads((DATA_ROOT / f'schemas/task-definition-v{version}.json').read_text(encoding='utf-8'))
-                for version in (1, 8)}
+_DEFINITION_SCHEMA = json.loads((DATA_ROOT / 'schemas/task-definition.json').read_text(encoding='utf-8'))
+_BUDGETED_DEFINITION_SCHEMA = {**_DEFINITION_SCHEMA, 'properties': {
+    **_DEFINITION_SCHEMA['properties'], 'schema_version': {'type': 'integer', 'const': 8}}}
 
 
 def _project(state: State, project_id: str, *, validate_runtime: bool = True) -> dict:
@@ -63,9 +64,7 @@ def _registered_template(project, task_type):
 
 
 def _definition(state: State, project: dict, definition: dict, *, working_directory: Path | None = None) -> dict:
-    version = definition.get('schema_version') if isinstance(definition, dict) else None
-    schema = _DEFINITIONS.get(version, _DEFINITIONS[1]) if type(version) is int else _DEFINITIONS[1]
-    contracts.validate(definition, schema, 'Task definition')
+    contracts.validate(definition, _DEFINITION_SCHEMA, 'Task definition')
     task_design.require_execution_support(project)
     fixed = verification.require_route(project, definition['schema_version'])
     _registered_template(project, definition['task_type'])
@@ -359,8 +358,7 @@ def resume_create(state: State, project_id: str, task_id: str, expected_revision
 
 def _budget_project(state: State, project_id: str, definition: dict, expected_revision: int) -> dict:
     """Only bounded input/identity admission may precede durable authorization."""
-    schema = _DEFINITIONS[8]
-    contracts.validate(definition, schema, 'Budgeted task definition')
+    contracts.validate(definition, _BUDGETED_DEFINITION_SCHEMA, 'Budgeted task definition')
     reference_budget.validate_policy(definition['budget'])
     if len(json.dumps(definition, ensure_ascii=False, allow_nan=False).encode('utf-8')) > 1_048_576:
         raise ValueError('Task definition exceeds 1 MiB')

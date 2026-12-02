@@ -23,7 +23,7 @@ from ergora.storage.state import State
 BASELINE_LIMIT = 1_048_576
 RESULT_LIMIT = 8_388_608
 
-_SCHEMA = json.loads((DATA_ROOT / 'schemas/retrospective-proposal-v1.json').read_bytes())
+_SCHEMA = json.loads((DATA_ROOT / 'schemas/retrospective-proposal.json').read_bytes())
 _CANDIDATE = _SCHEMA['properties']['candidate']['oneOf'][1]
 _REQUEST = {
     'type': 'object', 'additionalProperties': False,
@@ -64,7 +64,7 @@ _REQUEST = {
     },
     '$defs': _SCHEMA['$defs'],
 }
-_MEMORY_SCHEMA = json.loads((DATA_ROOT / 'schemas/retrospective-memory-proposal-v1.json').read_bytes())
+_MEMORY_SCHEMA = json.loads((DATA_ROOT / 'schemas/retrospective-memory-proposal.json').read_bytes())
 _MEMORY_REQUEST = deepcopy(_REQUEST)
 _MEMORY_REQUEST['properties'].update({
     'format': {'const': 'ergora-memory-retrospective-request'}, 'proposal_schema': {'const': _MEMORY_SCHEMA},
@@ -91,7 +91,7 @@ _MEMORY_REQUEST['$defs'] = _MEMORY_SCHEMA['$defs']
 _MEMORY_REQUEST['properties']['evidence']['required'].append('packet_sha256')
 _MEMORY_REQUEST['properties']['evidence']['properties']['packet_sha256'] = {'$ref': '#/$defs/digest'}
 
-_WORKFLOW_SCHEMA = json.loads((DATA_ROOT / 'schemas/retrospective-workflow-proposal-v1.json').read_bytes())
+_WORKFLOW_SCHEMA = json.loads((DATA_ROOT / 'schemas/retrospective-workflow-proposal.json').read_bytes())
 _WORKFLOW_REQUEST = deepcopy(_MEMORY_REQUEST)
 _WORKFLOW_REQUEST['$defs'] = _WORKFLOW_SCHEMA['$defs']
 _WORKFLOW_REQUEST['properties'].update({

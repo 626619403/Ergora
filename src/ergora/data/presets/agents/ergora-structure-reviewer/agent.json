@@ -26,7 +26,7 @@
       "id": "ergora-structure-reviewer-skill",
       "kind": "skill",
       "path": "skills/ergora-structure-reviewer",
-      "digest": "86510d14321367a082aa2501f6db3e7ad9c6f60f6b7fcab13742f53fc2bba27b"
+      "digest": "976a8a8ab7c941dcbe57d58b6a74be3eaeff31237b75628ce2db853f9bd99f9b"
     }
   ],
   "invocation_minimum": {

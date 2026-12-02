@@ -123,7 +123,7 @@ def test_inactivity_window_tracks_progress_without_renewing_budget(tmp_path, act
         stream = 'stderr' if activity == 'stderr' else 'stdout'
         process += f'[ (print(i, file=sys.{stream}, flush=True), time.sleep(.08)) for i in range(12)]'
     deadline = time.monotonic() + .75 if activity == 'deadline' else None
-    result = processes.run([sys.executable, '-c', process], tmp_path, tmp_path / 'output', 4,
+    result = processes.run([sys.executable, '-c', process], tmp_path, tmp_path / 'output', None,
                            inactivity_timeout=interval, deadline=deadline)
     if activity in ('quiet', 'deadline'):
         assert result['status'] == 'timed_out'

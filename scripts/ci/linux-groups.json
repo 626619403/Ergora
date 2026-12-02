@@ -25,6 +25,7 @@
       "tests/test_budget_jobs.py",
       "tests/test_campaigns.py",
       "tests/test_a2a_outbound.py",
+      "tests/test_autopilot.py",
       "tests/test_cluster_allocators.py",
       "tests/test_components.py",
       "tests/test_command_completion.py",

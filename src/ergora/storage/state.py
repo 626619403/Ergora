@@ -4,11 +4,19 @@ import errno
 import json
 import os
 import sqlite3
+import stat
+import struct
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
+
+_CONNECTION_LOCK = threading.Lock()
+_ACTIVE_CONNECTIONS: dict[Path, int] = {}
 
 _TABLES = {
     "projects": "(id TEXT PRIMARY KEY, document TEXT NOT NULL)",
@@ -27,98 +35,261 @@ _TABLES = {
     "research_proposals": "(id TEXT PRIMARY KEY,project TEXT,document TEXT)",
     "drafts": "(project TEXT,id TEXT,document TEXT,PRIMARY KEY(project,id))",
     "kernel_runs": "(id TEXT PRIMARY KEY, project TEXT, document TEXT)",
+    "issue_snapshots": "(project TEXT NOT NULL, sha TEXT NOT NULL, first_observed_at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,sha))",
+    "issue_task_links": "(project TEXT NOT NULL, snapshot TEXT NOT NULL, task_id TEXT NOT NULL, creation_sha TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,snapshot,task_id,creation_sha), UNIQUE(project,sha))",
+    "issue_writebacks": "(project TEXT NOT NULL, sha TEXT NOT NULL, scope TEXT NOT NULL, document TEXT NOT NULL, attempt TEXT, result TEXT, PRIMARY KEY(project,sha), UNIQUE(project,scope))",
+    "issue_writeback_observations": "(project TEXT NOT NULL, write_sha TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,write_sha,sha))",
+    "candidate_review_links": "(project TEXT NOT NULL, scope TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,scope), UNIQUE(project,sha))",
 }
+_EXPECTED_TRIGGERS = frozenset(
+    f"ergora_writer_{table}_{operation}"
+    for table in _TABLES
+    for operation in ("insert", "update", "delete")
+)
+SCHEMA_VERSION = 1
+APPLICATION_ID = 0x45524731  # ASCII 'ERG1' — consolidated Ergora SQLite baseline
 
 
-def _writer_fences(db: sqlite3.Connection, table: str, version: int) -> None:
+def _expected_columns() -> dict[str, list[tuple]]:
+    with closing(sqlite3.connect(":memory:")) as expected:
+        columns = {}
+        for table, declaration in _TABLES.items():
+            expected.execute(f'CREATE TABLE "{table}" {declaration}')
+            columns[table] = expected.execute(f'PRAGMA table_xinfo("{table}")').fetchall()
+        return columns
+
+
+_EXPECTED_COLUMNS = _expected_columns()
+
+
+def unsupported_schema_message(version: int) -> str:
+    return (
+        f"Unsupported database schema {version}; this Ergora supports consolidated schema "
+        f"{SCHEMA_VERSION}. Keep or back up the existing home directory and initialize a fresh home"
+    )
+
+
+def _open_regular_readonly(path: Path) -> BinaryIO | None:
+    if os.name == "nt":
+        try:
+            details = path.lstat()
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(details.st_mode) or not stat.S_ISREG(details.st_mode):
+            raise ValueError(f"State database path must be an ordinary file without symlinks: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f"State database path must be an ordinary file without symlinks: {path}") from error
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError(f"State database path must be an ordinary file: {path}")
+        return os.fdopen(descriptor, "rb")
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def _wal_checksum(data: bytes, s0: int, s1: int, *, big_endian: bool) -> tuple[int, int]:
+    fmt = ">2I" if big_endian else "<2I"
+    for x0, x1 in struct.iter_unpack(fmt, data):
+        s0 = (s0 + x0 + s1) & 0xFFFFFFFF
+        s1 = (s1 + x1 + s0) & 0xFFFFFFFF
+    return s0, s1
+
+
+def _parse_wal_header(wal_header: bytes, page_size: int) -> tuple[bool, int, int, int, int] | None:
+    if len(wal_header) < 32:
+        return None
+    magic, fmt, wal_ps, _ckpt, salt1, salt2, hdr_c1, hdr_c2 = struct.unpack(">8I", wal_header)
+    if magic not in (0x377F0682, 0x377F0683) or fmt != 3007000 or wal_ps != page_size:
+        return None
+    big_endian = magic == 0x377F0683
+    s0, s1 = _wal_checksum(wal_header[:24], 0, 0, big_endian=big_endian)
+    return (big_endian, salt1, salt2, s0, s1) if (s0, s1) == (hdr_c1, hdr_c2) else None
+
+
+def _wal_page1_header(wal_path: Path, page_size: int) -> bytes | None:
+    stream = _open_regular_readonly(wal_path)
+    if stream is None:
+        return None
+    with stream:
+        parsed = _parse_wal_header(stream.read(32), page_size)
+        if parsed is None:
+            return None
+        big_endian, salt1, salt2, s0, s1 = parsed
+        pending: bytes | None = None
+        committed: bytes | None = None
+        frame_bytes = 24 + page_size
+        while len(frame := stream.read(frame_bytes)) == frame_bytes:
+            pgno, db_size, f_salt1, f_salt2, f_c1, f_c2 = struct.unpack(">6I", frame[:24])
+            if pgno == 0 or (f_salt1, f_salt2) != (salt1, salt2):
+                break
+            s0, s1 = _wal_checksum(frame[:8], s0, s1, big_endian=big_endian)
+            s0, s1 = _wal_checksum(frame[24:], s0, s1, big_endian=big_endian)
+            if (s0, s1) != (f_c1, f_c2):
+                break
+            if pgno == 1:
+                pending = frame[24:124]
+            if db_size > 0 and pending is not None:
+                committed = pending
+        return committed
+
+
+def _db_key(database: Path) -> Path:
+    return database.parent.resolve() / database.name
+
+
+def _release_active(key: Path) -> None:
+    with _CONNECTION_LOCK:
+        remaining = _ACTIVE_CONNECTIONS.get(key, 0) - 1
+        if remaining > 0:
+            _ACTIVE_CONNECTIONS[key] = remaining
+        else:
+            _ACTIVE_CONNECTIONS.pop(key, None)
+
+
+def _peek_header_ids_unlocked(database: Path) -> tuple[int, int, bool] | None:
+    stream = _open_regular_readonly(database)
+    if stream is None:
+        return None
+    with stream:
+        size = os.fstat(stream.fileno()).st_size
+        if size == 0:
+            return (0, 0, False)
+        if size < 100:
+            return None
+        header = stream.read(100)
+    if len(header) < 100 or header[:16] != b"SQLite format 3\x00":
+        return None
+    raw_page_size = struct.unpack(">H", header[16:18])[0]
+    page_size = 65536 if raw_page_size == 1 else raw_page_size
+    if page_size < 512 or (page_size & (page_size - 1)) != 0:
+        return None
+    is_wal = header[18:20] == b"\x02\x02"
+    wal_page1 = _wal_page1_header(database.with_name(database.name + "-wal"), page_size) if is_wal else None
+    effective = wal_page1 if wal_page1 is not None and wal_page1[:16] == b"SQLite format 3\x00" else header
+    user_version = struct.unpack(">i", effective[60:64])[0]
+    app_id = struct.unpack(">i", effective[68:72])[0]
+    return (user_version, app_id, is_wal)
+
+
+def peek_header_ids(database: Path) -> tuple[int, int, bool] | None:
+    """Read (user_version, application_id, is_wal) without opening SQLite or touching sidecars."""
+    key = _db_key(database)
+    with _CONNECTION_LOCK:
+        if _ACTIVE_CONNECTIONS.get(key, 0) > 0:
+            return None
+        return _peek_header_ids_unlocked(database)
+
+
+@contextmanager
+def tracked_connection(
+    database: Path,
+    opener: Callable[[], sqlite3.Connection],
+    *,
+    precheck_current: bool = False,
+):
+    """Avoid closing raw FDs on a database while this process holds SQLite POSIX locks."""
+    key = _db_key(database)
+    with _CONNECTION_LOCK:
+        if _ACTIVE_CONNECTIONS.get(key, 0) == 0 and precheck_current:
+            header = _peek_header_ids_unlocked(database)
+            if header is not None and header[:2] != (SCHEMA_VERSION, APPLICATION_ID):
+                raise ValueError(unsupported_schema_message(header[0]))
+        _ACTIVE_CONNECTIONS[key] = _ACTIVE_CONNECTIONS.get(key, 0) + 1
+    try:
+        with closing(opener()) as db:
+            yield db
+    finally:
+        _release_active(key)
+
+
+def _baseline_structure_valid(db: sqlite3.Connection) -> bool:
+    for table, expected in _EXPECTED_COLUMNS.items():
+        if [tuple(row) for row in db.execute(f'PRAGMA table_xinfo("{table}")')] != expected:
+            return False
+    index = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='issue_task_links_target' AND tbl_name='issue_task_links'"
+    ).fetchone()
+    if index is None:
+        return False
+    triggers = {
+        row[0]: (row[1] or "")
+        for row in db.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'ergora_writer_*'")
+    }
+    if triggers.keys() != _EXPECTED_TRIGGERS:
+        return False
+    fence_clause = f"IS NOT {APPLICATION_ID}"
+    return all(fence_clause in sql for sql in triggers.values())
+
+
+def inspect_schema(db: sqlite3.Connection) -> tuple[str, int, int]:
+    """Return ('current' | 'uninitialized' | 'unsupported', user_version, application_id)."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    app_id = db.execute("PRAGMA application_id").fetchone()[0]
+    if version == 0 and app_id == 0:
+        return ("uninitialized", 0, 0)
+    if version == SCHEMA_VERSION and app_id == APPLICATION_ID and _baseline_structure_valid(db):
+        return ("current", version, app_id)
+    return ("unsupported", version, app_id)
+
+
+def _writer_fences(db: sqlite3.Connection, table: str) -> None:
     for operation in ("INSERT", "UPDATE", "DELETE"):
-        db.execute(f'''CREATE TRIGGER "ergora_writer_v{version}_{table}_{operation.lower()}"
+        db.execute(f'''CREATE TRIGGER "ergora_writer_{table}_{operation.lower()}"
             BEFORE {operation} ON "{table}"
-            WHEN ergora_writer_schema_version() IS NOT {version}
+            WHEN ergora_writer_schema_version() IS NOT {APPLICATION_ID}
             BEGIN SELECT RAISE(ABORT, 'Incompatible Ergora writer; upgrade before writing'); END''')
 
 
-def _schema_v1(db: sqlite3.Connection) -> None:
-    with closing(sqlite3.connect(":memory:")) as expected:
-        for table, declaration in _TABLES.items():
-            expected.execute(f'CREATE TABLE "{table}" {declaration}')
-            columns = [tuple(row) for row in db.execute(f'PRAGMA table_xinfo("{table}")')]
-            if columns and columns != expected.execute(f'PRAGMA table_xinfo("{table}")').fetchall():
-                raise ValueError(f"Unsupported legacy table layout: {table}; original data was not rewritten")
-            db.execute(f'CREATE TABLE IF NOT EXISTS "{table}" {declaration}')
-            # Old 0.2.0 clients never inspect user_version. Requiring a registered
-            # writer function also fences their already-open SQLite connections.
-            _writer_fences(db, table, 1)
+def _init_schema(db: sqlite3.Connection) -> None:
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'ergora_writer_*' LIMIT 1").fetchone():
+        raise ValueError("Unsupported existing writer triggers; original data was not rewritten")
+    for table, declaration in _TABLES.items():
+        columns = [tuple(row) for row in db.execute(f'PRAGMA table_xinfo("{table}")')]
+        if columns and columns != _EXPECTED_COLUMNS[table]:
+            raise ValueError(f"Unsupported table layout: {table}; original data was not rewritten")
+        db.execute(f'CREATE TABLE IF NOT EXISTS "{table}" {declaration}')
+        _writer_fences(db, table)
+    db.execute("CREATE INDEX IF NOT EXISTS issue_task_links_target ON issue_task_links(project,task_id,sha)")
 
 
-def _schema_v2(db: sqlite3.Connection) -> None:
-    tables = {
-        "issue_snapshots": "(project TEXT NOT NULL, sha TEXT NOT NULL, first_observed_at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,sha))",
-        "issue_task_links": "(project TEXT NOT NULL, snapshot TEXT NOT NULL, task_id TEXT NOT NULL, creation_sha TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,snapshot,task_id,creation_sha), UNIQUE(project,sha))",
-    }
-    for table, declaration in tables.items():
-        db.execute(f'CREATE TABLE "{table}" {declaration}')
-    db.execute('CREATE INDEX issue_task_links_target ON issue_task_links(project,task_id,sha)')
-    # Fence connections opened by schema-v1 clients before this migration too.
-    for table in _TABLES:
-        for operation in ("insert", "update", "delete"):
-            db.execute(f'DROP TRIGGER "ergora_writer_v1_{table}_{operation}"')
-    for table in (*_TABLES, *tables):
-        _writer_fences(db, table, 2)
+def _backup_before_init(root: Path, version: int) -> Path:
+    directory = root / "backups"
+    directory.mkdir(exist_ok=True, mode=0o700)
+    backup = directory / f"schema-v{version}-{uuid.uuid4().hex}.sqlite3"
+    staging = backup.with_suffix(".sqlite3.part")
+    complete = False
+    try:
+        # A separate reader avoids backup waiting on its own
+        # write transaction; BEGIN IMMEDIATE excludes writers.
+        uri = (root / "ergora.sqlite3").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(staging)) as target:
+            source.backup(target)
+            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("Pre-migration database backup failed its integrity check")
+        staging.chmod(0o600)
+        staging.replace(backup)
+        if hasattr(os, "O_DIRECTORY"):
+            dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        complete = True
+    finally:
+        if not complete:
+            staging.unlink(missing_ok=True)
+    return backup
 
 
-def _schema_v3(db: sqlite3.Connection) -> None:
-    tables = {
-        'issue_writebacks': '(project TEXT NOT NULL, sha TEXT NOT NULL, scope TEXT NOT NULL, document TEXT NOT NULL, attempt TEXT, result TEXT, PRIMARY KEY(project,sha), UNIQUE(project,scope))',
-        'issue_writeback_observations': '(project TEXT NOT NULL, write_sha TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,write_sha,sha))',
-    }
-    for table, declaration in tables.items():
-        db.execute(f'CREATE TABLE "{table}" {declaration}')
-    previous = (*_TABLES, 'issue_snapshots', 'issue_task_links')
-    for table in previous:
-        for operation in ('insert', 'update', 'delete'):
-            db.execute(f'DROP TRIGGER "ergora_writer_v2_{table}_{operation}"')
-    for table in (*previous, *tables):
-        _writer_fences(db, table, 3)
-
-
-def _schema_v4(db: sqlite3.Connection) -> None:
-    db.execute('''CREATE TABLE candidate_review_links
-        (project TEXT NOT NULL, scope TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL,
-         PRIMARY KEY(project,scope), UNIQUE(project,sha))''')
-    previous = (*_TABLES, 'issue_snapshots', 'issue_task_links',
-                'issue_writebacks', 'issue_writeback_observations')
-    for table in previous:
-        for operation in ('insert', 'update', 'delete'):
-            db.execute(f'DROP TRIGGER "ergora_writer_v3_{table}_{operation}"')
-    for table in (*previous, 'candidate_review_links'):
-        _writer_fences(db, table, 4)
-
-
-def _schema_v5(db: sqlite3.Connection) -> None:
-    # Memory expiry changes persisted semantics, without changing table layouts.
-    # Previous clients must not overwrite limits they cannot interpret.
-    tables = (*_TABLES, 'issue_snapshots', 'issue_task_links',
-              'issue_writebacks', 'issue_writeback_observations', 'candidate_review_links')
-    for table in tables:
-        for operation in ('insert', 'update', 'delete'):
-            db.execute(f'DROP TRIGGER "ergora_writer_v4_{table}_{operation}"')
-        _writer_fences(db, table, 5)
-
-
-def _schema_v6(db: sqlite3.Connection) -> None:
-    # Frozen design requirements cannot be dropped by older project writers.
-    # Registration journals and native files keep their separate versions.
-    tables = (*_TABLES, 'issue_snapshots', 'issue_task_links',
-              'issue_writebacks', 'issue_writeback_observations', 'candidate_review_links')
-    for table in tables:
-        for operation in ('insert', 'update', 'delete'):
-            db.execute(f'DROP TRIGGER "ergora_writer_v5_{table}_{operation}"')
-        _writer_fences(db, table, 6)
-
-
-_MIGRATIONS = (_schema_v1, _schema_v2, _schema_v3, _schema_v4, _schema_v5, _schema_v6)
-SCHEMA_VERSION = len(_MIGRATIONS)
+_MIGRATIONS = (_init_schema,)
 
 
 @contextmanager
@@ -194,49 +365,54 @@ class State:
             if not (self.root / "ergora.sqlite3").is_file():
                 raise ValueError("No existing Ergora state database in the selected home")
             return
+        if self._precheck_existing():
+            return
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with file_lock(self.root / ".schema.lock"), closing(self._open()) as db:
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == SCHEMA_VERSION:
+        database = self.root / "ergora.sqlite3"
+        with file_lock(self.root / ".schema.lock"), tracked_connection(database, self._open) as db:
+            status, version, _ = inspect_schema(db)
+            if status == "current":
                 return
-            if not 0 <= version < SCHEMA_VERSION:
-                raise ValueError(f"Unsupported database schema {version}; this Ergora supports {SCHEMA_VERSION}. Use a compatible release")
+            if status != "uninitialized":
+                raise ValueError(unsupported_schema_message(version))
             backup = None
             try:
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-                        directory = self.root / "backups"
-                        directory.mkdir(exist_ok=True, mode=0o700)
-                        backup = directory / f"schema-v{version}-{uuid.uuid4().hex}.sqlite3"
-                        staging = backup.with_suffix(".sqlite3.part")
-                        complete = False
-                        try:
-                            # A separate reader avoids backup waiting on its own
-                            # write transaction; BEGIN IMMEDIATE excludes writers.
-                            uri = (self.root / "ergora.sqlite3").as_uri() + "?mode=ro"
-                            with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(staging)) as target:
-                                source.backup(target)
-                                if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                                    raise ValueError("Pre-migration database backup failed its integrity check")
-                            staging.chmod(0o600)
-                            staging.replace(backup)
-                            if hasattr(os, "O_DIRECTORY"):
-                                dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
-                                try:
-                                    os.fsync(dir_fd)
-                                finally:
-                                    os.close(dir_fd)
-                            complete = True
-                        finally:
-                            if not complete:
-                                staging.unlink(missing_ok=True)
+                        backup = _backup_before_init(self.root, version)
                     for next_version in range(version + 1, SCHEMA_VERSION + 1):
                         _MIGRATIONS[next_version - 1](db)
+                        db.execute(f"PRAGMA application_id={APPLICATION_ID}")
                         db.execute(f"PRAGMA user_version={next_version}")
             except (OSError, sqlite3.Error, ValueError) as error:
                 detail = f"Pre-migration DB backup: {backup}" if backup and backup.exists() else "No complete pre-migration DB backup was created"
                 raise ValueError(f"State migration failed; database transaction rolled back. {detail}. {error}") from error
+
+    def _precheck_existing(self) -> bool:
+        """Fail closed before acquiring locks or opening SQLite when an existing DB is unsupported."""
+        database = self.root / "ergora.sqlite3"
+        key = _db_key(database)
+        with _CONNECTION_LOCK:
+            if _ACTIVE_CONNECTIONS.get(key, 0) > 0:
+                return False
+            header = _peek_header_ids_unlocked(database)
+            if header is None or header[:2] == (0, 0):
+                return False
+            if header[:2] != (SCHEMA_VERSION, APPLICATION_ID):
+                raise ValueError(unsupported_schema_message(header[0]))
+            if header[2] or os.path.lexists(self.root / "ergora.sqlite3-journal"):
+                return False
+            _ACTIVE_CONNECTIONS[key] = 1
+        try:
+            uri = database.as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db:
+                status, version, _ = inspect_schema(db)
+        finally:
+            _release_active(key)
+        if status == "current":
+            return True
+        raise ValueError(unsupported_schema_message(version))
 
     def _open(self, *, timeout=15) -> sqlite3.Connection:
         database = self.root / "ergora.sqlite3"
@@ -247,20 +423,19 @@ class State:
             db = sqlite3.connect(database, timeout=timeout)
         db.row_factory = sqlite3.Row
         if not self._read_only:
-            db.create_function("ergora_writer_schema_version", 0, lambda: SCHEMA_VERSION, deterministic=True)
+            db.create_function("ergora_writer_schema_version", 0, lambda: APPLICATION_ID, deterministic=True)
         return db
 
     @contextmanager
     def connect(self, *, timeout=None):
-        db = self._open() if timeout is None else self._open(timeout=timeout)
-        try:
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version != SCHEMA_VERSION:
-                raise ValueError(f"Unsupported database schema {version}; expected {SCHEMA_VERSION}. Reopen with a compatible Ergora release")
+        database = self.root / "ergora.sqlite3"
+        opener = self._open if timeout is None else lambda: self._open(timeout=timeout)
+        with tracked_connection(database, opener, precheck_current=True) as db:
+            status, version, _ = inspect_schema(db)
+            if status != "current":
+                raise ValueError(unsupported_schema_message(version))
             with db:
                 yield db
-        finally:
-            db.close()
 
     def project(self, project_id: str) -> dict:
         with self.connect() as db:

@@ -56,7 +56,7 @@ def run(setup, signal_requested):
     _exact(setup['origin'], _ORIGIN_FIELDS, 'origin')
     _exact(setup['command'], {'argv', 'cwd', 'env'}, 'command')
     origin = {**setup['origin'], 'owner_identity': processes.identity(os.getpid())}
-    if (origin['kind'] != 'supervised-command-v1'
+    if (origin['kind'] != 'supervised-command'
             or not isinstance(origin['operation_id'], str) or not origin['operation_id']
             or type(origin['wall_seconds']) is not int or origin['wall_seconds'] <= 0
             or type(origin['cleanup_reserve_seconds']) is not int

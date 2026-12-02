@@ -3,7 +3,7 @@
   "presets": {
     "repository-governance": {
       "description": "Shared module/current-contract validation preparation, disjoint repository mapping/boundary checks and independent final review.",
-      "runtime": "development-v5",
+      "runtime": "development",
       "root": "ergora-governance-template",
       "agents": [
         "ergora-structure-reviewer",
@@ -30,7 +30,7 @@
     },
     "large-change": {
       "description": "Shared module/current-contract validation preparation, contract then disjoint server/client implementation and independent final review.",
-      "runtime": "development-v5",
+      "runtime": "development",
       "root": "ergora-large-change-template",
       "starter_root": "ergora-large-change-delivery",
       "agents": [
@@ -78,7 +78,7 @@
     },
     "refactoring": {
       "description": "Behavior-preserving six-stage refactoring with repository-specific style, module ownership and realistic test-seam guidance.",
-      "runtime": "development-v5",
+      "runtime": "development",
       "root": "ergora-refactoring-template",
       "agents": [
         "ergora-structure-reviewer",
@@ -467,23 +467,23 @@
     "optimization-report": {
       "description": "Readonly optimization reports: scope, algorithm/data flow, redundancy hypotheses, comparable baseline/candidate progression, decisions and original evidence; no collection, execution or adoption authority.",
       "runtime": "proposal-leaves",
-      "root": "ergora-evidence-report-v2",
+      "root": "ergora-optimization-report",
       "agents": [
-        "ergora-evidence-report-author-v2"
+        "ergora-optimization-report-author"
       ],
       "workflows": [
-        "ergora-evidence-report-v2"
+        "ergora-optimization-report"
       ]
     },
     "optimization-report-concise": {
       "description": "Selected concise optimization log: one initial baseline, retained measured improvements/capacity achievements, screened trials, deferred work and pending kernel migration; readonly authoring.",
       "runtime": "proposal-leaves",
-      "root": "ergora-evidence-report-v3",
+      "root": "ergora-optimization-report-concise",
       "agents": [
-        "ergora-evidence-report-author-v3"
+        "ergora-optimization-report-concise-author"
       ],
       "workflows": [
-        "ergora-evidence-report-v3"
+        "ergora-optimization-report-concise"
       ]
     },
     "engineering-review": {

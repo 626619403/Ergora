@@ -349,8 +349,8 @@ def test_cli_http_confirmations_and_unknown_recovery_share_one_intent(archive, s
 def test_profiled_full_still_requires_the_original_archive_preflight(tmp_path):
     from ergora.training.runtime.release import _Release
 
-    policy = {'protocol': 'training-profile-v1', 'tool': 'cprofile', 'reader': 'cprofile-json-v1',
-              'source_operation': 'cpu-diagnostic-v1', 'phases': ['baseline', 'screen'], 'ranks': [0],
+    policy = {'protocol': 'training-profile', 'tool': 'cprofile', 'reader': 'cprofile-json',
+              'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
               'window': {'unit': 'source_samples', 'work': 6, 'warmup_work': 0}, 'captures': 1,
               'maximum_seconds': 4, 'max_raw_bytes': 65536, 'max_derived_bytes': 8192, 'required': True}
     original = object.__new__(_Release)
@@ -359,7 +359,7 @@ def test_profiled_full_still_requires_the_original_archive_preflight(tmp_path):
     original.start = {'observation': {'experiment': {
         'manifest': {'execution': {'operation': 'full-verify', 'profile': policy}},
         'current_runner': {'configuration_readback': {'profile': {
-            'protocol': 'training-profile-v1', 'operations': ['cpu-diagnostic-v1']}}}}}}
+            'protocol': 'training-profile', 'operations': ['cpu-diagnostic']}}}}}}
     original.path = lambda suffix: tmp_path / ('approval' + suffix)
     original.load = lambda: None
     reached = []

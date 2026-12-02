@@ -378,7 +378,7 @@ PR / MR 审查也可在不创建正式开发任务的情况下独立运行：`de
 
 本地 GPU 守卫在进入 READY 和资源池准入之前，会使用子进程的实际工作目录与 `PATH` 解析已登记的可执行文件。如果进程启动在消费租约之后抛出 OS 错误，原守卫会检查子进程列表为空并可为该尝试发布已停止证据；资源池在接受原释放之前会独立校验守卫证明与所分配设备。[GPU 守卫](../../../src/ergora/runtime/gpu_guard.py)
 
-符合条件的已登记本地 GPU 运行器可声明 `training-guarded-launch-preflight-v1`。其工作负载侧的 `check_guarded_launch` 在连接资源池之前读取有效 `argv`、`cwd` 与环境（含分配设备顺序）的副本；封装层在连接池前复核原启动权限，并为守卫保留原时钟。在搭配模拟设备清单的本地 CPU 对照中，匹配的恢复角色与检查点启动一次并释放了原租约；错误角色、错误检查点与缺失回调均在发出任何资源池请求或守卫 READY 之前被拒绝。任何外部工作负载仍须具备工作负载所有者的可信登记与已授权 CPU 探针。[登记可信运行器](../training/prepare-experiments.md) · [受保护运行器封装](../../../src/ergora/training/configuration.py#L1129)
+符合条件的已登记本地 GPU 运行器可声明 `training-guarded-launch-preflight`。其工作负载侧的 `check_guarded_launch` 在连接资源池之前读取有效 `argv`、`cwd` 与环境（含分配设备顺序）的副本；封装层在连接池前复核原启动权限，并为守卫保留原时钟。在搭配模拟设备清单的本地 CPU 对照中，匹配的恢复角色与检查点启动一次并释放了原租约；错误角色、错误检查点与缺失回调均在发出任何资源池请求或守卫 READY 之前被拒绝。任何外部工作负载仍须具备工作负载所有者的可信登记与已授权 CPU 探针。[登记可信运行器](../training/prepare-experiments.md) · [受保护运行器封装](../../../src/ergora/training/configuration.py#L1129)
 
 对于经审查的本地 GPU 运行器，`training execution PROJECT EXPERIMENT_ID` 会将 `local_gpu_lease` 关联到原托管尝试及其资源请求的原始 SHA-256。它既可读取仍在开放的原资源池，也可在后继接管后从关闭日志（closed journal）中恢复已接受的释放。释放要求具备原已停止守卫证明以及资源池自身对所分配设备已清空的观察。执行结果、确认清理、释放与当前容量各自归属其原所有者。[观察本地 GPU 租约](../training/execution.md) · [池关闭后读取原释放](../training/execution.md)
 

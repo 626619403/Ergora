@@ -121,7 +121,7 @@ def process(folder: Path, *, admit: Callable[[Path, dict], None] | None = None,
                 active()
                 remaining = protocol.budget_clock.remaining(context['authorization']['clock'], context['policy']['wall_seconds'], context['policy']['cleanup_seconds'])
                 runner_timeout = min(runner_timeout, remaining)
-                if execution['operation'] == 'training-screen-v1':
+                if execution['operation'] == 'training-screen':
                     runner_timeout = min(runner_timeout, execution['plan']['window']['maximum_seconds'])
                 require(runner_timeout >= 1, 'blocked: remaining original wrapper walltime below supported minimum')
             require_not_skipped({'state_directory': str(STATE)}, ident)
@@ -129,7 +129,7 @@ def process(folder: Path, *, admit: Callable[[Path, dict], None] | None = None,
                 command, writable=False, fence=fence, timeout=runner_timeout)
             require(code == 0, f'Training runner exited {code}; inspect {output}/execution.log')
             require(not fence.exists(), 'Cancelled before evidence validation')
-            if execution['operation'] == 'training-screen-v1':
+            if execution['operation'] == 'training-screen':
                 from ergora.training.runtime.evidence import _screen_bundle
                 from ergora.training.materials import confirm_file, read_raw
                 configuration_raw = read_raw(folder / 'configuration-request.json', 16 * 1_048_576)

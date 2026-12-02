@@ -81,7 +81,7 @@ flowchart LR
 
 ## 版本化原生训练源码
 
-`training-executor-admission-v3` 使用当前训练实现、运行器示例、参考清单以及位于 `data/native-runtime/training-executor-admission-v3.json` 的固定描述符；其参考清单为 `data/reference-manifest.json`。同一个参考所有者负责源码准备与完整字节校验。准备流程先同步空描述符，复制全部平台文件后再校验完整源码，最后同步绑定当前清单的最终声明；缺失或被篡改的声明必须显式失败。普通任务安装仍校验各自的 Python 源码契约。
+`training-executor-admission` 使用当前训练实现、运行器示例、参考清单以及位于 `data/native-runtime/training-executor-admission.json` 的固定描述符；其参考清单为 `data/reference-manifest.json`。同一个参考所有者负责源码准备与完整字节校验。准备流程先同步空描述符，复制全部平台文件后再校验完整源码，最后同步绑定当前清单的最终声明；缺失或被篡改的声明必须显式失败。普通任务安装仍校验各自的 Python 源码契约。
 
 ```mermaid
 flowchart LR

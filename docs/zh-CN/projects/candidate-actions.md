@@ -40,7 +40,7 @@ CLI 与 HTTP 共用同一用例，POST 保留 Origin 与 `X-Ergora-Request: 1` �
 
 ## 为已导出的候选追加 GitHub 标签
 
-同一原 v7 来源任务导出后，可单独准备追加一个仓库中已存在的标签。先在 GitHub 项目中创建合适的普通标签（如 `candidate-exported`），并确保 tracker 外部 `token_env` 账号具备对应读取与标签写权限。准备阶段仅读取与保存，不发变更请求；凭据存在或 actor 可读不证明具备标签写权限。
+同一原来源任务导出后，可单独准备追加一个仓库中已存在的标签。先在 GitHub 项目中创建合适的普通标签（如 `candidate-exported`），并确保 tracker 外部 `token_env` 账号具备对应读取与标签写权限。准备阶段仅读取与保存，不发变更请求；凭据存在或 actor 可读不证明具备标签写权限。
 
 ```bash
 ergora project issue writeback-label-prepare PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --label-name candidate-exported
@@ -66,7 +66,7 @@ HTTP 准备接口为 `POST /api/projects/PROJECT/issue-label-writebacks`，正�
 
 ## 在页面准备、发送与观察工单回写
 
-打开“正式任务”，在原 v7 来源任务的导出记录中选择“准备工单回写”，选定中性评论或已有 GitHub 标签后点击“确认准备本地回写意图”。页面固定原任务/运行/候选与当前修订，准备后锁定动作与字段，标签名原样保存。此步仅读取身份并保存本地意图，不发布工单动作。准备回复丢失时显式点击“恢复原准备请求”（已有槽返回原意图，尚无记录时可能执行首次读取与保存），切勿换标签或任务绕过原槽。
+打开“正式任务”，在原来源任务的导出记录中选择“准备工单回写”，选定中性评论或已有 GitHub 标签后点击“确认准备本地回写意图”。页面固定原任务/运行/候选与当前修订，准备后锁定动作与字段，标签名原样保存。此步仅读取身份并保存本地意图，不发布工单动作。准备回复丢失时显式点击“恢复原准备请求”（已有槽返回原意图，尚无记录时可能执行首次读取与保存），切勿换标签或任务绕过原槽。
 
 核对返回的意图 SHA、目标工单、账号、候选及完整固定评论或原生标签请求。仅 `prepared` 显示独立发送确认，勾选核对框后再确认提交。发送采用页面当前项目修订；若已过期，刷新项目后按原 SHA 重读而不改变意图。HTTP 成功仍须检查业务状态，`unknown` 不提供重发，`acknowledged` 仅表示原回执已核对并保存。发送回复失败先点击“离线读取原意图状态”，关闭弹窗不取消操作。
 
@@ -76,7 +76,7 @@ HTTP 准备接口为 `POST /api/projects/PROJECT/issue-label-writebacks`，正�
 
 ## 核对候选与当前远端分支
 
-原 v7 来源任务导出后，可读取原来源仓库当前的 head 与 base 分支。head 名称固定为原导出分支，base 须显式指定；工具不会从当前默认分支推断原任务基线。
+原来源任务导出后，可读取原来源仓库当前的 head 与 base 分支。head 名称固定为原导出分支，base 须显式指定；工具不会从当前默认分支推断原任务基线。
 
 ```bash
 ergora project issue candidate-observe PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main
@@ -90,13 +90,13 @@ ergora project issue candidate-observe PROJECT TASK --revision REVISION --run-id
 
 等价 HTTP 入口为 `POST /api/projects/PROJECT/candidate-observations`（正文 `revision`/`task_id`/`run_id`/`candidate_sha`/`base_branch`，要求同源与 `X-Ergora-Request: 1`）。此处 POST 仅为本地查询入口，对平台仅发 GET。命令不推送分支、不创建/关联 PR/MR、不写评论/标签，也不批准或合并，`execution_authorized` 与 `proves_original_attempt` 恒为 false。确认当前内容一致后，按项目自身流程发布并人工审查。
 
-在控制台选中原正式任务，点击“检查原导出记录与恢复”；当原 v7 来源任务记录为 `exported` 时，可打开“观察当前候选分支”。页面固定原任务/运行/候选/导出分支与当前项目修订；输入“远端目标分支（base）”后点击“明确查询当前分支”才触发查询，打开与编辑不访问平台。结果分列原目标、当前读取值、三态比较与每次远端响应时间/摘要，完整 JSON 以安全纯文本展开。
+在控制台选中原正式任务，点击“检查原导出记录与恢复”；当原来源任务记录为 `exported` 时，可打开“观察当前候选分支”。页面固定原任务/运行/候选/导出分支与当前项目修订；输入“远端目标分支（base）”后点击“明确查询当前分支”才触发查询，打开与编辑不访问平台。结果分列原目标、当前读取值、三态比较与每次远端响应时间/摘要，完整 JSON 以安全纯文本展开。
 
 修改目标分支立即使旧观察失效；在途旧响应不会覆盖新选择、重开窗口或其他项目/任务。失败清晰展示当前错误；再次查询须显式点击，无轮询或自动重试。读取不要求 Temporal 在线，仍需上述原执行环境/Git 与来源凭据；历史导出不受影响。既有 PR/MR 关联与评论/标签继续使用各自 CLI 入口。
 
 ## 关联已有 PR/MR 与候选
 
-在项目平台自行创建 PR/MR 后，可将其明确的仓库 PR number 或项目 MR iid 与原 v7 任务的完整已导出候选关联。首次关联要求原本地导出引用、远端 head 引用及审查 head 均仍指向该候选，head 名称为原导出分支，base 名称须显式指定。仅支持同一来源仓库/项目，不支持 fork、跨仓库、搜索猜测或任意 URL。沿用上节 Linux/WSL2 Git 检查，不要求 Temporal 在线。
+在项目平台自行创建 PR/MR 后，可将其明确的仓库 PR number 或项目 MR iid 与原任务的完整已导出候选关联。首次关联要求原本地导出引用、远端 head 引用及审查 head 均仍指向该候选，head 名称为原导出分支，base 名称须显式指定。仅支持同一来源仓库/项目，不支持 fork、跨仓库、搜索猜测或任意 URL。沿用上节 Linux/WSL2 Git 检查，不要求 Temporal 在线。
 
 ```bash
 ergora project issue review-link PROJECT TASK --revision REVISION --run-id RUN_ID --candidate-sha CANDIDATE_SHA --base-branch main --review-number 11 --reason '此资源用于审查原候选'
@@ -107,10 +107,10 @@ ergora project issue review-link-show PROJECT SAVED_SHA256
 
 原任务 base、当前远端 base 尖端与 PR 响应 `base.sha` 分开保留。若当前 base 已前进仍允许保存，`base_matches_task_base=false` 不改写原基线。GitLab 的 `diff_refs` 为 null 或空表示版本信息未就绪；非空 `base_sha` 为 merge-base，`start_sha` 为该版 diff 的目标提交，均非当前目标尖端。`diff_version_head_matches_candidate` 单独投影 true/false/null 而不覆盖 MR 的 `sha`。state 与 draft 按观察保存，已关闭或已合并资源仍须满足上述当前引用条件。
 
-一个原候选槽位仅能保存一条审查关联。以相同目标与 base 再次调用返回原 `record`、`already_saved=true`、`fresh_observations=false` 并忽略新理由；入口查到原记录时不重读平台。若两次首次请求并发，后保存者可能已读平台但最终返回先保存的原记录，`fresh_observations=false` 仅描述返回材料，不能证明本次未发生读取。更换编号或 base 会显式冲突而不会覆盖。`review-link-show` 仅需已保存的控制面记录，可完全离线读取（无需 token、原任务文件、Git 或平台仍可见）。该记录纳入 schema v4 备份，读取与备份校验同一身份合同；外部执行目录仍需单独备份。
+一个原候选槽位仅能保存一条审查关联。以相同目标与 base 再次调用返回原 `record`、`already_saved=true`、`fresh_observations=false` 并忽略新理由；入口查到原记录时不重读平台。若两次首次请求并发，后保存者可能已读平台但最终返回先保存的原记录，`fresh_observations=false` 仅描述返回材料，不能证明本次未发生读取。更换编号或 base 会显式冲突而不会覆盖。`review-link-show` 仅需已保存的控制面记录，可完全离线读取（无需 token、原任务文件、Git 或平台仍可见）。该记录纳入统一 schema 1 备份，读取与备份校验同一身份合同；外部执行目录仍需单独备份。
 
 HTTP 保存入口为 `POST /api/projects/PROJECT/candidate-review-links`（正文 `revision`/`task_id`/`run_id`/`candidate_sha`/`base_branch`/`review_number`/`reason`，受同源与 `X-Ergora-Request: 1` 保护）；离线读取为 `GET /api/projects/PROJECT/candidate-review-links/SAVED_SHA256`。常规首次关联向平台发五次有界 GET 且不持 SQLite 写锁，每次上限 1 MiB、20 秒 socket I/O、无重定向或重试；完整规范关联另设 1 MiB 上限，超限拒绝不截断，不保证总墙钟 20 秒。多次读取不构成统一快照或 CAS，无法发现 ABA，平台 GET 也可能计算派生对象。本地保存不触发平台业务变更，不推送也不创建/编辑/合并 PR/MR。来源页支持读取与保存完整工单，候选动作遵循[项目工单来源](issues.md#项目工单来源)。
 
-在控制台通过原 v7 已导出任务的“检查原导出记录与恢复”进入“关联已有 PR/MR”，显式填写 base、PR number / MR iid 与原因后点击“确认保存已有 PR/MR 关联”。首次发送即固定字段；回复失败时保留原请求并点击“恢复原关联请求”（这不仅是只读状态查询：有记录时返回原记录，无记录时可能重新读取平台并首次保存，不自动重试）。如需修改初始选择，关闭并重新填写；原候选槽已占用其他目标时仍由后端拒绝覆盖。
+在控制台通过原已导出任务的“检查原导出记录与恢复”进入“关联已有 PR/MR”，显式填写 base、PR number / MR iid 与原因后点击“确认保存已有 PR/MR 关联”。首次发送即固定字段；回复失败时保留原请求并点击“恢复原关联请求”（这不仅是只读状态查询：有记录时返回原记录，无记录时可能重新读取平台并首次保存，不自动重试）。如需修改初始选择，关闭并重新填写；原候选槽已占用其他目标时仍由后端拒绝覆盖。
 
 保存后请保留记录 SHA。正式任务页顶部的“按 SHA 读取 PR/MR 关联”支持直接离线读取（即使原任务目录不可读、项目尚未登记或当前 tracker 已改绑），仅读取本项目记录；也可在关联弹窗底部按 SHA 回读。正文与完整 JSON 按安全纯文本展示，各项 base/diff 事实分开保留；编辑 SHA、关闭重开或切换项目/视图使旧响应失效。原记录及其当时的 `already_saved`/`fresh_observations` 不代表当前远端状态。

@@ -16,7 +16,7 @@ from ergora.storage.assets import is_link, publish_directory
 from ergora.storage.state import State
 
 MAX_INDEX_BYTES = execution.ARTIFACT_LIMIT
-_SCHEMA = json.loads((DATA_ROOT / 'schemas/training-rounds-v1.json').read_text(encoding='utf-8'))
+_SCHEMA = json.loads((DATA_ROOT / 'schemas/training-rounds.json').read_text(encoding='utf-8'))
 def _check(report: dict) -> None:
     contracts.validate(report, {'$defs': _SCHEMA['$defs'], '$ref': '#/$defs/report'}, 'Training round index')
     execution.validate_round_content(report)

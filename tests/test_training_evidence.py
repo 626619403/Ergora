@@ -1052,8 +1052,8 @@ def cpu_profile_capture(tmp_path, monkeypatch):
     import ergora.training.materials as materials
     from ergora.training.execution_protocol import ExecutionRecords
 
-    policy = {'protocol': 'training-profile-v1', 'tool': 'cprofile-json', 'reader': 'cprofile-json-v1',
-        'source_operation': 'cpu-diagnostic-v1', 'phases': ['baseline', 'screen'], 'ranks': [0],
+    policy = {'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
+        'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
         'window': {'unit': 'source_samples', 'work': 17, 'warmup_work': 3}, 'captures': 2,
         'maximum_seconds': 3, 'max_raw_bytes': 524_288, 'max_derived_bytes': 131_072, 'required': True}
     output = tmp_path / 'job/run-output'
@@ -1063,8 +1063,8 @@ def cpu_profile_capture(tmp_path, monkeypatch):
     source = {'repo': str(tmp_path), 'commit': '1' * 40, 'inventory_sha256': '2' * 64, 'entrypoint': 'driver.py'}
     request = {'binding': {'experiment_id': 'candidate-screen'}, 'managed': {'request_sha256': '3' * 64},
         'native_request_sha256': '4' * 64, 'execution_phase_id': 'unit-cpu-phase',
-        'configuration_readback': {'source': source, 'profile': {'protocol': 'training-profile-v1', 'operations': ['cpu-diagnostic-v1']}},
-        'execution': {'operation': 'training-screen-v1', 'profile': policy}}
+        'configuration_readback': {'source': source, 'profile': {'protocol': 'training-profile', 'operations': ['cpu-diagnostic']}},
+        'execution': {'operation': 'training-screen', 'profile': policy}}
     raw = materials.observation_bytes(request)
     context = {'configurations': {arm: {'global_batch': 6, 'microbatch': 3, 'accumulation': 2,
         'strategy': 'closed-form', 'fault': None} for arm in ('baseline', 'candidate')}, 'identity': 'same-source-context'}
@@ -1182,8 +1182,8 @@ def test_profile_reader_rejects_tampering_inode_symlink_and_capacity(cpu_profile
 def test_missing_original_baseline_diagnostics_blocks_without_recollection():
     from ergora.training.materials import validate_profile_policy
     from ergora.training.runtime.evidence import build_analysis_packet
-    policy = {'protocol': 'training-profile-v1', 'tool': 'cprofile-json', 'reader': 'cprofile-json-v1',
-        'source_operation': 'cpu-diagnostic-v1', 'phases': ['baseline', 'screen'], 'ranks': [0],
+    policy = {'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
+        'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
         'window': {'unit': 'source_samples', 'work': 1, 'warmup_work': 0}, 'captures': 1,
         'maximum_seconds': 1, 'max_raw_bytes': 1024, 'max_derived_bytes': 1024, 'required': True}
     validate_profile_policy(policy)
@@ -1297,8 +1297,8 @@ def test_cpu_profile_admission_consumes_actual_baseline_environment(actual):
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 @pytest.mark.parametrize('search_execution', [{
     'baseline_reference_support': True, 'screen_support': True, 'profile_support': True,
-    'profile_policy': {'protocol': 'training-profile-v1', 'tool': 'cprofile-json', 'reader': 'cprofile-json-v1',
-        'source_operation': 'cpu-diagnostic-v1', 'phases': ['baseline', 'screen'], 'ranks': [0],
+    'profile_policy': {'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
+        'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
         'window': {'unit': 'source_samples', 'work': 13, 'warmup_work': 2}, 'captures': 1,
         'maximum_seconds': 5, 'max_raw_bytes': 1_048_576, 'max_derived_bytes': 65_536, 'required': True}}], indirect=True)
 def test_managed_cpu_wrapper_freezes_one_baseline_and_independent_screen_profiles(search_execution):

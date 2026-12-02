@@ -71,7 +71,7 @@ def native_definition(budget_creation, budget_graph, tmp_path, request):
         option['preparation'][stage] = {key: nested(path) for key, path in option['preparation'][stage].items()}
     option['backend_overrides'] = {nested(path): value for path, value in option['backend_overrides'].items()}
     option.update(manifest=manifest['path'], manifest_digest=manifest['digest'],
-                  native={'protocol': 'six-stage-v1', 'instance': position})
+                  native={'protocol': 'six-stage', 'instance': position})
     definition['schema_version'] = 8
     return state, registered, definition
 
@@ -219,7 +219,7 @@ def test_selected_sources_are_inherited_complete_and_sdk_free(selected_context_t
     before = skill_assets.versions(state, 'demo')
     preview, document = _prepared(selected_context_task)
     selected = execution_input(document)
-    assert document['schema_version'] == 12 and selected.task_queue('dev') == 'dev.composition-v12'
+    assert document['schema_version'] == 12 and selected.task_queue('dev') == 'dev.composition'
     assert _Definition.must_from_run_fn(selected.entrypoint).name == 'ErgoraCompositionWorkflowV12'
     frozen = task_envelopes.selected_context(document)
     assert frozen['selection'] == definition['context']
@@ -239,7 +239,7 @@ def test_selected_sources_are_inherited_complete_and_sdk_free(selected_context_t
     child = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code], input=json.dumps(document),
                            capture_output=True, text=True, timeout=20)
     assert child.returncode == 0, child.stderr
-    assert child.stdout.strip() == 'dev.composition-v12'
+    assert child.stdout.strip() == 'dev.composition'
     changed = deepcopy(document)
     changed['context']['selection']['skills'][0]['revision'] += 1
     changed['sha256'] = task_envelopes.identity({key: value for key, value in changed.items() if key != 'sha256'})
@@ -371,14 +371,14 @@ def test_native_call_freezes_parent_chain_and_recovers_without_source(native_def
     assert not root.exists()
     preview, document = _prepared(native_definition)
     selected = execution_input(document)
-    assert document['schema_version'] == 12 and selected.task_queue('dev') == 'dev.composition-v12'
-    assert selected.request_root(Path('requests')) == Path('requests-composition-v12')
+    assert document['schema_version'] == 12 and selected.task_queue('dev') == 'dev.composition'
+    assert selected.request_root(Path('requests')) == Path('requests-composition')
     assert _Definition.must_from_run_fn(selected.entrypoint).name == 'ErgoraCompositionWorkflowV12'
     native = document['composition']['native']
     graph = task_envelopes.manifest_graph(document['composition']['manifest'])
     position = definition['composition']['native']['instance']
     chain = [position.rsplit('/', count)[0] for count in range(position.count('/'), -1, -1)]
-    assert native == {'protocol': 'six-stage-v1', 'instance': position,
+    assert native == {'protocol': 'six-stage', 'instance': position,
         'task_type': definition['task_type'], 'lineage': [
             {'instance': path, 'definition': next(item['ref'] for item in graph['instances'] if item['path'] == path)}
             for path in chain]}
@@ -400,7 +400,7 @@ def test_native_call_freezes_parent_chain_and_recovers_without_source(native_def
     child = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code], input=json.dumps(document),
                            capture_output=True, text=True, timeout=20)
     assert child.returncode == 0, child.stderr
-    assert child.stdout.strip() == 'dev.composition-v12'
+    assert child.stdout.strip() == 'dev.composition'
     changed = deepcopy(document)
     changed['composition']['native']['lineage'][0]['definition']['version'] = '9.0.0'
     changed['sha256'] = task_envelopes.identity({key: value for key, value in changed.items() if key != 'sha256'})
@@ -575,7 +575,7 @@ def test_native_selection_cannot_claim_the_wrapper_or_another_stage(native_defin
     option = definition['composition']
     graph = workflows.inspect_manifest(Path(option['manifest']), material=True)['composition']
     for position in ('root', option['execution']['instance']):
-        selection = {**option, 'native': {'protocol': 'six-stage-v1', 'instance': position}}
+        selection = {**option, 'native': {'protocol': 'six-stage', 'instance': position}}
         with pytest.raises(ValueError, match='must be direct child|must belong'):
             invocation(graph, selection, definition['task_type'])
 

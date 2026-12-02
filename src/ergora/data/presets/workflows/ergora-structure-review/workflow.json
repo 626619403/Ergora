@@ -42,7 +42,7 @@
         "kind": "agent",
         "id": "ergora-structure-reviewer",
         "version": "1.0.3",
-        "digest": "c61d5fd6afbdfb8cd43be316bffcdd354fb53204ecaaf6fd9f5969964c6eb585"
+        "digest": "ddf5b3fb35eb6458442e7257b6421ba214595ca4ee8c6fc635d01ab56a61c7ad"
       },
       "role": "reviewer",
       "depends_on": [],

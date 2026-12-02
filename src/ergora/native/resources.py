@@ -13,7 +13,7 @@ from .._paths import DATA_ROOT
 
 DATA = DATA_ROOT
 ROOT = DATA / "reference"
-TRAINING_PROTOCOL = "training-executor-admission-v3"
+TRAINING_PROTOCOL = "training-executor-admission"
 TRAINING_PROTOCOLS = (TRAINING_PROTOCOL,)
 TEMPLATES = ("repository-governance", "large-change", "training-optimization")
 

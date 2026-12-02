@@ -909,7 +909,7 @@ def configuration_execution(configuration_project, cycle_selection, service, tmp
     profile = options.pop('test_profile_policy', None)
     if profile is not None:
         item['runner']['configuration_readback']['profile'] = {
-            'protocol': 'training-profile-v1', 'operations': ['cpu-diagnostic-v1']}
+            'protocol': 'training-profile', 'operations': ['cpu-diagnostic']}
     item['runner']['timeout_seconds'] = options.pop('test_runner_timeout_seconds', item['runner']['timeout_seconds'])
     if options.pop('test_hold_cpu', False):
         from ergora.training.configuration import source_reference
@@ -1012,14 +1012,14 @@ def test_screen_capability_oracle_and_walltime_reject_before_intent_or_import(co
         draft.pop(key, None)
     draft['baseline_reference'] = {'experiment_id': 'original-full', 'evidence_sha256': 'a' * 64,
                                    'reference_sha256': 'b' * 64}
-    draft['execution'] = {'operation': 'training-screen-v1', 'plan': item['screen_plan']}
+    draft['execution'] = {'operation': 'training-screen', 'plan': item['screen_plan']}
     try:
         for index, fault in enumerate(('capability-null', 'scheme', 'baseline', 'oracle-missing',
                                        'oracle-digest', 'walltime')):
             selected, runner = deepcopy(draft), json.loads(original_runner)
             selected['experiment_id'] = 'blocked-screen-' + str(index)
-            runner['configuration_readback'].update(baseline_reference_protocol='baseline-reference-v1',
-                screen={'protocol': 'training-screen-v1', 'scheme': 'fixture-cpu-screen-v1'})
+            runner['configuration_readback'].update(baseline_reference_protocol='baseline-reference',
+                screen={'protocol': 'training-screen', 'scheme': 'fixture-cpu-screen-v1'})
             if fault == 'capability-null':
                 runner['configuration_readback']['screen'] = None
             elif fault == 'scheme':
@@ -1094,8 +1094,8 @@ def test_configuration_driver_runs_actual_cpu_work_and_original_managed_archive(
 
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 @pytest.mark.parametrize('configuration_execution', [{'test_profile_policy': {
-    'protocol': 'training-profile-v1', 'tool': 'cprofile-json', 'reader': 'cprofile-json-v1',
-    'source_operation': 'cpu-diagnostic-v1', 'phases': ['baseline'], 'ranks': [0],
+    'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
+    'source_operation': 'cpu-diagnostic', 'phases': ['baseline'], 'ranks': [0],
     'window': {'unit': 'source_samples', 'work': 17, 'warmup_work': 3}, 'captures': 1,
     'maximum_seconds': 5, 'max_raw_bytes': 524_288, 'max_derived_bytes': 131_072, 'required': False}}],
     indirect=True)
@@ -2172,7 +2172,7 @@ def test_cycle_start_returns_before_automatic_fence_blocks_a_late_native_create(
     assert not (runtime / 'training/fences/alpha.json').exists()
     record = json.loads(service[1].read_bytes())
     encoded = StartWorkflowExecutionRequest.FromString(base64.b64decode(record['request']))
-    assert encoded.task_queue.name == 'ergora-training-budget-v1'
+    assert encoded.task_queue.name == 'ergora-training-budget'
     prefix = runtime / 'ergora/training-submissions'
     intent = json.loads((prefix / 'alpha.intent.json').read_bytes())
     assert intent['budget']['authorization_sha256'] == authorized['authorization_sha256']
@@ -3675,7 +3675,7 @@ def shared_cycle_activities(cycle_operation_fault, tmp_path):
 
     def start(action, label, *, scheduled_ago=0, started_ago=0,
               schedule_seconds=30, start_seconds=20):
-        original = {'protocol': 'ergora-training-cycle-v3', 'control_home': str(tmp_path / label),
+        original = {'protocol': 'ergora-training-cycle', 'control_home': str(tmp_path / label),
             'project': 'demo', 'cycle_id': 'first', 'input_sha256': 'a' * 64, 'authorization_sha256': 'b' * 64}
         request = {'workflow_input': original, **({'reason': 'Original explicit stop'} if action == 'stop' else
             {'ordinal': 0, 'predecessor': None})}
@@ -3685,7 +3685,7 @@ def shared_cycle_activities(cycle_operation_fault, tmp_path):
             workflow_type=worker.protocol.cycle_workflow_type(original['protocol']), namespace='default',
             workflow_namespace='default', activity_id=label,
             activity_type=worker.protocol.cycle_activity_names()[action],
-            task_queue=(worker.protocol.CYCLE_STOP_TASK_QUEUE_V3 if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE_V3),
+            task_queue=(worker.protocol.CYCLE_STOP_TASK_QUEUE if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE),
             scheduled_time=observed - timedelta(seconds=scheduled_ago),
             current_attempt_scheduled_time=observed,
             started_time=observed - timedelta(seconds=started_ago),
@@ -4108,7 +4108,7 @@ def test_cycle_v3_stop_completion_keeps_all_66_branches_and_originals(
         return operation
 
     async def capacity(value, converter):
-        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity-v4':
+        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity':
             captured.append(value)
         await original_capacity(value, converter)
 
@@ -4118,7 +4118,7 @@ def test_cycle_v3_stop_completion_keeps_all_66_branches_and_originals(
     completion = asyncio.run(cycle_sdk_completion(activities['stop'], {
         'workflow_input': admission.controller_intent()['workflow_input'], 'reason': 'Stop all original selected candidates'},
         converter=converter, sdk_timeout_seconds=120,
-        task_queue=worker.protocol.CYCLE_STOP_TASK_QUEUE_V3,
+        task_queue=worker.protocol.CYCLE_STOP_TASK_QUEUE,
         workflow_execution=WorkflowExecution(workflow_id=admission.submission()['workflow_id'],
                                              run_id=admission.submission()['run_id'])))
     (tmp_path / 'completion.pb').write_bytes(completion.SerializeToString())
@@ -4589,7 +4589,7 @@ def test_cycle_sdk_start_retains_parent_failures(
         return result
 
     async def capacity(value, converter):
-        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity-v4':
+        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity':
             captured.append(value)
         await original_capacity(value, converter)
 
@@ -4698,7 +4698,7 @@ def test_cycle_v3_parent_unknown_cannot_hide_final_observation_capacity(
         return value
 
     async def assembled_capacity(value, converter):
-        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity-v4':
+        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity':
             assembled.append(value)
         await capacity(value, converter)
 
@@ -5600,7 +5600,7 @@ def test_round_parent_request_retention_keeps_same_original_encoding(round_candi
     encodings = []
     def encode(value, *args, **kwargs):
         raw = original(value, *args, **kwargs)
-        if isinstance(value, dict) and 'snapshot' in value and value.get('identity', {}).get('protocol') == 'ergora-training-cycle-operation-v3':
+        if isinstance(value, dict) and 'snapshot' in value and value.get('identity', {}).get('protocol') == 'ergora-training-cycle-operation':
             encodings.append(raw.encode('utf-8'))
         return raw
     monkeypatch.setattr(worker.json, 'dumps', encode)
@@ -5734,7 +5734,7 @@ def test_request_retention_refuses_retired_operation_before_writing(round_candid
     _, _, _, operation, _ = round_candidate
     current = operation(reason='x' * 100000)
     envelope = worker._request_retention_envelope(current.payload, len(current.encoded))
-    envelope['identity'] = {**envelope['identity'], 'protocol': 'ergora-training-cycle-operation-v2'}
+    envelope['identity'] = {**envelope['identity'], 'protocol': 'unsupported-training-cycle-operation'}
 
     async def invoke():
         process = await asyncio.create_subprocess_exec(sys.executable, '-P', '-c',
@@ -5743,7 +5743,7 @@ def test_request_retention_refuses_retired_operation_before_writing(round_candid
         control = json.dumps(envelope, separators=(',', ':')).encode()
         stdout, stderr = await process.communicate(control + b'\n' + current.encoded)
         assert process.returncode != 0 and not stdout
-        assert b'oversized original operation-v3 request' in stderr
+        assert b'oversized original operation request' in stderr
 
     asyncio.run(invoke())
     assert not current.output.exists()
@@ -6071,7 +6071,7 @@ with (output / 'guarded-output').open('x') as stream:
             'ordered_device_uuids': configuration['device_uuids'],
             'runtime_sha256': pool.inspect()['runtime_sha256']}
         if case in ('strict-resume', 'missing-resume-preflight'):
-            capability['guarded_launch_preflight'] = 'training-guarded-launch-preflight-v1'
+            capability['guarded_launch_preflight'] = 'training-guarded-launch-preflight'
         yield request.getfixturevalue('configuration_execution'), pool, configuration, owner
 
 

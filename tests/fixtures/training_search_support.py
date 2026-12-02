@@ -1,4 +1,4 @@
-"""Shared training search, CPU-screen, and profiling-policy test helpers (ERG-TEST-01)."""
+"""Shared training search, CPU-screen, and profiling-policy test helpers."""
 
 from __future__ import annotations
 
@@ -32,8 +32,8 @@ def _canonical_sha(value):
 
 
 def _profile_policy():
-    return {'protocol': 'training-profile-v1', 'tool': 'cprofile-json', 'reader': 'cprofile-json-v1',
-        'source_operation': 'cpu-diagnostic-v1', 'phases': ['baseline', 'screen'], 'ranks': [0],
+    return {'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
+        'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
         'window': {'unit': 'source_samples', 'work': 24, 'warmup_work': 0}, 'captures': 1,
         'maximum_seconds': 5, 'max_raw_bytes': 1_048_576, 'max_derived_bytes': 65_536, 'required': True}
 
@@ -110,8 +110,8 @@ def make_search_request():
     configuration = json.loads(baseline.lstrip('\ufeff'))
     return {'schema_version': 2, 'kind': 'training-search-request', 'search_id': 'batch-search',
         'experiment_template': template, 'runner': {'runner_template_id': 'trusted', 'max_run_seconds': 300},
-        'baseline_configuration': {'format': 'json-v1', 'utf8': baseline, 'sha256': template['base_config_sha256']},
-        'configuration': {'format': 'json-v1', 'template': configuration,
+        'baseline_configuration': {'format': 'json', 'utf8': baseline, 'sha256': template['base_config_sha256']},
+        'configuration': {'format': 'json', 'template': configuration,
             'schema': {'type': 'object', 'additionalProperties': False,
                 'required': ['training', 'model', 'precision'], 'properties': {
                     'training': {'type': 'object', 'additionalProperties': False,
@@ -124,8 +124,8 @@ def make_search_request():
                         {'path': ['training', 'micro_batch_size'], 'change_type': 'batch_organization',
                          'allowed_change': template['allowed_changes'][1]}]},
         'dimensions': [{'name': 'batch', 'path': ['training', 'global_batch_size'], 'values': [512, 256]}],
-        'selection': {'algorithm': 'ordered_grid_v1', 'seed': None, 'max_trials': 3},
-        'family_policy': {'version': 'fixed_family_v1', 'family_error_budget': '0.12'},
+        'selection': {'algorithm': 'ordered_grid', 'seed': None, 'max_trials': 3},
+        'family_policy': {'version': 'fixed_family', 'family_error_budget': '0.12'},
         'measurement': {'normalization_source_samples': 256,
             'statistics': {'min_pairs': 6, 'bootstrap_resamples': 20000, 'seed': 17},
             'thresholds': {'min_saved_seconds_at_normalization': 0.02, 'min_speedup_percent': 1.5, 'mode': 'all'}},
@@ -142,7 +142,7 @@ def make_search_request():
         'preparation_materials': {'packet': {'path': '/original/preparation.zip', 'sha256': 'a' * 64},
             'task_id': 'analysis-task', 'run_id': 'analysis-run', 'artifacts': {
                 role: {'job_id': 'analysis-' + role, 'name': role} for role in ('flow_map', 'inventory', 'plan')}},
-        'candidate_source': {'kind': 'unchanged_baseline_v1'}}
+        'candidate_source': {'kind': 'unchanged_baseline'}}
 
 
 def make_search_input(request, search_request, configuration_source, tmp_path, monkeypatch):
@@ -163,11 +163,11 @@ def make_search_input(request, search_request, configuration_source, tmp_path, m
     runner = {'schema_version': 2, 'runner_template_id': 'trusted', 'project': 'demo', 'repo': definition['repo'],
               'command': [str(Path(definition['execution']['installation']) / '.venv/bin/python'),
                           '{configuration_driver}', '{configuration_request}'], 'timeout_seconds': fixture.get('runner_seconds', 20),
-              'configuration_readback': {'protocol': 'training-configuration-driver-v1',
-                  'source': configuration_source['reference'], 'prepared_json_format': 'json-v1',
-                  'baseline_reference_protocol': 'baseline-reference-v1',
-                  'screen': {'protocol': 'training-screen-v1', 'scheme': 'fixture-cpu-screen-v1'},
-                  'profile': {'protocol': 'training-profile-v1', 'operations': ['cpu-diagnostic-v1']},
+              'configuration_readback': {'protocol': 'training-configuration-driver',
+                  'source': configuration_source['reference'], 'prepared_json_format': 'json',
+                  'baseline_reference_protocol': 'baseline-reference',
+                  'screen': {'protocol': 'training-screen', 'scheme': 'fixture-cpu-screen-v1'},
+                  'profile': {'protocol': 'training-profile', 'operations': ['cpu-diagnostic']},
                   'manifest_configuration_role': 'source-bytes',
                   'observation_scheme': 'fixture-cpu-configuration-v1'}}
     write(Path(definition['execution']['config_directory']) / 'training-runners/trusted.json', runner)
@@ -206,15 +206,15 @@ def make_search_execution(search_input, service, configuration_source, tmp_path,
     if profile_support:
         runner_path = Path(definition['execution']['config_directory']) / 'training-runners/trusted.json'
         runner = json.loads(runner_path.read_bytes())
-        runner['configuration_readback']['profile'] = {'protocol': 'training-profile-v1',
-                                                       'operations': ['cpu-diagnostic-v1']}
+        runner['configuration_readback']['profile'] = {'protocol': 'training-profile',
+                                                       'operations': ['cpu-diagnostic']}
         runner_path.write_text(json.dumps(runner) + '\n')
     if options.pop('baseline_reference_support', False):
         runner_path = Path(definition['execution']['config_directory']) / 'training-runners/trusted.json'
         runner = json.loads(runner_path.read_bytes())
-        runner['configuration_readback']['baseline_reference_protocol'] = 'baseline-reference-v1'
+        runner['configuration_readback']['baseline_reference_protocol'] = 'baseline-reference'
         if screen_support:
-            runner['configuration_readback']['screen'] = {'protocol': 'training-screen-v1',
+            runner['configuration_readback']['screen'] = {'protocol': 'training-screen',
                                                          'scheme': 'fixture-cpu-screen-v1'}
         runner_path.write_text(json.dumps(runner) + '\n')
     baseline = '\ufeff{ "global_batch": 12, "microbatch": 3, "strategy": "redundant-loop"'
@@ -223,10 +223,10 @@ def make_search_execution(search_input, service, configuration_source, tmp_path,
     baseline += ' }\r\n'
     search_request['experiment_template']['allowed_changes'].append('Remove redundant exact arithmetic')
     candidate = {'global_batch': 24, 'microbatch': 6, 'strategy': 'closed-form', **options}
-    search_request['baseline_configuration'] = {'format': 'json-v1', 'utf8': baseline,
+    search_request['baseline_configuration'] = {'format': 'json', 'utf8': baseline,
                                                'sha256': _sha(baseline.encode('utf-8'))}
     search_request['configuration'] = {
-        'format': 'json-v1', 'template': candidate,
+        'format': 'json', 'template': candidate,
         'schema': {'type': 'object', 'additionalProperties': False,
                    'required': list(candidate), 'properties': {
                        name: {'type': 'integer' if type(value) is int else 'string'}
@@ -261,7 +261,7 @@ def make_search_execution(search_input, service, configuration_source, tmp_path,
     (directory / 'configs').mkdir(parents=True)
     (directory / 'baseline-config.json').write_bytes(baseline.encode('utf-8'))
     choices, prepared = [], []
-    for ordinal, (grid, combination) in enumerate(training_search._selected_v1(search_request)):
+    for ordinal, (grid, combination) in enumerate(training_search._selected(search_request)):
         choice, raw = training_search._choice(search_request, training_search._binding(training._project(state, 'demo')),
                                                ordinal, grid, combination)
         native = deepcopy(choice['stages']['full']['native_request'])
@@ -393,12 +393,12 @@ def _prepare_cpu_screens(item, cases):
         plan['verification_experiment_id'] = ident + '-verification'
         plan['resources'][0]['required'] = case.get('fault') == 'screen-required-resource'
         draft = {**source_manifest, 'experiment_id': ident, 'candidate_config_sha256': _sha(candidate_raw),
-                 'baseline_reference': selector, 'execution': {'operation': 'training-screen-v1', 'plan': plan}}
+                 'baseline_reference': selector, 'execution': {'operation': 'training-screen', 'plan': plan}}
         if item['request'].get('cpu_execution_contract') is not None:
             draft['execution']['cpu_contract'] = item['request']['cpu_execution_contract']
         if item.get('profile_policy') is not None:
             draft['execution']['profile'] = item['profile_policy']
-        materials = {'format': 'json-v1',
+        materials = {'format': 'json',
             'baseline': {'utf8': item['request']['baseline_configuration']['utf8'],
                          'sha256': item['request']['baseline_configuration']['sha256']},
             'candidate': {'utf8': candidate_raw.decode(), 'sha256': _sha(candidate_raw)}}

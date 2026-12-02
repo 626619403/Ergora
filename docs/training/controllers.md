@@ -6,7 +6,7 @@ Start from [prepared original experiments](prepare-experiments.md). This page au
 
 ## Freeze finite candidates and budget policy
 
-On Linux/WSL2, save 1–32 prepared, not-yet-submitted original experiments as one complete [schema2 input](../../src/ergora/data/schemas/training-cycle-v2.json). The example selects full execution; bounded screen search additionally freezes its prepared search, diagnostics, analyst and supported CPU-resource selections. First obtain each experiment's complete manifest SHA with `training show`. Replace the two placeholders below with their respective 64-character lowercase SHAs and save as `cycle-request.json`. Experiment IDs must also match prepared originals:
+On Linux/WSL2, save 1–32 prepared, not-yet-submitted original experiments as one complete [schema2 input](../../src/ergora/data/schemas/training-cycle.json). The example selects full execution; bounded screen search additionally freezes its prepared search, diagnostics, analyst and supported CPU-resource selections. First obtain each experiment's complete manifest SHA with `training show`. Replace the two placeholders below with their respective 64-character lowercase SHAs and save as `cycle-request.json`. Experiment IDs must also match prepared originals:
 
 ```json
 {
@@ -91,7 +91,7 @@ ergora run training cycle-start my-project cycle-01 trial-a --authorization-sha2
 ergora run training submission my-project trial-a
 ```
 
-`training-budget-worker` is an optional independent service using application Python with Ergora and the Temporal extra installed. It consumes only `ergora-training-budget-v1`, checking complete original authorization, current project, original Experiment, live owner and computation deadline under the native registry lock before writing a request. Original `training-worker` and the old queue continue independently. If the budget worker is absent, requests remain in the new queue while the deadline owner still establishes the original fence; there is no old-queue fallback. Supervisor `RUNNING` only means the service process is alive; `submission.status=submitted` only means an original control-plane run ID was obtained.
+`training-budget-worker` is an optional independent service using application Python with Ergora and the Temporal extra installed. It consumes only `ergora-training-budget`, checking complete original authorization, current project, original Experiment, live owner and computation deadline under the native registry lock before writing a request. Original `training-worker` and the old queue continue independently. If the budget worker is absent, requests remain in the new queue while the deadline owner still establishes the original fence; there is no old-queue fallback. Supervisor `RUNNING` only means the service process is alive; `submission.status=submitted` only means an original control-plane run ID was obtained.
 
 `cycle-start` saves an immutable intent and budget reference through original `training start`, then confirms an independent supervisor process before the first attempt. The original attempt consumes that experiment's one-time start slot; failure, lost replies, NOT_FOUND, cancellation, changing cycles or restarting never returns it. Subsequent ordinary start/resume for the same intent automatically preserves budget binding; existing unbudgeted intents cannot be taken over. Unbound old start and manual run-local gain no automatic protection.
 
@@ -114,7 +114,7 @@ This provides budgeted submission and continuous control responsibility for one 
 
 ## Integration entry point for the independent cycle service
 
-`training-cycle-worker` serves the one current controller interface from the application environment and the selected native installation. It remains separate from the budget worker. The existing normal queue is `ergora-training-cycle-v3` and the stop queue is `ergora-training-cycle-stop-v3`; these are opaque current identities, not version-selection options.
+`training-cycle-worker` serves the one current controller interface from the application environment and the selected native installation. It remains separate from the budget worker. The existing normal queue is `ergora-training-cycle` and the stop queue is `ergora-training-cycle-stop`; these are opaque current identities, not version-selection options.
 
 ```bash
 ergora ops services start my-project temporal training-budget-worker training-cycle-worker --revision REVISION --timeout 60
@@ -124,13 +124,13 @@ ergora ops services logs my-project training-cycle-worker --bytes 4096
 
 | Current activity name | Role |
 | --- | --- |
-| `ergora.training_cycle.start.v4` | Consume only the frozen current candidate opportunity. |
-| `ergora.training_cycle.reconcile.v4` | Observe that original opportunity after a lost reply. |
-| `ergora.training_cycle.request-execution-or-observe.v4` | Request or observe the original managed execution. |
-| `ergora.training_cycle.observe-candidate.v4` | Read the original candidate facts. |
-| `ergora.training_cycle.collect-round.v4` | Collect the original full/trial evidence and fixed diagnostics. |
-| `ergora.training_cycle.reconcile-round.v4` | Reconcile that same collection operation. |
-| `ergora.training_cycle.stop.v4` | Publish the original stop veto, drain permits and observe cleanup. |
+| `ergora.training_cycle.start` | Consume only the frozen current candidate opportunity. |
+| `ergora.training_cycle.reconcile` | Observe that original opportunity after a lost reply. |
+| `ergora.training_cycle.request-execution-or-observe` | Request or observe the original managed execution. |
+| `ergora.training_cycle.observe-candidate` | Read the original candidate facts. |
+| `ergora.training_cycle.collect-round` | Collect the original full/trial evidence and fixed diagnostics. |
+| `ergora.training_cycle.reconcile-round` | Reconcile that same collection operation. |
+| `ergora.training_cycle.stop` | Publish the original stop veto, drain permits and observe cleanup. |
 
 Business input cannot self-assert workflow/run/namespace/attempt authority; SDK-owned context and original complete bindings remain required. Controller birth is schema5, while `cycle-authorize` remains the manual schema1 entry. Starting a service creates no experiment or runner. Historical records do not dispatch an old runtime through this worker.
 

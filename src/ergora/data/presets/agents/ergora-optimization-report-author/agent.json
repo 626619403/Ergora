@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "id": "ergora-evidence-report-author",
-  "version": "3.0.3",
-  "description": "Readonly selected concise optimization log: retained measured improvements, screened and deferred trials, capacity scope and original evidence in Markdown/static HTML.",
+  "id": "ergora-optimization-report-author",
+  "version": "1.0.0",
+  "description": "Readonly progressive optimization reports with source flow, comparable trial tables, full configurations and evidence-linked Markdown/static HTML.",
   "roles": [
     "implementer"
   ],
@@ -12,7 +12,7 @@
     "static-html-reports",
     "optimization-reporting",
     "comparison-contracts",
-    "concise-optimization-logs"
+    "configuration-progression"
   ],
   "backend": {
     "tool": "codex",
@@ -21,10 +21,10 @@
   },
   "resources": [
     {
-      "id": "ergora-evidence-report-author-instructions",
+      "id": "ergora-optimization-report-author-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "7956d6fbdc14835b8820b389f9435bfad4cbb028a2342031ed3aacc102a15d2b"
+      "sha256": "1ff334bf7fc91f7e691c18525f5d87232539f9a0e929b4894b864ec23a33fbeb"
     },
     {
       "id": "ergora-evidence-report-skill",
@@ -36,13 +36,13 @@
       "id": "ergora-optimization-report-skill",
       "kind": "skill",
       "path": "skills/ergora-optimization-report",
-      "digest": "e4302cbe836bc18f79c2e710a617389794376e771f52c7f2190728ce6d1fceeb"
+      "digest": "11167b9365a810be28ebe8fc1e4410055c7bca592be5bb474c4f4d6159055b62"
     },
     {
       "id": "ergora-optimization-report-template",
       "kind": "context",
       "path": "skills/ergora-optimization-report/assets/optimization-report-template.md",
-      "sha256": "df465e900b8f6b9cbf832e8aeb450bc75e0713571e915aad0de2b2c03e098638"
+      "sha256": "f6e372ccf09a837a5f54b16e734c2ceac3237936d329eb9df3847346409c3a6e"
     }
   ],
   "invocation_minimum": {

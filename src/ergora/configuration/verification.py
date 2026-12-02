@@ -90,7 +90,7 @@ def validate_checks(checks: dict, *, installation: Path | None = None, live: boo
     for ident, check in checks.items():
         _id(ident)
         _fields(check, ('format', 'coverage', 'entrypoint', 'source', 'runtime', 'candidate_paths', 'cases', 'wall_seconds'), 'Fixed check')
-        if check['format'] != 'fixed-text-observations-v1':
+        if check['format'] != 'fixed-text-observations':
             raise ValueError('Unsupported fixed verification format')
         if not isinstance(check['coverage'], str) or not check['coverage'].strip() or len(check['coverage']) > 4096:
             raise ValueError('Fixed verification requires an explicit bounded coverage obligation')
@@ -162,7 +162,7 @@ def snapshot(project: dict, *, revision: int | None = None) -> dict | None:
     if registration is None or 'trusted_checks' not in registration['definition']:
         return None
     checks = validate_checks(registration['definition']['trusted_checks'])
-    value = {'format': 'fixed-text-verification-v1', 'project': project['id'],
+    value = {'format': 'fixed-text-verification', 'project': project['id'],
              'project_revision': project['revision'] if revision is None else revision,
              'registration_sha256': registration['sha256'], 'checks': checks}
     return {**value, 'sha256': sha(value)}
@@ -172,7 +172,7 @@ def validate_snapshot(value: dict, *, owner: dict | None = None) -> dict:
     _fields(value, ('format', 'project', 'project_revision', 'registration_sha256', 'checks', 'sha256'), 'Fixed verification snapshot')
     _id(value['project'])
     _digest(value['registration_sha256'])
-    if (value['format'] != 'fixed-text-verification-v1' or type(value['project_revision']) is not int
+    if (value['format'] != 'fixed-text-verification' or type(value['project_revision']) is not int
             or value['project_revision'] < 1 or value['sha256'] != sha({key: item for key, item in value.items() if key != 'sha256'})):
         raise ValueError('Fixed verification snapshot identity mismatch')
     validate_checks(value['checks'])

@@ -133,7 +133,7 @@ def cycle_request_retention_main() -> None:
     protocol._exact(identity, ('protocol', 'operation_id', 'mode', 'control_home', 'project', 'cycle_id',
         'input_sha256', 'authorization_sha256', 'ordinal', 'parent'), 'Request retention identity')
     if (envelope['protocol'] != _REQUEST_RETENTION_PROTOCOL
-            or identity['protocol'] != 'ergora-training-cycle-operation-v3'
+            or identity['protocol'] != 'ergora-training-cycle-operation'
             or identity['mode'] not in (*protocol.CYCLE_WORK_MODES, 'reconcile-candidate', 'reconcile-controller')
             or not isinstance(identity['operation_id'], str) or re.fullmatch('[a-f0-9]{32}', identity['operation_id']) is None
             or (identity['mode'] in (*protocol.CYCLE_CANDIDATE_MODES, *protocol.CYCLE_MEASUREMENT_MODES)
@@ -141,7 +141,7 @@ def cycle_request_retention_main() -> None:
             or (identity['mode'] in ('prepare-controller', 'submit-controller', 'reconcile-controller')
                 and identity['ordinal'] is not None)
             or type(envelope['bytes']) is not int or envelope['bytes'] <= _CYCLE_LIMIT):
-        raise ValueError('Request retention requires an oversized original operation-v3 request')
+        raise ValueError('Request retention requires an oversized original operation request')
     for name, maximum in (('project', 63), ('cycle_id', 79)):
         if not isinstance(identity[name], str) or re.fullmatch(
                 '[A-Za-z0-9][A-Za-z0-9_-]{0,' + str(maximum) + '}', identity[name]) is None:
@@ -570,7 +570,7 @@ def _cycle_operation(payload: dict) -> dict:
     admission = protocol.CycleAdmission(directory, authorization)
     if authorization['sha256'] != identity['authorization_sha256']:
         raise ValueError('Cycle operation requires the complete original authorization SHA256')
-    if authorization['schema_version'] != 5 or identity['protocol'] != 'ergora-training-cycle-operation-v3':
+    if authorization['schema_version'] != 5 or identity['protocol'] != 'ergora-training-cycle-operation':
         raise ValueError('Cycle operation protocol differs from its complete original authorization')
     snapshot = _cycle_snapshot(directory, plan, authorization)
     mode = identity['mode']
@@ -1715,7 +1715,7 @@ async def stop_live_controller(home: Path, project_id: str, cycle_id: str, autho
     clock, policy = snapshot['budget']['clock'], snapshot['budget']['policy']
     if window is None:
         if activity_context is not None:
-            raise ValueError('V3 SDK stop requires its original activity deadline')
+            raise ValueError('SDK stop requires its original activity deadline')
         boot, ticks = budget_clock.read_clock()
         window = {'boot_id': boot, 'started_ns': ticks,
                   'deadline_ns': clock['boottime_ns'] + policy['wall_seconds'] * 1_000_000_000}
@@ -2101,14 +2101,14 @@ if workflow is not None:
 
         def __init__(self, original: dict):
             super().__init__(original)
-            self._input_protocol = 'ergora-training-cycle-v3'
+            self._input_protocol = 'ergora-training-cycle'
             self._activity_names = protocol.CYCLE_ACTIVITY_NAMES
-            self._normal_queue = protocol.CYCLE_TASK_QUEUE_V3
-            self._stop_queue = protocol.CYCLE_STOP_TASK_QUEUE_V3
+            self._normal_queue = protocol.CYCLE_TASK_QUEUE
+            self._stop_queue = protocol.CYCLE_STOP_TASK_QUEUE
             self._envelope_schema = 4
-            self._envelope_protocol = 'ergora-training-cycle-activity-v4'
+            self._envelope_protocol = 'ergora-training-cycle-activity'
             self._status_schema = 3
-            self._status_protocol = 'ergora-training-cycle-workflow-v3'
+            self._status_protocol = 'ergora-training-cycle-workflow'
             self._ordinal, self._confirmed = 0, 0
             self._bounded = False
             self._sequence = self._executed = self._skipped = self._promising = 0
@@ -2200,18 +2200,18 @@ if workflow is not None:
             self._capacity(value)
             protocol._exact(value, ('schema_version', 'protocol', 'action', 'status', 'workflow_input',
                 'controller', 'observation', 'inspection', 'operations', 'runtime_status', 'facts',
-                *(('search',) if action == 'stop' and 'search' in value else ())), 'V3 cycle envelope')
+                *(('search',) if action == 'stop' and 'search' in value else ())), 'Cycle envelope')
             if (type(value['schema_version']) is not int or value['schema_version'] != self._envelope_schema
                     or value['protocol'] != self._envelope_protocol or value['action'] != action
                     or value['status'] not in ('observed', 'unknown') or value['workflow_input'] != self._input):
-                raise ValueError('V3 activity lost its complete original wire or input')
+                raise ValueError('Cycle activity lost its complete original wire or input')
             controller = value['controller']
             protocol._exact(controller, ('workflow_id', 'run_id', 'intent_sha256'), 'Cycle controller projection')
             info = workflow.info()
             protocol._digest(controller['intent_sha256'])
             if (controller['workflow_id'] != info.workflow_id or controller['run_id'] != info.run_id
                     or (self._controller is not None and controller != self._controller)):
-                raise ValueError('V3 activity lost its original controller run')
+                raise ValueError('Cycle activity lost its original controller run')
             self._controller = controller
             observation = value['observation']
             protocol._exact(observation, ('total_remaining_seconds', 'boot_id', 'boottime_ns', 'observed_at'),
@@ -2238,9 +2238,9 @@ if workflow is not None:
                 raise ValueError('Stop observations cannot assert candidate acceptance')
             facts = value['facts']
             base = ('source_operation_id', 'budget', 'candidate', 'submission', 'execution', 'runtime', 'native', 'request_outcome')
-            protocol._exact(facts, (*base, 'selection', 'measurement'), 'V3 candidate facts')
+            protocol._exact(facts, (*base, 'selection', 'measurement'), 'Candidate facts')
             if not isinstance(value['operations'], list):
-                raise ValueError('V3 activity requires its complete operation records')
+                raise ValueError('Cycle activity requires its complete operation records')
             source_record = None
             for record in [value['inspection'], *value['operations']]:
                 protocol._exact(record, ('operation_id', 'mode', 'ordinal', 'operation_stopped',
@@ -2269,7 +2269,7 @@ if workflow is not None:
             if (source_record is None or source_record['mode'] not in modes
                     or type(source_record['ordinal']) is not int or source_record['ordinal'] != self._ordinal
                     or source_record['operation_stopped'] is not True or source_record['supervisor_returncode'] != 0):
-                raise ValueError('V3 facts have no matching completed original round operation')
+                raise ValueError('Cycle facts have no matching completed original round operation')
             selection = facts['selection']
             bounded = selection.get('execution_scope') == protocol.D_SCOPE
             protocol._exact(selection, ('count', 'common_sha256', 'measurement_sources_sha256',
@@ -2514,8 +2514,8 @@ if workflow is not None:
             return self.status()
 
 
-    @workflow.defn(name='TrainingCycleWorkflowV3')
-    class TrainingCycleWorkflowV3(_FiniteCycleWorkflow):
+    @workflow.defn(name='TrainingCycleWorkflow')
+    class TrainingCycleWorkflow(_FiniteCycleWorkflow):
         @workflow.init
         def __init__(self, original: dict):
             super().__init__(original)
@@ -2537,7 +2537,7 @@ def create_cycle_workflow():
     """Return the single current SDK class; saved histories are data only."""
     if workflow is None:
         raise RuntimeError('Training cycle Workflow requires ergora[temporal]')
-    return TrainingCycleWorkflowV3
+    return TrainingCycleWorkflow
 
 
 def create_cycle_activities(client, *, normal_permit: asyncio.Semaphore | None=None, stop_permit: asyncio.Semaphore | None=None):
@@ -2545,7 +2545,7 @@ def create_cycle_activities(client, *, normal_permit: asyncio.Semaphore | None=N
     from temporalio import activity
     from temporalio.exceptions import ApplicationError, CancelledError
     names = protocol.cycle_activity_names()
-    input_protocol = 'ergora-training-cycle-v3'
+    input_protocol = 'ergora-training-cycle'
 
     async def source_context(action, request):
         await _cycle_capacity(request, client.data_converter)
@@ -2613,7 +2613,7 @@ def create_cycle_activities(client, *, normal_permit: asyncio.Semaphore | None=N
         if outcome.get('status') == 'capacity_exceeded' or any(item.get('status') == 'capacity_exceeded' for item in outcome.get('operations', [])):
             logging.error('Complete cycle operation capacity failure; outcome: %s; operations: %s', outcome, records)
             raise ApplicationError('Complete original operation result exceeded its frame capacity', type='cycle_activity_capacity_exceeded', non_retryable=True)
-        envelope = {'schema_version': 4, 'protocol': 'ergora-training-cycle-activity-v4', 'action': action, 'status': 'observed' if inspection['status'] == 'inspected' and outcome.get('status') != 'unknown' else 'unknown', 'workflow_input': original, 'controller': inspection.get('controller'), 'observation': inspection.get('observation'), 'inspection': records[0], 'operations': records[1:], 'runtime_status': outcome.get('runtime_status', inspection.get('runtime_status', 'not_queried'))}
+        envelope = {'schema_version': 4, 'protocol': 'ergora-training-cycle-activity', 'action': action, 'status': 'observed' if inspection['status'] == 'inspected' and outcome.get('status') != 'unknown' else 'unknown', 'workflow_input': original, 'controller': inspection.get('controller'), 'observation': inspection.get('observation'), 'inspection': records[0], 'operations': records[1:], 'runtime_status': outcome.get('runtime_status', inspection.get('runtime_status', 'not_queried'))}
         envelope['facts'] = None if action == 'stop' else outcome.get('facts')
         if action == 'stop' and outcome.get('search') is not None:
             envelope['search'] = outcome['search']
@@ -2641,7 +2641,7 @@ def create_cycle_activities(client, *, normal_permit: asyncio.Semaphore | None=N
                     if remaining is not None and remaining < 1:
                         raise ApplicationError('Original SDK activity allowance cannot admit a cold observation', type='cycle_activity_request_rejected', non_retryable=True)
                     if remaining is None:
-                        raise ApplicationError('V3 requires its original SDK activity deadline', type='cycle_activity_request_rejected', non_retryable=True)
+                        raise ApplicationError('Cycle activity requires its original SDK activity deadline', type='cycle_activity_request_rejected', non_retryable=True)
                     activity_seconds = remaining
                     window = {'boot_id': boot, 'started_ns': ticks, 'deadline_ns': ticks + int(activity_seconds * 1000000000)}
                     sdk_timeout = asyncio.timeout_at(loop_started + remaining)
@@ -2666,7 +2666,7 @@ def create_cycle_activities(client, *, normal_permit: asyncio.Semaphore | None=N
                 except CancelledError:
                     raise
                 except Exception as error:
-                    logging.exception('Complete original V3 cycle activity failure')
+                    logging.exception('Complete original cycle activity failure')
                     error_type = 'cycle_activity_capacity_exceeded' if isinstance(error, _CycleCapacityError) else error.type if isinstance(error, ApplicationError) and error.type in ('cycle_activity_request_rejected', 'cycle_activity_capacity_exceeded') else 'cycle_activity_failed'
                     message = {'cycle_activity_request_rejected': 'Cycle activity request rejected', 'cycle_activity_capacity_exceeded': 'Complete cycle activity capacity exceeded', 'cycle_activity_failed': 'Cycle activity failed'}[error_type]
                     raise ApplicationError(message, type=error_type, non_retryable=True) from None
@@ -2715,11 +2715,11 @@ async def _serve_cycle() -> None:
         client = Client(**config)
         normal_permit, stop_permit = asyncio.Semaphore(1), asyncio.Semaphore(1)
         activities = create_cycle_activities(client, normal_permit=normal_permit, stop_permit=stop_permit)
-        normal = Worker(client, task_queue=protocol.CYCLE_TASK_QUEUE_V3,
+        normal = Worker(client, task_queue=protocol.CYCLE_TASK_QUEUE,
             workflows=[create_cycle_workflow()], activities=[activities[action] for action in
                 protocol.cycle_activity_names() if action != 'stop'], max_concurrent_activities=1,
             graceful_shutdown_timeout=timedelta(0), on_fatal_error=fatal)
-        stop = Worker(client, task_queue=protocol.CYCLE_STOP_TASK_QUEUE_V3,
+        stop = Worker(client, task_queue=protocol.CYCLE_STOP_TASK_QUEUE,
             activities=[activities['stop']], max_concurrent_activities=1,
             graceful_shutdown_timeout=timedelta(0), on_fatal_error=fatal)
         workers.extend((normal, stop))
@@ -2894,7 +2894,7 @@ async def _cleanup(budget, context: dict) -> dict:
 def budget_main() -> None:
     """Dedicated budget process; preserve the original submission context and records."""
     payload = json.load(sys.stdin)
-    if payload.get('protocol') == 'ergora-training-cycle-root-v1':
+    if payload.get('protocol') == 'ergora-training-cycle-root':
         if len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8')) > _CYCLE_LIMIT:
             raise ValueError('Complete controller root request exceeds 32 KiB')
         result = _controller_owner(payload, operation_factory=_Submission)

@@ -1,0 +1,707 @@
+"""Declarative Autopilot configuration parsing and reusable profile storage."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ergora.configuration import catalog
+from ergora.storage.assets import (
+    canonical_json_bytes,
+    canonical_sha256,
+    check_document_tree,
+    is_link,
+    parse_json,
+    read_regular_bytes,
+    relative_input_path,
+    write_atomic_bytes,
+)
+from ergora.storage.state import State, file_lock, now
+
+FINAL_ACCEPT_GATE = "final_accept"
+MAX_CONFIG_BYTES = 262_144
+MAX_EXTRA_BYTES = 65_536
+MAX_CONTEXT_FILES = 32
+VALID_MODES = frozenset({"text-only", "task-mcp"})
+VALID_GATE_MODES = frozenset({"auto", "human"})
+VALID_CHECKPOINT_WHEN = frozenset({"before", "after", "both"})
+VALID_EFFORTS = frozenset({
+    level for _, levels in catalog.TOOL_EFFORT_SPECS.values() for level in levels
+})
+
+DEFAULT_WALL_SECONDS = 1800
+DEFAULT_LEAF_TIMEOUT_SECONDS = 300
+DEFAULT_MAX_ROUNDS = 3
+DEFAULT_MAX_PROMPT_BYTES = 131_072
+
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_NODE_TARGET_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
+_ACRONYM_BOUNDARY_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+_DISALLOWED_KEY_EXACT = frozenset({"token", "tokens"})
+_DISALLOWED_KEY_SEGMENTS = (
+    "api_key",
+    "apikey",
+    "access_key",
+    "secret_key",
+    "private_key",
+    "secret",
+    "password",
+    "passwd",
+    "passphrase",
+    "credential",
+    "authorization",
+    "bearer",
+    "auth_token",
+    "access_token",
+    "api_token",
+    "refresh_token",
+    "bearer_token",
+    "id_token",
+    "session_token",
+    "oauth_token",
+    "hf_token",
+    "github_token",
+    "gitlab_token",
+    "client_secret",
+)
+_DISALLOWED_KEY_SEGMENT_RE = re.compile(
+    r"_(?:" + "|".join(re.escape(marker) + r"s?" for marker in _DISALLOWED_KEY_SEGMENTS) + r")_"
+)
+
+_TOP_LEVEL_KEYS = frozenset({
+    "schema_version",
+    "name",
+    "description",
+    "project",
+    "workflow",
+    "workflow_version",
+    "goal",
+    "mode",
+    "budget",
+    "routing",
+    "default_gate",
+    "human_gates",
+    "checkpoints",
+    "auto_accept",
+    "inputs",
+})
+_BUDGET_KEYS = frozenset({
+    "wall_seconds",
+    "leaf_timeout_seconds",
+    "max_rounds",
+    "max_prompt_bytes",
+    "checkpoint_ttl_seconds",
+})
+_ROUTING_KEYS = frozenset({
+    "backend",
+    "model",
+    "effort",
+    "routing_profile",
+    "use_project_bindings",
+    "codex_config",
+    "review_backend",
+    "review_model",
+    "review_effort",
+    "allow_provider_switch",
+    "backend_reason",
+})
+_INPUT_KEYS = frozenset({"task_text", "task_file", "context_files", "extra"})
+_CHECKPOINT_SPEC_KEYS = frozenset({"mode", "when"})
+
+
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that rejects aliases/anchors, duplicate keys, and non-string keys."""
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        if self.check_event(yaml.AliasEvent) or getattr(self.peek_event(), "anchor", None) is not None:
+            raise ValueError("YAML aliases and anchors are not allowed in Autopilot configs")
+        return super().compose_node(parent, index)
+
+
+def _construct_unique_mapping(
+    loader: _UniqueKeySafeLoader,
+    node: yaml.nodes.MappingNode,
+    deep: bool = False,
+) -> dict[str, Any]:
+    mapping: dict[str, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if not isinstance(key, str):
+            raise ValueError(f"Autopilot YAML keys must be strings, got {type(key).__name__}")
+        if key in mapping:
+            raise ValueError(f"Duplicate YAML key in Autopilot config: {key}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeySafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+def ensure_safe_dir(path: Path, *, create: bool, label: str = "Autopilot") -> Path:
+    """Verify a real non-symlink directory, creating it atomically with 0o700 if requested."""
+    if not create:
+        if (path.exists() or path.is_symlink()) and (is_link(path) or not path.is_dir()):
+            raise ValueError(f"{label} storage path must be a real directory: {path.name}")
+        return path
+    try:
+        path.mkdir(mode=0o700, exist_ok=False)
+        if os.name != "nt":
+            os.chmod(path, 0o700)
+        return path
+    except FileExistsError:
+        if is_link(path) or not path.is_dir():
+            raise ValueError(f"{label} storage path must be a real directory: {path.name}") from None
+        return path
+
+
+def validate_profile_name(name: str) -> str:
+    """Validate a saved Autopilot profile name."""
+    if not isinstance(name, str) or _NAME_RE.fullmatch(name) is None:
+        raise ValueError(
+            "Autopilot profile name must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        )
+    return name
+
+
+def validate_checkpoint_target(target: str) -> str:
+    """Validate a checkpoint node target path, suffix, or ``final_accept``."""
+    if not isinstance(target, str) or not target or len(target) > 256:
+        raise ValueError("Checkpoint target must be a non-empty string up to 256 characters")
+    if target == FINAL_ACCEPT_GATE:
+        return target
+    if _NODE_TARGET_RE.fullmatch(target) is None or any(part in (".", "..") for part in target.split("/")):
+        raise ValueError(f"Invalid checkpoint node target: {target!r}")
+    return target
+
+
+def _looks_like_credential_key(key: str) -> bool:
+    split = _ACRONYM_BOUNDARY_RE.sub(r"\1_\2", key.strip())
+    camel = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", split)
+    norm = _NON_ALNUM_RE.sub("_", camel.lower()).strip("_")
+    if not norm:
+        return False
+    if norm in _DISALLOWED_KEY_EXACT:
+        return True
+    return _DISALLOWED_KEY_SEGMENT_RE.search(f"_{norm}_") is not None
+
+
+def _validate_mapping_children(mapping: dict[Any, Any], path: str, pending: list[tuple[Any, str]]) -> None:
+    for key, child in mapping.items():
+        if not isinstance(key, str):
+            raise ValueError(f"{path} keys must be strings")
+        if _looks_like_credential_key(key):
+            raise ValueError(
+                f"Autopilot configs must not embed secret or credential fields: {path}.{key}"
+            )
+        pending.append((child, f"{path}.{key}"))
+
+
+def _validate_finite_json_tree(value: Any, label: str) -> None:
+    pending: list[tuple[Any, str]] = [(value, label)]
+    while pending:
+        current, path = pending.pop()
+        if isinstance(current, dict):
+            _validate_mapping_children(current, path, pending)
+        elif isinstance(current, list):
+            pending.extend((child, f"{path}[{idx}]") for idx, child in enumerate(current))
+        elif current is None or type(current) in (bool, int, str) or (type(current) is float and math.isfinite(current)):
+            continue
+        elif type(current) is float:
+            raise ValueError(f"Non-finite floating-point value in {path}")
+        else:
+            raise ValueError(
+                f"Unsupported non-JSON value type {type(current).__name__} in {path}; use plain JSON primitives"
+            )
+
+
+def _check_allowed_keys(mapping: dict[str, Any], allowed: frozenset[str], label: str) -> None:
+    unknown = sorted(set(mapping) - allowed)
+    if unknown:
+        raise ValueError(f"Unknown key(s) in {label}: {', '.join(unknown)}")
+
+
+def _require_str(value: Any, label: str, *, max_len: int = 4096) -> str:
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ValueError(f"{label} must be a non-empty string without NUL bytes")
+    cleaned = value.strip()
+    if len(cleaned) > max_len:
+        raise ValueError(f"{label} exceeds maximum length of {max_len} characters")
+    return cleaned
+
+
+def _optional_str(value: Any, label: str, *, max_len: int = 4096, allow_newlines: bool = False) -> str | None:
+    if value is None:
+        return None
+    cleaned = _require_str(value, label, max_len=max_len)
+    if not allow_newlines and ("\n" in cleaned or "\r" in cleaned):
+        raise ValueError(f"{label} must be a single line")
+    return cleaned
+
+
+def _require_bool(value: Any, label: str) -> bool:
+    if type(value) is not bool:
+        raise ValueError(f"{label} must be a boolean")
+    return value
+
+
+def _require_int_range(value: Any, label: str, minimum: int, maximum: int) -> int:
+    if type(value) is not int or not (minimum <= value <= maximum):
+        raise ValueError(f"{label} must be an integer between {minimum} and {maximum}")
+    return value
+
+
+def _normalize_budget(raw: Any) -> dict[str, int | None]:
+    if raw is None:
+        return {
+            "wall_seconds": DEFAULT_WALL_SECONDS,
+            "leaf_timeout_seconds": DEFAULT_LEAF_TIMEOUT_SECONDS,
+            "max_rounds": DEFAULT_MAX_ROUNDS,
+            "max_prompt_bytes": DEFAULT_MAX_PROMPT_BYTES,
+            "checkpoint_ttl_seconds": None,
+        }
+    if not isinstance(raw, dict):
+        raise ValueError("Autopilot budget must be a mapping")
+    _check_allowed_keys(raw, _BUDGET_KEYS, "budget")
+    wall = _require_int_range(raw.get("wall_seconds", DEFAULT_WALL_SECONDS), "budget.wall_seconds", 10, 86_400)
+    default_leaf = min(DEFAULT_LEAF_TIMEOUT_SECONDS, wall)
+    leaf = _require_int_range(
+        raw.get("leaf_timeout_seconds", default_leaf),
+        "budget.leaf_timeout_seconds",
+        1,
+        3600,
+    )
+    if leaf > wall:
+        raise ValueError("budget.leaf_timeout_seconds must not exceed budget.wall_seconds")
+    rounds = _require_int_range(raw.get("max_rounds", DEFAULT_MAX_ROUNDS), "budget.max_rounds", 1, 20)
+    max_prompt = _require_int_range(
+        raw.get("max_prompt_bytes", DEFAULT_MAX_PROMPT_BYTES),
+        "budget.max_prompt_bytes",
+        1024,
+        262_144,
+    )
+    ttl_raw = raw.get("checkpoint_ttl_seconds")
+    ttl = (
+        None
+        if ttl_raw is None
+        else _require_int_range(ttl_raw, "budget.checkpoint_ttl_seconds", 1, 604_800)
+    )
+    return {
+        "wall_seconds": wall,
+        "leaf_timeout_seconds": leaf,
+        "max_rounds": rounds,
+        "max_prompt_bytes": max_prompt,
+        "checkpoint_ttl_seconds": ttl,
+    }
+
+
+def _normalize_routing(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {
+            "backend": None,
+            "model": None,
+            "effort": None,
+            "routing_profile": None,
+            "use_project_bindings": False,
+            "codex_config": None,
+            "review_backend": None,
+            "review_model": None,
+            "review_effort": None,
+            "allow_provider_switch": False,
+            "backend_reason": None,
+        }
+    if not isinstance(raw, dict):
+        raise ValueError("Autopilot routing must be a mapping")
+    _check_allowed_keys(raw, _ROUTING_KEYS, "routing")
+    effort = _optional_str(raw.get("effort"), "routing.effort", max_len=32)
+    if effort is not None and effort not in VALID_EFFORTS:
+        raise ValueError(f"routing.effort must be one of {sorted(VALID_EFFORTS)}")
+    review_effort = _optional_str(raw.get("review_effort"), "routing.review_effort", max_len=32)
+    if review_effort is not None and review_effort not in VALID_EFFORTS:
+        raise ValueError(f"routing.review_effort must be one of {sorted(VALID_EFFORTS)}")
+    allow_switch = _require_bool(raw.get("allow_provider_switch", False), "routing.allow_provider_switch")
+    backend_reason = _optional_str(raw.get("backend_reason"), "routing.backend_reason", max_len=512)
+    if allow_switch and backend_reason is None:
+        raise ValueError("routing.allow_provider_switch requires a non-empty routing.backend_reason")
+    return {
+        "backend": _optional_str(raw.get("backend"), "routing.backend", max_len=64),
+        "model": _optional_str(raw.get("model"), "routing.model", max_len=128),
+        "effort": effort,
+        "routing_profile": _optional_str(raw.get("routing_profile"), "routing.routing_profile", max_len=64),
+        "use_project_bindings": _require_bool(
+            raw.get("use_project_bindings", False),
+            "routing.use_project_bindings",
+        ),
+        "codex_config": _optional_str(raw.get("codex_config"), "routing.codex_config", max_len=1024),
+        "review_backend": _optional_str(raw.get("review_backend"), "routing.review_backend", max_len=64),
+        "review_model": _optional_str(raw.get("review_model"), "routing.review_model", max_len=128),
+        "review_effort": review_effort,
+        "allow_provider_switch": allow_switch,
+        "backend_reason": backend_reason,
+    }
+
+
+def normalize_checkpoint_spec(target: str, spec: Any) -> dict[str, str]:
+    """Normalize a single node checkpoint entry into ``{mode, when}``."""
+    canonical_target = validate_checkpoint_target(target)
+    default_when = "after" if canonical_target == FINAL_ACCEPT_GATE else "before"
+    if isinstance(spec, str):
+        mode, when = spec.strip(), default_when
+    elif isinstance(spec, dict):
+        _check_allowed_keys(spec, _CHECKPOINT_SPEC_KEYS, f"checkpoints[{canonical_target}]")
+        mode = _require_str(spec.get("mode"), f"checkpoints[{canonical_target}].mode", max_len=16)
+        when = _optional_str(spec.get("when"), f"checkpoints[{canonical_target}].when", max_len=16) or default_when
+    else:
+        raise ValueError(f"Checkpoint for {canonical_target!r} must be 'auto', 'human', or a mapping")
+    if mode not in VALID_GATE_MODES:
+        raise ValueError(f"Checkpoint mode for {canonical_target!r} must be 'auto' or 'human'")
+    if when not in VALID_CHECKPOINT_WHEN:
+        raise ValueError(f"Checkpoint timing for {canonical_target!r} must be 'before', 'after', or 'both'")
+    if canonical_target == FINAL_ACCEPT_GATE and when != "after":
+        raise ValueError("final_accept checkpoint timing must be 'after'")
+    return {"mode": mode, "when": when}
+
+
+def _apply_checkpoint_mapping(
+    result: dict[str, dict[str, str]],
+    checkpoints_raw: dict[Any, Any],
+    from_human_gates: set[str],
+    auto_accept_explicit: bool,
+    auto_accept: bool,
+) -> None:
+    for target, spec in checkpoints_raw.items():
+        canonical = validate_checkpoint_target(target)
+        normalized = normalize_checkpoint_spec(canonical, spec)
+        if canonical in from_human_gates and normalized["mode"] != "human":
+            raise ValueError(
+                f"Conflicting policy: {canonical!r} is listed in human_gates but set to {normalized['mode']!r} in checkpoints"
+            )
+        if canonical == FINAL_ACCEPT_GATE and auto_accept_explicit:
+            expected_mode = "auto" if auto_accept else "human"
+            if normalized["mode"] != expected_mode:
+                raise ValueError(
+                    f"Conflicting policy: auto_accept={auto_accept} conflicts with checkpoints.final_accept={normalized['mode']}"
+                )
+        result[canonical] = normalized
+
+
+def _normalize_checkpoints(
+    human_gates: Any,
+    checkpoints_raw: Any,
+    auto_accept: bool,
+    *,
+    auto_accept_explicit: bool,
+) -> tuple[dict[str, dict[str, str]], bool]:
+    result: dict[str, dict[str, str]] = {
+        FINAL_ACCEPT_GATE: {"mode": "auto" if auto_accept else "human", "when": "after"},
+    }
+    from_human_gates: set[str] = set()
+    if human_gates is not None:
+        if not isinstance(human_gates, list):
+            raise ValueError("human_gates must be a list of node targets")
+        for entry in human_gates:
+            target = validate_checkpoint_target(entry)
+            if target == FINAL_ACCEPT_GATE and auto_accept:
+                raise ValueError("Conflicting policy: auto_accept=true cannot be combined with final_accept in human_gates")
+            result[target] = normalize_checkpoint_spec(target, "human")
+            from_human_gates.add(target)
+    if checkpoints_raw is not None:
+        if not isinstance(checkpoints_raw, dict):
+            raise ValueError("checkpoints must be a mapping from node target to gate specification")
+        _apply_checkpoint_mapping(result, checkpoints_raw, from_human_gates, auto_accept_explicit, auto_accept)
+    effective_auto_accept = result[FINAL_ACCEPT_GATE]["mode"] == "auto"
+    return result, effective_auto_accept
+
+
+def _normalize_inputs(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {"task_text": None, "task_file": None, "context_files": [], "extra": {}}
+    if not isinstance(raw, dict):
+        raise ValueError("Autopilot inputs must be a mapping")
+    _check_allowed_keys(raw, _INPUT_KEYS, "inputs")
+    task_file = _optional_str(raw.get("task_file"), "inputs.task_file", max_len=1024)
+    if task_file is not None:
+        task_file = relative_input_path(task_file)
+    context_raw = raw.get("context_files", [])
+    if not isinstance(context_raw, list) or len(context_raw) > MAX_CONTEXT_FILES:
+        raise ValueError(f"inputs.context_files must be a list of at most {MAX_CONTEXT_FILES} paths")
+    context_files: list[str] = []
+    for item in context_raw:
+        text = _optional_str(item, "inputs.context_files[]", max_len=1024)
+        if text is None:
+            raise ValueError("inputs.context_files cannot contain null entries")
+        context_files.append(relative_input_path(text))
+    extra_raw = raw.get("extra", {})
+    if not isinstance(extra_raw, dict):
+        raise ValueError("inputs.extra must be a mapping")
+    try:
+        encoded_extra = canonical_json_bytes(extra_raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"inputs.extra must contain finite JSON values: {error}") from error
+    if len(encoded_extra) > MAX_EXTRA_BYTES:
+        raise ValueError(f"inputs.extra exceeds serialized limit of {MAX_EXTRA_BYTES} bytes")
+    return {
+        "task_text": _optional_str(raw.get("task_text"), "inputs.task_text", max_len=65_536, allow_newlines=True),
+        "task_file": task_file,
+        "context_files": context_files,
+        "extra": extra_raw,
+    }
+
+
+def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict[str, Any]:
+    """Validate and canonicalize an Autopilot configuration mapping."""
+    if not isinstance(raw, dict):
+        raise ValueError("Autopilot configuration must be a mapping")
+    check_document_tree(raw, "Autopilot config")
+    _validate_finite_json_tree(raw, "config")
+    _check_allowed_keys(raw, _TOP_LEVEL_KEYS, "Autopilot config")
+    schema_version = raw.get("schema_version", 1)
+    if type(schema_version) is not int or schema_version != 1:
+        raise ValueError("Autopilot config schema_version must be 1")
+    name = raw.get("name")
+    validated_name = validate_profile_name(name) if name is not None else None
+    project = _require_str(raw.get("project"), "project", max_len=128)
+    if "\n" in project or "\r" in project or "/" in project or "\\" in project:
+        raise ValueError("project must be a valid project ID")
+    workflow = _require_str(raw.get("workflow"), "workflow", max_len=128)
+    if "\n" in workflow or "\r" in workflow:
+        raise ValueError("workflow must be a single-line preset or workflow ID")
+    mode = _optional_str(raw.get("mode"), "mode", max_len=32) or "text-only"
+    if mode not in VALID_MODES:
+        raise ValueError(f"mode must be one of {sorted(VALID_MODES)}")
+    default_gate = _optional_str(raw.get("default_gate"), "default_gate", max_len=16) or "auto"
+    if default_gate not in VALID_GATE_MODES:
+        raise ValueError("default_gate must be 'auto' or 'human'")
+    auto_accept_explicit = "auto_accept" in raw
+    auto_accept = _require_bool(raw.get("auto_accept", False), "auto_accept")
+    checkpoints, effective_auto_accept = _normalize_checkpoints(
+        raw.get("human_gates"),
+        raw.get("checkpoints"),
+        auto_accept,
+        auto_accept_explicit=auto_accept_explicit,
+    )
+    goal = _optional_str(raw.get("goal"), "goal", max_len=16_384, allow_newlines=True)
+    inputs = _normalize_inputs(raw.get("inputs"))
+    if require_goal and goal is None and inputs["task_text"] is None and inputs["task_file"] is None:
+        raise ValueError("Autopilot run requires a goal, inputs.task_text, or inputs.task_file")
+    return {
+        "schema_version": 1,
+        "name": validated_name,
+        "description": _optional_str(raw.get("description"), "description", max_len=512),
+        "project": project,
+        "workflow": workflow,
+        "workflow_version": _optional_str(raw.get("workflow_version"), "workflow_version", max_len=64),
+        "goal": goal,
+        "mode": mode,
+        "default_gate": default_gate,
+        "auto_accept": effective_auto_accept,
+        "budget": _normalize_budget(raw.get("budget")),
+        "routing": _normalize_routing(raw.get("routing")),
+        "checkpoints": checkpoints,
+        "inputs": inputs,
+    }
+
+
+def parse_config_bytes(raw: bytes, suffix: str, *, require_goal: bool = False) -> dict[str, Any]:
+    """Parse YAML, TOML, or JSON config bytes into a normalized Autopilot config."""
+    ext = suffix.lower()
+    text = raw.decode("utf-8-sig")
+    if ext in (".yaml", ".yml"):
+        try:
+            loaded = yaml.load(text, Loader=_UniqueKeySafeLoader)  # noqa: S506  # SafeLoader subclass
+        except (yaml.YAMLError, RecursionError) as error:
+            raise ValueError(f"Invalid YAML in Autopilot config: {error}") from error
+    elif ext == ".toml":
+        try:
+            loaded = tomllib.loads(text)
+        except (tomllib.TOMLDecodeError, RecursionError) as error:
+            raise ValueError(f"Invalid TOML in Autopilot config: {error}") from error
+    elif ext == ".json":
+        try:
+            loaded = parse_json(text, "Autopilot config", finite=True, bounded=True)
+        except (json.JSONDecodeError, RecursionError) as error:
+            raise ValueError(f"Invalid JSON in Autopilot config: {error}") from error
+    else:
+        raise ValueError(f"Unsupported Autopilot config extension {ext!r}; use .yaml, .yml, .toml, or .json")
+    if not isinstance(loaded, dict):
+        raise ValueError("Autopilot config file must decode to a mapping")
+    return normalize_config(loaded, require_goal=require_goal)
+
+
+def load_config_file(path: Path, *, require_goal: bool = False) -> dict[str, Any]:
+    """Read and validate an Autopilot YAML/TOML/JSON config file safely."""
+    resolved = path.expanduser()
+    raw = read_regular_bytes(resolved, max_bytes=MAX_CONFIG_BYTES)
+    return parse_config_bytes(raw, resolved.suffix, require_goal=require_goal)
+
+
+def autopilot_root(state: State, *, create: bool = False) -> Path:
+    """Return the verified ``$ERGORA_HOME/autopilot`` directory."""
+    return ensure_safe_dir(state.root / "autopilot", create=create, label="Autopilot")
+
+
+def _profiles_dir(state: State, *, create: bool = False) -> Path:
+    base = autopilot_root(state, create=create)
+    return ensure_safe_dir(base / "profiles", create=create, label="Autopilot profiles")
+
+
+def _profile_path(state: State, name: str, *, create_dir: bool = False) -> Path:
+    safe_name = validate_profile_name(name)
+    directory = _profiles_dir(state, create=create_dir)
+    candidate = directory / f"{safe_name}.json"
+    if candidate.parent != directory:
+        raise ValueError("Invalid Autopilot profile path")
+    return candidate
+
+
+def save_profile(
+    state: State,
+    name: str,
+    raw_config: dict[str, Any],
+    *,
+    overwrite: bool = True,
+) -> dict[str, Any]:
+    """Persist a validated reusable Autopilot configuration profile."""
+    safe_name = validate_profile_name(name)
+    normalized = normalize_config({**raw_config, "name": safe_name}, require_goal=False)
+    digest = canonical_sha256(normalized)
+    record = {
+        "schema_version": 1,
+        "kind": "autopilot-profile",
+        "name": safe_name,
+        "saved_at": now(),
+        "config_sha256": digest,
+        "config": normalized,
+    }
+    encoded = canonical_json_bytes(record) + b"\n"
+    if len(encoded) > MAX_CONFIG_BYTES:
+        raise ValueError(f"Serialized Autopilot profile exceeds {MAX_CONFIG_BYTES} byte limit")
+    directory = _profiles_dir(state, create=True)
+    target = _profile_path(state, safe_name, create_dir=True)
+    with file_lock(directory / ".profiles.lock"):
+        if not overwrite and (target.exists() or target.is_symlink()):
+            raise ValueError(f"Autopilot profile already exists: {safe_name}")
+        write_atomic_bytes(target, encoded, mode=0o600, exclusive=not overwrite)
+    return {**record, "path": str(target)}
+
+
+def _read_profile_record(path: Path, expected_name: str) -> dict[str, Any]:
+    raw = read_regular_bytes(path, max_bytes=MAX_CONFIG_BYTES)
+    try:
+        record = parse_json(raw.decode("utf-8"), f"Autopilot profile {expected_name}", finite=True, bounded=True)
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
+        raise ValueError(f"Corrupted Autopilot profile record {expected_name}: {error}") from error
+    if (
+        not isinstance(record, dict)
+        or record.get("kind") != "autopilot-profile"
+        or record.get("schema_version") != 1
+        or not isinstance(record.get("saved_at"), str)
+        or not record["saved_at"].strip()
+    ):
+        raise ValueError(f"Corrupted Autopilot profile record: {expected_name}")
+    if record.get("name") != expected_name:
+        raise ValueError(f"Autopilot profile name mismatch on disk: {expected_name}")
+    config = normalize_config(record.get("config", {}), require_goal=False)
+    expected_digest = canonical_sha256(config)
+    if record.get("config_sha256") != expected_digest:
+        raise ValueError(f"Autopilot profile digest mismatch: {expected_name}")
+    return {**record, "config": config, "path": str(path)}
+
+
+def load_profile(state: State, name: str) -> dict[str, Any]:
+    """Load and verify a saved Autopilot configuration profile by name."""
+    safe_name = validate_profile_name(name)
+    path = _profile_path(state, safe_name, create_dir=False)
+    if not path.exists() and not path.is_symlink():
+        raise ValueError(f"Unknown Autopilot profile: {safe_name}")
+    return _read_profile_record(path, safe_name)
+
+
+def list_profiles(state: State) -> list[dict[str, Any]]:
+    """List valid saved Autopilot profiles sorted by name, skipping corrupted entries safely."""
+    directory = _profiles_dir(state, create=False)
+    if not directory.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    for path in sorted(directory.glob("*.json")):
+        if path.name.startswith("."):
+            continue
+        name = path.stem
+        try:
+            validate_profile_name(name)
+            record = _read_profile_record(path, name)
+        except (OSError, ValueError):
+            continue
+        cfg = record["config"]
+        entries.append({
+            "name": name,
+            "project": cfg["project"],
+            "workflow": cfg["workflow"],
+            "mode": cfg["mode"],
+            "default_gate": cfg["default_gate"],
+            "human_checkpoints": sorted(k for k, v in cfg["checkpoints"].items() if v["mode"] == "human"),
+            "saved_at": record["saved_at"],
+            "config_sha256": record["config_sha256"],
+        })
+    return entries
+
+
+def delete_profile(state: State, name: str) -> dict[str, Any]:
+    """Remove a saved Autopilot configuration profile."""
+    safe_name = validate_profile_name(name)
+    directory = _profiles_dir(state, create=False)
+    if not directory.exists():
+        raise ValueError(f"Unknown Autopilot profile: {safe_name}")
+    target = _profile_path(state, safe_name, create_dir=False)
+    with file_lock(directory / ".profiles.lock"):
+        if not target.exists() and not target.is_symlink():
+            raise ValueError(f"Unknown Autopilot profile: {safe_name}")
+        if is_link(target):
+            raise ValueError(f"Refusing symlink profile path: {safe_name}")
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            raise ValueError(f"Unknown Autopilot profile: {safe_name}") from None
+    return {"deleted": True, "name": safe_name}
+
+
+def export_profile_yaml(profile: dict[str, Any]) -> str:
+    """Render a saved profile or normalized config as clean human-editable YAML."""
+    cfg = profile["config"] if "config" in profile and profile.get("kind") == "autopilot-profile" else profile
+    normalized = normalize_config(cfg, require_goal=False)
+    clean: dict[str, Any] = {
+        "project": normalized["project"],
+        "workflow": normalized["workflow"],
+    }
+    if normalized["workflow_version"]:
+        clean["workflow_version"] = normalized["workflow_version"]
+    if normalized["name"]:
+        clean["name"] = normalized["name"]
+    if normalized["description"]:
+        clean["description"] = normalized["description"]
+    if normalized["goal"]:
+        clean["goal"] = normalized["goal"]
+    clean["mode"] = normalized["mode"]
+    clean["default_gate"] = normalized["default_gate"]
+    clean["auto_accept"] = normalized["auto_accept"]
+    clean["budget"] = normalized["budget"]
+    routing = {k: v for k, v in normalized["routing"].items() if v not in (None, False)}
+    if routing:
+        clean["routing"] = routing
+    clean["checkpoints"] = normalized["checkpoints"]
+    inputs = {k: v for k, v in normalized["inputs"].items() if v not in (None, [], {})}
+    if inputs:
+        clean["inputs"] = inputs
+    return yaml.safe_dump(clean, sort_keys=False, allow_unicode=True)

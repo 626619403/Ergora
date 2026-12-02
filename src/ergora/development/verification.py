@@ -127,7 +127,7 @@ def subject(document: dict, job_id: str, job_sha256: str, candidate: str, creati
 
 
 def script_input(check_id: str, check: dict, expected_subject: dict, repository: dict) -> dict:
-    value = {'format': 'fixed-text-input-v1', 'subject': {**expected_subject, 'check_id': check_id, 'check_sha256': sha(check)},
+    value = {'format': 'fixed-text-input', 'subject': {**expected_subject, 'check_id': check_id, 'check_sha256': sha(check)},
              'repository': repository, 'cases': [{'id': case['id'], 'input': case['input']} for case in check['cases']]}
     validate_input(value, check_id, check, expected_subject)
     return value
@@ -135,7 +135,7 @@ def script_input(check_id: str, check: dict, expected_subject: dict, repository:
 
 def validate_input(value: dict, ident: str, check: dict, expected_subject: dict) -> None:
     _fields(value, ('format', 'subject', 'repository', 'cases'), 'Fixed script input')
-    if (value['format'] != 'fixed-text-input-v1'
+    if (value['format'] != 'fixed-text-input'
             or value['subject'] != {**expected_subject, 'check_id': ident, 'check_sha256': sha(check)}
             or sha(value['cases']) != sha([{'id': case['id'], 'input': case['input']} for case in check['cases']])):
         raise ValueError('Fixed script input belongs to another check, subject or case set')
@@ -209,7 +209,7 @@ def observations(check: dict, raw: bytes | None, returncode: int) -> dict:
 
 
 def process_binding(input_value: dict) -> dict:
-    return {'kind': 'fixed-text-verification-process-v1', 'subject': input_value['subject'], 'input_sha256': sha(input_value)}
+    return {'kind': 'fixed-text-verification-process', 'subject': input_value['subject'], 'input_sha256': sha(input_value)}
 
 
 def process_name(binding: dict) -> str:

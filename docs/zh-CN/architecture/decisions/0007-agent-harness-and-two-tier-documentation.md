@@ -2,7 +2,7 @@
 
 [English](../../../architecture/decisions/0007-agent-harness-and-two-tier-documentation.md) · 简体中文 · [文档索引](../../../README.zh-CN.md)
 
-- **状态**：已采纳（`ERG-OPS-04`，更新于 `2026-12-01`）
+- **状态**：已采纳（更新于 `2026-12-01`）
 - **日期**：2026-11-30
 
 ## 背景

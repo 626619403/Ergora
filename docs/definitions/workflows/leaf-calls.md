@@ -18,21 +18,23 @@ Input contains `request.json`, complete `composition.json`, original `task.txt`,
 
 `max-prompt-bytes` must be 1–1,000,000, counting UTF-8 bytes of the complete user prompt; excess is refused without truncation. This does not establish model-token capacity or room for additional backend system prompts. The complete input bundle allows at most 10MB/500 files, 1000 directories and 48 levels, checked during copying too; failure publishes no partial bundle. Save only to a new directory outside immutable definition libraries. Atomic no-overwrite publication supports Linux (requiring renameat2) and Windows, failing explicitly when unsupported. Whole-tree consistency is checked before/after verification; keep input directories stable, as this does not isolate processes belonging to the same user. The input digest covers task, composition, prompt and every asset; it establishes content consistency without authenticating authors or granting execution. Definition-package limits on cross-platform executable bits and same-platform byte preservation also apply.
 
-Input metadata uses [composition-input v1](../../../src/ergora/data/schemas/composition-input-v1.json), retaining referenced Agent v1 and Workflow v1/v2 formats inside the bundle. Actual calls pass admission again through the separate entry below.
+Input metadata uses [composition-input v1](../../../src/ergora/data/schemas/composition-input.json), retaining referenced Agent v1 and Workflow v1/v2 formats inside the bundle. Actual calls pass admission again through the separate entry below.
 
 ## Call a prepared leaf
 
 First [register the project](../../projects/registration.md) and install/authenticate the selected [Agent CLI](../../agents/configuration.md#install-and-authenticate-agent-clis). `prepared-review` is the complete input bundle prepared above:
 
 ```bash
-ergora workflow run-input my-project ./prepared-review --timeout 300
-ergora workflow run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --timeout 300
-ergora workflow run-input my-project ./prepared-review --backend claude-code --timeout 300
+ergora workflow run-input my-project ./prepared-review
+ergora workflow run-input my-project ./prepared-review --backend codex --backend-reason "Selected Codex for this call" --codex-config /PATH/TO/codex.toml --inactivity-timeout 900
+ergora workflow run-input my-project ./prepared-review --backend claude-code
 ergora run agent runs my-project
 ergora run agent output my-project RUN_ID
 ```
 
-The exact leaf definition supplies the default backend; `--backend` and `--model` override this call only. Choose a model again when switching backends rather than retaining another backend's model name. Prefer different execution/review backends; when Claude is unavailable, explicitly select Codex/ChatGPT and record why with `--backend-reason`. Failure does not silently retry another backend. Timeout is 1–3600 seconds; exit 0 means success, 1 means model failure/timeout/startup configuration or structural error, and 2 means input-bundle or mode-admission error.
+The exact leaf definition supplies the default backend; `--backend` and `--model` override this call only. Choose a model again when switching backends rather than retaining another backend's model name. Prefer different execution/review backends; when Claude is unavailable, explicitly select Codex/ChatGPT and record why with `--backend-reason`. Failure does not silently retry another backend. Exit 0 means success, 1 means model failure, timeout, startup configuration or structural error, and 2 means input-bundle or mode-admission error.
+
+An independent leaf defaults to 600 seconds without new backend stdout or stderr. Each output update restarts that window after the backend starts. Set `--inactivity-timeout` to change the window or `--timeout` to set a fixed backend runtime limit. With both flags set, the first limit reached ends the call. Each setting accepts 1–3600 seconds. An inactivity timeout records `timeout_reason: "inactivity"` in the original run.
 
 Alternatively, configure the [DeepSeek Harness read-only backend](../../agents/deepseek-harness.md#deepseek-harness-read-only-leaf-backend) in the exact leaf definition, retaining the full interpreter, model, API service and credential-variable reference; avoid an incomplete `--backend` override. It supports the two read-only modes in this section. Native workspace execution, formal-task recovery and persistent sessions remain unsupported for this backend. Persistent project sessions follow the [supported Codex session contract](../../agents/deepseek-harness.md#project-native-development-sessions).
 
@@ -87,13 +89,13 @@ On Linux/WSL2, install the optional dependency in the same Python environment th
 
 ```bash
 python -m pip install '.[task-mcp]'
-ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml --timeout 300
-ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend claude-code --timeout 300
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend codex --codex-config /PATH/TO/codex.toml
+ergora workflow run-input my-project ./prepared-review --mode task-mcp --backend claude-code
 ```
 
 This mode retains complete inlining of ancestor instructions, context and Skill guidance, additionally providing the model with the `ergora_task` service's `list` and `read` tools. Use `list` to inspect virtual URIs, then `read` for this leaf's and all structural ancestors' declared materials/Skill attachments. Ordinary bodies expose only declared files; Skills expose their complete frozen directories. Sibling templates, undeclared neighboring files, the entire input asset library and live project files remain unavailable. Materials do not execute as programs; write, shell and tool-network requests are still refused before invocation.
 
-Each call produces a separate [task-mcp-scope v1](../../../src/ergora/data/schemas/task-mcp-scope-v1.json), retaining original bytes, digests and provenance. Limits are 10MB/500 files and 16MB for the complete serialized scope; excess is refused. After verifying scope, the service queries memory only and never treats model-supplied URIs as host paths. Fixed-resource reads on Linux use non-link-following file descriptors at every level, refusing symlinks/hardlinks/special files. On Windows, this new mode currently gives Linux/WSL2 guidance; existing Windows features remain available.
+Each call produces a separate [task-mcp-scope v1](../../../src/ergora/data/schemas/task-mcp-scope.json), retaining original bytes, digests and provenance. Limits are 10MB/500 files and 16MB for the complete serialized scope; excess is refused. After verifying scope, the service queries memory only and never treats model-supplied URIs as host paths. Fixed-resource reads on Linux use non-link-following file descriptors at every level, refusing symlinks/hardlinks/special files. On Windows, this new mode currently gives Linux/WSL2 guidance; existing Windows features remain available.
 
 `list(path="",offset=0,max_entries=100)` pages authorized URIs, with up to about 64KiB of entry metadata per page and an `inlined_in_prompt` boolean (`true` for instructions, context, and `SKILL.md` already verbatim in `prompt.txt`, `false` for additional Skill attachments); `read(path,offset=0,max_bytes=65536)` pages bytes. Responses include file size, SHA256 and `next_offset`; decodable chunks use UTF-8, while binary chunks or encoding-boundary splits explicitly use base64. Follow `next_offset` for complete content instead of treating one tool response as a whole directory or file, and keep each leaf's task scope and `reasoning_effort` sized to its `--timeout` budget.
 

@@ -101,7 +101,7 @@ ergora run agent output self-review RUN_ID
 {
   "tool": "command",
   "argv": ["/path/to/agent-wrapper"],
-  "protocol": "stage-json-v1",
+  "protocol": "stage-json",
   "capabilities": ["repository-read", "plan-write"]
 }
 ```
@@ -158,7 +158,7 @@ python -m ergora.agents.a2a_codex_peer --workspace "$PWD" --ready-file ./peer.js
 
 源码中的 `src/ergora/data/components.json` 提供内置角色与工具描述，目录版本为 `schema_version: 1`。角色保存能力要求、显示信息和新建项目的推荐绑定；组件保存已实现的驱动名称、能力、操作、平台、探测方式、配置字段及安装来源。`ergora tools list` 和 Web bootstrap 返回这些描述，绑定表单按其字段生成。ForgeKernel 与 mini 安装器也从此文件读取固定源码与提交。
 
-复用已有 `command` 驱动时，可在随包目录中新增组件，使用 `implementation: "command"`、匹配的 `tool.const` 及现有配置字段，模板与页面无需增加厂商分支。重新构建并安装后生效。普通命令、`stage-json-v1`、角色能力及可信验收规则仍由同一实现检查。真实驱动、资源清理与新操作语义需要代码适配与合同验收；仅增加描述不会自动支持新 SDK。
+复用已有 `command` 驱动时，可在随包目录中新增组件，使用 `implementation: "command"`、匹配的 `tool.const` 及现有配置字段，模板与页面无需增加厂商分支。重新构建并安装后生效。普通命令、`stage-json`、角色能力及可信验收规则仍由同一实现检查。真实驱动、资源清理与新操作语义需要代码适配与合同验收；仅增加描述不会自动支持新 SDK。
 
 表单目前支持 string、number、integer、array 和 enum。`x-ergora-*` 字段仅提供表单枚举标签、平台默认值、项目 task queue 默认值与输入步长。描述不会注入已保存绑定或运行快照，也不改变 Agent 运行时默认值。核心使用同一配置 JSON Schema 进行结构校验，既有角色、路径、URL 和可信门禁继续由业务所有者负责；具体类型、错误路径及兼容规则见[结构化格式合同](../architecture/contracts/formats.md)。目录不加载用户 Python 插件，也不保存密钥值。
 
@@ -168,7 +168,7 @@ python -m ergora.agents.a2a_codex_peer --workspace "$PWD" --ready-file ./peer.js
 
 ## 专长工作实例的可写调用
 
-正式 `work-units-v1` 将每个原 work unit 映射到冻结的 implementer 实例，配置与支持范围见[工作流合同](../definitions/workflows/contracts.md)。`workspace-task-mcp` 复用同一后端接口、固定资源服务、原生进程监督与调用记录；Codex 显式开启 workspace shell/file 工具，并关闭 ambient 规则、Skill、插件、hook、web 和隐式子 Agent。推理配置继续仅消费白名单字段。policy 分别记录原生工具配置与缺少 OS/网络隔离的事实，不将权限提示词当作强制隔离。
+正式 `work-units` 将每个原 work unit 映射到冻结的 implementer 实例，配置与支持范围见[工作流合同](../definitions/workflows/contracts.md)。`workspace-task-mcp` 复用同一后端接口、固定资源服务、原生进程监督与调用记录；Codex 显式开启 workspace shell/file 工具，并关闭 ambient 规则、Skill、插件、hook、web 和隐式子 Agent。推理配置继续仅消费白名单字段。policy 分别记录原生工具配置与缺少 OS/网络隔离的事实，不将权限提示词当作强制隔离。
 
 调用证据包含原 formal-call、完整输入快照与 prompt、实际 argv/cwd/stdin SHA、MCP 原生回执、结构化结果与最终原 work receipt。提交和确定性检查由可信 Executor 完成。该 workspace 模式目前仅支持显式选择 `current-container` 的 Linux/WSL2 Codex；Claude 保持已支持的只读审查模式，未验证的新可写组合会被拒绝。在旧的独立只读入口修改 mode 不能获取写权限。
 

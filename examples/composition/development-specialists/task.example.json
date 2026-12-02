@@ -52,11 +52,11 @@
   "composition": {
     "manifest": "REPLACE_WITH_RECEIPT_MANIFEST_PATH",
     "manifest_digest": "REPLACE_WITH_RECEIPT_MANIFEST_DIGEST",
-    "review_protocol": "dag-v1",
+    "review_protocol": "dag",
     "review_instance": "root/development/review",
     "mode": "task-mcp",
     "preparation": {
-      "protocol": "preparation-dag-v1",
+      "protocol": "preparation-dag",
       "inventory": {
         "instance": "root/development/preparation/inventory",
         "coordinator": "root/development/preparation/inventory/coordinator"
@@ -72,7 +72,7 @@
       ]
     },
     "execution": {
-      "protocol": "work-units-v2",
+      "protocol": "work-units",
       "instance": "root/development/work",
       "mode": "workspace-task-mcp",
       "assignments": {
@@ -82,7 +82,7 @@
         "integration-tests": "root/development/work/integration-tests"
       }
     },
-    "native": {"protocol": "six-stage-v1", "instance": "root/development"},
+    "native": {"protocol": "six-stage", "instance": "root/development"},
     "backend_overrides": {
       "root/development/work/contract": {
         "binding": {"tool": "codex", "sandbox": "current-container", "model": "gpt-6.2-sol", "reasoning_effort": "max"},

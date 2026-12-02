@@ -1,4 +1,4 @@
-"""Shared native agent-session and document-correction test fixtures (ERG-TEST-01)."""
+"""Shared native agent-session and document-correction test fixtures."""
 
 from __future__ import annotations
 

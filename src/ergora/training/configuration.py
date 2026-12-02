@@ -15,8 +15,8 @@ if __package__ in (None, ""):
 from ergora._paths import IMPORT_ROOT, PACKAGE_ROOT
 from ergora.storage.assets import decode_record
 
-PROTOCOL = 'training-configuration-driver-v1'
-GUARDED_LAUNCH_PREFLIGHT = 'training-guarded-launch-preflight-v1'
+PROTOCOL = 'training-configuration-driver'
+GUARDED_LAUNCH_PREFLIGHT = 'training-guarded-launch-preflight'
 INVARIANTS = ('model_algorithm', 'model_structure', 'model_size', 'precision_policy', 'objective')
 WORKLOAD = ('dataset', 'initial_checkpoint', 'window', 'global_batch', 'microbatch',
             'accumulation', 'normalization', 'optimizer', 'schedule', 'layout')
@@ -122,25 +122,25 @@ def validate_runner(runner: dict) -> None:
         from ergora.training.materials import _exact as exact_profile
         declared = capability['profile']
         exact_profile(declared, ('protocol', 'operations'), 'Profile capability')
-        if (declared['protocol'] != 'training-profile-v1' or not isinstance(declared['operations'], list)
+        if (declared['protocol'] != 'training-profile' or not isinstance(declared['operations'], list)
                 or not declared['operations'] or any(not isinstance(item, str) or not item for item in declared['operations'])
                 or len(set(declared['operations'])) != len(declared['operations'])):
             raise ValueError('Profile source capability requires explicit unique operations')
-    if capability['baseline_reference_protocol'] not in (None, 'baseline-reference-v1'):
+    if capability['baseline_reference_protocol'] not in (None, 'baseline-reference'):
         raise ValueError('Unsupported baseline reference protocol')
     screen = capability['screen']
     if screen is not None:
         _exact(screen, ('protocol', 'scheme'), 'Screen capability')
-        if (screen['protocol'] != 'training-screen-v1' or not isinstance(screen['scheme'], str)
+        if (screen['protocol'] != 'training-screen' or not isinstance(screen['scheme'], str)
                 or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', screen['scheme']) is None
-                or capability['baseline_reference_protocol'] != 'baseline-reference-v1'):
+                or capability['baseline_reference_protocol'] != 'baseline-reference'):
             raise ValueError('Unsupported declared screen capability')
     if capability['protocol'] != PROTOCOL or capability['manifest_configuration_role'] != 'source-bytes':
         raise ValueError('Unsupported configuration driver protocol or manifest configuration role')
     if (not isinstance(capability['observation_scheme'], str)
             or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', capability['observation_scheme']) is None):
         raise ValueError('Configuration driver requires a versioned observation scheme')
-    if capability['prepared_json_format'] not in (None, 'json-v1'):
+    if capability['prepared_json_format'] not in (None, 'json'):
         raise ValueError('Unsupported declared prepared JSON format')
     source = capability['source']
     _exact(source, ('repo', 'commit', 'inventory_sha256', 'entrypoint'), 'Configuration driver source')
@@ -589,7 +589,7 @@ def _inputs(request, original_raw):
         raise ValueError('Ordinary source request cannot acquire CPU preparation authority')
     if request['execution'] != materials.execution_plan(manifest, runner):
         raise ValueError('Configuration operation changed from its original manifest')
-    if request['execution']['operation'] == 'training-screen-v1':
+    if request['execution']['operation'] == 'training-screen':
         for check in request['execution']['plan']['checks']:
             _, digest = _source_bytes(trusted, source['commit'], check['source_entrypoint'])
             if digest != check['contract_sha256']:
@@ -771,17 +771,17 @@ def _record_profile(driver, context, request, output, request_raw, *, first_fail
     chain, _ = _inputs(request, request_raw)
     guards = _Inventory() if guards is None else guards
     guards.confirm()
-    phase = 'screen' if request['execution']['operation'] == 'training-screen-v1' else 'baseline'
+    phase = 'screen' if request['execution']['operation'] == 'training-screen' else 'baseline'
     capability = request['configuration_readback'].get('profile')
     reason = None
     if phase not in policy['phases']:
         raise ValueError('Profile policy does not select the actual execution phase')
     if first_failure is not None:
         status, reason = 'not_run', 'first_failure: no further diagnostic training window is authorized'
-    elif (policy['tool'] != 'cprofile-json' or policy['reader'] != 'cprofile-json-v1'
-            or policy['source_operation'] != 'cpu-diagnostic-v1'):
+    elif (policy['tool'] != 'cprofile-json' or policy['reader'] != 'cprofile-json'
+            or policy['source_operation'] != 'cpu-diagnostic'):
         status, reason = 'unavailable', 'requested tool/reader/source operation has no supported capture operation'
-    elif not capability or capability['protocol'] != 'training-profile-v1' or policy['source_operation'] not in capability['operations']:
+    elif not capability or capability['protocol'] != 'training-profile' or policy['source_operation'] not in capability['operations']:
         status, reason = 'unavailable', 'trusted source does not declare the requested diagnostic operation'
     elif not hasattr(signal, 'SIGALRM') or not hasattr(signal, 'setitimer'):
         status, reason = 'unavailable', 'this platform has no supported in-process diagnostic sub-cap enforcement'
@@ -1098,7 +1098,7 @@ def _run_local_gpu(driver, context, request, original_raw, output):
 
     source_refs = [reference(Path(__file__).resolve()), reference(trusted_source)]
     config_ref = reference(runner_path)
-    origin = {'kind': 'supervised-command-v1',
+    origin = {'kind': 'supervised-command',
               'operation_id': chain.records['launch']['execution_phase_id'],
               'attempt_ref': reference(attempt_path), 'authorization_ref': reference(auth_path),
               'source_sha256': chain.sha(source_refs), 'config_sha256': config_ref['raw_sha256'],
@@ -1222,11 +1222,11 @@ def main(request_path):
                                   and not any(Path(entry).is_relative_to(arm) for arm in arms)]]
     _cpu_wrapper_context(request, raw, 'cpu-wrapper-context.json')
     driver = runpy.run_path(str(_file(trusted, request['configuration_readback']['source']['entrypoint'])))
-    screen_operation = request['execution']['operation'] == 'training-screen-v1'
+    screen_operation = request['execution']['operation'] == 'training-screen'
     for operation in ('prepare', 'describe', 'screen' if screen_operation else 'run'):
         if not callable(driver.get(operation)):
             raise ValueError('Configuration driver does not support ' + operation)
-    supports_reference = request['configuration_readback']['baseline_reference_protocol'] == 'baseline-reference-v1'
+    supports_reference = request['configuration_readback']['baseline_reference_protocol'] == 'baseline-reference'
     if supports_reference:
         for operation in (('baseline_reference_read',) if screen_operation else ('baseline_reference_read', 'baseline_reference_record')):
             if not callable(driver.get(operation)):

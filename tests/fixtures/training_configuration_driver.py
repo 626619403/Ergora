@@ -383,7 +383,7 @@ def run(context, request, output):
                           'observations': context['observations']})
     manifest_raw = Path(request['manifest']).read_bytes()
     manifest = json.loads(manifest_raw)
-    reference_enabled = request['configuration_readback']['baseline_reference_protocol'] == 'baseline-reference-v1'
+    reference_enabled = request['configuration_readback']['baseline_reference_protocol'] == 'baseline-reference'
     comparison = {'schema_version': 1, 'experiment_id': manifest['experiment_id'],
                   'comparison_id': 'actual-cpu-readback-fixture', 'manifest_sha256': digest(manifest_raw),
                   'workload_fingerprint': manifest['workload_fingerprint'], 'independent_unit': 'paired_run',
@@ -574,7 +574,7 @@ def baseline_reference_read(context, request, reference):
     inputs = baseline.get('inputs', {})
     expected_windows = [{'fingerprint': digest(json.dumps(list(range(3500 + index, 3548 + index))).encode()),
                          'source_samples': 48} for index in range(manifest['performance_policy']['statistics']['min_pairs'])]
-    current_windows = (expected_windows[:1] if request['execution']['operation'] == 'training-screen-v1'
+    current_windows = (expected_windows[:1] if request['execution']['operation'] == 'training-screen'
                        else expected_windows)
     supported = bool(oracle_record and oracle_record['scheme'] == INTEGER_ORACLE_SCHEME
         and oracle_record['coverage'] == INTEGER_COVERAGE

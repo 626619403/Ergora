@@ -1,4 +1,4 @@
-"""Shared workflow definition, handoff evidence, and payload converter test helpers (ERG-TEST-01)."""
+"""Shared workflow definition, handoff evidence, and payload converter test helpers."""
 
 from __future__ import annotations
 

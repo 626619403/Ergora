@@ -279,12 +279,12 @@ def positive_cpu_records(tmp_path):
     import ergora.training.materials as materials
     runner = {'schema_version': 2, 'runner_template_id': 'cpu', 'project': 'demo', 'repo': '/original/project',
         'command': ['/original/python', '{configuration_driver}', '{configuration_request}'], 'timeout_seconds': 20,
-        'configuration_readback': {'protocol': 'training-configuration-driver-v1',
+        'configuration_readback': {'protocol': 'training-configuration-driver',
             'source': {'repo': '/original/source', 'commit': '1' * 40, 'inventory_sha256': '2' * 64, 'entrypoint': 'driver.py'},
             'observation_scheme': 'original-stdlib-cpu-v1'}}
-    contract = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic-v1',
+    contract = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic',
         'implementation': {'source': {**runner['configuration_readback']['source'], 'entrypoint_sha256': '3' * 64},
-            'driver_protocol': 'training-configuration-driver-v1', 'observation_scheme': 'original-stdlib-cpu-v1',
+            'driver_protocol': 'training-configuration-driver', 'observation_scheme': 'original-stdlib-cpu-v1',
             'runner_sha256': materials.observation_sha256(runner), 'wrapper_entry': 'ergora.training.configuration:main',
             'core_sources_sha256': '4' * 64}, 'conformance': dict(materials.CPU_CONFORMANCE),
         'input_domain': {'type': 'object', 'properties': {'batch': {'type': 'integer', 'minimum': 1, 'maximum': 96},
@@ -687,7 +687,7 @@ def test_cpu_contract_archived_materials_read_without_original_host_refs(positiv
     binding = {'intent_sha256': m.observation_sha256(submission), 'authorization_sha256': authorization['sha256']}
     boot = '12345678-1234-1234-1234-123456789abc'
     def frame(role, pid, parent):
-        return {'protocol': 'training-cpu-context-v1', 'contract_sha256': contract['sha256'], 'role': role,
+        return {'protocol': 'training-cpu-context', 'contract_sha256': contract['sha256'], 'role': role,
             'binding': binding, 'subject': {'pid': pid, 'tid': pid, 'start_ticks': pid, 'parent_pid': parent, 'boot_id': boot},
             'snapshot': None, 'state': 'unsupported', 'reason': 'mock data only; no FD/window proof'}
     sources, refs = [], {}

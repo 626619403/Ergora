@@ -26,7 +26,7 @@ from ergora.storage.state import file_lock
 def _read_design(creation, selected, context: dict, material: dict) -> tuple[dict, list]:
     """Read bounded facts for application validation, using the original adapter."""
     data = DATA_ROOT
-    profile = json.loads((data / 'design-profiles/framework-development-v1.json').read_text(encoding='utf-8'))
+    profile = json.loads((data / 'design-profiles/framework-development.json').read_text(encoding='utf-8'))
     limits = profile['limits']
     if material['bytes'] > limits['artifact_bytes']:
         raise ValueError('Design packet exceeds its inspection profile artifact limit')
@@ -222,7 +222,7 @@ _SOURCE_MEDIA = {'text/plain': 'txt', 'text/markdown': 'md', 'text/html': 'html'
 
 
 def _source_storage(creation, supplied=None, frozen=None):
-    contract = json.loads((DATA_ROOT / 'design-profiles/design-source-storage-v1.json').read_text())
+    contract = json.loads((DATA_ROOT / 'design-profiles/design-source-storage.json').read_text())
     limits = dict(contract['limits']) if frozen is None else dict(frozen['limits'])
     if supplied is not None:
         if set(supplied) - set(limits):

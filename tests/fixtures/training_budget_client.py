@@ -203,7 +203,7 @@ if fault == 'configuration-full' and base.payload['mode'] == 'phase-supervisor' 
 if os.environ.get('ERGORA_TEST_TRAINING_CONTROLLER') or fault == 'configuration-full':
     training_cancellation_client.Service.query_workflow = base.Service.query_workflow
 
-if base.envelope.get('protocol') == 'ergora-training-cycle-root-v1':
+if base.envelope.get('protocol') == 'ergora-training-cycle-root':
     install_root_faults(budget, base.envelope)
 
 if fault in ('managed-no-launch', 'managed-launch-failed'):
@@ -374,7 +374,7 @@ if fault == 'phase-stopped-incomplete' and base.payload['mode'] == 'phase-superv
     budget.processes.run = incomplete_process
 
 base.payload['request_id'] = 'budget-' + base.payload['intent_sha256'][:32]
-sys.stdin = base.io.StringIO(json.dumps(base.envelope if base.envelope.get('protocol') == 'ergora-training-cycle-root-v1'
+sys.stdin = base.io.StringIO(json.dumps(base.envelope if base.envelope.get('protocol') == 'ergora-training-cycle-root'
                                        else base.payload))
 base.install_budget_fixture()
 if fault in ('phase-slow-reader', 'phase-held-reader') and base.payload['mode'] == 'owner':

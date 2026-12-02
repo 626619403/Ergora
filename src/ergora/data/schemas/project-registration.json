@@ -11,13 +11,15 @@
     "tracker",
     "allowed_paths",
     "checks",
-    "scope_policy",
-    "design_policy"
+    "scope_policy"
   ],
   "properties": {
     "schema_version": {
       "type": "integer",
-      "const": 2
+      "enum": [
+        1,
+        2
+      ]
     },
     "id": {
       "type": "string",
@@ -152,9 +154,17 @@
     },
     "design_policy": {
       "$ref": "#/$defs/design_policy"
+    },
+    "trusted_checks": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 4,
+      "additionalProperties": {
+        "type": "object"
+      }
     }
   },
-  "title": "First unified project registration with frozen design requirements",
+  "title": "Ergora unified project registration",
   "$defs": {
     "text": {
       "type": "string",
@@ -372,7 +382,7 @@
           "$ref": "#/$defs/id"
         },
         "protocol": {
-          "const": "design-knowledge-v1"
+          "const": "design-knowledge"
         },
         "change_kinds": {
           "type": "array",
@@ -439,7 +449,7 @@
           "const": 1
         },
         "protocol": {
-          "const": "design-knowledge-v1"
+          "const": "design-knowledge"
         },
         "profile": {
           "$ref": "#/$defs/profile"
@@ -511,5 +521,36 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 2
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "design_policy"
+        ],
+        "not": {
+          "required": [
+            "trusted_checks"
+          ]
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "design_policy"
+          ]
+        }
+      }
+    }
+  ]
 }

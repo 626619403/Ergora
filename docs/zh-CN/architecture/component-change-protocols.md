@@ -25,7 +25,7 @@
 
 共享的 Agent 后端接口为 [AgentBackend](../../../src/ergora/agents/backends.py)，该文件中的 `_BACKENDS` 与 `for_binding` 拥有后端选择权。[invocation](../../../src/ergora/agents/invocation.py) 调用同一接口并拥有结果 schema 与进程结果解析。扩展真实后端时：
 
-1. 实现原生命令拼装、stdin 投递、结果提取、诊断信息以及实际支持的模式。若支持归档或会话续接，应在接口下补充原始会话身份与资源恢复。当 [CommandBackend](../../../src/ergora/agents/backends.py) 的 `stage-json-v1` 已能满足需求时，优先复用既有的可配置命令入口。
+1. 实现原生命令拼装、stdin 投递、结果提取、诊断信息以及实际支持的模式。若支持归档或会话续接，应在接口下补充原始会话身份与资源恢复。当 [CommandBackend](../../../src/ergora/agents/backends.py) 的 `stage-json` 已能满足需求时，优先复用既有的可配置命令入口。
 2. 在家族工厂中注册，并在需要时于[组件目录](../../../src/ergora/data/components.json)中声明配置字段、角色能力与平台支持；可选 SDK 仍保留在 extras 或独立工具环境中。`agents`、任务调度、CLI 与页面继续通过共享接口调用，不按新后端名称新增第二条分发分支。
 3. 在既有 [Agent 测试](../../../tests/test_agents.py) 的真实构造与协议接缝处验证变更模式，覆盖真实故障路径而非仅做字面 `argv` 断言。将 `available`、凭据存在性、模式准入、实际调用与业务验收分别记录；不支持的模式必须显式失败。跨后端审查属于偏好策略，回退时必须保留真实原因。
 

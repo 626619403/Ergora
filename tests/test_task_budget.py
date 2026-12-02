@@ -564,7 +564,7 @@ def test_lost_preparation_reply_keeps_one_budget_and_preview_is_read_only(budget
     assert document['budget']['instance'] == result['budget']
     assert len(document['budget']['slots']) == (len(document['composition']['preparation']['members'])
         + len(definition['input']['work_units']) + len(document['composition']['members']))
-    assert Path('requests-composition-v12') in request_roots(Path('requests'))
+    assert Path('requests-composition') in request_roots(Path('requests'))
     selected.require_submission()
     assert preview['prepare_sha256'] == restored['prepare_sha256']
     for prepare_sha, preview_sha in [('0' * 64, preview['preview_sha256']), (preview['prepare_sha256'], '0' * 64)]:
@@ -574,7 +574,7 @@ def test_lost_preparation_reply_keeps_one_budget_and_preview_is_read_only(budget
     created = tasks.create(state, 'demo', definition, 1, preview['preview_sha256'], prepare_sha256=preview['prepare_sha256'])
     assert created['status'] == 'published' and created['composition']['runtime_supported'] is True
     assert tasks.resume_create(state, 'demo', definition['task_id'], 1, created['intent_sha256']) == created
-    assert not any((_root(registered) / name).exists() for name in ('ergora/task-submissions', 'requests-composition-v12', 'ingress'))
+    assert not any((_root(registered) / name).exists() for name in ('ergora/task-submissions', 'requests-composition', 'ingress'))
     environment = dict(os.environ, AGENTFLOW_CONFIG_DIR=registered['execution']['config_directory'],
                        AGENTFLOW_STATE_DIR=registered['execution']['state_directory'],
                        PYTHONPATH=os.pathsep.join((str(IMPORT_ROOT),

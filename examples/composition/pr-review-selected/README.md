@@ -2,14 +2,14 @@
 
 This example selects five required reviewers for a process/concurrency change with performance implications: the existing structure, correctness and test-value branches, plus performance and resource lifecycle. The bundled `engineering-review` default remains the three core branches. Select specialists with facts before preview/freeze; there is no automatic diff classifier. Dependency, security and measurement are installed options and do not run unless selected. Missing evidence is `blocked`, not automatically `not-applicable`.
 
-The revision uses the existing `ergora-delivery-review@1.2.8` base, digest `5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40`. It publishes `ergora-selected-engineering-review@1.0.8`, digest `139756165b06f3a0aa452534c29a1961e19a1305924d36345c291ba0d89135e7`. The standard revision contains references only; inherited instructions and Skills remain in their original bundles. Old library objects and frozen tasks retain their identities.
+The revision uses the existing `ergora-delivery-review@1.2.8` base, digest `a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7`. It publishes `ergora-selected-engineering-review@1.0.8`, digest `c3b82bc4316302ab3364cd0136875f8da8f1266288a70e3a6bb77059ee7cceb4`. The standard revision contains references only; inherited instructions and Skills remain in their original bundles. Old library objects and frozen tasks retain their identities.
 
 From the repository root, use an explicit definition-library home. Every command below uses that same home:
 
 ```bash
 ergora --home ./review-home workflow install-preset engineering-review
 ergora --home ./review-home workflow revise ergora-delivery-review 1.2.8 \
-  --base-digest 5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40 \
+  --base-digest a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7 \
   --document examples/composition/pr-review-selected/root.revision.example.json
 ergora --home ./review-home workflow prepare-manifest ergora-selected-engineering-review 1.0.8 \
   --grant examples/composition/pr-review-selected/grant.json --directory ./selected-review-manifest
@@ -47,6 +47,6 @@ ergora --home ./review-home run review report review-project ./candidate-source 
   --runs ./review-runs.json --format markdown > ./selected-review-report.md
 ```
 
-This source entry invokes one leaf at a time; the report requires all five exact original runs, retains missing/failed/unknown evidence and minority opposition, and never executes the graph. In formal six-stage development, reference this selected review under the existing delivery root, then freeze the full development manifest and use the original `dag-v1` review stage. That owner schedules the five members under ancestor concurrency and the original total budget, accounts for five fixed review slots, and waits for all required terminal results. A source manifest alone does not create a formal task or candidate approval.
+This source entry invokes one leaf at a time; the report requires all five exact original runs, retains missing/failed/unknown evidence and minority opposition, and never executes the graph. In formal six-stage development, reference this selected review under the existing delivery root, then freeze the full development manifest and use the original `dag` review stage. That owner schedules the five members under ancestor concurrency and the original total budget, accounts for five fixed review slots, and waits for all required terminal results. A source manifest alone does not create a formal task or candidate approval.
 
 The coordinator reads every full response and separately records tool decision/coverage and compliance with the inherited current-stage/goal scope, necessary requirements/standards axes, deferred criteria with reasons, evidence gaps and follow-up contract. A schema-valid nonempty response or approve is not evidence that the necessary current-stage scope was covered. See [supervisor handoff](supervisor-handoff.example.md) for two batches accepted while earlier work remains pending. The handoff is a readable work list, not a new backend or dispatch API.

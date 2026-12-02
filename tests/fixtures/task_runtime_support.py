@@ -1,4 +1,4 @@
-"""Shared formal task runtime, export, plan, evidence, and budget-job test helpers (ERG-TEST-01)."""
+"""Shared formal task runtime, export, plan, evidence, and budget-job test helpers."""
 
 from __future__ import annotations
 

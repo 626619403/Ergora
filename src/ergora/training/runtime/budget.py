@@ -30,7 +30,7 @@ from ergora.storage.state import State, file_lock, now
 from ergora.training.runtime.context import _select_cycle_project
 
 TASK_QUEUE = training_execution_protocol.BUDGET_TASK_QUEUE
-_PHASE_PROTOCOL = 'ergora-budget-phase-v1'
+_PHASE_PROTOCOL = 'ergora-budget-phase'
 _PHASE_MODES = ('monitor', 'fence', 'cleanup', 'publish', 'admission', 'execute')
 _COMPUTE_MODES = ('monitor', 'admission', 'execute')
 _FINAL_LIMIT = 2 * training_cycles.MAX_RECORD_BYTES
@@ -636,7 +636,7 @@ class BudgetedStart:
             raise ValueError('A controller root requires its one original prepare offer')
         self._start_remaining(payload)
         installation = Path(self.intent['execution']['installation'])
-        request = {'protocol': 'ergora-training-cycle-root-v1',
+        request = {'protocol': 'ergora-training-cycle-root',
             'origin_operation_id': source['identity']['operation_id'], 'parent': source['identity']['parent'],
             'window': source['bootstrap'], 'submission': {'project': self.operation.project,
                 'control_home': self.intent['control_home'], 'experiment_id': self.operation.ident,

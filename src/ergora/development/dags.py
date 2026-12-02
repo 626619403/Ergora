@@ -49,7 +49,7 @@ def require_root_task(instances: dict, leaf: dict) -> None:
 
 def preparation_members(graph: dict, selection: dict) -> dict:
     """Project two role-pure stages; the existing runtime owns their calls."""
-    if (not isinstance(selection, dict) or selection.get('protocol') != 'preparation-dag-v1'
+    if (not isinstance(selection, dict) or selection.get('protocol') != 'preparation-dag'
             or selection.get('mode') not in ('text-only', 'task-mcp')):
         raise ValueError('Invalid preparation DAG selection')
     paths = selection.get('repository_paths')
@@ -86,7 +86,7 @@ def preparation_members(graph: dict, selection: dict) -> dict:
 
 def preparation_stages(preparation: dict) -> dict:
     """Derive finite stage IDs from the same frozen groups and member table."""
-    if (not isinstance(preparation, dict) or preparation.get('protocol') != 'preparation-dag-v1'
+    if (not isinstance(preparation, dict) or preparation.get('protocol') != 'preparation-dag'
             or not isinstance(preparation.get('members'), dict)):
         raise ValueError('Preparation stage IDs require frozen DAG members')
     stages, selected = {}, set()

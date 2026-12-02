@@ -257,7 +257,7 @@ def native_main(installation: str) -> None:
         if request is None or launch is None or any(chain.records[name] is not None for name in ('attempt', 'ack', 'stopped')):
             raise ValueError('Managed execution requires its one unused consumed launch')
         protocol_phase = {'schema_version': 1, 'intent_sha256': chain.sha(intent),
-            'authorization_sha256': chain.owner['authorization_sha256'], 'protocol': 'ergora-budget-phase-v1',
+            'authorization_sha256': chain.owner['authorization_sha256'], 'protocol': 'ergora-budget-phase',
             'phase_id': launch['execution_phase_id'], 'mode': 'execute', 'context_sha256': chain.sha(context),
             'owner': {key: chain.owner[key] for key in ('pid', 'start_ticks', 'boot_id')}}
         protocol._match(phase, protocol_phase, 'Complete execution supervisor phase')

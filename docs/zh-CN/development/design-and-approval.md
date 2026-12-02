@@ -44,7 +44,7 @@ ergora run development design inspect my-project TASK_ID --run-id RUN_ID --plan-
 ergora project show my-project
 ```
 
-`SEED_PLAN_SHA` 始终是原计划回执的规范 SHA，而非报告文件或后续 packet SHA。完整读取 `design.source_journal`：其 `source_chain_sha256` 是下一次的 `PARENT_SHA`，`current_packet` 是要复制到独立本地下一修订草稿的完整 packet。须保留所有未改字段及原任务/请求/profile/准入/manifest/seed-job/design-profile/声明所有者绑定与工作单元映射。发布要求 packet revision+1 且 `previous_packet_sha256` 等于当前 packet 规范 SHA。本指南不提供缩略 packet 模板，请使用完整 [packet schema](../../../src/ergora/data/schemas/task-design-v1.json) 与 [来源提交 schema](../../../src/ergora/data/schemas/task-design-source-v1.json)。
+`SEED_PLAN_SHA` 始终是原计划回执的规范 SHA，而非报告文件或后续 packet SHA。完整读取 `design.source_journal`：其 `source_chain_sha256` 是下一次的 `PARENT_SHA`，`current_packet` 是要复制到独立本地下一修订草稿的完整 packet。须保留所有未改字段及原任务/请求/profile/准入/manifest/seed-job/design-profile/声明所有者绑定与工作单元映射。发布要求 packet revision+1 且 `previous_packet_sha256` 等于当前 packet 规范 SHA。本指南不提供缩略 packet 模板，请使用完整 [packet schema](../../../src/ergora/data/schemas/task-design.json) 与 [来源提交 schema](../../../src/ergora/data/schemas/task-design-source.json)。
 
 创建 `publish-round-1.json`，包含 `schema_version: 1`、**完整**下一 `packet` 对象以及为每个 `access: full` 来源提供完整描述符的 `bodies`。每个描述符含 `path`、`sha256`、`bytes`、`media_type`、`text`；SHA 与字节数按 `text` 的精确 UTF-8 字节计算，不裁剪、不规范化换行或 BOM。JSON 路径相对 artifacts 目录，格式为 `TASK_ID/design/RAW_BODY_SHA/body.SUFFIX`（纯文本 → `txt`、Markdown → `md`、HTML → `html`、JSON → `json`），服务端发布于执行状态的 `artifacts/` 下，拒绝任意宿主机路径。packet 中每个正文引用必须匹配其描述符；reference-only 来源无正文且不会被抓取。`report_ref` 指向完整 Markdown 报告，声明的 `html_ref` 指向完整 HTML 报告。须包含全部完整正文而非摘要或本地文件名；publish 最多允许 32 个 body 条目，并拒绝重复 source ID 或未引用正文。body-file 仅为封闭提交形态，不是原生信封、已存意图或记录器元数据。
 
@@ -70,7 +70,7 @@ ergora run development design resume my-project TASK_ID answer-round-1 --revisio
 
 进入第二轮完整迭代时，再次 inspect、复制整个当前 packet、递增其修订号与前序 SHA、提供全部完整正文，再使用新 ID 与最新 parent 执行 publish/respond。每次提交递增 `material_revision`，respond 不递增 packet revision；packet、material 与 project revision 各自独立。旧 packet、报告与被取代的答复正文保持可读。建立锚点后，来源历史读取与恢复在本地执行并返回 `runtime_status: not_queried`，仍需原选定安装与文件，但不证明旧运行仍在等待；需要实时状态请单独查询 `task status`。
 
-[存储 profile](../../../src/ergora/data/design-profiles/design-source-storage-v1.json) 默认上限为：单产物/packet 262,144B、完整检查 1,048,576B、64 次操作（含待决）、32 次 packet 修订、intent 4,194,304B 及原始日志 16,777,216B。首次提交可选的 `storage_limits` 仅可收紧上述值；完整有效 profile 冻结后不得扩容或更改。实际完整 intent、历史与最终编码公开结果均须在容量内，默认值不保证必然装满 64 次操作或 32 次修订。完整已提交视图与结果不截断，也不将部分读取呈现为完整成功。意图发布前的校验/容量拒绝不新增来源意图；后续 I/O、fsync 或确认失败可能留下待决意图或可见但未确认持久化的结果，此时即便结果字节可见也应先检查原操作并以同一 ID/intent SHA 显式恢复，绝不删除、覆盖或换新 ID。冻结预算不足须另建合法的 seed 任务。CLI 读取 body-file 另有 16 MiB 上限。
+[存储 profile](../../../src/ergora/data/design-profiles/design-source-storage.json) 默认上限为：单产物/packet 262,144B、完整检查 1,048,576B、64 次操作（含待决）、32 次 packet 修订、intent 4,194,304B 及原始日志 16,777,216B。首次提交可选的 `storage_limits` 仅可收紧上述值；完整有效 profile 冻结后不得扩容或更改。实际完整 intent、历史与最终编码公开结果均须在容量内，默认值不保证必然装满 64 次操作或 32 次修订。完整已提交视图与结果不截断，也不将部分读取呈现为完整成功。意图发布前的校验/容量拒绝不新增来源意图；后续 I/O、fsync 或确认失败可能留下待决意图或可见但未确认持久化的结果，此时即便结果字节可见也应先检查原操作并以同一 ID/intent SHA 显式恢复，绝不删除、覆盖或换新 ID。冻结预算不足须另建合法的 seed 任务。CLI 读取 body-file 另有 16 MiB 上限。
 
 这些记录不实现 Q/K 所有者裁决、封存/撤回、可信设计批准或执行：readiness 与能力标志保持 false，提供的知识不是所有者决策。既有 schema1 的 `task approve` 保持独立，**不消费**新讨论，也不将其传播到旧工作单元。来源发布与答复不授权执行、不修改冻结任务字段、不开启 schema3 效果，也不证明真实服务/人类/GPU 验收。
 

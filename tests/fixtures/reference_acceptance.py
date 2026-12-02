@@ -116,7 +116,7 @@ async def main():
     state = State(root / "control")
     projects.create(state, "demo", repo)
     binding = {"tool": "codex", "sandbox": "current-container"} if backend == "codex" else {
-        "tool": "command", "argv": [sys.executable, str(fixture)], "protocol": "stage-json-v1", "capabilities": agents.GENERAL_CAPABILITIES}
+        "tool": "command", "argv": [sys.executable, str(fixture)], "protocol": "stage-json", "capabilities": agents.GENERAL_CAPABILITIES}
     cancellation = len(sys.argv) > 4 and sys.argv[4] == "cancel-ignore-term"
     if cancellation:
         binding["argv"] += ["--wait-for-cancellation", str(root / "action-ready"), str(root / "late-write")]

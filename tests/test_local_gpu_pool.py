@@ -41,7 +41,7 @@ def _origin(tmp_path):
         return {'root': str(artifacts), 'relative_path': name,
                 'raw_sha256': hashlib.sha256((artifacts / name).read_bytes()).hexdigest(),
                 'semantic_sha256': None}
-    return {'kind': 'supervised-command-v1', 'operation_id': 'resource-only',
+    return {'kind': 'supervised-command', 'operation_id': 'resource-only',
             'attempt_ref': reference('attempt.json'), 'authorization_ref': reference('authorization.json'),
             'source_sha256': 'a' * 64, 'config_sha256': 'b' * 64,
             'clock': budget_clock.authorize(30), 'wall_seconds': 30, 'cleanup_reserve_seconds': 2,

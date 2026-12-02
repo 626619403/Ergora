@@ -108,7 +108,7 @@ flowchart LR
   S2 --> S3["2.3 Install preset + freeze manifest"]
   S3 --> S4["2.4 Build task.json + check root/flow/map"]
   S4 --> S5["2.5 Run leaf + inspect saved result"]
-  S3 -. "Proposal contract" .-> R1["manifest digest a5c00ba3"]
+  S3 -. "Proposal contract" .-> R1["manifest digest 46f56617"]
   S4 -. "Admission receipt" .-> R2["policy.mode=text-only"]
   S5 -. "Advisory model receipt" .-> R3["succeeded + training-flow-map"]
 ```
@@ -188,7 +188,7 @@ Check the JSON output for these exact fields:
 - `"id"`: `"training-optimization"`
 - `"runtime"`: `"proposal-leaves"`
 - `"execution_authorized"`: `false`
-- `"root"`: `ergora-training-proposal` version `4.2.17` (digest `5f17fc0c5581da395ff283cf62b68442c1a0eaf09a41f7c41e310b9fc12a0033`)
+- `"root"`: `ergora-training-proposal` version `4.2.17` (digest `137bee26ceb64cd86a06e90c7f7aba3592593a858c08b7abc05ac6d930fe0531`)
 
 The preset imports five readonly specialist agents (`ergora-training-flow-analyst@1.1.1`, `ergora-experiment-designer@2.1.1`, `ergora-performance-analyst@2.3.1`, `ergora-kernel-designer@2.2.1`, and `ergora-measurement-reviewer@2.0.2`).
 
@@ -228,7 +228,7 @@ PREVIEW_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["
 echo "$PREVIEW_SHA"
 ```
 
-Expected digest: `ea132672f669dff57028f8dfba98572fdb04d25b064f93059319b7821b60c66f`.
+Expected digest: `0f4f65f599aafb38ad7dde70f1b6f1d50b2f87ad05dd0e8aaf71be21ec6451e2`.
 
 Freeze the static manifest from that exact preview digest.
 
@@ -249,7 +249,7 @@ ergora workflow verify-manifest "$MANIFEST_PATH"
 
 Expected receipt fields:
 
-- `"digest"`: `"a5c00ba306b9174846950abb01c092f16d487fc16ad5ea8cb5c8c238a069c49d"`
+- `"digest"`: `"46f56617bd8143a4e1b3cac83f16f70fd34b8fd953056d5c6f06bba1f87cafb7"`
 - `"manifest.execution_authorized"`: `false`
 
 ### 2.4 Build the source-bound task and prepare `root/flow/map`
@@ -306,7 +306,7 @@ task = {
 PY
 ```
 
-Prepare the first specialist leaf (`root/flow/map`, agent `ergora-training-flow-analyst@1.1.1`) from the frozen manifest. Set `--max-prompt-bytes` to `65536` because the complete inherited prompt with bundled Skills and `task.json` is about `36` KiB (`36386` bytes in verification).
+Prepare the first specialist leaf (`root/flow/map`, agent `ergora-training-flow-analyst@1.1.1`) from the frozen manifest. Set `--max-prompt-bytes` to `65536` because the complete inherited prompt with bundled Skills and `task.json` is about `36` KiB (`36377` bytes in verification).
 
 ```bash
 ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
@@ -509,8 +509,8 @@ Each command in Section 2 saves a JSON receipt with explicit status flags and SH
 
 ```text
 # demo-opt proposal and first-leaf receipt chain (Section 2.3 through Section 2.5)
-preview_sha256 (ea132672...)
-  -> manifest digest (a5c00ba3..., execution_authorized: false)
+preview_sha256 (0f4f65f5...)
+  -> manifest digest (46f56617..., execution_authorized: false)
   -> leaf input_digest (pins task.json + prompt + Skills, formal_execution_authorized: false)
   -> inspect-run (run.status: succeeded, input.available: true, result.available: true, kind: training-flow-map)
 ```
@@ -562,7 +562,7 @@ The `demo-opt` workflow shows how Ergora organizes static definitions, execution
 
 In Section 2.4, `root/flow/map` produced a `36`-KiB prompt because Ergora expands three graph relationships cleanly:
 
-- **Structural inheritance**: The root workflow `ergora-training-proposal@4.2.17` attaches its instructions (`ergora-training-proposal-v4-instructions`), two bundled Skills (`ergora-bottleneck-optimization-skill` and `ergora-library-environment-optimization-skill`), and `ergora-environment-change-record` to every child node. Child permissions can narrow parent permissions, never widen them.
+- **Structural inheritance**: The root workflow `ergora-training-proposal@4.2.17` attaches its instructions (`ergora-training-proposal-instructions`), two bundled Skills (`ergora-bottleneck-optimization-skill` and `ergora-library-environment-optimization-skill`), and `ergora-environment-change-record` to every child node. Child permissions can narrow parent permissions, never widen them.
 - **Control dependencies**: `depends_on` orders `flow`, then `analysis`, then `kernel`, then `measurement`, then `gather`.
 - **Named data ports**: `flow` passes its `result` output into `analysis` and `measurement`. `analysis` passes its `result` into `kernel` and `measurement`. `kernel` passes its `result` into `measurement`.
 

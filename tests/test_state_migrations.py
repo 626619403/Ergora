@@ -1,9 +1,10 @@
-"""Upgrade the independently captured 0.2.0 schema without rewriting its records."""
+"""State schema initialization, writer fencing, backup safety, and concurrency tests."""
 
 import hashlib
 import json
-import re
+import os
 import sqlite3
+import struct
 import subprocess
 import sys
 from contextlib import closing
@@ -16,12 +17,7 @@ from ergora.configuration import projects
 from ergora.storage import state as storage
 from ergora.storage.state import State
 
-LEGACY_SQL = (Path(__file__).parent / "fixtures/compatibility-v0_2_0/schema.sql").read_text(encoding="utf-8")
-LEGACY_TABLES = set(re.findall(r"CREATE TABLE (\w+)", LEGACY_SQL))
-V2_TABLES = LEGACY_TABLES | {'issue_snapshots', 'issue_task_links'}
-V3_TABLES = V2_TABLES | {'issue_writebacks', 'issue_writeback_observations'}
-V4_TABLES = V3_TABLES | {'candidate_review_links'}
-CURRENT_TABLES = V4_TABLES
+CURRENT_TABLES = set(storage._TABLES)
 
 
 def test_configured_home_does_not_probe_the_system_user_home(tmp_path, monkeypatch):
@@ -58,9 +54,28 @@ def test_read_only_state_observes_live_wal_without_writer_access(tmp_path):
             db.execute('CREATE TABLE invalid_write (test TEXT)')
 
 
+@pytest.fixture
+def uninitialized_home(tmp_path):
+    root = tmp_path / "data"
+    root.mkdir()
+    document = {"schema_version": 1, "id": "demo", "repo": str(tmp_path), "revision": 3,
+                "bindings": {"reviewer": {"tool": "codex"}}}
+    with closing(sqlite3.connect(root / "ergora.sqlite3")) as db, db:
+        db.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, document TEXT NOT NULL)")
+        db.execute("INSERT INTO projects VALUES (?,?)", ("demo", json.dumps(document)))
+        db.execute("CREATE TABLE custom_extra (value TEXT)")
+        db.execute("INSERT INTO custom_extra VALUES ('preserved')")
+        db.execute("CREATE INDEX custom_project_index ON projects(document)")
+        db.execute("CREATE TRIGGER custom_trigger AFTER INSERT ON custom_extra BEGIN SELECT 1; END")
+    asset = root / "sources/demo/synthetic.raw"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"synthetic source, not a real user asset\n")
+    return root, document
+
+
 @pytest.mark.parametrize('read_only', (False, True))
-def test_existing_state_never_migrates_a_legacy_database(old_home, read_only):
-    home, document = old_home
+def test_existing_state_never_migrates_an_uninitialized_database(uninitialized_home, read_only):
+    home, document = uninitialized_home
     database = home / 'ergora.sqlite3'
     original = database.read_bytes()
     reader = State(home, read_only=read_only, existing_only=True)
@@ -84,138 +99,44 @@ def test_existing_writer_never_creates_a_database(tmp_path):
     assert not database.exists()
 
 
-def _fixed_v1(db):
-    # Historical v1 contract, independent of the current migration functions.
-    for table in LEGACY_TABLES:
-        for operation in ('INSERT', 'UPDATE', 'DELETE'):
-            db.execute(f'''CREATE TRIGGER "ergora_writer_v1_{table}_{operation.lower()}"
-                BEFORE {operation} ON "{table}" WHEN ergora_writer_schema_version() IS NOT 1
-                BEGIN SELECT RAISE(ABORT, 'Incompatible Ergora writer; upgrade before writing'); END''')
-    db.execute('PRAGMA user_version=1')
-
-
-def _fixed_v2(db):
-    db.execute('CREATE TABLE issue_snapshots (project TEXT NOT NULL, sha TEXT NOT NULL, first_observed_at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,sha))')
-    db.execute('CREATE TABLE issue_task_links (project TEXT NOT NULL, snapshot TEXT NOT NULL, task_id TEXT NOT NULL, creation_sha TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,snapshot,task_id,creation_sha), UNIQUE(project,sha))')
-    db.execute('CREATE INDEX issue_task_links_target ON issue_task_links(project,task_id,sha)')
-    for table in V2_TABLES:
-        for operation in ('INSERT', 'UPDATE', 'DELETE'):
-            db.execute(f'''CREATE TRIGGER "ergora_writer_v2_{table}_{operation.lower()}"
-                BEFORE {operation} ON "{table}" WHEN ergora_writer_schema_version() IS NOT 2
-                BEGIN SELECT RAISE(ABORT, 'Incompatible Ergora writer; upgrade before writing'); END''')
-    db.execute('PRAGMA user_version=2')
-
-
-def _fixed_v3(db):
-    _fixed_v2(db)
-    db.execute('CREATE TABLE issue_writebacks (project TEXT NOT NULL, sha TEXT NOT NULL, scope TEXT NOT NULL, document TEXT NOT NULL, attempt TEXT, result TEXT, PRIMARY KEY(project,sha), UNIQUE(project,scope))')
-    db.execute('CREATE TABLE issue_writeback_observations (project TEXT NOT NULL, write_sha TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,write_sha,sha))')
-    for table in V2_TABLES:
-        for operation in ('insert', 'update', 'delete'):
-            db.execute(f'DROP TRIGGER "ergora_writer_v2_{table}_{operation}"')
-    for table in V3_TABLES:
-        for operation in ('INSERT', 'UPDATE', 'DELETE'):
-            db.execute(f'''CREATE TRIGGER "ergora_writer_v3_{table}_{operation.lower()}"
-                BEFORE {operation} ON "{table}" WHEN ergora_writer_schema_version() IS NOT 3
-                BEGIN SELECT RAISE(ABORT, 'Incompatible Ergora writer; upgrade before writing'); END''')
-    db.execute('PRAGMA user_version=3')
-
-
-def _fixed_v4(db):
-    _fixed_v3(db)
-    db.execute('CREATE TABLE candidate_review_links (project TEXT NOT NULL, scope TEXT NOT NULL, sha TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(project,scope), UNIQUE(project,sha))')
-    for table in V3_TABLES:
-        for operation in ('insert', 'update', 'delete'):
-            db.execute(f'DROP TRIGGER "ergora_writer_v3_{table}_{operation}"')
-    for table in V4_TABLES:
-        for operation in ('INSERT', 'UPDATE', 'DELETE'):
-            db.execute(f'''CREATE TRIGGER "ergora_writer_v4_{table}_{operation.lower()}"
-                BEFORE {operation} ON "{table}" WHEN ergora_writer_schema_version() IS NOT 4
-                BEGIN SELECT RAISE(ABORT, 'Incompatible Ergora writer; upgrade before writing'); END''')
-    db.execute('PRAGMA user_version=4')
-
-
-def _fixed_v5(db):
-    _fixed_v4(db)
-    for table in V4_TABLES:
-        for operation in ('insert', 'update', 'delete'):
-            db.execute(f'DROP TRIGGER "ergora_writer_v4_{table}_{operation}"')
-    for table in V4_TABLES:
-        for operation in ('INSERT', 'UPDATE', 'DELETE'):
-            db.execute(f'''CREATE TRIGGER "ergora_writer_v5_{table}_{operation.lower()}"
-                BEFORE {operation} ON "{table}" WHEN ergora_writer_schema_version() IS NOT 5
-                BEGIN SELECT RAISE(ABORT, 'Incompatible Ergora writer; upgrade before writing'); END''')
-    db.execute('PRAGMA user_version=5')
-
-
-@pytest.fixture
-def old_home(tmp_path):
-    root = tmp_path / "data"
-    root.mkdir()
-    document = {"schema_version": 1, "id": "demo", "repo": str(tmp_path), "revision": 3,
-                "bindings": {"reviewer": {"tool": "codex"}}}
-    with closing(sqlite3.connect(root / "ergora.sqlite3")) as db, db:
-        db.executescript(LEGACY_SQL)
-        db.execute("INSERT INTO projects VALUES (?,?)", ("demo", json.dumps(document)))
-        db.execute("CREATE TABLE custom_extra (value TEXT)")
-        db.execute("INSERT INTO custom_extra VALUES ('preserved')")
-        db.execute("CREATE INDEX custom_project_index ON projects(document)")
-        db.execute("CREATE TRIGGER custom_trigger AFTER INSERT ON custom_extra BEGIN SELECT 1; END")
-    asset = root / "sources/demo/synthetic.raw"
-    asset.parent.mkdir(parents=True)
-    asset.write_bytes(b"synthetic source, not a real user asset\n")
-    return root, document
-
-
 def test_new_state_has_complete_schema_without_lazy_ddl_or_backup(tmp_path):
     state = State(tmp_path / "new")
     with state.connect() as db:
+        assert storage.SCHEMA_VERSION == 1
         assert db.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
+        assert db.execute("PRAGMA application_id").fetchone()[0] == storage.APPLICATION_ID
         assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} == CURRENT_TABLES
-        assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 3 * len(CURRENT_TABLES)
-        with closing(sqlite3.connect(":memory:")) as legacy:
-            legacy.executescript(LEGACY_SQL)
-            for table in LEGACY_TABLES:
-                assert [tuple(row) for row in db.execute(f'PRAGMA table_xinfo("{table}")')] == legacy.execute(f'PRAGMA table_xinfo("{table}")').fetchall()
+        assert db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='issue_task_links_target' AND tbl_name='issue_task_links'"
+        ).fetchone() is not None
+        triggers = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+        assert triggers == storage._EXPECTED_TRIGGERS
+        assert not any(name.startswith("ergora_writer_v") for name in triggers)
     State(state.root)
     assert not (state.root / "backups").exists()
 
 
 @pytest.mark.parametrize("journal_mode", ["delete", "wal"])
-@pytest.mark.parametrize("schema_version", [0, 1, 2, 3, 4, 5])
-def test_upgrade_preserves_rows_extra_objects_assets_and_restorable_backup(old_home, journal_mode, schema_version):
-    root, document = old_home
+def test_schema_init_preserves_rows_extra_objects_assets_and_restorable_backup(uninitialized_home, journal_mode):
+    root, document = uninitialized_home
     asset = root / "sources/demo/synthetic.raw"
     original_asset = hashlib.sha256(asset.read_bytes()).hexdigest()
     with closing(sqlite3.connect(root / "ergora.sqlite3")) as db:
-        if schema_version == 1:
-            _fixed_v1(db)
-        elif schema_version == 2:
-            _fixed_v2(db)
-        elif schema_version == 3:
-            _fixed_v3(db)
-        elif schema_version == 4:
-            _fixed_v4(db)
-        elif schema_version == 5:
-            _fixed_v5(db)
         assert db.execute(f"PRAGMA journal_mode={journal_mode}").fetchone()[0] == journal_mode
         original = list(db.iterdump())
-    archive = root.parent / 'old-schema-archive'
+    archive = root.parent / 'pre-init-archive'
     result = state_backups.create(root, archive, offline=True)
-    assert result['database_schema_version'] == schema_version and result['candidate_review_links'] == 0
+    assert result['database_schema_version'] == 0 and result['candidate_review_links'] == 0
     assert state_backups.verify(archive)['manifest_sha256'] == result['manifest_sha256']
     state = State(root)
     assert state.project("demo") == document
-    backups = list((root / "backups").glob(f"schema-v{schema_version}-*.sqlite3"))
+    backups = list((root / "backups").glob("schema-v0-*.sqlite3"))
     assert len(backups) == 1
     with closing(sqlite3.connect(backups[0])) as backup:
-        assert backup.execute("PRAGMA user_version").fetchone()[0] == schema_version
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 0
         assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert list(backup.iterdump()) == original
-        # A pre-migration backup remains writable by an unmodified old client.
         with backup:
-            if schema_version in (1, 2, 3, 4, 5):
-                backup.create_function('ergora_writer_schema_version', 0, lambda: schema_version)
             backup.execute("UPDATE projects SET document=document WHERE id='demo'")
     with state.connect() as db:
         assert db.execute("SELECT value FROM custom_extra").fetchone()[0] == "preserved"
@@ -226,24 +147,8 @@ def test_upgrade_preserves_rows_extra_objects_assets_and_restorable_backup(old_h
     assert list((root / "backups").glob("*.sqlite3")) == backups
 
 
-def test_partial_legacy_database_gains_missing_tables_without_rewriting_existing_rows(tmp_path):
-    root = tmp_path / "partial"
-    root.mkdir()
-    with closing(sqlite3.connect(root / "ergora.sqlite3")) as db, db:
-        db.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, document TEXT NOT NULL)")
-        db.execute("INSERT INTO projects VALUES ('partial', '{\"revision\":1}')")
-    state = State(root)
-    assert state.project("partial") == {"revision": 1}
-    with state.connect() as db:
-        assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} == CURRENT_TABLES
-    backup = next((root / "backups").glob("*.sqlite3"))
-    with closing(sqlite3.connect(backup)) as db:
-        assert db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("projects",)]
-        assert db.execute("SELECT document FROM projects").fetchone()[0] == '{"revision":1}'
-
-
-def test_already_open_legacy_client_cannot_write_any_current_table(old_home):
-    root, document = old_home
+def test_unauthenticated_and_incompatible_writers_are_fenced_on_all_tables(uninitialized_home):
+    root, document = uninitialized_home
     with closing(sqlite3.connect(root / "ergora.sqlite3")) as old:
         old.execute("SELECT * FROM projects").fetchall()
         state = State(root)
@@ -254,7 +159,7 @@ def test_already_open_legacy_client_cannot_write_any_current_table(old_home):
                 with pytest.raises(sqlite3.OperationalError, match="ergora_writer_schema_version"), old:
                     old.execute(sql)
         assert json.loads(old.execute("SELECT document FROM projects").fetchone()[0]) == document
-        for version in (0, 1, 2, 3, 4, 5, storage.SCHEMA_VERSION + 1, None):
+        for version in (0, 1, 6, storage.SCHEMA_VERSION + 1, None):
             old.create_function("ergora_writer_schema_version", 0, lambda version=version: version)
             with pytest.raises(sqlite3.IntegrityError, match="Incompatible Ergora writer"), old:
                 old.execute("UPDATE projects SET document=document")
@@ -263,29 +168,9 @@ def test_already_open_legacy_client_cannot_write_any_current_table(old_home):
     assert state.project("demo") == document
 
 
-@pytest.mark.parametrize('version', [1, 2, 3, 4, 5])
-def test_open_previous_writer_is_fenced_on_old_and_new_tables(old_home, version):
-    root, document = old_home
-    with closing(sqlite3.connect(root / 'ergora.sqlite3')) as old:
-        old.create_function('ergora_writer_schema_version', 0, lambda: version)
-        {1: _fixed_v1, 2: _fixed_v2, 3: _fixed_v3, 4: _fixed_v4, 5: _fixed_v5}[version](old)
-        old.execute('UPDATE projects SET document=document')
-        old.commit()
-        state = State(root)
-        for table in CURRENT_TABLES:
-            with pytest.raises(sqlite3.IntegrityError, match='Incompatible Ergora writer'), old:
-                old.execute(f'INSERT INTO "{table}" DEFAULT VALUES')
-        with pytest.raises(sqlite3.IntegrityError, match='Incompatible Ergora writer'), old:
-            old.execute('UPDATE projects SET document=document')
-    assert state.project('demo') == document
-
-
-@pytest.mark.parametrize('schema_version', [0, 5])
-def test_failed_migration_rolls_back_ddl_version_and_writer_guards(old_home, monkeypatch, schema_version):
-    root, document = old_home
+def test_failed_init_rolls_back_ddl_version_and_writer_guards(uninitialized_home, monkeypatch):
+    root, document = uninitialized_home
     with closing(sqlite3.connect(root / 'ergora.sqlite3')) as db:
-        if schema_version == 5:
-            _fixed_v5(db)
         original = list(db.iterdump())
     migrate = storage._MIGRATIONS[-1]
 
@@ -295,25 +180,20 @@ def test_failed_migration_rolls_back_ddl_version_and_writer_guards(old_home, mon
         raise RuntimeError("injected migration interruption")
 
     with monkeypatch.context() as patch:
-        patch.setattr(storage, "_MIGRATIONS", (*storage._MIGRATIONS[:-1], interrupted))
+        patch.setattr(storage, "_MIGRATIONS", (interrupted,))
         with pytest.raises(RuntimeError, match="injected migration interruption"):
             State(root)
     with closing(sqlite3.connect(root / "ergora.sqlite3")) as db, db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == schema_version
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0
         assert list(db.iterdump()) == original
-        if schema_version == 5:
-            db.create_function('ergora_writer_schema_version', 0, lambda: 5)
         db.execute("UPDATE projects SET document=document")
     assert len(list((root / "backups").glob("*.sqlite3"))) == 1
     assert State(root).project("demo") == document
 
 
-@pytest.mark.parametrize('schema_version', [0, 5])
-def test_abrupt_process_exit_during_migration_recovers_the_old_transaction(old_home, schema_version):
-    root, document = old_home
+def test_abrupt_process_exit_during_init_recovers_the_old_transaction(uninitialized_home):
+    root, document = uninitialized_home
     with closing(sqlite3.connect(root / 'ergora.sqlite3')) as db:
-        if schema_version == 5:
-            _fixed_v5(db)
         original = list(db.iterdump())
     code = '''import os,sys
 from pathlib import Path
@@ -322,20 +202,20 @@ original=state._MIGRATIONS[-1]
 def crash(db):
  original(db)
  os._exit(19)
-state._MIGRATIONS=(*state._MIGRATIONS[:-1],crash)
+state._MIGRATIONS=(crash,)
 state.State(Path(sys.argv[1]))
 '''
     child = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True, text=True, timeout=20)
     assert child.returncode == 19, child.stderr
     with closing(sqlite3.connect(root / "ergora.sqlite3")) as db:
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert db.execute("PRAGMA user_version").fetchone()[0] == schema_version
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0
         assert list(db.iterdump()) == original
     assert State(root).project("demo") == document
 
 
-def test_backup_failure_prevents_any_migration(old_home, monkeypatch):
-    root, document = old_home
+def test_backup_failure_prevents_any_migration(uninitialized_home, monkeypatch):
+    root, document = uninitialized_home
     connect = sqlite3.connect
 
     def fail_backup(path, *args, **kwargs):
@@ -359,7 +239,7 @@ def test_unknown_layout_and_newer_versions_are_rejected_without_rewriting(tmp_pa
     invalid.mkdir()
     with closing(sqlite3.connect(invalid / "ergora.sqlite3")) as db:
         db.execute("CREATE TABLE projects (id TEXT)")
-    with pytest.raises(ValueError, match="Unsupported legacy table layout: projects"):
+    with pytest.raises(ValueError, match="Unsupported table layout: projects"):
         State(invalid)
     with closing(sqlite3.connect(invalid / "ergora.sqlite3")) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 0
@@ -379,8 +259,8 @@ def test_unknown_layout_and_newer_versions_are_rejected_without_rewriting(tmp_pa
     assert not (state.root / "backups").exists()
 
 
-def test_parallel_upgrade_and_project_revision_conflict_are_serialized(old_home):
-    root, document = old_home
+def test_parallel_init_and_project_revision_conflict_are_serialized(uninitialized_home):
+    root, document = uninitialized_home
     code = '''import sys
 from pathlib import Path
 import ergora.configuration.projects as projects
@@ -410,3 +290,235 @@ else: print("saved")
     assert projects.native_authority_revision(current, "reviewer") == current["revision"]
     assert projects.native_authority_revision(current, "implementer") == document["revision"]
     assert len(list((root / "backups").glob("*.sqlite3"))) == 1
+
+
+def _snapshot_dir(directory: Path) -> dict[str, tuple[int, str]]:
+    return {
+        entry.name: (entry.stat().st_size, hashlib.sha256(entry.read_bytes()).hexdigest())
+        for entry in sorted(directory.iterdir())
+        if entry.is_file()
+    }
+
+
+def _build_legacy_home(tmp_path: Path, version: int, mode: str) -> Path:
+    legacy_v1_tables = [
+        name for name in storage._TABLES
+        if name not in (
+            "issue_snapshots", "issue_task_links", "issue_writebacks",
+            "issue_writeback_observations", "candidate_review_links",
+        )
+    ]
+    tables = legacy_v1_tables if version == 1 else list(storage._TABLES)
+    staging = tmp_path / f"stage-v{version}-{mode}"
+    staging.mkdir()
+    target = tmp_path / f"legacy-v{version}-{mode}"
+    target.mkdir()
+    writer = sqlite3.connect(staging / "ergora.sqlite3")
+    try:
+        if mode != "delete":
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+        for table in tables:
+            writer.execute(f'CREATE TABLE "{table}" {storage._TABLES[table]}')
+            for operation in ("INSERT", "UPDATE", "DELETE"):
+                writer.execute(
+                    f'CREATE TRIGGER "ergora_writer_v{version}_{table}_{operation.lower()}" '
+                    f'BEFORE {operation} ON "{table}" WHEN ergora_writer_schema_version() IS NOT {version} '
+                    "BEGIN SELECT RAISE(ABORT, 'Incompatible Ergora writer'); END"
+                )
+        writer.create_function("ergora_writer_schema_version", 0, lambda: version, deterministic=True)
+        writer.execute("INSERT INTO projects VALUES (?, ?)", ("demo", '{"id":"demo"}'))
+        writer.execute(f"PRAGMA user_version={version}")
+        writer.commit()
+        if mode == "delete":
+            writer.close()
+            (target / "ergora.sqlite3").write_bytes((staging / "ergora.sqlite3").read_bytes())
+        else:
+            # Copy while writer holds the WAL uncheckpointed to simulate on-disk WAL state.
+            files = ("ergora.sqlite3", "ergora.sqlite3-wal", "ergora.sqlite3-shm") if mode == "wal-with-shm" else ("ergora.sqlite3", "ergora.sqlite3-wal")
+            for name in files:
+                src = staging / name
+                assert src.exists(), f"expected {name} in WAL staging dir"
+                (target / name).write_bytes(src.read_bytes())
+    finally:
+        writer.close()
+    return target
+
+
+@pytest.mark.parametrize("legacy_version", [1, 6])
+@pytest.mark.parametrize("mode", ["delete", "wal-with-shm", "wal-no-shm"])
+def test_legacy_v1_and_v6_databases_are_refused_without_mutating_bytes_or_wal(tmp_path, legacy_version, mode):
+    home = _build_legacy_home(tmp_path, legacy_version, mode)
+    before = _snapshot_dir(home)
+
+    with pytest.raises(ValueError, match=f"Unsupported database schema {legacy_version}"):
+        State(home)
+    for read_only in (False, True):
+        existing = State(home, read_only=read_only, existing_only=True)
+        with pytest.raises(ValueError, match=f"Unsupported database schema {legacy_version}"), existing.connect():
+            pytest.fail("Legacy database must never open")
+    info = state_backups.info(home)
+    assert info["database_schema_version"] == legacy_version
+    assert info["supported"] is False and info["upgrade_required"] is False
+    with pytest.raises(ValueError, match=f"Unsupported state database schema {legacy_version}"):
+        state_backups.create(home, tmp_path / f"out-{legacy_version}-{mode}", offline=True)
+
+    assert _snapshot_dir(home) == before
+    assert not (home / ".schema.lock").exists()
+    assert not (home / "backups").exists()
+
+
+@pytest.mark.parametrize("tamper", ["missing-table", "missing-index", "legacy-trigger"])
+def test_tampered_consolidated_baseline_is_refused(tmp_path, tamper):
+    state = State(tmp_path / tamper)
+    with closing(sqlite3.connect(state.root / "ergora.sqlite3")) as db, db:
+        if tamper == "missing-table":
+            db.execute("DROP TABLE issue_snapshots")
+        elif tamper == "missing-index":
+            db.execute("DROP INDEX issue_task_links_target")
+        else:
+            db.execute(
+                'CREATE TRIGGER "ergora_writer_v1_projects_insert" BEFORE INSERT ON "projects" '
+                "WHEN ergora_writer_schema_version() IS NOT 1 BEGIN SELECT RAISE(ABORT, 'old'); END"
+            )
+    with pytest.raises(ValueError, match="Unsupported database schema 1"):
+        State(state.root)
+    with pytest.raises(ValueError, match="Unsupported database schema 1"), state.connect():
+        pytest.fail("Tampered baseline must not open")
+    assert state_backups.info(state.root)["supported"] is False
+
+
+@pytest.mark.parametrize("table", ["issue_snapshots", "issue_writebacks"])
+def test_backup_verify_enforces_issue_and_writeback_integrity_on_schema_v1(tmp_path, table):
+    state = State(tmp_path / table)
+    with state.connect() as db:
+        db.execute("INSERT INTO projects VALUES (?, ?)", ("demo", '{"id":"demo"}'))
+    archive = tmp_path / f"backup-{table}"
+    state_backups.create(state.root, archive, offline=True)
+    backup_db = archive / "data/ergora.sqlite3"
+    with closing(sqlite3.connect(backup_db)) as db, db:
+        db.create_function("ergora_writer_schema_version", 0, lambda: storage.APPLICATION_ID, deterministic=True)
+        if table == "issue_snapshots":
+            db.execute(
+                "INSERT INTO issue_snapshots VALUES (?, ?, ?, ?)",
+                ("demo", "a" * 64, "2026-12-02T00:00:00+00:00", "{not-json"),
+            )
+        else:
+            db.execute(
+                "INSERT INTO issue_writebacks VALUES (?, ?, ?, ?, ?, ?)",
+                ("missing-project", "b" * 64, "c" * 64, "{}", None, None),
+            )
+    manifest_path = archive / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw = backup_db.read_bytes()
+    manifest["files"]["ergora.sqlite3"]["size"] = len(raw)
+    manifest["files"]["ergora.sqlite3"]["sha256"] = hashlib.sha256(raw).hexdigest()
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        state_backups.verify(archive)
+
+
+def _synthetic_sqlite_page1(*, page_size: int, user_version: int, app_id: int, wal: bool = True) -> bytes:
+    header = bytearray(page_size)
+    header[0:16] = b"SQLite format 3\x00"
+    struct.pack_into(">H", header, 16, 1 if page_size == 65536 else page_size)
+    header[18:20] = b"\x02\x02" if wal else b"\x01\x01"
+    struct.pack_into(">i", header, 60, user_version)
+    struct.pack_into(">i", header, 68, app_id)
+    return bytes(header)
+
+
+def _synthetic_wal(page_size: int, frames: list[tuple[int, int, bytes]], *, big_endian: bool) -> bytes:
+    magic = 0x377F0683 if big_endian else 0x377F0682
+    salt1, salt2 = 0x11223344, 0x55667788
+    prefix = struct.pack(">6I", magic, 3007000, page_size, 0, salt1, salt2)
+    s0, s1 = storage._wal_checksum(prefix, 0, 0, big_endian=big_endian)
+    chunks = [prefix + struct.pack(">2I", s0, s1)]
+    for pgno, db_size, payload in frames:
+        head8 = struct.pack(">2I", pgno, db_size)
+        s0, s1 = storage._wal_checksum(head8, s0, s1, big_endian=big_endian)
+        s0, s1 = storage._wal_checksum(payload, s0, s1, big_endian=big_endian)
+        chunks.append(head8 + struct.pack(">4I", salt1, salt2, s0, s1) + payload)
+    return b"".join(chunks)
+
+
+def test_peek_header_ids_ignores_uncommitted_wal_and_supports_big_endian_65536_pages(tmp_path):
+    db_path = tmp_path / "be65k.sqlite3"
+    page_size = 65536
+    base_page = _synthetic_sqlite_page1(page_size=page_size, user_version=1, app_id=storage.APPLICATION_ID, wal=True)
+    committed_legacy = _synthetic_sqlite_page1(page_size=page_size, user_version=6, app_id=0, wal=True)
+    uncommitted_new = _synthetic_sqlite_page1(page_size=page_size, user_version=1, app_id=storage.APPLICATION_ID, wal=True)
+    db_path.write_bytes(base_page)
+
+    wal_path = tmp_path / "be65k.sqlite3-wal"
+    # Frame 1 commits legacy v6; Frame 2 writes page 1 with db_size=0 (uncommitted) and must be ignored.
+    wal_path.write_bytes(
+        _synthetic_wal(
+            page_size,
+            [(1, 1, committed_legacy), (1, 0, uncommitted_new)],
+            big_endian=True,
+        )
+    )
+    assert storage.peek_header_ids(db_path) == (6, 0, True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink refusal test")
+@pytest.mark.parametrize("target_kind", ["db", "wal"])
+def test_symlinked_state_database_or_wal_fails_closed_without_mutating_target(tmp_path, target_kind):
+    real_root = tmp_path / "real"
+    real_root.mkdir()
+    target_home = _build_legacy_home(real_root, 6, "wal-no-shm")
+    before = _snapshot_dir(target_home)
+    linked_home = tmp_path / f"linked-{target_kind}"
+    linked_home.mkdir()
+    if target_kind == "db":
+        os.symlink(target_home / "ergora.sqlite3", linked_home / "ergora.sqlite3")
+    else:
+        (linked_home / "ergora.sqlite3").write_bytes((target_home / "ergora.sqlite3").read_bytes())
+        os.symlink(target_home / "ergora.sqlite3-wal", linked_home / "ergora.sqlite3-wal")
+
+    with pytest.raises(ValueError, match="ordinary file without symlinks"):
+        State(linked_home)
+    existing = State(linked_home, read_only=True, existing_only=True)
+    with pytest.raises(ValueError, match="ordinary file without symlinks"), existing.connect():
+        pytest.fail("Symlinked state database or WAL must never open")
+    assert _snapshot_dir(target_home) == before
+
+
+def test_backup_verify_refuses_legacy_v1_archive_without_application_id(tmp_path):
+    state = State(tmp_path / "source")
+    archive = tmp_path / "legacy-v1-backup"
+    state_backups.create(state.root, archive, offline=True)
+    backup_db = archive / "data/ergora.sqlite3"
+    with closing(sqlite3.connect(backup_db)) as db, db:
+        db.execute("PRAGMA application_id=0")
+        db.execute("PRAGMA user_version=1")
+    manifest_path = archive / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw = backup_db.read_bytes()
+    manifest["files"]["ergora.sqlite3"]["size"] = len(raw)
+    manifest["files"]["ergora.sqlite3"]["sha256"] = hashlib.sha256(raw).hexdigest()
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="mismatched or unsupported"):
+        state_backups.verify(archive)
+
+
+def test_nested_connect_and_state_init_preserve_begin_immediate_lock(tmp_path):
+    state = State(tmp_path / "lock-home")
+    with state.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        # Both nested State.connect() and re-instantiating State() must keep POSIX fcntl locks intact.
+        with state.connect() as nested:
+            assert nested.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
+        State(state.root)
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sqlite3, sys; c = sqlite3.connect(sys.argv[1], timeout=0.05); c.execute('BEGIN IMMEDIATE')",
+                str(state.root / "ergora.sqlite3"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert probe.returncode != 0 and "locked" in probe.stderr.lower()

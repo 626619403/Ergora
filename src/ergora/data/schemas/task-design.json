@@ -1158,7 +1158,7 @@
           "const": 1
         },
         "protocol": {
-          "const": "design-knowledge-v1"
+          "const": "design-knowledge"
         },
         "seed_plan_sha256": {
           "$ref": "#/$defs/sha256"
@@ -1211,7 +1211,7 @@
           "$ref": "#/$defs/id"
         },
         "protocol": {
-          "const": "design-knowledge-v1"
+          "const": "design-knowledge"
         },
         "inspection_only": {
           "const": true

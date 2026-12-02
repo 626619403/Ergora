@@ -26,7 +26,7 @@
 | `validation_contract_sha256 / checks_required` | 项目的独立 oracle、容差以及必需的形状/步幅/梯度/RNG/全 rank/恢复覆盖率（附冻结合同）。检查列表必须非空且无重复。模板中的 JVP 等项仅作示例；请为真实任务挑选充分检查，绝不能为凑 `PASS` 删除必需项。 |
 | `quality_required` | 显式布尔值；`N / A` 轨道必须为 `true`。项目合同同时决定 `E` 轨道是否需要任务质量证据。短程 loss、单算子误差或单次前向不能自动替代训练或服务质量。 |
 | `comparison_tool_sha256 / performance_policy` | 核验实际固定 `compare_runs.py` 的原字节 SHA；批准实际归一化单位、配对重复次数、统计方法与阈值。原门禁会重新计算并检查双臂的代码、配置、环境、数据与初始状态。局部算子加速或 Amdahl 估算不能替代整步配对测量。 |
-| runner 的 `schema_version / runner_template_id / project / repo / command / timeout_seconds / configuration_readback` | 当前 runner schema2 精确包含七个字段；须使用真实项目 Git 根与可信 `argv`。`null` readback 为普通完整运行提供 `{manifest} / {output} / {baseline_repo} / {candidate_repo}`；驱动对象使用固定三个 `argv`、清单所选 `source-bytes` 输入及原托管执行；`prepared-json` 要求 `prepared_json_format=json-v1`。须使用经核验的环境与资源权限，并保持唯一的 job/rank/取消归属。 |
+| runner 的 `schema_version / runner_template_id / project / repo / command / timeout_seconds / configuration_readback` | 当前 runner schema2 精确包含七个字段；须使用真实项目 Git 根与可信 `argv`。`null` readback 为普通完整运行提供 `{manifest} / {output} / {baseline_repo} / {candidate_repo}`；驱动对象使用固定三个 `argv`、清单所选 `source-bytes` 输入及原托管执行；`prepared-json` 要求 `prepared_json_format=json`。须使用经核验的环境与资源权限，并保持唯一的 job/rank/取消归属。 |
 | `prepare --max-run-seconds` 及补充字段 | 该排队加执行窗口至少应覆盖 runner 执行墙钟时间；请分别核对两项预算。`prepare` 还会补充 `runner_template_id / max_run_seconds / local_project`。总搜索、模型调用与原生重试成本须分别与原 owner 对账；单个墙钟时间无法代表整个预算受控。 |
 | `notes` 与人工追溯表 | 记录提案清单/输入/结果身份、包含完整前驱结果摘要的位置、决策及缺口。若 `notes` 记录了追溯表 SHA，人工可对照追溯表与原件复核。现有校验器不会自动校验该关联；追溯表不构成新的执行或批准凭据。 |
 

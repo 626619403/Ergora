@@ -30,7 +30,7 @@ HTTP 同样使用 `GET /api/projects/{project}/training/{experiment}/evidence`�
 
 Python 的 `training.application.baseline_reference(state, project_id, experiment_id, evidence_sha256=...)` 会读取某个精确已接受归档的全部索引产物、传递引用、原托管链路与停止事实，并返回不可变的 `reference`、`reference_sha256` 和 `anchor_sha256`。其清单涵盖原归档及执行绑定的原件。当前登记认证守卫在同一次有界读取的开始记录初始身份并在结束时再次复核，但不计入不可变索引与哈希。它不会用当前基线头、runner 配置或集成工单重新解释原证据；围栏存在与否均在读取结束时确认。原回执和环境报告保留完整原始摘要；派生回执保留代码清单、提交、入口点及实际环境身份，省略原始检出和解释器安装位置。容量限制为单条目 16 MiB、最多 256 个条目、完整清单 64 MiB、每个元数据文件 1 MiB、完整响应 8 MiB。超限、缺文件或原件漂移均显式失败。该方法与 `evidence` 均使用当前包内无 SDK 依赖的读取器，保留登记、控制目录和规范路径检查；所选原生安装缺失不会扣留历史记录。这两个入口不支持原登记上下文恢复。若缺少基线专属的实际 oracle、原源码清单或停止确认，完整清单依然可读，但相应维度会显式标为不可用。通用候选检查、完整门禁 `PASS` 和历史计时均不能认证基线质量。
 
-若要在托管完整验证中消费某份基线参考，请在实验清单中冻结唯一的 `baseline_reference={experiment_id,evidence_sha256,reference_sha256}`。所选驱动须声明 `baseline-reference-v1` 并实现 `baseline_reference_read(context, request, reference)` 与 `baseline_reference_record(context, request, output)`。前者在同一上下文中声明五项固定不变量、合法的批大小/分块/并行差异以及目标 oracle 适用性；核心层在准入原运行前会同步并回读 `baseline-reference-read.json`。后者仅收集已执行基线的实际输出、独立 oracle/期望值、环境和窗口报告；核心层将原源码与执行信息绑定入归档。资源的 `metric / unit / aggregation` 必须为非空文本；`scope` 必须为非空文本或有界有限 JSON 对象。格式非法的数据会被拒绝，合法但未知的单位则显式记为不可用。基线质量、历史计时与资源彼此独立。实测资源超过声明软上限时保留原报告并将 `resources` 记为 `invalid`；质量与历史计时仍依据各自证据保持可读。当前候选质量仍须遵循原完整合同。每次双臂都会执行真实独立的 AB/BA 配对；历史窗口绝不填补新配对，基线也绝不自动采用或推进。读取、回调与收集均共用原时钟和唯一回收器。
+若要在托管完整验证中消费某份基线参考，请在实验清单中冻结唯一的 `baseline_reference={experiment_id,evidence_sha256,reference_sha256}`。所选驱动须声明 `baseline-reference` 并实现 `baseline_reference_read(context, request, reference)` 与 `baseline_reference_record(context, request, output)`。前者在同一上下文中声明五项固定不变量、合法的批大小/分块/并行差异以及目标 oracle 适用性；核心层在准入原运行前会同步并回读 `baseline-reference-read.json`。后者仅收集已执行基线的实际输出、独立 oracle/期望值、环境和窗口报告；核心层将原源码与执行信息绑定入归档。资源的 `metric / unit / aggregation` 必须为非空文本；`scope` 必须为非空文本或有界有限 JSON 对象。格式非法的数据会被拒绝，合法但未知的单位则显式记为不可用。基线质量、历史计时与资源彼此独立。实测资源超过声明软上限时保留原报告并将 `resources` 记为 `invalid`；质量与历史计时仍依据各自证据保持可读。当前候选质量仍须遵循原完整合同。每次双臂都会执行真实独立的 AB/BA 配对；历史窗口绝不填补新配对，基线也绝不自动采用或推进。读取、回调与收集均共用原时钟和唯一回收器。
 
 ### 在执行未成功后读取保留的本地归档
 
@@ -112,7 +112,7 @@ ergora run training rounds-read ./rounds-2 --sha256 NEW_INDEX_SHA256
 
 每轮保留原 `inspect` / `evidence` / `submission` JSON 值、原文件 SHA 和归档索引。原批准投递记录仅在提交后读取。失败、门禁拒绝、未接受、待处理与未知状态均如实保留。批准投递不确立当前授权，多次收集的观察也不构成实时原子快照。若绑定、门禁或原件读取的身份发生冲突，发布会被拒绝；不能将不同观察拼凑成成功结论。
 
-`change` 与 `next_bottleneck` 始终只是门禁之外的未验证注释。离线读取会核对完整预期 SHA、轮次内容和前驱链接，不连接服务、不做统计重评，也不提供出处认证。原日志、大体积 trace 和产物正文仍保留在原存储中；索引既不替代备份，也不代表已读完所有产物。每个索引限制为 32 轮与 10 MB，超限显式失败且不截断。扩展操作不会覆盖旧目录或已有目标目录。参见[原 JSON Schema](../../../src/ergora/data/schemas/training-rounds-v1.json)。
+`change` 与 `next_bottleneck` 始终只是门禁之外的未验证注释。离线读取会核对完整预期 SHA、轮次内容和前驱链接，不连接服务、不做统计重评，也不提供出处认证。原日志、大体积 trace 和产物正文仍保留在原存储中；索引既不替代备份，也不代表已读完所有产物。每个索引限制为 32 轮与 10 MB，超限显式失败且不截断。扩展操作不会覆盖旧目录或已有目标目录。参见[原 JSON Schema](../../../src/ergora/data/schemas/training-rounds.json)。
 
 算子专家仍通过公共提案路径开展评估。该索引不会跳过它们，也不会自动启动下一轮、采用候选、改写阈值或计算累计收益。有界自动循环和跨基线迁移需要各自的独立合同。
 

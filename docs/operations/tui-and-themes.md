@@ -73,15 +73,16 @@ Type a unique slash-command prefix, such as `/stat` for `/status`. Press Enter t
 | Command | Purpose |
 |---|---|
 | `/status`, `/doctor`, `/config` | Show project state, optional extras, theme, and active settings |
+| `/autopilot` | Converse with the persistent Autopilot Template Supervisor (`profiles`, `use profile`, `start`, `status`, `pause`, `auto`, `approve`, `revise`, `stop`) |
 | `/plan`, `/permissions`, `/backend`, `/model` | Switch to readonly Plan mode, check boundaries, preview or apply role backends and models (`preview_sha256`), or inspect bindings and set session model |
-| `/goal`, `/approve`, `/stop` | Draft, approve, or stop a local session Goal Lock |
+| `/goal`, `/approve`, `/stop` | Draft, confirm, pause, resume, or stop a Goal Lock persisted to the Autopilot Supervisor session |
 | `/dag`, `/agents`, `/review`, `/evidence`, `/diff` | Inspect tasks, agent runs, review queue, evidence, and working-tree diff |
 | `/context`, `/compact`, `/rewind`, `/clear` | Inspect pinned context, compact history, rewind checkpoints, or clear transcript |
 | `/theme`, `/pet`, `/keymap`, `/console`, `/help`, `/exit` | Manage themes, local pet packs, shortcuts, web console URL, help, and exit |
 
-### Local Goal Lock Boundary
+### Persisted Goal Lock Boundary
 
-In this release, `/goal` and `--goal` create a **local session** Goal Lock contract in the TUI. A local Goal Lock pins your objective and `#` constraints inside the current terminal session. It does not start background workers, override readonly grants, or authorize real GPU training. [Active Plan](../PLAN.md) tracks backend Supervisor enforcement separately.
+`/goal` and `--goal` persist the active Goal Lock contract and revision digest into the TUI's Autopilot Supervisor session under `$ERGORA_HOME/autopilot/sessions/`, so restarting with `ergora ui terminal --resume SESSION_ID` reloads the locked contract and `/exit` guard automatically. Use `/autopilot` (or `ergora workflow autopilot`) to drive config-based workflows under read-only leaf admission; `/goal` does not silently widen readonly grants or authorize real GPU training. See [Autopilot and Supervisor](autopilot.md).
 
 ## 3. Customize Keyboard Shortcuts
 

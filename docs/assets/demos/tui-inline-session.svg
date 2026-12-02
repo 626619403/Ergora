@@ -21,15 +21,15 @@
     <text x="18" y="229" xml:space="preserve"><tspan fill="#E6E9EF">  Resumed session : (new)</tspan></text>
     <text x="18" y="249" xml:space="preserve"><tspan fill="#E6E9EF">  Turns / Notes   : 0 turns, 0 #constraints</tspan></text>
     <text x="18" y="289" xml:space="preserve"><tspan fill="#5B9CF6">plan</tspan><tspan fill="#E6E9EF"> </tspan><tspan fill="#949BA8">[demo-opt]</tspan><tspan fill="#E6E9EF"> </tspan><tspan fill="#F8FAFC" font-weight="600">❯</tspan><tspan fill="#E6E9EF"> /goal Optimize dataloader throughput without changing loss</tspan></text>
-    <text x="18" y="309" xml:space="preserve"><tspan fill="#E6E9EF">Local Goal Contract Draft (Step 1/2 — not yet locked; in-session until ERG-GOAL-01 backend</tspan></text>
+    <text x="18" y="309" xml:space="preserve"><tspan fill="#E6E9EF">Local Goal Contract Draft (Step 1/2 — not yet locked; in-session until backend supervisor</tspan></text>
     <text x="18" y="329" xml:space="preserve"><tspan fill="#636B78">  </tspan><tspan fill="#E6E9EF">binds):</tspan></text>
     <text x="18" y="349" xml:space="preserve"><tspan fill="#E6E9EF">  Objective         : Optimize dataloader throughput without changing loss</tspan></text>
-    <text x="18" y="369" xml:space="preserve"><tspan fill="#E6E9EF">  Scope             : local_session (pending (ERG-GOAL-01))</tspan></text>
+    <text x="18" y="369" xml:space="preserve"><tspan fill="#E6E9EF">  Scope             : local_session (pending backend supervisor binding)</tspan></text>
     <text x="18" y="389" xml:space="preserve"><tspan fill="#E6E9EF">  Requested Mode    : goal_mode (stop_authority=independent_verifier)</tspan></text>
     <text x="18" y="429" xml:space="preserve"><tspan fill="#5B9CF6">plan</tspan><tspan fill="#E6E9EF"> </tspan><tspan fill="#949BA8">[demo-opt]</tspan><tspan fill="#E6E9EF"> </tspan><tspan fill="#F8FAFC" font-weight="600">❯</tspan><tspan fill="#E6E9EF"> /goal confirm</tspan></text>
     <text x="18" y="449" xml:space="preserve"><tspan fill="#E6E9EF">LOCAL GOAL LOCKED (rev.1, sha=61c25b723048).</tspan></text>
     <text x="18" y="469" xml:space="preserve"><tspan fill="#E6E9EF">Scope: in-session TUI guard active (blocks accidental /exit and preserves contract digest;</tspan></text>
-    <text x="18" y="489" xml:space="preserve"><tspan fill="#636B78">  </tspan><tspan fill="#E6E9EF">persistent backend Supervisor enforcement attaches with ERG-GOAL-01).</tspan></text>
+    <text x="18" y="489" xml:space="preserve"><tspan fill="#636B78">  </tspan><tspan fill="#E6E9EF">persistent backend Supervisor enforcement attaches once a backend supervisor binds).</tspan></text>
     <text x="18" y="509" xml:space="preserve"><tspan fill="#E6E9EF">Objective: Optimize dataloader throughput without changing loss</tspan></text>
     <text x="18" y="549" xml:space="preserve"><tspan fill="#5B9CF6">goal</tspan><tspan fill="#E6E9EF"> </tspan><tspan fill="#949BA8">[demo-opt]</tspan><tspan fill="#E6E9EF"> </tspan><tspan fill="#F8FAFC" font-weight="600">❯</tspan><tspan fill="#E6E9EF"> ?</tspan></text>
     <text x="18" y="569" xml:space="preserve"><tspan fill="#E6E9EF">Keyboard shortcuts (customize via &lt;ergora_home&gt;/keybindings.json):</tspan></text>

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:ergora:evaluation-result:v1",
+  "$id": "urn:ergora:evaluation-result",
   "type": "object",
   "properties": {
     "feedback": {"type": "string"}

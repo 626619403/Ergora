@@ -75,9 +75,9 @@ def material_plan(ident, materials):
     if not isinstance(ident, str) or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,79}', ident) is None:
         raise ValueError('Configuration materials require the original experiment ID')
     _exact(materials, ('format', 'baseline', 'candidate'), 'Configuration materials')
-    if materials['format'] != 'json-v1':
+    if materials['format'] != 'json':
         raise ValueError('Configuration execution unavailable for this material format')
-    descriptor: dict[str, Any] = {'kind': 'prepared-json', 'format': 'json-v1'}
+    descriptor: dict[str, Any] = {'kind': 'prepared-json', 'format': 'json'}
     files = {}
     for arm in ('baseline', 'candidate'):
         item = materials[arm]
@@ -107,7 +107,7 @@ def input_descriptor(manifest):
         relative(value['path'])
         return value
     _exact(value, ('kind', 'format', 'baseline', 'candidate'), 'Prepared configuration inputs')
-    if value['kind'] != 'prepared-json' or value['format'] != 'json-v1':
+    if value['kind'] != 'prepared-json' or value['format'] != 'json':
         raise ValueError('Configuration execution unavailable for this input source or format')
     ident = manifest['experiment_id']
     if not isinstance(ident, str) or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,79}', ident) is None:
@@ -129,12 +129,12 @@ def require_driver(manifest, runner):
     value = input_descriptor(manifest)
     capability = runner['configuration_readback']
     selector = baseline_selector(manifest)
-    if selector is not None and (capability is None or capability['baseline_reference_protocol'] != 'baseline-reference-v1'):
-        raise ValueError('Baseline reference unavailable: trusted driver does not declare baseline-reference-v1')
+    if selector is not None and (capability is None or capability['baseline_reference_protocol'] != 'baseline-reference'):
+        raise ValueError('Baseline reference unavailable: trusted driver does not declare baseline-reference')
     if (value is None) != (capability is None):
         raise ValueError('Configuration execution unavailable: runner and input descriptor disagree')
     if value is not None and value['kind'] == 'prepared-json' and capability.get('prepared_json_format') != value['format']:
-        raise ValueError('Configuration execution unavailable: trusted driver does not declare json-v1 support')
+        raise ValueError('Configuration execution unavailable: trusted driver does not declare json support')
     execution_plan(manifest, runner)
     return value
 
@@ -144,7 +144,7 @@ def validate_profile_policy(policy, capability=None):
     """Validate the explicit finite diagnostic selection; never infer a capture."""
     _exact(policy, ('protocol', 'tool', 'reader', 'source_operation', 'phases', 'ranks', 'window',
                     'captures', 'maximum_seconds', 'max_raw_bytes', 'max_derived_bytes', 'required'), 'Profile policy')
-    if (policy['protocol'] != 'training-profile-v1' or not isinstance(policy['tool'], str) or not policy['tool']
+    if (policy['protocol'] != 'training-profile' or not isinstance(policy['tool'], str) or not policy['tool']
             or not isinstance(policy['reader'], str) or not policy['reader']
             or not isinstance(policy['source_operation'], str) or not policy['source_operation']):
         raise ValueError('Profile policy requires explicit protocol, tool, reader and source operation')
@@ -169,7 +169,7 @@ def validate_profile_policy(policy, capability=None):
         raise ValueError('Profile policy requires finite actual window, count, time and complete byte capacities')
     if capability is not None:
         _exact(capability, ('protocol', 'operations'), 'Profile capability')
-        if (capability['protocol'] != 'training-profile-v1' or not isinstance(capability['operations'], list)
+        if (capability['protocol'] != 'training-profile' or not isinstance(capability['operations'], list)
                 or not capability['operations']
                 or any(not isinstance(operation, str) or not operation for operation in capability['operations'])
                 or len(set(capability['operations'])) != len(capability['operations'])):
@@ -184,7 +184,7 @@ def profile_policy(manifest, runner):
         if not isinstance(runner.get('configuration_readback'), dict):
             raise ValueError('Profile diagnostic unavailable: no trusted source configuration wrapper')
         validate_profile_policy(policy, runner['configuration_readback'].get('profile'))
-        phase = 'screen' if manifest['execution']['operation'] == 'training-screen-v1' else 'baseline'
+        phase = 'screen' if manifest['execution']['operation'] == 'training-screen' else 'baseline'
         if phase not in policy['phases']:
             raise ValueError('Profile policy does not select the actual execution phase')
     return policy
@@ -205,7 +205,7 @@ def read_profile_capture(raw):
     capture = _decode_record(raw)
     _exact(capture, ('schema_version', 'kind', 'tool', 'reader', 'source', 'binding', 'managed',
                      'configuration_request_sha256', 'selection', 'actual', 'elapsed_seconds', 'functions'), 'Profile capture')
-    if type(capture['schema_version']) is not int or capture['schema_version'] != 1 or capture['kind'] != 'training-cprofile-json' or capture['reader'] != 'cprofile-json-v1':
+    if type(capture['schema_version']) is not int or capture['schema_version'] != 1 or capture['kind'] != 'training-cprofile-json' or capture['reader'] != 'cprofile-json':
         raise ValueError('Unsupported profile capture or fixed reader')
     tool = capture['tool']
     _exact(tool, ('name', 'version', 'build'), 'Profile tool')
@@ -258,15 +258,15 @@ def execution_plan(manifest, runner):
     if 'cpu_contract' in execution:
         validate_cpu_execution_contract(execution['cpu_contract'], runner=runner)
     profile_policy(manifest, runner)
-    if execution['operation'] != 'training-screen-v1':
+    if execution['operation'] != 'training-screen':
         raise ValueError('Execution operation unavailable')
     plan = execution['plan']
     _exact(plan, ('scheme', 'requested_tier', 'verification_experiment_id', 'input_plan', 'window',
                   'checks', 'resources', 'screening'), 'Screen plan')
     capability = runner['configuration_readback']
     screen = capability.get('screen') if isinstance(capability, dict) else None
-    if (not isinstance(screen, dict) or screen != {'protocol': 'training-screen-v1', 'scheme': plan['scheme']}
-            or capability.get('baseline_reference_protocol') != 'baseline-reference-v1'
+    if (not isinstance(screen, dict) or screen != {'protocol': 'training-screen', 'scheme': plan['scheme']}
+            or capability.get('baseline_reference_protocol') != 'baseline-reference'
             or baseline_selector(manifest) is None or input_descriptor(manifest) is None):
         raise ValueError('Screen execution unavailable: declared source, scheme or baseline reference is missing')
     if (not isinstance(plan['scheme'], str) or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', plan['scheme']) is None
@@ -444,7 +444,7 @@ def validate_cpu_execution_contract(value, *, runner=None):
     """Read the original admitted operation declaration; no hardware/authority inference."""
     _exact(value, ('schema_version', 'kind', 'operation', 'implementation', 'conformance', 'input_domain', 'sha256'), 'CPU execution contract')
     if (type(value['schema_version']) is not int or value['schema_version'] != 1
-            or value['kind'] != 'training-cpu-execution-contract' or value['operation'] != 'cpu-diagnostic-v1'
+            or value['kind'] != 'training-cpu-execution-contract' or value['operation'] != 'cpu-diagnostic'
             or value['conformance'] != CPU_CONFORMANCE):
         raise ValueError('Unsupported admitted CPU operation conformance')
     implementation = value['implementation']
@@ -454,7 +454,7 @@ def validate_cpu_execution_contract(value, *, runner=None):
     relative(source['entrypoint'])
     if (not isinstance(source['repo'], str) or not Path(source['repo']).is_absolute()
             or not isinstance(source['commit'], str) or re.fullmatch('[a-f0-9]{40}', source['commit']) is None
-            or implementation['driver_protocol'] != 'training-configuration-driver-v1'
+            or implementation['driver_protocol'] != 'training-configuration-driver'
             or implementation['wrapper_entry'] != 'ergora.training.configuration:main'
             or not isinstance(implementation['observation_scheme'], str) or not implementation['observation_scheme']):
         raise ValueError('CPU contract requires its exact source ABI and fixed wrapper')
@@ -568,7 +568,7 @@ def validate_cpu_preparation_admission(admission, intent, manifest_raw, runner):
     return contract
 
 
-CPU_IDENTITY_PROTOCOL = 'training-cpu-execution-identity-v1'
+CPU_IDENTITY_PROTOCOL = 'training-cpu-execution-identity'
 CPU_IDENTITY_SCOPE = 'linux-x86_64-visible-cgroup2-local-boot'
 _CPU_MODEL_FIELDS = ('vendor_id', 'cpu family', 'model', 'model name', 'stepping', 'microcode',
                      'flags', 'cache size', 'clflush size', 'cache_alignment', 'address sizes')
@@ -577,7 +577,7 @@ _CPU_LIMIT_FILES = ('cpu.max', 'cpu.max.burst', 'cpu.weight', 'cpu.idle', 'cpu.u
 
 
 _CPU_PROOF_FILES = (*_CPU_LIMIT_FILES, 'cgroup.controllers', 'cgroup.subtree_control', 'cgroup.type')
-_CPU_KERNEL_CONTRACT = 'linux-cgroup-init-fd-v1'
+_CPU_KERNEL_CONTRACT = 'linux-cgroup-init-fd'
 _PROC_MAGIC, _NSFS_MAGIC, _CGROUP2_MAGIC = 0x9fa0, 0x6e736673, 0x63677270
 _INITIAL_CGROUP_INODE, _CGROUP_NS_TYPE = 0xeffffffb, 0x02000000
 
@@ -1168,7 +1168,7 @@ def cpu_execution_identity():
 
 def cpu_window_identity(request, phase, operation, windows, before, after):
     """Bind source-owned observations to the original measured window, not a new clock."""
-    value = {'protocol': 'training-cpu-window-identity-v1', 'binding': request['binding'],
+    value = {'protocol': 'training-cpu-window-identity', 'binding': request['binding'],
         'execution_phase_id': request['execution_phase_id'],
         'native_request_sha256': request['native_request_sha256'], 'managed': request['managed'],
         'source': request['configuration_readback']['source'], 'phase': phase, 'operation': operation,
@@ -1200,7 +1200,7 @@ def validate_cpu_window_identity(value, *, binding, native_request_sha256, manag
             or len({(item['run_id'], item['window_id']) for item in windows}) != len(windows)
             or not isinstance(value['source'], dict) or not isinstance(source, dict)):
         raise ValueError('CPU window evidence lacks its actual source/window identity')
-    if (value['protocol'] != 'training-cpu-window-identity-v1' or value['binding'] != binding
+    if (value['protocol'] != 'training-cpu-window-identity' or value['binding'] != binding
             or value['native_request_sha256'] != native_request_sha256 or value['managed'] != managed
             or {key: item for key, item in value['source'].items() if key != 'repo'} != {key: item for key, item in source.items() if key != 'repo'}
             or value['execution_phase_id'] != execution_phase_id
@@ -1263,7 +1263,7 @@ def cpu_context_observation(contract, role, binding):
         validate_cpu_execution_identity(snapshot)
     except (OSError, ValueError) as error:
         state, reason = 'unsupported', str(error)
-    return {'protocol': 'training-cpu-context-v1', 'contract_sha256': contract['sha256'], 'role': role,
+    return {'protocol': 'training-cpu-context', 'contract_sha256': contract['sha256'], 'role': role,
             'binding': _decode_record(observation_bytes(binding)), 'subject': subject,
             'snapshot': snapshot, 'state': state, 'reason': reason}
 
@@ -1272,7 +1272,7 @@ def validate_cpu_context_observation(frame, *, contract, role, binding, expected
     """Read saved owner facts; ordinary execution does not require allocation eligibility."""
     validate_cpu_execution_contract(contract)
     _exact(frame, ('protocol', 'contract_sha256', 'role', 'binding', 'subject', 'snapshot', 'state', 'reason'), 'CPU owner context')
-    if (frame['protocol'] != 'training-cpu-context-v1' or frame['contract_sha256'] != contract['sha256']
+    if (frame['protocol'] != 'training-cpu-context' or frame['contract_sha256'] != contract['sha256']
             or frame['role'] != role or frame['binding'] != binding):
         raise ValueError('CPU owner context changed its original contract/role/binding')
     subject = frame['subject']

@@ -34,7 +34,7 @@ from ergora.training.runtime.submission import main
 sys.path.insert(0, str(Path(__file__).parent))
 
 envelope = json.load(sys.stdin)
-payload = deepcopy(envelope['submission']) if envelope.get('protocol') == 'ergora-training-cycle-root-v1' else envelope
+payload = deepcopy(envelope['submission']) if envelope.get('protocol') == 'ergora-training-cycle-root' else envelope
 sys.stdin = io.StringIO(json.dumps(envelope))
 scenario = os.environ['ERGORA_TEST_TRAINING_SUBMISSION']
 storage = Path(os.environ['ERGORA_TEST_TRAINING_SERVICE'])
@@ -123,7 +123,7 @@ class Service:
         return StartWorkflowExecutionResponse(run_id=run_id)
 
     async def describe_workflow_execution(self, request, **kwargs):
-        if request.execution.workflow_id.startswith('ergora-training-cycle-v3/'):
+        if request.execution.workflow_id.startswith('ergora-training-cycle/'):
             from training_controller_service import Service as ControllerService
 
             return await ControllerService().describe_workflow_execution(request, **kwargs)
@@ -145,7 +145,7 @@ class Service:
             type=WorkflowType(name='ExperimentWorkflow'), status=WorkflowExecutionStatus.RUNNING, memo=original.memo))
 
     async def get_workflow_execution_history(self, request, **kwargs):
-        if request.execution.workflow_id.startswith('ergora-training-cycle-v3/'):
+        if request.execution.workflow_id.startswith('ergora-training-cycle/'):
             from training_controller_service import Service as ControllerService
 
             return await ControllerService().get_workflow_execution_history(request, **kwargs)

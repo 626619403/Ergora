@@ -113,6 +113,62 @@ def _make_fake_codex(tmp_path: Path, script_body: str, *, name: str = "fake-code
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable fake codex driver")
+@pytest.mark.parametrize("entry", ["cli", "web"])
+@pytest.mark.parametrize(("limits", "quiet", "status", "reason"), [
+    ({}, False, "succeeded", None),
+    ({"inactivity_timeout": 1}, False, "succeeded", None),
+    ({"inactivity_timeout": 1}, True, "timed_out", "inactivity"),
+    ({"timeout": 1}, False, "timed_out", None),
+    ({"inactivity_timeout": 2, "timeout": 1}, False, "timed_out", None),
+])
+def test_independent_leaf_timeout_controls(tmp_path, monkeypatch, capsys, entry, limits, quiet, status, reason):
+    state, _, source = _prepare_readonly_leaf(tmp_path)
+    fake = _make_fake_codex(tmp_path, f"""
+import json, sys, time
+from pathlib import Path
+
+print(json.dumps({{"type": "turn.started"}}), flush=True)
+if {quiet!r}:
+    time.sleep(8)
+for _ in range(12):
+    print(json.dumps({{"type": "progress"}}), flush=True)
+    time.sleep(0.15)
+output = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+output.write_text(json.dumps({{"summary": "Done", "artifacts": {{"response": "One observation"}}}}))
+print(json.dumps({{"type": "turn.completed"}}), flush=True)
+""")
+    (tmp_path / "codex").symlink_to(fake)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+
+    if entry == "cli":
+        from ergora.interfaces.cli import main
+
+        command = ["--home", str(state.root), "workflow", "run-input", "demo", str(source)]
+        for name, seconds in limits.items():
+            command.extend(["--" + name.replace("_", "-"), str(seconds)])
+        assert main(command) == (0 if status == "succeeded" else 1)
+        run = json.loads(capsys.readouterr().out)
+    else:
+        client_module = pytest.importorskip("fastapi.testclient")
+        from ergora.interfaces.web import create_app
+
+        with client_module.TestClient(create_app(state.root), base_url="http://127.0.0.1",
+                                      headers={"X-Ergora-Request": "1"}) as client:
+            response = client.post("/api/projects/demo/composition-inputs/run", json={
+                "directory": str(source), "input_digest": workflow_definitions.inspect_input(source)["digest"],
+                **limits,
+            })
+        assert response.status_code == 200
+        run = response.json()
+
+    assert run["status"] == status
+    assert run.get("timeout_reason") == reason
+    assert run.get("inactivity_timeout") == (limits.get("inactivity_timeout") if limits else 600)
+    assert agent_runs.inspect_run(state, "demo", run["id"])["run"]["status"] == status
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable fake codex driver")
 def test_startup_phase_cli_crash_records_stage_timing_and_stderr_error(tmp_path):
     state, _, prepared = _prepare_readonly_leaf(tmp_path, name="startup-crash")
     fake_codex = _make_fake_codex(
@@ -421,6 +477,13 @@ time.sleep(20)
     assert cancelled["status"] == "cancelled"
     assert cancelled["stage_timing"]["terminal_stage"] == "cancelled"
     assert cancelled["stage_timing"]["stages"]["first_model_event"]["event_type"] == "thread.started"
+
+    marker.unlink()
+    standalone = agent_runs.run_input(
+        state, "demo", prepared, codex_bin=str(fake_codex), stop_requested=marker.exists,
+    )
+    assert standalone["status"] == "cancelled"
+    assert standalone["inactivity_timeout"] == 600
 
     # Pre-spawn STOP with deadline preserves original cancelled status and records pre-launch timing.
     pre_stopped = agent_runs.run_input(

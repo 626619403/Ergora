@@ -6,16 +6,16 @@ The `evidence-report` preset provides the read-only author `ergora-evidence-repo
 
 ## Optimization reports
 
-Select `optimization-report` for the explicitly versioned author/root `@2.0.2`, with the same `root/author`, read-only ceiling and four-field response. It retains the complete general evidence-report Skill and adds a dedicated [optimization-report Skill](../../src/ergora/data/presets/agents/ergora-evidence-report-author-v2/skills/ergora-optimization-report/SKILL.md) and [placeholder layout](../../src/ergora/data/presets/agents/ergora-evidence-report-author-v2/skills/ergora-optimization-report/assets/optimization-report-template.md). The entire layout is a context resource included in the frozen prompt. The existing `evidence-report` selection remains `@1.0.2`.
+Select `optimization-report` for workflow root `ergora-optimization-report@1.0.0` and author `ergora-optimization-report-author@1.0.0`, with the same `root/author`, read-only ceiling and four-field response. It retains the complete general evidence-report Skill and adds a dedicated [optimization-report Skill](../../src/ergora/data/presets/agents/ergora-optimization-report-author/skills/ergora-optimization-report/SKILL.md) and [placeholder layout](../../src/ergora/data/presets/agents/ergora-optimization-report-author/skills/ergora-optimization-report/assets/optimization-report-template.md). The entire layout is a context resource included in the frozen prompt. For the concise layout, select `optimization-report-concise` (`ergora-optimization-report-concise@1.0.0`). The general `evidence-report` preset remains `ergora-evidence-report@1.0.2`.
 
 Supply the complete original task, algorithm/computation/data-flow analysis (for example, the original `training-flow-map` result), redundancy evidence, baseline and every retained trial's full configuration, actual output locations, raw measurements and quality checks. The report proceeds from scope/objective to source flow and redundancy hypotheses, then comparable baseline/candidate tables, diagnosis, decisions and remaining bottlenecks. It preserves complete combined settings, negative results, missing evidence and measured/estimated/unverified distinctions. Different phases, hardware or useful work use separate tables; MFU is optional. This author does not run the flow-map predecessor or measure performance.
 
 ```bash
 ergora workflow install-preset optimization-report
-ergora workflow show ergora-evidence-report 2.0.2 --material
+ergora workflow show ergora-optimization-report 1.0.0 --material
 ```
 
-Then use the grant and explicit invocation flow below, replacing the `prepare-manifest` version with `2.0.2` and choosing fresh manifest/input/output directories. Original evidence, static HTML checks and explicit result export retain the same obligations. The report does not validate the workload or establish performance acceptance.
+Then use the grant and explicit invocation flow below, replacing the `prepare-manifest` workflow/version with `ergora-optimization-report 1.0.0` (or `ergora-optimization-report-concise 1.0.0`) and choosing fresh manifest/input/output directories. Original evidence, static HTML checks and explicit result export retain the same obligations. The report does not validate the workload or establish performance acceptance.
 
 ## Prepare original material
 

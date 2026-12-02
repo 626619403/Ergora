@@ -85,7 +85,7 @@ def test_binding_matrix_preserves_acceptance_and_rejection():
         ("reviewer", {"tool": "command", "argv": []}),
         ("reviewer", {"tool": "command", "argv": ["bad\0arg"]}),
         ("reviewer", {"tool": "command", "argv": ["tool"], "protocol": "unknown"}),
-        ("reviewer", {"tool": "command", "argv": ["tool"], "protocol": "stage-json-v1", "capabilities": []}),
+        ("reviewer", {"tool": "command", "argv": ["tool"], "protocol": "stage-json", "capabilities": []}),
         ("memory", {"tool": "reme", "endpoint": "https://user:pass@example.org"}),
         ("memory", {"tool": "reme", "endpoint": "https://example.org", "token_env": "bad-name"}),
         ("optimizer", {"tool": "gepa", "proposer_argv": ["bad\0arg"]}),
@@ -154,7 +154,7 @@ from ergora.storage.state import State
 state = State(Path(sys.argv[1]))
 projects.create(state, 'demo', Path(sys.argv[2]))
 binding = {'tool': 'fixture-harness', 'argv': [sys.executable, sys.argv[3]],
-           'protocol': 'stage-json-v1', 'capabilities': ['experiment-design']}
+           'protocol': 'stage-json', 'capabilities': ['experiment-design']}
 projects.bind(state, 'demo', 'experiment-planner', binding, 1)
 run = agent_runs.run_agent(state, 'demo', 'experiment-planner', 'Propose', template='training-optimization')
 print(json.dumps({'run': run, 'catalog': tools.catalog()['experiment-planner'],

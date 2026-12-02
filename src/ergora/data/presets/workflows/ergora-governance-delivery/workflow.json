@@ -44,7 +44,7 @@
         "kind": "workflow",
         "id": "ergora-development-preparation",
         "version": "1.3.3",
-        "digest": "02ece59672f14d91bdef3dbae186a8688562ef8f774f1f8ab58a2b89481d6580"
+        "digest": "e320f9bddec9ca8d00c3129cfe486b0b52f7982f7e5e555006bda26c9ade87ee"
       },
       "depends_on": [],
       "inputs": {
@@ -59,7 +59,7 @@
         "kind": "workflow",
         "id": "ergora-governance-work",
         "version": "1.1.3",
-        "digest": "54c1c107ba60b4beaf535d179f0ed1c897a3f52c19f6e5c69494060993ee6c62"
+        "digest": "1d19b467ee40fa7a3f19e90b2686b6f0ece25ac52d2463fd2403e8e42137bac6"
       },
       "depends_on": [],
       "inputs": {
@@ -74,7 +74,7 @@
         "kind": "workflow",
         "id": "ergora-delivery-review",
         "version": "1.2.8",
-        "digest": "5019b2a61d5d4bd7d9b9ab5e0cca28c34c5767fbd442b6a4b77ef7f59b05bc40"
+        "digest": "a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7"
       },
       "depends_on": [
         "work"

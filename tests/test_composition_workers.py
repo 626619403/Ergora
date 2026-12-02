@@ -37,9 +37,9 @@ def test_each_version_publishes_and_fences_only_its_own_requests(original_input,
     context = (task_envelopes.initial_preparation_contexts(document, start)[0]
                if version == 12 else workflow.context('plan', start))
     job = asyncio.run(activities.submit(context))
-    expected = tmp_path / ('requests-composition-v12' if version == 12 else 'requests') / context['task_id'] / (context['job_id'] + '.json')
+    expected = tmp_path / ('requests-composition' if version == 12 else 'requests') / context['task_id'] / (context['job_id'] + '.json')
     assert read_json(expected)['context'] == context
-    other = tmp_path / ('requests' if version == 12 else 'requests-composition-v12')
+    other = tmp_path / ('requests' if version == 12 else 'requests-composition')
     assert not other.exists()
     assert asyncio.run(activities.poll(job)) is None
     fence = {'task_id': context['task_id'], 'request_sha256': context['request_sha256']}
@@ -84,7 +84,7 @@ def test_composition_activity_rejects_wrong_admission_before_publication(origina
     with pytest.raises(ApplicationError) as rejected:
         asyncio.run(activities.submit(context))
     assert rejected.value.type == 'ContractViolation' and rejected.value.non_retryable
-    assert not Path(config['requests']).exists() and not (tmp_path / 'requests-composition-v12').exists()
+    assert not Path(config['requests']).exists() and not (tmp_path / 'requests-composition').exists()
 
 
 @pytest.mark.parametrize('stop_at', ['connection', 'first-worker', 'shutdown'])

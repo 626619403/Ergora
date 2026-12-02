@@ -314,21 +314,21 @@ def test_tui_session_prefixes_honest_goal_state_machine_and_shell_bounds(
     help_res = session.handle_line("?")
     assert "Shift+Tab" in help_res.output
 
-    # Two-step local Goal Lock — honestly labeled as in-session pending ERG-GOAL-01
+    # Two-step Goal Lock — persisted to the Autopilot Supervisor session on confirm
     draft_res = session.handle_line("/goal Ship clean v0.2 TUI without breaking CLI")
     assert session.goal_state.status == "draft"
     assert session.goal_state.enforcement == "inactive"
-    assert "in-session" in draft_res.output
+    assert "Autopilot Supervisor" in draft_res.output
     assert session.goal_state.draft is not None
     assert session.goal_state.draft.non_negotiables == ("Never edit vendor lockfiles",)
 
     confirm_res = session.handle_line("/goal confirm")
     assert session.goal_state.status == "locked"
-    assert session.goal_state.enforcement == "local_session_only"
+    assert session.goal_state.enforcement == "supervisor_persisted"
     assert session.mode == "goal_lock"
-    assert "LOCAL GOAL LOCKED (rev.1" in confirm_res.output
-    assert "ERG-GOAL-01" in confirm_res.output
-    assert "[in-session]" in session.hud_line()
+    assert "GOAL LOCKED (rev.1" in confirm_res.output
+    assert "Autopilot Supervisor" in confirm_res.output
+    assert "[supervisor]" in session.hud_line()
 
     # Exit is blocked while local Goal Lock is active
     blocked_exit = session.handle_line("/exit")
@@ -399,7 +399,7 @@ def test_run_tui_non_tty_scripted_loop_and_ci_banner(tmp_path: Path):
     assert code == 0
     rendered = out.getvalue()
     assert not animations.has_unsafe_control_chars(rendered)
-    assert "LOCAL GOAL LOCKED" in rendered
+    assert "GOAL LOCKED" in rendered
     assert "Animation mode set to 'minimal'" in rendered
     assert "Local Goal Lock is active" in rendered
 

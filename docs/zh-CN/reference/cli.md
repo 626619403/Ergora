@@ -40,7 +40,7 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora tools check` | 检查指定已注册项目的工具绑定就绪状态 | 项目 ID |
 | `ergora tools remote-github` | 读取 GitHub 仓库、Issue、Pull Request 或精确分支引用 | 在所选操作中指定 `--repo` |
 | `ergora ops cluster` | 查询集群作业、资源释放和容量 | `list`、`probe`、`job-release`、`quota` |
-| `ergora ops state info` | 在不修改状态前提下查看数据库结构版本（`6`） | — |
+| `ergora ops state info` | 在不修改状态前提下查看数据库结构版本（`1`） | — |
 | `ergora ops state backup` | 对 `$ERGORA_HOME` 执行停写后的离线可校验备份 | `--offline` |
 | `ergora ops state verify-backup` | 校验离线备份目录的摘要与结构完整性 | 备份路径 |
 | `ergora ops state restore` | 将已校验备份恢复到空的原始 `$ERGORA_HOME` | `--offline` |
@@ -86,6 +86,7 @@ ergora [--version] [--home HOME] <command> [args...]
 
 | 命令 | 用途 | 关键参数 |
 |---|---|---|
+| `ergora workflow autopilot` | 通过可复用配置档、可插拔 `auto`/`human` 节点检查点与模板监管者自动运行工作流 | `profile`、`start`、`advance`、`status`、`runs`、`decide`、`stop`、`checkpoint`、`chat` |
 | `ergora workflow templates list` | 列出内置模板（`repository-governance`、`large-change`、`training-optimization`） | — |
 | `ergora workflow templates copy` | 将指定模板包及 `agent-contract.json` 复制到目标目录 | 模板 ID、目标目录 |
 | `ergora workflow templates agents` | 查看某模板所需的角色能力要求 | 模板 ID |
@@ -98,7 +99,7 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora workflow prepare-from-manifest` | 为单个专家叶节点装配输入包与摘要 | `--task FILE`、`--directory`、`--max-prompt-bytes` |
 | `ergora workflow verify-input` | 离线校验已装配的叶节点输入包 | 输入目录 |
 | `ergora workflow check-input` | 对项目与叶节点输入执行静态准入检查 | `--input-digest`、`--mode`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config` |
-| `ergora workflow run-input` | 在严格只读策略下调用单个已准入叶节点 | `--input-digest`、`--mode`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config`、`--timeout` |
+| `ergora workflow run-input` | 在严格只读策略下调用单个已准入叶节点 | `--input-digest`、`--mode`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config`、`--inactivity-timeout`、`--timeout` |
 | `ergora run graph leaf` | 按运行 ID 离线核查原始输入、提示词与结果回执 | `--max-result-bytes` |
 | `ergora workflow revise` / `plan-revisions` | 修订版本化定义并评估下游影响 | `--base-digest`、`--document`、`--check`、`--impact` |
 

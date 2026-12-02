@@ -841,7 +841,7 @@ def _cleanup_invocation(backend: agent_backends.AgentBackend, request: agent_bac
         return
 
 
-def invoke(binding: dict, role: str, prompt: str, cwd: Path, output: Path, timeout: int,
+def invoke(binding: dict, role: str, prompt: str, cwd: Path, output: Path, timeout: float | None,
            schema: dict | None = None, *, env: dict | None = None,
            codex_options: list[str] | None = None, codex_bin: str = "codex", supervised: bool = False,
            codex_config: str | Path | None = None, mode: str = "native", task_mcp: dict | None = None,

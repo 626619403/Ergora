@@ -1,4 +1,4 @@
-"""Shared local GPU pool and guard test helpers (ERG-TEST-01)."""
+"""Shared local GPU pool and guard test helpers."""
 
 from __future__ import annotations
 
@@ -235,7 +235,7 @@ def _setup(directory: Path, configuration: dict, uuids: list[str], code: str, *,
         "schema_version": 1,
         "pool_config": configuration,
         "origin": {
-            "kind": "supervised-command-v1",
+            "kind": "supervised-command",
             "operation_id": operation,
             "attempt_ref": attempt,
             "source_sha256": local_gpu_pool._sha(sources),

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Ergora static WorkflowDefinition bundle v2",
+  "title": "Ergora static WorkflowDefinition bundle",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -18,7 +18,10 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "const": 2
+      "enum": [
+        1,
+        2
+      ]
     },
     "id": {
       "$ref": "#/$defs/id"
@@ -76,7 +79,10 @@
     "completion": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["continue_after_failure", "optional_outputs"],
+      "required": [
+        "continue_after_failure",
+        "optional_outputs"
+      ],
       "properties": {
         "continue_after_failure": {
           "type": "array",
@@ -100,10 +106,7 @@
     "nodes": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 128,
-      "items": {
-        "$ref": "#/$defs/node"
-      }
+      "maxItems": 128
     }
   },
   "$defs": {
@@ -217,19 +220,29 @@
     "node-inputs": {
       "type": "object",
       "maxProperties": 32,
-      "propertyNames": {"$ref": "#/$defs/id"},
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
       "additionalProperties": {
         "oneOf": [
-          {"$ref": "#/$defs/binding"},
+          {
+            "$ref": "#/$defs/binding"
+          },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["fields"],
+            "required": [
+              "fields"
+            ],
             "properties": {
               "fields": {
                 "allOf": [
-                  {"$ref": "#/$defs/bindings"},
-                  {"minProperties": 1}
+                  {
+                    "$ref": "#/$defs/bindings"
+                  },
+                  {
+                    "minProperties": 1
+                  }
                 ]
               }
             }
@@ -488,56 +501,115 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["id", "depends_on", "operation", "inputs"],
+          "required": [
+            "id",
+            "depends_on",
+            "operation",
+            "inputs"
+          ],
           "properties": {
-            "id": {"$ref": "#/$defs/id"},
+            "id": {
+              "$ref": "#/$defs/id"
+            },
             "depends_on": {
               "type": "array",
               "uniqueItems": true,
               "maxItems": 128,
-              "items": {"$ref": "#/$defs/id"}
+              "items": {
+                "$ref": "#/$defs/id"
+              }
             },
-            "operation": {"enum": ["verify-evidence", "verify-fixed-check"]},
-            "inputs": {"$ref": "#/$defs/bindings"}
+            "operation": {
+              "enum": [
+                "verify-evidence",
+                "verify-fixed-check"
+              ]
+            },
+            "inputs": {
+              "$ref": "#/$defs/bindings"
+            }
           }
         },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["id", "depends_on", "operation", "capability", "inputs"],
+          "required": [
+            "id",
+            "depends_on",
+            "operation",
+            "capability",
+            "inputs"
+          ],
           "properties": {
-            "id": {"$ref": "#/$defs/id"},
+            "id": {
+              "$ref": "#/$defs/id"
+            },
             "depends_on": {
               "type": "array",
               "uniqueItems": true,
               "maxItems": 128,
-              "items": {"$ref": "#/$defs/id"}
+              "items": {
+                "$ref": "#/$defs/id"
+              }
             },
-            "operation": {"const": "tool"},
-            "capability": {"type": "string", "maxLength": 96, "pattern": "^[a-z][a-z0-9-]*[.][a-z][a-z0-9-]*$"},
-            "inputs": {"$ref": "#/$defs/bindings"}
+            "operation": {
+              "const": "tool"
+            },
+            "capability": {
+              "type": "string",
+              "maxLength": 96,
+              "pattern": "^[a-z][a-z0-9-]*[.][a-z][a-z0-9-]*$"
+            },
+            "inputs": {
+              "$ref": "#/$defs/bindings"
+            }
           }
         },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["id", "depends_on", "operation", "inputs", "branches"],
+          "required": [
+            "id",
+            "depends_on",
+            "operation",
+            "inputs",
+            "branches"
+          ],
           "properties": {
-            "id": {"$ref": "#/$defs/id"},
+            "id": {
+              "$ref": "#/$defs/id"
+            },
             "depends_on": {
               "type": "array",
               "minItems": 1,
               "maxItems": 1,
-              "items": {"$ref": "#/$defs/id"}
+              "items": {
+                "$ref": "#/$defs/id"
+              }
             },
-            "operation": {"const": "choose-agent"},
-            "inputs": {"$ref": "#/$defs/bindings"},
+            "operation": {
+              "const": "choose-agent"
+            },
+            "inputs": {
+              "$ref": "#/$defs/bindings"
+            },
             "branches": {
               "type": "array",
               "minItems": 1,
               "maxItems": 8,
               "uniqueItems": true,
-              "items": {"allOf": [{"$ref": "#/$defs/id"}, {"not": {"const": "none"}}]}
+              "items": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/id"
+                  },
+                  {
+                    "not": {
+                      "const": "none"
+                    }
+                  }
+                ]
+              }
             }
           }
         }
@@ -563,6 +635,161 @@
           "$ref": "#/$defs/limits"
         }
       }
+    },
+    "basic_node": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "depends_on",
+            "ref",
+            "inputs",
+            "role",
+            "permissions"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "depends_on": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 128,
+              "items": {
+                "$ref": "#/$defs/id"
+              }
+            },
+            "ref": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/reference"
+                },
+                {
+                  "properties": {
+                    "kind": {
+                      "const": "agent"
+                    }
+                  }
+                }
+              ]
+            },
+            "inputs": {
+              "$ref": "#/$defs/bindings"
+            },
+            "role": {
+              "$ref": "#/$defs/id"
+            },
+            "permissions": {
+              "$ref": "#/$defs/permissions"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "depends_on",
+            "ref",
+            "inputs"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "depends_on": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 128,
+              "items": {
+                "$ref": "#/$defs/id"
+              }
+            },
+            "ref": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/reference"
+                },
+                {
+                  "properties": {
+                    "kind": {
+                      "const": "workflow"
+                    }
+                  }
+                }
+              ]
+            },
+            "inputs": {
+              "$ref": "#/$defs/bindings"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "depends_on",
+            "join"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "depends_on": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 128,
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 1
+            },
+            "join": {
+              "const": "all"
+            }
+          }
+        }
+      ]
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 1
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "completion"
+          ]
+        },
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/$defs/basic_node"
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/$defs/node"
+            }
+          }
+        }
+      }
+    }
+  ]
 }

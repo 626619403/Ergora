@@ -1,4 +1,4 @@
-"""Tests for ERG-TPL-MODEL-01: multi-backend/model template routing, agy composition, CLI, HTTP, and TUI."""
+"""Tests for multi-backend/model template routing, agy composition, CLI, HTTP, and TUI."""
 
 from __future__ import annotations
 

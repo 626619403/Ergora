@@ -150,7 +150,7 @@ class DispatchService:
             if self.case == 'retry' else WorkflowExecutionStatus.COMPLETED if self.case == 'closed' else WorkflowExecutionStatus.RUNNING)
         return DescribeWorkflowExecutionResponse(workflow_execution_info=WorkflowExecutionInfo(
             execution=WorkflowExecution(workflow_id=self.intent['workflow_id'], run_id='foreign-run' if self.case == 'run' else selected),
-            type=WorkflowType(name=(cycle_workflow_type(self.intent['protocol']) if self.case != 'v1-type' else 'TrainingCycleWorkflow')), memo=memo, status=status,
+            type=WorkflowType(name=(cycle_workflow_type(self.intent['protocol']) if self.case != 'v1-type' else 'WrongTrainingCycleWorkflow')), memo=memo, status=status,
             first_run_id=self.successor if self.case == 'first-run' else self.run_id))
 
     async def get_workflow_execution_history(self, request, **kwargs):
@@ -175,7 +175,7 @@ class DispatchService:
             memo = Memo(fields={CYCLE_MEMO_KEY: (await DataConverter.default.encode(['0' * 64]))[0]})
         started = WorkflowExecutionStartedEventAttributes(
             workflow_type=WorkflowType(name='ForeignWorkflow' if self.case == 'type' else
-                cycle_workflow_type(self.intent['protocol']) if self.case != 'v1-type' else 'TrainingCycleWorkflow'),
+                cycle_workflow_type(self.intent['protocol']) if self.case != 'v1-type' else 'WrongTrainingCycleWorkflow'),
             task_queue=TaskQueue(name='foreign-queue' if self.case == 'queue' else self.intent['task_queue']),
             input=Payloads(payloads=await DataConverter.default.encode([value])), memo=memo,
             first_execution_run_id=self.run_id, original_execution_run_id=self.run_id if self.case == 'reset' else request.execution.run_id,

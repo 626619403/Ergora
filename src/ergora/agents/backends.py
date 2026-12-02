@@ -95,7 +95,7 @@ class Invocation:
     prompt: str
     cwd: Path
     protocol: Path
-    timeout: int
+    timeout: float | None
     schema: dict | None
     mode: str = "native"
     task_mcp: dict | None = None
@@ -1067,15 +1067,15 @@ class CommandBackend(AgentBackend):
         if ("protocol" in self.binding and not set(components.ROLE_CAPABILITIES[role]) <=
                 set(self.binding.get("capabilities", []))):
             raise ValueError(f"Command lacks capabilities for {role}: {components.ROLE_CAPABILITIES[role]}")
-        if formal and self.binding.get("protocol") != "stage-json-v1":
-            raise ValueError("Formal stages require command protocol stage-json-v1 and capabilities")
+        if formal and self.binding.get("protocol") != "stage-json":
+            raise ValueError("Formal stages require command protocol stage-json and capabilities")
 
     def executable(self) -> str:
         return self.binding["argv"][0]
 
     def command(self, request: Invocation) -> tuple[list[str], str]:
         stdin = request.prompt
-        if self.binding.get("protocol") == "stage-json-v1":
+        if self.binding.get("protocol") == "stage-json":
             stdin = json.dumps({"schema_version": 1, "role": request.role, "prompt": request.prompt,
                                 "result_schema": request.schema}, ensure_ascii=False)
         return self.binding["argv"], stdin

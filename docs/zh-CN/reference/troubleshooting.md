@@ -33,7 +33,7 @@
 ### `prepare-from-manifest` 因提示词字节上限失败
 
 - **现象**：未指定 `--max-prompt-bytes` 或设为 `32768` 时，`ergora workflow prepare-from-manifest` 拒绝 `root/flow/map`。
-- **原因**：`ergora-training-proposal@4.2.17` 会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `36` KiB（实测为 `36386` 字节）。
+- **原因**：`ergora-training-proposal@4.2.17` 会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `36` KiB（实测为 `36377` 字节）。
 - **修复**：显式传入 `--max-prompt-bytes 65536`：
 
 ```bash
@@ -63,9 +63,9 @@ ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
 
 ### 切换 Ergora 版本后出现数据库结构版本不兼容
 
-- **现象**：Ergora 报错 `Unsupported database schema ...; expected 6`。
-- **原因**：旧版本应用会拒绝写入更高数据库结构版本的文件。
-- **修复**：切勿用旧版程序直接打开新版数据库。请按 [状态库迁移](../architecture/state-migrations.md) 与 [备份与恢复](../operations/backup-recovery.md) 同时回滚匹配的应用版本与对应离线备份。
+- **现象**：Ergora 报错 `Unsupported database schema ...; this Ergora supports consolidated schema 1`。
+- **原因**：旧基线数据库与更高版本的数据库都会在不改写原文件和 WAL 旁挂文件的前提下被直接拒收。
+- **修复**：切勿用不兼容的程序直接打开原有数据库。请保留或备份现有主目录并为当前版本初始化新的主目录，或按 [状态库迁移](../architecture/state-migrations.md) 与 [备份与恢复](../operations/backup-recovery.md) 同时恢复匹配的应用版本与对应离线备份。
 
 ## 4. TUI、快捷键与自定义宠物问题
 

@@ -197,7 +197,7 @@ def build_agent_card(origin: str, *, sandbox: str, isolation_mode: str) -> dict[
         "defaultOutputModes": ["application/json"],
         "skills": [
             {
-                "id": "local-codex-task-v1",
+                "id": "local-codex-task",
                 "name": "Delegate a scoped task to the local Codex peer",
                 "description": (
                     f"Accepts JSON data {{prompt, task_id?}} under sandbox={sandbox} "

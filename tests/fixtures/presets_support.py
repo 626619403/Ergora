@@ -1,4 +1,4 @@
-"""Shared preset publication helpers for tests (ERG-TEST-01)."""
+"""Shared preset publication helpers for tests."""
 
 from __future__ import annotations
 

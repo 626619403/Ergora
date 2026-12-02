@@ -1172,7 +1172,7 @@ def test_template_roles_and_structured_agent_selection(console):
     for kind, contract in bootstrap["agent_contracts"].items():
         assert client.get(f"/api/templates/{kind}").json()["agents"] == contract
     binding = {"tool": "command", "argv": [sys.executable, str(Path(__file__).parent / "fixtures/stage_agent.py")],
-               "protocol": "stage-json-v1", "capabilities": agents.ROLE_CAPABILITIES["experiment-planner"]}
+               "protocol": "stage-json", "capabilities": agents.ROLE_CAPABILITIES["experiment-planner"]}
     path = "/api/projects/demo/bindings/experiment-planner"
     assert client.put(path, json={"binding": binding, "revision": 1}).status_code == 200
     response = client.post("/api/projects/demo/agent-runs", json={"role": "experiment-planner", "template": "training-optimization", "prompt": "Propose an experiment"})
