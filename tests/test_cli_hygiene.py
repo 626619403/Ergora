@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -86,6 +88,37 @@ def test_cli_main_catches_in_process_broken_pipe_without_stderr(
     assert cli.main(["tools", "list"]) == 0
     assert sys.stdout is broken
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("platform", "pipe", "expected_code"),
+    [("nt", True, 0), ("nt", False, 2), ("posix", True, 2)],
+    ids=("windows-pipe", "windows-file", "posix-pipe"),
+)
+def test_cli_main_handles_windows_invalid_argument_only_on_stdout_pipes(
+    platform: str, pipe: bool, expected_code: int, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        with (tmp_path / "stdout").open("wb") as regular_file:
+            class InvalidArgumentOnFlush(io.StringIO):
+                def flush(self) -> None:
+                    raise OSError(errno.EINVAL, "Invalid argument")
+
+                def fileno(self) -> int:
+                    return write_fd if pipe else regular_file.fileno()
+
+            stream = InvalidArgumentOnFlush()
+            monkeypatch.setattr(cli, "os", SimpleNamespace(name=platform, fstat=os.fstat))
+            monkeypatch.setattr(sys, "stdout", stream)
+            assert cli.main(["tools", "list"]) == expected_code
+            assert sys.stdout is stream
+            diagnostic = capsys.readouterr().err
+            assert diagnostic == ("" if expected_code == 0 else "ERROR: [Errno 22] Invalid argument\n")
+    finally:
+        os.close(write_fd)
 
 
 def test_cli_main_does_not_swallow_handler_broken_pipe_errors(

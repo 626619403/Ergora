@@ -1148,9 +1148,19 @@ sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
 sys.stdout.flush()
 """,
     )
-    monkeypatch.setattr(processes, "_open_tailer", lambda *_a, **_kw: None)
+    original_command = agent_backends.CodexBackend.command
+
+    def python_command(backend, request):
+        argv, stdin = original_command(backend, request)
+        return [sys.executable, *argv], stdin
+
+    def fail_tailer_open(*_args, **_kwargs):
+        raise OSError("simulated live tailer open failure")
+
+    monkeypatch.setattr(agent_backends.CodexBackend, "command", python_command)
+    monkeypatch.setattr(processes, "_OutputTailer", fail_tailer_open)
     run = agent_runs.run_input(state, "demo", prepared, timeout=10, codex_bin=str(fake_codex))
-    assert run["status"] == "succeeded"
+    assert run["status"] == "succeeded", run.get("error")
     timing = run["stage_timing"]
     assert timing["timing_source"] == "post_run_fallback"
     assert timing["stage_durations_available"] is False

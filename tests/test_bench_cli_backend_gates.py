@@ -496,7 +496,7 @@ def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     adapter = agent_backends.for_binding({"tool": "antigravity-cli", "executable": str(fake_agy), "effort": "high"})
 
-    # Fail-closed when Linux kernel Landlock LSM is unavailable; capability schema uses only standard statuses.
+    # Refuse unsupported hosts before launch and report unsupported capabilities.
     monkeypatch.setattr(
         landlock,
         "probe_landlock",
@@ -513,17 +513,20 @@ def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp
         cap["status"] in ("enforced", "advisory", "unsupported")
         for cap in policy_unavail["capabilities"].values()
     )
-    with pytest.raises(ValueError, match="Linux Landlock LSM"):
+    unsupported_host = "Linux Landlock LSM" if sys.platform == "linux" else "requires Linux or WSL2"
+    with pytest.raises(ValueError, match=unsupported_host):
         adapter.check_mode("readonly-tools")
     proto_fail = tmp_path / "proto-fail"
     proto_fail.mkdir()
     ws = tmp_path / "repo"
     ws.mkdir()
     (ws / "existing.py").write_text("VALUE = 1\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="Linux Landlock LSM"):
+    with pytest.raises(ValueError, match=unsupported_host):
         adapter.command(Invocation("reviewer", "Inspect.", ws, proto_fail, 30, None, mode="readonly-tools"))
     assert not (proto_fail / "readonly-scratch").exists()
     assert not (proto_fail / "landlock-readonly.json").exists()
+    if sys.platform != "linux":
+        return
 
     # Supported Landlock: verify isolated launcher (-I), narrow allowlists, isolated HOME, and zero ws pollution.
     monkeypatch.setattr(
@@ -531,9 +534,6 @@ def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp
         "probe_landlock",
         lambda: landlock.LandlockProbe(True, 1, "linux", "x86_64", 0x1FFF, "simulated abi v1"),
     )
-    if sys.platform != "linux":
-        pytest.skip("Antigravity readonly-tools mode requires Linux or WSL2")
-
     adapter.check_mode("readonly-tools")
     policy_ok = adapter.composition_policy("readonly-tools")
     assert policy_ok["capabilities"]["backend_sandbox"]["status"] == "enforced"

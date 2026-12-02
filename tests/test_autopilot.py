@@ -1879,6 +1879,7 @@ def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
 
 def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
     state, _ = _make_project(tmp_path, "w6-proj")
+    wait_seconds = 20.0
 
     # 1) After checkpoint on one parallel sibling settles the other sibling deterministically before pausing
     design_done = threading.Event()
@@ -1891,7 +1892,7 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
             design_done.set()
             return {"status": "succeeded", "result": {"summary": "design fast", "verdict": "approve"}}
         if short == "analysis/profile":
-            assert design_done.wait(timeout=4.0)
+            assert design_done.wait(timeout=wait_seconds), "Design leaf did not finish"
             time.sleep(0.05)
             return {"status": "succeeded", "result": {"summary": "profile settled", "verdict": "approve"}}
         return {"status": "succeeded", "result": {"summary": f"ok {short}", "verdict": "approve"}}
@@ -1928,8 +1929,9 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
     assert called_after_cp.count("analysis/profile") == 1
 
     # 2) Live STOP during parallel batch stops BOTH active leaves cleanly without deadlock or lost state
-    both_in_flight = threading.Barrier(2, timeout=4.0)
+    both_in_flight = threading.Barrier(2, timeout=wait_seconds)
     parallel_ready = threading.Event()
+    cleanup = threading.Event()
     stopped_leaves: list[str] = []
     stop_lock = threading.Lock()
 
@@ -1940,14 +1942,12 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
         if short in ("analysis/design", "analysis/profile"):
             both_in_flight.wait()
             parallel_ready.set()
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
+            while not cleanup.wait(timeout=0.015):
                 if req["stop_requested"]():
                     with stop_lock:
                         stopped_leaves.append(short)
                     return {"status": "cancelled", "error": f"stopped {short}"}
-                time.sleep(0.015)
-            return {"status": "succeeded", "result": {"summary": "should have stopped"}}
+            return {"status": "failed", "error": f"Test exited before {short} observed STOP"}
         raise AssertionError(f"Unexpected downstream leaf after stop: {short}")
 
     stop_run_init = engine.start_run(
@@ -1967,13 +1967,17 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
         daemon=True,
     )
     t_par.start()
-    assert parallel_ready.wait(timeout=4.0)
-    live_state = engine.inspect_run(state, stop_run_init["run_id"])
-    assert len(live_state["in_flight_leaves"]) == 2
-    stop_ack = engine.stop_run(state, stop_run_init["run_id"], reason="Stop parallel batch")
-    assert stop_ack["status"] == "stopping"
-    t_par.join(timeout=5.0)
-    assert not t_par.is_alive()
+    try:
+        assert parallel_ready.wait(timeout=wait_seconds), "Both leaves must run before STOP"
+        live_state = engine.inspect_run(state, stop_run_init["run_id"])
+        assert len(live_state["in_flight_leaves"]) == 2
+        stop_ack = engine.stop_run(state, stop_run_init["run_id"], reason="Stop parallel batch")
+        assert stop_ack["status"] == "stopping"
+        t_par.join(timeout=wait_seconds)
+        assert not t_par.is_alive(), "The driver did not finish after STOP"
+    finally:
+        cleanup.set()
+        t_par.join(timeout=wait_seconds)
     assert sorted(stopped_leaves) == ["analysis/design", "analysis/profile"]
     final_par = engine.inspect_run(state, stop_run_init["run_id"])
     assert final_par["status"] == "stopped"
@@ -2177,11 +2181,18 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
     capsys: pytest.CaptureFixture[str],
 ):
     state, _ = _make_project(tmp_path, "w6-proj")
+    wait_seconds = 20.0
     live_events: list[dict[str, Any]] = []
+    map_heartbeat = threading.Event()
+
+    def record_event(event: dict[str, Any]) -> None:
+        live_events.append(event)
+        if event["event"] == "leaf_heartbeat" and event["details"]["short_node"] == "map":
+            map_heartbeat.set()
 
     def slow_heartbeat_runner(req: dict[str, Any]) -> dict[str, Any]:
         if req["leaf"]["short_path"] == "map":
-            time.sleep(0.28)
+            assert map_heartbeat.wait(timeout=wait_seconds), "Map leaf did not emit a heartbeat"
         return {"status": "succeeded", "result": {"summary": "mapped with heartbeat"}}
 
     run = engine.start_run(
@@ -2193,7 +2204,7 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
         },
         options=engine.StartOptions(
             leaf_runner=slow_heartbeat_runner,
-            on_event=live_events.append,
+            on_event=record_event,
             heartbeat_interval_seconds=0.08,
         ),
     )
@@ -2312,9 +2323,14 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
     assert "no active run" in tui_sess.handle_line("/autopilot panel").output
 
     # Bind a live parallel run to this TUI's Supervisor session
-    live_barrier = threading.Barrier(2, timeout=4.0)
+    live_barrier = threading.Barrier(2, timeout=wait_seconds)
     both_live = threading.Event()
     release_live = threading.Event()
+    analysis_heartbeat = threading.Event()
+
+    def record_analysis_heartbeat(event: dict[str, Any]) -> None:
+        if event["event"] == "leaf_heartbeat" and event["details"]["short_node"] in ("analysis/design", "analysis/profile"):
+            analysis_heartbeat.set()
 
     def tui_parallel_runner(req: dict[str, Any]) -> dict[str, Any]:
         short = req["leaf"]["short_path"]
@@ -2323,7 +2339,7 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
         if short in ("analysis/design", "analysis/profile"):
             live_barrier.wait()
             both_live.set()
-            release_live.wait(timeout=5.0)
+            assert release_live.wait(timeout=wait_seconds), "TUI did not finish observing both leaves"
             return {"status": "succeeded", "result": {"summary": f"{short} ok"}}
         return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
 
@@ -2346,25 +2362,26 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
     t_tui = threading.Thread(
         target=engine.advance_run,
         args=(state, live_run["run_id"]),
-        kwargs={"leaf_runner": tui_parallel_runner},
+        kwargs={"leaf_runner": tui_parallel_runner, "on_event": record_analysis_heartbeat},
         daemon=True,
     )
     t_tui.start()
-    assert both_live.wait(timeout=4.0)
-    time.sleep(0.15)
-    snap_live = tui_sess.autopilot_progress_snapshot(events_limit=20)
-    assert snap_live is not None
-    assert snap_live["phase"] == "running"
-    assert len(snap_live["active_leaves"]) == 2
-    assert {item["short_node"] for item in snap_live["active_leaves"]} == {"analysis/design", "analysis/profile"}
-    assert "active=2[" in tui_sess.hud_line()
-    panel_live = tui_sess.handle_line("/autopilot panel")
-    assert "Active (2)" in panel_live.output
-    assert "analysis/design" in panel_live.output and "analysis/profile" in panel_live.output
-
-    release_live.set()
-    t_tui.join(timeout=5.0)
-    assert not t_tui.is_alive()
+    try:
+        assert both_live.wait(timeout=wait_seconds), "Both leaves must run before reading the TUI progress panel"
+        assert analysis_heartbeat.wait(timeout=wait_seconds), "Neither live analysis leaf emitted a heartbeat"
+        snap_live = tui_sess.autopilot_progress_snapshot(events_limit=20)
+        assert snap_live is not None
+        assert snap_live["phase"] == "running"
+        assert len(snap_live["active_leaves"]) == 2
+        assert {item["short_node"] for item in snap_live["active_leaves"]} == {"analysis/design", "analysis/profile"}
+        assert "active=2[" in tui_sess.hud_line()
+        panel_live = tui_sess.handle_line("/autopilot panel")
+        assert "Active (2)" in panel_live.output
+        assert "analysis/design" in panel_live.output and "analysis/profile" in panel_live.output
+    finally:
+        release_live.set()
+        t_tui.join(timeout=wait_seconds)
+    assert not t_tui.is_alive(), "The driver did not finish after releasing the live leaves"
 
     # Now paused at kernel/assess human checkpoint -> TUI shows checkpoint badge, /autopilot events, and /status panel
     snap_paused = tui_sess.autopilot_progress_snapshot(events_limit=20)

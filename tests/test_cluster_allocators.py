@@ -357,11 +357,17 @@ def register_allocators():
             assert sorted(default_allocs) == ["k8s", "slurm"]
             assert default_errs == []
 
-            # Explicit opt-in loads valid 0o600/0o700 plugin and blocks built-in override
             allocators, errors = cluster_allocators.discover_allocators(include_plugins=True, plugin_dir=plugin_dir)
-            assert "custom-site" in allocators
             assert isinstance(allocators["slurm"], cluster_allocators.SlurmAllocator)
-            assert any("cannot override built-in allocator" in e["error"] for e in errors)
+            if os.name == "posix":
+                assert "custom-site" in allocators
+                assert any("cannot override built-in allocator" in e["error"] for e in errors)
+            else:
+                assert sorted(allocators) == ["k8s", "slurm"]
+                assert errors == [{
+                    "source": str(plugin_dir),
+                    "error": "Local filesystem allocator plugins require POSIX owner-only permissions",
+                }]
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX mode/symlink checks")
     def test_rejects_0644_0755_symlink_and_unsafe_ancestors(

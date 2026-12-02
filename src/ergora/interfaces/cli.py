@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import json
 import os
 import signal
+import stat
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -2691,32 +2693,47 @@ _COMMAND_HANDLERS = {
 
 
 class _BrokenStdoutPipeError(Exception):
-    """Sentinel raised only when writing or flushing CLI stdout hits EPIPE."""
+    """Sentinel raised when writing or flushing CLI stdout loses its pipe reader."""
 
 
 class _GuardedStdout:
-    """Proxy sys.stdout so only stdout EPIPE converts to _BrokenStdoutPipeError."""
+    """Translate a closed stdout pipe into the CLI's normal early exit."""
 
     def __init__(self, stream: Any) -> None:
         self._stream = stream
 
+    def _is_broken_pipe(self, error: OSError) -> bool:
+        if isinstance(error, BrokenPipeError):
+            return True
+        # Windows CRT writes can report EINVAL when the reader closes the pipe.
+        if os.name == "nt" and error.errno == errno.EINVAL:
+            with suppress(AttributeError, OSError, ValueError):
+                return stat.S_ISFIFO(os.fstat(self._stream.fileno()).st_mode)
+        return False
+
     def write(self, data: str) -> int:
         try:
             return self._stream.write(data)
-        except BrokenPipeError as error:
-            raise _BrokenStdoutPipeError() from error
+        except OSError as error:
+            if self._is_broken_pipe(error):
+                raise _BrokenStdoutPipeError() from error
+            raise
 
     def writelines(self, lines: Any) -> None:
         try:
             self._stream.writelines(lines)
-        except BrokenPipeError as error:
-            raise _BrokenStdoutPipeError() from error
+        except OSError as error:
+            if self._is_broken_pipe(error):
+                raise _BrokenStdoutPipeError() from error
+            raise
 
     def flush(self) -> None:
         try:
             self._stream.flush()
-        except BrokenPipeError as error:
-            raise _BrokenStdoutPipeError() from error
+        except OSError as error:
+            if self._is_broken_pipe(error):
+                raise _BrokenStdoutPipeError() from error
+            raise
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
