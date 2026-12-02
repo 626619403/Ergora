@@ -1,6 +1,6 @@
 # Ergora
 
-[![Portability CI](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml) [![Quality Gates](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml) [![Campaign Temporal CI](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml) [![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-blue.svg)](pyproject.toml) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml) [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
+[![Portability CI](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml) [![Quality Gates](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml) [![Campaign Temporal CI](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml) [![Version 0.2.0](https://img.shields.io/badge/version-0.2.0-blue.svg)](pyproject.toml) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml) [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
 
@@ -12,12 +12,12 @@ The `ergora` CLI and local console manage projects, Agent and Workflow definitio
 
 ## Quick start
 
-Follow the step-by-step [Getting Started guide](docs/getting-started.md) to install Ergora `v0.1.0`, run a first `training-optimization` task on a synthetic project, and read your first verified receipt.
+Follow the step-by-step [Getting Started guide](docs/getting-started.md) to install Ergora `v0.2.0`, run a first `training-optimization` task on a synthetic project, and read your first verified receipt.
 
-Use Git, Python 3.11+ and venv/pip on Linux. Clone into a directory that does not already exist:
+Use Git, Python 3.11+ and venv/pip on Linux. Clone the release tag into a new directory.
 
 ```bash
-git clone --branch main \
+git clone --branch v0.2.0 \
   https://github.com/inferiorMouse/Ergora.git "$HOME/Ergora"
 cd "$HOME/Ergora"
 bash scripts/install.sh
@@ -59,7 +59,7 @@ Definitions accumulate ancestor Skills and context while narrowing permissions d
 
 ## Current scope
 
-Use the `0.1.0` initial open-source release for small trials on one machine with trusted projects. Linux and native Windows support the control plane; the [Windows guide](docs/install/windows.md) identifies execution boundaries. The reference executor uses the current trusted container and Unix user, without per-Agent operating-system isolation.
+Use Ergora `0.2.0` for small trials on one machine with trusted projects. Linux and native Windows support the control plane; the [Windows guide](docs/install/windows.md) identifies execution boundaries. The reference executor uses the current trusted container and Unix user, without per-Agent operating-system isolation.
 
 Training proposals, kernel suggestions and evidence indexes do not establish actual training quality or performance. Explicitly authorized [finite controllers](docs/training/controllers.md) use frozen candidates under one original budget. Adaptive candidate generation, automatic per-round profiling, general Repeat and unsupported mixed graphs retain their separate implementation and acceptance requirements.
 

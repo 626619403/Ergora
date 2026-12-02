@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-test-value-review",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Check regression value, necessary assertions and measured test cost.",
   "resources": [
     {

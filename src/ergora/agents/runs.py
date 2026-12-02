@@ -177,6 +177,27 @@ def run_agent(state: State, project_id: str, role: str, prompt: str, timeout: in
     return document
 
 
+_RESTRICTED_MODES = ("text-only", "task-mcp", "readonly-tools")
+
+
+def readonly_tools_workspace(project: dict) -> dict:
+    """Bind the live readonly workspace to its registered path and directory identity."""
+    workspace = Path(project["repo"])
+    if not workspace.is_absolute() or workspace.resolve(strict=True) != workspace:
+        raise ValueError("Read-only tools require the registered checkout at its original path")
+    return {"path": str(workspace), "identity": native_sources.directory_identity(workspace)}
+
+
+def check_restricted_permissions(permissions: dict, mode: str) -> None:
+    """Require the same declared authority for preview and execution."""
+    contracts.validate(mode, {"enum": list(_RESTRICTED_MODES)}, "Composition call mode")
+    if any(permissions[name] for name in ("write", "shell", "network")):
+        label = {"text-only": "Text-only", "task-mcp": "Task MCP", "readonly-tools": "Read-only tools"}[mode]
+        raise ValueError(f"{label} calls cannot satisfy write, shell or network requests; use a read-only leaf")
+    if mode == "readonly-tools" and "workspace" not in permissions["read"]:
+        raise ValueError("Read-only tools require an explicit workspace read grant for the registered checkout")
+
+
 def _admit_input(state: State, project_id: str, source: Path, *, backend: str | None,
                  model: str | None, reason: str | None, mode: str, codex_config: Path | None,
                  effort: str | None = None, use_project_bindings: bool = False,
@@ -184,7 +205,6 @@ def _admit_input(state: State, project_id: str, source: Path, *, backend: str | 
                  binding_override: dict | None = None, input_digest: str | None = None,
                  _fixed_check_proof: dict | None = None) -> tuple[dict, dict]:
     """One current admission produces both the preview and the persisted call contract."""
-    contracts.validate(mode, {"enum": ["text-only", "task-mcp"]}, "Composition call mode")
     prepared = workflow_definitions.inspect_input(source, material=True)
     if input_digest is not None and prepared['digest'] != input_digest:
         raise ValueError('Composition input differs from the explicitly selected digest')
@@ -197,9 +217,7 @@ def _admit_input(state: State, project_id: str, source: Path, *, backend: str | 
                 or request['input_origin'] != 'workflow-port' or input_digest is None):
             raise ValueError('Fixed-check review input requires its gated graph coordinator')
     leaf = next(item for item in prepared["composition"]["instances"] if item["path"] == request["instance"])
-    permissions = leaf["permissions"]
-    if permissions["write"] or permissions["shell"] or permissions["network"]:
-        raise ValueError(f"{'Text-only' if mode == 'text-only' else 'Task MCP'} calls cannot satisfy write, shell or network requests; use a read-only leaf")
+    check_restricted_permissions(leaf["permissions"], mode)
     return prepared, _admission(state, project_id, prepared, backend=backend, model=model, effort=effort,
         reason=reason, mode=mode, codex_config=codex_config, use_project_bindings=use_project_bindings,
         routing_profile=routing_profile, allow_provider_switch=allow_provider_switch,
@@ -245,7 +263,12 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
                                        *reversed(chain)],
                   read_scope_semantics=("Declared upper bounds; actual guarantees are in capabilities" if mode == "workspace-task-mcp" else
                                         "Permission paths are upper bounds; only declared fixed resources are provided"),
-                  sdk_check="top-level package presence only; actual compatibility/readiness checked during run" if mode != "text-only" else "not required")
+                  sdk_check="top-level package presence only; actual compatibility/readiness checked during run" if mode in ("task-mcp", "workspace-task-mcp") else "not required")
+    if mode == "readonly-tools":
+        policy.update(
+            workspace=readonly_tools_workspace(project),
+            read_scope_semantics="The explicit workspace grant maps to the registered checkout; native reads use live files",
+        )
     effective_reason = reason or (
         "operator-selected override" if backend or model or effort
         else (binding_source if binding_source != "definition-selected" else "definition-selected backend")
@@ -278,11 +301,12 @@ def _composition_policy(role, binding, minimum, mode, policy_options):
     return policy
 
 
-def preflight_graph_leaf(leaf, codex_config, *, binding=None, allow_provider_switch=False):
-    """Check the known text-only backend binding through original leaf admission."""
+def preflight_graph_leaf(leaf, codex_config, *, binding=None, allow_provider_switch=False, mode="text-only"):
+    """Check the selected restricted backend mode before graph execution."""
+    check_restricted_permissions(leaf["permissions"], mode)
     selected = binding if binding is not None else leaf['backend_request']
     _composition_policy(
-        leaf['role'], selected, leaf.get('invocation_minimum'), 'text-only',
+        leaf['role'], selected, leaf.get('invocation_minimum'), mode,
         (codex_config, allow_provider_switch),
     )
 
@@ -313,8 +337,8 @@ def run_input(state: State, project_id: str, source: Path, timeout: int | None =
               codex_bin: str = "codex", supervised: bool = False,
               input_digest: str | None = None, stop_requested=None, remaining=None,
               record_lifecycle: bool = False, deadline: float | None = None, run_id: str | None = None,
-              expected_revision: int | None = None, _fixed_check_proof: dict | None = None,
-              _allow_omitted_response: bool = False) -> dict:
+              expected_revision: int | None = None, expected_workspace: dict | None = None,
+              _fixed_check_proof: dict | None = None, _allow_omitted_response: bool = False) -> dict:
     """Run a restricted leaf through explicit admission and retain its original authority."""
     limits = {"type": "integer", "minimum": 1, "maximum": 3600}
     if timeout is not None:
@@ -331,9 +355,12 @@ def run_input(state: State, project_id: str, source: Path, timeout: int | None =
                                       _fixed_check_proof=_fixed_check_proof)
     if expected_revision is not None and document['project_revision'] != expected_revision:
         raise ValueError('Project revision changed before the workflow leaf was admitted')
+    if expected_workspace is not None and document["policy"].get("workspace") != expected_workspace:
+        raise ValueError("Registered checkout changed before the workflow leaf was admitted")
     if run_id is not None:
         native_sources.session_id(run_id, 'Agent run ID')
         document['id'] = run_id
+    agent_backends.attach_inference_routing(document, mode=mode, codex_config=codex_config, for_receipt=True)
     observe_direct_child_start = (run_id is not None and not supervised and mode == 'text-only'
                                   and prepared['request']['input_origin'] == 'workflow-port')
     return _run_prepared(state, prepared, document, timeout, mode=mode, codex_config=codex_config,
@@ -431,7 +458,12 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         document["status"] = "running"
         _store(state, document)
         working = workspace if workspace is not None else output.with_name(run_id + ".cwd")
-        if workspace is None:
+        if mode == "readonly-tools":
+            scope = document["policy"]["workspace"]
+            working = Path(scope["path"])
+            if working.resolve(strict=True) != working or native_sources.directory_identity(working) != scope["identity"]:
+                raise ValueError("Registered checkout changed before the read-only Agent started")
+        elif workspace is None:
             working.mkdir(mode=0o700)
         active()
         if record_lifecycle:
@@ -1416,7 +1448,7 @@ def _start_session(state, project_id, role, prompt, timeout, skill_names, recall
 
 
 
-def _continuation_run_id(session_id: str, intent_id: str) -> str:
+def continuation_run_id(session_id: str, intent_id: str) -> str:
     native_sources.session_id(session_id)
     native_sources.session_id(intent_id, 'Turn intent')
     return uuid.uuid5(uuid.NAMESPACE_URL, 'ergora:native-turn:' + session_id + ':' + intent_id).hex
@@ -1572,7 +1604,7 @@ def _payload_timing(request, run, process):
 
 def continuation_receipt(state: State, project_id: str, session_id: str, parent_run_id: str, intent_id: str) -> dict:
     """Observe one continuation and its existing dispatch evidence without sending it."""
-    ident = _continuation_run_id(session_id, intent_id)
+    ident = continuation_run_id(session_id, intent_id)
     native_sources.session_id(parent_run_id, 'Parent run')
     state.project(project_id)
     receipt = {'session_id': session_id, 'parent_run_id': parent_run_id, 'intent_id': intent_id,
@@ -1747,7 +1779,7 @@ def campaign_preclaim_revoked(state, gate, selected):
 def continue_session(state: State, project_id: str, session_id: str, parent_run_id: str, prompt: str, *,
                      expected_revision: int, intent_id: str, timeout: int = 300, wait_for_slot: bool = False,
                      campaign_recipient: dict | None = None) -> dict:
-    ident = _continuation_run_id(session_id, intent_id)
+    ident = continuation_run_id(session_id, intent_id)
     native_sources.session_id(parent_run_id, 'Parent run')
     _session_prompt(prompt, timeout)
     submitted = _continuation_submission(parent_run_id, prompt, expected_revision, intent_id, timeout,

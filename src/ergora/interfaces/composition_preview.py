@@ -15,7 +15,7 @@ def _path(value, name):
 
 
 def _standalone(state, project, composition, selection, result):
-    from ergora.agents import graphs, native_sources
+    from ergora.agents import graphs, native_sources, runs
 
     recoverable = selection.get('recoverable', False)
     if type(recoverable) is not bool:
@@ -38,18 +38,21 @@ def _standalone(state, project, composition, selection, result):
             raise ValueError('Fixed review follow-up requires branch, manifest, manifest_digest and inputs')
         follow_up = graphs.PinnedFixedReview(follow_up['branch'], _path(follow_up['manifest'], 'fixed follow-up manifest'),
                                            follow_up['manifest_digest'], follow_up['inputs'])
+    mode = selection.get('mode', 'text-only')
     encoded, _, options = graphs.preflight_graph(composition, selection['inputs'], capacity, manifest_digest=manifest_digest,
         recoverable=recoverable, pause_before_route=selection.get('pause_before_route'), codex_config=config,
-        packaging_consultation=selection.get('packaging_consultation', False), fixed_follow_up=follow_up)
+        packaging_consultation=selection.get('packaging_consultation', False), fixed_follow_up=follow_up, mode=mode)
     allowed = selection.get('allowed_tools', [])
     if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
         raise ValueError('Allowed workflow tools must be a list of capability IDs')
     tools = graphs.admit_tools(state, project, composition, selection['inputs'], allowed)
     if tools:
         result['tool_bindings'] = tools
+    if mode == 'readonly-tools':
+        result['workspace'] = runs.readonly_tools_workspace(project)
     result.update(capability={'route': 'standalone-graph', 'status': 'admitted'}, manifest_digest=manifest_digest,
         inputs_sha256=hashlib.sha256(encoded).hexdigest(),
-        bindings=[{'instance': node['path'], 'role': node['role'], 'mode': 'text-only',
+        bindings=[{'instance': node['path'], 'role': node['role'], 'mode': mode,
                    **{key: node['backend_request'][key] for key in ('tool', 'model') if key in node['backend_request']}}
                   for node in composition['instances'] if node['kind'] == 'agent'])
     if 'fixed_follow_up' in options:
@@ -102,7 +105,7 @@ def preview(home: Path, identity: str, version: str, grant: dict, admission: dic
     if route == 'standalone-graph':
         required = ['project', 'inputs', 'max_prompt_bytes']
         optional = {'revision', 'manifest', 'manifest_digest', 'timeout', 'recoverable', 'pause_before_route',
-                    'codex_config', 'packaging_consultation', 'fixed_follow_up', 'allowed_tools'}
+                    'codex_config', 'packaging_consultation', 'fixed_follow_up', 'allowed_tools', 'mode'}
     elif route == 'formal-task':
         required = ['project', 'revision', 'definition']
         optional = set()

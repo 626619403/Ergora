@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-opt-cpu-offloading-proposal",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Limited readonly cpu offloading proposal; complete optimization requires a shared training-proposal ancestor.",
   "resources": [
     {
@@ -66,8 +66,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-experiment-designer",
-        "version": "2.1.1",
-        "digest": "90cca8c6d2b453518007043ef3fb0475b0bc62a405badcdb4cd440f6daecb3af"
+        "version": "2.1.2",
+        "digest": "c9ac3f0d48103fa7f227b730b3a9520ed4140e459a20bd6c17caa0a013a4eeae"
       },
       "role": "experiment-planner",
       "depends_on": [],
@@ -99,8 +99,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-measurement-review",
-        "version": "2.0.2",
-        "digest": "5042a91a1a214930935c1d5df5cdf0b1d8bebe092136f3fbc9346980976ea688"
+        "version": "2.0.3",
+        "digest": "fbb2840a4ea5b2603e10931cc35f8480b795f1eb538354052a66800392121ee2"
       },
       "depends_on": [
         "analysis-results"

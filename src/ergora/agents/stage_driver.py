@@ -44,7 +44,8 @@ def main() -> int:
                 binding=request['binding'], **options)
         else:
             document = agent_runs.run_input(State(Path(call['home'])), call['project'], Path(call['input']), request['timeout'],
-                binding_override=request['binding'], reason=call['backend_reason'], mode=call['mode'], **options)
+                binding_override=request['binding'], reason=call['backend_reason'], mode=call['mode'],
+                allow_provider_switch=call.get('allow_provider_switch') is True, **options)
         output = Path(request['output'])
         output.mkdir(mode=0o700)
         (output / 'invocation.json').write_text(json.dumps(document), encoding='utf-8')

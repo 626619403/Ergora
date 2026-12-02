@@ -45,7 +45,7 @@ def prepare(root, state, task_input, kind, examples, mode):
         {'id': 'validation', 'depends_on': ['implementation'], 'paths': ['src/validation.py'], 'instructions': 'Validate the fixture'}]
     if mode.endswith('-scope') or mode.endswith('-commit'):
         task_input['work_units'][0]['instructions'] += ' fixture-work-' + mode.rsplit('-', 1)[1]
-    definition = {'schema_version': 8, 'task_id': 'task-1', 'task_type': kind, 'issue_id': '1', 'input': task_input,
+    definition = {'schema_version': 1, 'task_id': 'task-1', 'task_type': kind, 'issue_id': '1', 'input': task_input,
         'budget': {'wall_seconds': 300, 'cleanup_seconds': 15, 'model_invocations': 11},
         'composition': {'manifest': manifest['path'], 'manifest_digest': manifest['digest'], 'review_protocol': 'dag',
             'review_instance': 'root/review', 'mode': 'text-only', 'diversity': {'policy': 'allow-same'},

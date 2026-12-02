@@ -361,6 +361,8 @@ def test_tui_session_prefixes_honest_goal_state_machine_and_shell_bounds(
     assert "Ergora Quick Init" in session.handle_line("/init").output
     assert "Shift+Tab" in session.handle_line("/shortcuts").output
     assert "active local Goal Lock preserved" in session.handle_line("/clear").output
+    panel_res = session.handle_line("/autopilot panel")
+    assert panel_res.status == "ok" and not _ANSI_RE.search(panel_res.output)
 
     # Stop clears active goal so /goal resume cannot resurrect a stopped goal
     stop_res = session.handle_line("/goal stop completed verification")

@@ -37,7 +37,7 @@ The task saves the exact attempt beside its submission records before sending on
 
 ## Preview a substantive amendment and prepare its successor
 
-Use a new task ID and an edited schema-8 definition for the same registered project, repository and native issue. Include the revised requirements and the new budget policy in that file. Start with a comparison against the exact original budgeted run.
+Use a new task ID and an edited composed task definition (`schema_version: 1`) for the same registered project, repository and native issue. Include the revised requirements and the new budget policy in that file. Start with a comparison against the exact original budgeted run.
 
 ```bash
 ergora run development preview-amendment my-project ORIGINAL_TASK --run-id ORIGINAL_RUN \
@@ -135,7 +135,7 @@ An original process request/started record without a confirmed terminal remains 
 
 On Linux/WSL2, use the registered reference runtime and the same control home throughout. Read `task export-status PROJECT SOURCE_TASK_ID` to obtain the saved `exported` receipt, source run ID, full SHA-1 candidate and export intent digest. Prepare a local review packet with that same candidate as its head, and retain `packet_sha256`. Obtain the current `revision` and `verification.snapshot_sha256` from `project registration PROJECT`. [Export a candidate](evidence-and-export.md#export-an-exact-candidate-and-recover-its-receipt) · [Prepare a local review packet](../review/materials.md#prepare-materials)
 
-Freeze a complete review manifest and retain its `digest`. Select a read-only reviewer leaf directly beneath the pinned `ergora-correctness-review@1.0.3` subworkflow. The bundled `engineering-review` preset provides `root/correctness/review` in `ergora-delivery-review@1.2.8`. The leaf must receive the root task directly and have read scope for the packet's paths. [Freeze an exact manifest](../definitions/workflows/compose.md#save-and-share-a-complete-composition)
+Freeze a complete review manifest and retain its `digest`. Select a read-only reviewer leaf directly beneath the pinned `ergora-correctness-review@1.0.4` subworkflow. The bundled `engineering-review` preset provides `root/correctness/review` in `ergora-delivery-review@1.2.9`. The leaf must receive the root task directly and have read scope for the packet's paths. [Freeze an exact manifest](../definitions/workflows/compose.md#save-and-share-a-complete-composition)
 
 Save the following fields in `candidate-check.json`, replacing placeholders with the original values and absolute packet and manifest directory paths. Set integer allowances with `1 <= cleanup_seconds < wall_seconds <= 3600`. Cleanup is reserved within the wall allowance.
 

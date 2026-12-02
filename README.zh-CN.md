@@ -1,6 +1,6 @@
 # Ergora
 
-[![Portability CI](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml) [![Quality Gates](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml) [![Campaign Temporal CI](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml) [![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-blue.svg)](pyproject.toml) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml) [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
+[![Portability CI](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/portability.yml) [![Quality Gates](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/quality-gates.yml) [![Campaign Temporal CI](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml/badge.svg)](https://github.com/inferiorMouse/Ergora/actions/workflows/campaign-temporal.yml) [![Version 0.2.0](https://img.shields.io/badge/version-0.2.0-blue.svg)](pyproject.toml) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml) [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
 [English](README.md) · 简体中文
 
@@ -12,12 +12,12 @@ Ergora 将任务目标、角色、允许的变更、人类决定、并行工作�
 
 ## 快速开始
 
-先阅读分步[新手入门指南](docs/zh-CN/getting-started.md)，安装 Ergora `v0.1.0`、用现成 `training-optimization` 模板在合成项目上启动首个任务，并读取首次可核验回执。
+先阅读分步[新手入门指南](docs/zh-CN/getting-started.md)，安装 Ergora `v0.2.0`、用现成 `training-optimization` 模板在合成项目上启动首个任务，并读取首次可核验回执。
 
-在 Linux 上使用 Git、Python 3.11+ 和 venv/pip。克隆到尚不存在的目录：
+在 Linux 上使用 Git、Python 3.11+ 和 venv/pip。将发布标签克隆到新目录。
 
 ```bash
-git clone --branch main \
+git clone --branch v0.2.0 \
   https://github.com/inferiorMouse/Ergora.git "$HOME/Ergora"
 cd "$HOME/Ergora"
 bash scripts/install.sh
@@ -59,7 +59,7 @@ ergora ui web
 
 ## 当前范围
 
-`0.1.0` 首个开源版本适用于在单机上对可信项目进行小规模试用。Linux 和原生 Windows 支持控制平面；[Windows 指南](docs/zh-CN/install/windows.md)说明执行边界。参考执行器使用当前可信容器和 Unix 用户，没有逐 Agent 的操作系统隔离。
+Ergora `0.2.0` 适用于在单机上对可信项目进行小规模试用。Linux 和原生 Windows 支持控制平面；[Windows 指南](docs/zh-CN/install/windows.md)说明执行边界。参考执行器使用当前可信容器和 Unix 用户，没有逐 Agent 的操作系统隔离。
 
 训练提案、kernel 建议和证据索引不能证明实际训练质量或性能。明确授权的[有限控制器](docs/zh-CN/training/controllers.md)在同一原始预算下使用冻结候选。自适应候选生成、自动逐轮 profiling、一般 Repeat 和不支持的混合图仍有各自独立的实现与验收要求。
 

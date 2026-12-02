@@ -60,7 +60,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 ### 沿完整依赖链发布资源修订
 
-以治理组合的结构审查者为例，依赖发布顺序为：Agent `ergora-structure-reviewer` → `ergora-structure-review` → `ergora-delivery-review` → `ergora-governance-delivery` → 根 `ergora-governance-template@1.1.9`。大型变更使用相同内层定义并经 `ergora-large-change-delivery` → 根 `ergora-large-change-template@1.1.11`；训练提案的测量链为 Agent `ergora-measurement-reviewer` → `ergora-measurement-review` → `ergora-training-proposal`。每一层都必须使用依赖发布回执中的精确版本与摘要更新父引用。
+以治理组合的结构审查者为例，依赖发布顺序为：Agent `ergora-structure-reviewer` → `ergora-structure-review` → `ergora-delivery-review` → `ergora-governance-delivery` → 根 `ergora-governance-template@1.1.10`。大型变更使用相同内层定义并经 `ergora-large-change-delivery` → 根 `ergora-large-change-template@1.1.12`；训练提案的测量链为 Agent `ergora-measurement-reviewer` → `ergora-measurement-review` → `ergora-training-proposal`。每一层都必须使用依赖发布回执中的精确版本与摘要更新父引用。
 
 1. 从旧根先保存完整 manifest 与所需叶输入，保留原版本作为对照。各层添加材料时保留既有 `resources`；Skill 须包含入口文件、全部引用文件及必要空目录，普通未声明附件也可留在包内。
 2. 从 Agent 起步，逐一提高改动包的版本并按上述资源预览、显式接受、检查与发布流程操作。在父级将 `nodes[].ref` 更新为刚发布子级的完整 `kind/id/version/digest`，再发布父级，最后发布根。检查会拒绝未发布依赖或摘要不匹配；切勿编造预测摘要或修改旧索引。
@@ -102,7 +102,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 工作流库保存在 State 的 `workflow-definitions/index.json` 与 `objects/<digest>/`，独立于 Agent 库但共享 `definition_bundles` 代码，沿用既有 `ERGORA_HOME`、`--home` 与平台默认目录，不新增数据库表。`export` 仅导出当前包；分享完整组合须按依赖顺序分享并导入每个引用包，单个根包并非自包含发行。
 
-既有[完整离线备份](../../install/upgrades.md#升级与持久数据)同时保存两个定义库。校验同时检查索引、对象以及递归工作流引用、资源、图与静态合同；恢复仍要求原平台、原 State 路径与停止所有写入者，库损坏绝不会自动覆盖为新证据。使用 [definition8 准备流程](../../development/preparation.md#在单次预算授权下完成准备)冻结正式组合，在完整 manifest 中选择原生实例、[审查端口](contracts.md#正式只读审查的数据端口)与[原工作单元](contracts.md#专长写者与原工作单元)。正式批准与候选证据保留原所有者。列表中标注的 `runtime_supported` 仅表示静态形状支持，不证明后端或服务可用。
+既有[完整离线备份](../../install/upgrades.md#升级与持久数据)同时保存两个定义库。校验同时检查索引、对象以及递归工作流引用、资源、图与静态合同；恢复仍要求原平台、原 State 路径与停止所有写入者，库损坏绝不会自动覆盖为新证据。使用[组合任务准备流程](../../development/preparation.md#在单次预算授权下完成准备)冻结正式组合，在完整 manifest 中选择原生实例、[审查端口](contracts.md#正式只读审查的数据端口)与[原工作单元](contracts.md#专长写者与原工作单元)。正式批准与候选证据保留原所有者。列表中标注的 `runtime_supported` 仅表示静态形状支持，不证明后端或服务可用。
 
 历史 `show`/`list`/`export` 与备份/恢复不要求引用后端仍留在当前目录中，仍会检查完整静态结构与内容。新的 `import`（包括重复导入相同内容）与 `preview` 额外校验每份 Agent 定义的当前角色/后端合同，不会因先前导入过而跳过准入。单包 `check` 仅校验本地图与资源而不访问依赖库。历史可读性与当前可用性的区别见[历史资产与当前准入](../agents.md#历史资产与当前准入)。
 

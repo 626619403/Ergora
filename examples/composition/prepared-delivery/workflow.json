@@ -1,8 +1,8 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "prepared-delivery",
   "version": "1.1.0",
-  "description": "Current preparation stage DAGs, original work units and review selected by budgeted native formal input12.",
+  "description": "Current preparation stage DAGs, original work units and review selected by budgeted native composed formal tasks.",
   "resources": [
     {
       "id": "prepared-delivery-instructions",
@@ -44,7 +44,7 @@
         "kind": "workflow",
         "id": "preparation-guide",
         "version": "1.1.0",
-        "digest": "431422c5dfe5b9464bd0fbc778cb79fa503f71886a601abd5c634e3b416699fc"
+        "digest": "77d10007c2c87e3be87a8f75e95e707d0077ff6454dba1ac9a58f1621dd4ae8a"
       },
       "depends_on": [],
       "inputs": {

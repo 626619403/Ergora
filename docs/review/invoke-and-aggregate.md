@@ -26,11 +26,11 @@ For general engineering review, install `engineering-review`: it retains the thr
 
 First install `pretraining-review` or `posttraining-review` using the [domain review manual](training.md), and prepare the selected complete manifest and explicit grant. Import custom review compositions through the [definition manual](../definitions/workflows/compose.md), without modifying Python. Each leaf's expertise, ancestor Skills, context, MCP declarations, and progressively narrowed permissions come from this frozen composition; choose backends per leaf at invocation time.
 
-This example uses a local packet and the pretraining root `ergora-pretraining-review@1.1.8`. `review-grant.json` should contain the selected root's `permissions` and `limits`; see [composition sharing](../definitions/workflows/compose.md#save-and-share-a-complete-composition) for its format. Take `MANIFEST_DIGEST` from the prepare-manifest receipt's `digest`, and `PACKET_SHA256` from the original material receipt; verify both explicitly.
+This example uses a local packet and the pretraining root `ergora-pretraining-review@1.1.9`. `review-grant.json` should contain the selected root's `permissions` and `limits`; see [composition sharing](../definitions/workflows/compose.md#save-and-share-a-complete-composition) for its format. Take `MANIFEST_DIGEST` from the prepare-manifest receipt's `digest`, and `PACKET_SHA256` from the original material receipt; verify both explicitly.
 
 ```bash
 ergora workflow install-preset pretraining-review
-ergora workflow prepare-manifest ergora-pretraining-review 1.1.8 \
+ergora workflow prepare-manifest ergora-pretraining-review 1.1.9 \
   --grant ./review-grant.json --directory ./reviews/pretraining-manifest
 
 ergora run review prepare-input ./reviews/candidate-01 \
@@ -45,7 +45,7 @@ ergora run review verify-input ./reviews/candidate-01 \
   --input ./reviews/domain-input --input-digest INPUT_DIGEST
 ```
 
-For external PRs / MRs, replace the material directory with the entire external source directory and use `--source-kind external --source-sha256 SOURCE_SHA256`, retaining the complete observation and its internal source packet. The post-training root is `ergora-posttraining-review@1.1.8`, with the same domain path `root/domain/review`; general leaves in both roots are `root/general/structure/review`, `root/general/correctness/review`, and `root/general/test-value/review`. One prepare operation prepares only the selected leaf and does not run other branches or all-join.
+For external PRs / MRs, replace the material directory with the entire external source directory and use `--source-kind external --source-sha256 SOURCE_SHA256`, retaining the complete observation and its internal source packet. The post-training root is `ergora-posttraining-review@1.1.9`, with the same domain path `root/domain/review`; general leaves in both roots are `root/general/structure/review`, `root/general/correctness/review`, and `root/general/test-value/review`. One prepare operation prepares only the selected leaf and does not run other branches or all-join.
 
 The new directory is a complete composition input in the original format. `task.txt` contains original requirements, all source / explicit context / ancestor standards / checks, external observations, and selected source and manifest identities; `prompt.txt` adds complete ancestor template materials. Take `input_digest` from the new receipt; the complete prompt (including JSON encoding and materials) is limited to 1,000,000B, and `--max-prompt-bytes` can set a smaller limit. Exceeding the limit fails visibly without truncating materials. Leaves requiring unrun predecessors, possessing write / shell / network permissions, or lacking permission to read any source file in the packet are also rejected.
 
@@ -111,7 +111,7 @@ Save this as `./finding-validation/workflow.json` and set the Agent ID, version 
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "finding-validation",
   "version": "1.0.0",
   "description": "Independently inspect one original finding",

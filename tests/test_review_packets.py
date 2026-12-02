@@ -279,7 +279,7 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
     limits = {"depth": 2, "instances": 4, "concurrency": 1, "material_bytes": 8192}
     workflow = tmp_path / "validator-workflow"
     workflow.mkdir()
-    save(workflow / "workflow.json", {"schema_version": 2, "id": "finding-validation", "version": "1.0.0",
+    save(workflow / "workflow.json", {"schema_version": 1, "id": "finding-validation", "version": "1.0.0",
         "description": "One independent inspector", "resources": [], "permissions": policy, "limits": limits,
         "inputs": ["task"], "outputs": {"result": {"node": "inspect", "output": "result"}},
         "nodes": [{"id": "inspect", "ref": {"kind": "agent", "id": "finding-inspector", "version": "1.0.0",

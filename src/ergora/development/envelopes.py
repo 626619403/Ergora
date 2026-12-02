@@ -32,11 +32,24 @@ WORK_POLL = 'ergora_work_delivery_poll'
 # This transport/storage budget is separate from each model's material budget.
 WIRE_LIMIT = 4 * 1_048_576
 _SHARED_CASE_FIELDS = ('id', 'revision', 'sha256', 'instance', 'require_current')
+_COMPOSED_DEFINITION_KEYS = frozenset({'composition', 'budget', 'source', 'context', 'amendment'})
+
+
+def is_composed_definition(definition: Any) -> bool:
+    return isinstance(definition, dict) and 'composition' in definition and 'budget' in definition
+
+
+def has_composed_definition_keys(definition: Any) -> bool:
+    return isinstance(definition, dict) and bool(definition.keys() & _COMPOSED_DEFINITION_KEYS)
+
+
+def is_composed_admission(document: Any) -> bool:
+    return (isinstance(document, dict) and type(document.get('schema_version')) is int
+            and document['schema_version'] == 1 and document.get('kind') == _KIND)
 
 
 def wire_limit(document: dict) -> int:
-    return WIRE_LIMIT if (isinstance(document, dict) and document.get('schema_version') == 12
-                          and document.get('kind') == _KIND) else 1_048_576
+    return WIRE_LIMIT if is_composed_admission(document) else 1_048_576
 
 
 def context_limit(document: dict) -> int:
@@ -75,7 +88,8 @@ def validate_amendment(definition: dict, project: str, revision: int, *, task_id
     if 'amendment' not in definition:
         return
     link = definition['amendment']
-    if (definition['schema_version'] != 8 or not isinstance(link, dict)
+    if (type(definition.get('schema_version')) is not int or definition['schema_version'] != 1
+            or not is_composed_definition(definition) or not isinstance(link, dict)
             or set(link) != {'project', 'project_revision', 'change', 'definition_sha256', 'predecessor'}
             or link['project'] != project or type(link['project_revision']) is not int
             or link['project_revision'] != revision or not isinstance(link['change'], str)
@@ -158,7 +172,7 @@ def wrap(spec: dict, composition: dict, issue_source: dict | None = None, *, bud
          context: dict | None = None, verification: dict | None = None) -> dict:
     if budget is None or 'preparation' not in composition or 'native' not in composition:
         raise ValueError('Current preparation requires its native invocation and original budget')
-    value = {'schema_version': 12, 'kind': _KIND, 'legacy_spec': spec, 'composition': composition, 'budget': budget}
+    value = {'schema_version': 1, 'kind': _KIND, 'legacy_spec': spec, 'composition': composition, 'budget': budget}
     if issue_source is not None:
         value['issue_source'] = issue_source
     if context is not None:
@@ -472,6 +486,21 @@ def outcome_reference_state(outcome: dict | None, job: dict) -> str:
     return 'matches' if reference['receipt_sha256'] == job['receipt_sha256'] else 'differs'
 
 
+def _member_fields_ok(member_doc: object, required_fields: set[str], *, allow_provider_switch: bool = True) -> bool:
+    if not isinstance(member_doc, dict) or not required_fields <= set(member_doc):
+        return False
+    extra = set(member_doc) - required_fields
+    if not extra:
+        return True
+    if not allow_provider_switch:
+        return False
+    reason = member_doc.get('backend_reason')
+    return (extra == {'provider_switch_authorized'}
+            and member_doc['provider_switch_authorized'] is True
+            and isinstance(reason, str) and bool(reason.strip())
+            and reason.strip() != 'definition-selected backend')
+
+
 def require_skill_attachment_mode(instances: dict, composition: dict, manifest_files: Collection[str]) -> None:
     """Require a fixed resource reader when selected leaves inherit Skill attachments."""
     # SKILL.md and ordinary resources are already complete inline text.
@@ -504,7 +533,7 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
     fields = {'schema_version', 'kind', 'legacy_spec', 'composition', 'sha256', 'budget'}
     fields.update(key for key in ('issue_source', 'context', 'verification') if key in document)
     if (set(document) != fields or type(document['schema_version']) is not int
-            or document['schema_version'] != 12 or document['kind'] != _KIND):
+            or document['schema_version'] != 1 or document['kind'] != _KIND):
         raise ValueError('Unsupported formal task admission envelope')
     if document['sha256'] != identity({key: value for key, value in document.items() if key != 'sha256'}):
         raise ValueError('Formal task admission envelope digest mismatch')
@@ -533,7 +562,7 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
         raise ValueError('Formal composition member selection differs from its review subtree')
     for path, member in members.items():
         fields = {'role', 'binding', 'requested_binding', 'backend_reason', 'mode', 'policy', 'review_requirement'}
-        if (not isinstance(member, dict) or set(member) != fields
+        if (not _member_fields_ok(member, fields)
                 or member['role'] != 'reviewer' or expected[path]['role'] != 'reviewer'
                 or member['mode'] not in ('text-only', 'task-mcp')
                 or not isinstance(member['backend_reason'], str) or not member['backend_reason'].strip()):
@@ -543,7 +572,11 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
             raise ValueError('Formal review requirement differs from its frozen graph: ' + path)
         _binding(member['binding'])
         _binding(member['requested_binding'])
-        validate_agent_minimum(member['binding'], expected[path].get('invocation_minimum'))
+        validate_agent_minimum(
+            member['binding'],
+            expected[path].get('invocation_minimum'),
+            allow_provider_switch=member.get('provider_switch_authorized') is True,
+        )
         if member['requested_binding'] != expected[path]['backend_request']:
             raise ValueError('Formal composition requested binding differs from its frozen graph')
         _policy(member['policy'], member['mode'])
@@ -560,15 +593,18 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
     if preparation['members'].keys() != expected.keys():
         raise ValueError('Frozen preparation members differ from the selected stage leaves')
     for path, member in preparation['members'].items():
-        if (not isinstance(member, dict)
-                or set(member) != {'role', 'binding', 'requested_binding', 'backend_reason', 'mode', 'policy'}
+        if (not _member_fields_ok(member, {'role', 'binding', 'requested_binding', 'backend_reason', 'mode', 'policy'})
                 or member['role'] != expected[path]['role'] or member['mode'] != preparation['mode']
                 or not isinstance(member['backend_reason'], str) or not member['backend_reason'].strip()
                 or member['requested_binding'] != expected[path]['backend_request']):
             raise ValueError('Invalid frozen preparation member: ' + path)
         _binding(member['binding'])
         _binding(member['requested_binding'])
-        validate_agent_minimum(member['binding'], expected[path].get('invocation_minimum'))
+        validate_agent_minimum(
+            member['binding'],
+            expected[path].get('invocation_minimum'),
+            allow_provider_switch=member.get('provider_switch_authorized') is True,
+        )
         _policy(member['policy'], member['mode'])
     execution = composition['execution']
     if (not isinstance(execution, dict) or set(execution) != {'protocol', 'instance', 'assignments', 'mode', 'members'}
@@ -580,7 +616,8 @@ def unwrap(document: dict) -> tuple[dict, dict | None]:
     if execution['members'].keys() != delivery.work.members.keys():
         raise ValueError('Frozen work members differ from the selected work subtree')
     for path, member in execution['members'].items():
-        if (set(member) != {'role', 'binding', 'requested_binding', 'backend_reason', 'mode', 'policy'}
+        if (not _member_fields_ok(member, {'role', 'binding', 'requested_binding', 'backend_reason', 'mode', 'policy'},
+                                  allow_provider_switch=False)
                 or member['role'] != 'implementer' or member['mode'] != execution['mode']
                 or not isinstance(member['backend_reason'], str) or not member['backend_reason'].strip()
                 or member['requested_binding'] != delivery.work.members[path]['backend_request']):

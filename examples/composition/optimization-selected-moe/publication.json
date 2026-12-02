@@ -2,8 +2,8 @@
   "policy_source": {
     "kind": "workflow",
     "id": "ergora-training-proposal",
-    "version": "4.2.17",
-    "digest": "137bee26ceb64cd86a06e90c7f7aba3592593a858c08b7abc05ac6d930fe0531"
+    "version": "4.2.18",
+    "digest": "60fd8a7a9197738572102699af0ee2807771d6ef6f9c4d6e210edd1acc7eb156"
   },
   "policy_files": {
     "skills/ergora-bottleneck-optimization/SKILL.md": {
@@ -41,38 +41,38 @@
     "inventory": {
       "kind": "workflow",
       "id": "ergora-development-preparation",
-      "version": "1.3.3",
-      "digest": "e320f9bddec9ca8d00c3129cfe486b0b52f7982f7e5e555006bda26c9ade87ee"
+      "version": "1.3.4",
+      "digest": "a10c1861ca1bb59ef41fd4065be2cddfd25da695485ae49de9128bc89813606b"
     },
     "plan": {
       "kind": "workflow",
       "id": "ergora-development-preparation",
-      "version": "1.3.3",
-      "digest": "e320f9bddec9ca8d00c3129cfe486b0b52f7982f7e5e555006bda26c9ade87ee"
+      "version": "1.3.4",
+      "digest": "a10c1861ca1bb59ef41fd4065be2cddfd25da695485ae49de9128bc89813606b"
     },
     "preparation": {
       "kind": "workflow",
       "id": "ergora-development-preparation",
-      "version": "1.3.3",
-      "digest": "e320f9bddec9ca8d00c3129cfe486b0b52f7982f7e5e555006bda26c9ade87ee"
+      "version": "1.3.4",
+      "digest": "a10c1861ca1bb59ef41fd4065be2cddfd25da695485ae49de9128bc89813606b"
     },
     "review": {
       "kind": "workflow",
       "id": "ergora-delivery-review",
-      "version": "1.2.8",
-      "digest": "a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7"
+      "version": "1.2.9",
+      "digest": "5aa1aeec686fb8b2dd105248744f72402d862e74f6b32c9389325265ad472be1"
     },
     "delivery": {
       "kind": "workflow",
       "id": "ergora-large-change-delivery",
-      "version": "1.5.9",
-      "digest": "15840b13575891bcb4fcb3cdb2c45a9f50a4417c4af13480c9a03032045df0c8"
+      "version": "1.5.10",
+      "digest": "2b3aa9e166cf19603845e2ecd65477c02d0aacd02968267565ce4c4b227f2776"
     },
     "root": {
       "kind": "workflow",
       "id": "native-development",
       "version": "1.1.0",
-      "digest": "d785a8d7765fd4e6256863ad722619033c2ef60f9640b6d283b693da838c859b"
+      "digest": "8b1eb31a72f38f1af66c7ed4c6e7c6601d81431d3d710aba211ee2eaf09ff77e"
     }
   },
   "published": {
@@ -80,37 +80,37 @@
       "kind": "workflow",
       "id": "ergora-optimization-inventory",
       "version": "1.1.3",
-      "digest": "10cbabf33420d4d7de2a1ded60aac94de55194c51cf664e420a5debd3252d5aa"
+      "digest": "4f1ad78c96e20216ceeb4ad5e1148c8b85402d630ce1a49072a7779970abfdf9"
     },
     "plan": {
       "kind": "workflow",
       "id": "ergora-optimization-plan",
-      "version": "1.1.3",
-      "digest": "34f30331a690b579260c2b4dc0bd9fa91bc1987c24b5552a8a74c18e6381b72f"
+      "version": "1.1.4",
+      "digest": "e5f0e6d1dc966d2f1c6993228dde462997b743b9ea7c3f4ff2f440ecb8f8feaf"
     },
     "preparation": {
       "kind": "workflow",
       "id": "ergora-development-preparation",
-      "version": "1.4.3",
-      "digest": "c8a4493778edb248b5d3a2913890cc3b4c2d77417440a59749f743a230253612"
+      "version": "1.4.4",
+      "digest": "ce85b8aaebf493aa18d51886429780a9ab37d9d11c5be308f60291b3105d455f"
     },
     "review": {
       "kind": "workflow",
       "id": "ergora-delivery-review",
-      "version": "1.3.8",
-      "digest": "e98050fe0dff72547a59c68b87c85f6eb03937517c50f92a0d7f08f4fbad3cd7"
+      "version": "1.3.9",
+      "digest": "841f7299c708a22c81096f11b7745b7a19a58546b0330a4d4197d2c7fc988103"
     },
     "delivery": {
       "kind": "workflow",
       "id": "ergora-large-change-delivery",
-      "version": "1.6.14",
-      "digest": "f4ebdc5af1f6373e7d2b6107afabb7466d05037b0a1eeb73033b017de7394040"
+      "version": "1.6.15",
+      "digest": "35e5b8dfc8d0ff2ef2f967950de19ff5642a62bd2dc8bfab45d2aed76e8ca80a"
     },
     "root": {
       "kind": "workflow",
       "id": "ergora-selected-moe-development",
-      "version": "1.1.14",
-      "digest": "44dd45dbee5bca2cecb217e29f1acc1836b4857c678b0ebbfa61450c13a2af21"
+      "version": "1.1.15",
+      "digest": "634f85947b92bffc6be91a008dc50c29a79814fde287b56bff3a0019c770b3a1"
     }
   }
 }

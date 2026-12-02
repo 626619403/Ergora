@@ -11,9 +11,12 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +24,7 @@ from threading import Event
 from typing import Any
 
 import ergora.agents.runs as agent_runs
+import ergora.autopilot.engine as autopilot_engine
 import ergora.autopilot.supervisor as autopilot_supervisor
 import ergora.configuration.projects as projects
 import ergora.configuration.routing as model_routing
@@ -203,6 +207,284 @@ def _truncate_output(text: str, limit: int = MAX_SHELL_OUTPUT_CHARS) -> str:
     return text[:limit].rstrip() + f"\n... (output truncated at {limit} chars)"
 
 
+def _parse_iso_epoch(raw: Any) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _heartbeat_elapsed_by_run_id(recent_events: list[dict[str, Any]]) -> dict[str, float]:
+    by_run_id: dict[str, float] = {}
+    for ev in recent_events:
+        if ev.get("event") != "leaf_heartbeat":
+            continue
+        details = ev.get("details")
+        if not isinstance(details, dict):
+            continue
+        run_id = details.get("agent_run_id")
+        elapsed = details.get("elapsed_seconds")
+        if isinstance(run_id, str) and run_id and isinstance(elapsed, int | float):
+            by_run_id[run_id] = float(elapsed)
+    return by_run_id
+
+
+def _active_leaves_from_run(run: dict[str, Any], recent_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    raw_active = run.get("in_flight_leaves")
+    if isinstance(raw_active, list) and raw_active:
+        entries = [item for item in raw_active if isinstance(item, dict)]
+    elif isinstance(run.get("in_flight"), dict):
+        entries = [run["in_flight"]]
+    else:
+        entries = []
+    heartbeats = _heartbeat_elapsed_by_run_id(recent_events)
+    now_epoch = time.time()
+    result: list[dict[str, Any]] = []
+    for entry in entries:
+        node = str(entry.get("node") or "")
+        short_node = str(entry.get("short_node") or node.removeprefix("root/"))
+        agent_run_id = entry.get("agent_run_id")
+        elapsed = heartbeats.get(agent_run_id) if isinstance(agent_run_id, str) and agent_run_id else None
+        if elapsed is None:
+            started = _parse_iso_epoch(entry.get("dispatched_at"))
+            elapsed = max(0.0, now_epoch - started) if started is not None else 0.0
+        result.append({
+            "node": node,
+            "short_node": short_node,
+            "role": entry.get("role"),
+            "agent_run_id": agent_run_id,
+            "elapsed_seconds": round(float(elapsed), 1),
+        })
+    return result
+
+
+def _checkpoint_badge_from_run(run: dict[str, Any]) -> dict[str, Any] | None:
+    pending = run.get("pending_decision")
+    if run.get("status") not in ("awaiting_decision", "awaiting_acceptance") or not isinstance(pending, dict):
+        return None
+    return {
+        "decision_id": pending.get("decision_id"),
+        "kind": pending.get("kind"),
+        "node": pending.get("node"),
+        "short_node": pending.get("short_node"),
+        "phase": pending.get("phase"),
+        "round": pending.get("round"),
+        "options": list(pending.get("options", ())),
+        "summary": pending.get("summary"),
+    }
+
+
+def _snapshot_from_run_and_events(
+    run: dict[str, Any],
+    events_doc: dict[str, Any],
+    *,
+    heartbeat_events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    recent_events = list(events_doc["events"])
+    hb_source = heartbeat_events if heartbeat_events is not None else recent_events
+    active_leaves = _active_leaves_from_run(run, hb_source)
+    base_elapsed = float(run.get("execution_elapsed_seconds") or 0.0)
+    live_extra = max((item["elapsed_seconds"] for item in active_leaves), default=0.0)
+    completed = sum(1 for item in run["node_states"].values() if item.get("status") == "completed")
+    return {
+        "run_id": run["run_id"],
+        "workflow": run["workflow"]["preset"] or run["workflow"]["id"],
+        "status": run["status"],
+        "phase": run["status"],
+        "round": run["round"],
+        "max_rounds": run["config"]["budget"]["max_rounds"],
+        "mode": run["config"].get("mode", "text-only"),
+        "max_concurrency": run["config"]["budget"].get("max_concurrency", 1),
+        "completed_leaves": completed,
+        "total_leaves": len(run["leaves"]),
+        "active_leaves": active_leaves,
+        "elapsed_seconds": round(base_elapsed + live_extra, 1),
+        "pending_checkpoint": _checkpoint_badge_from_run(run),
+        "recent_events": recent_events,
+        "latest_event_seq": int(events_doc["latest_seq"]),
+    }
+
+
+def _build_autopilot_progress_snapshot(
+    state: State,
+    supervisor_session_id: str,
+    *,
+    events_limit: int = 10,
+) -> dict[str, Any] | None:
+    try:
+        sess = autopilot_supervisor.load_session(state, supervisor_session_id)
+        run_id = sess.get("active_run_id")
+        if not isinstance(run_id, str) or not run_id:
+            return None
+        run = autopilot_engine.inspect_run(state, run_id)
+        events_doc = autopilot_engine.read_run_events(state, run_id, after_seq=0, limit=events_limit)
+    except (OSError, ValueError):
+        return None
+    return _snapshot_from_run_and_events(run, events_doc)
+
+
+def _format_autopilot_hud_badge(snapshot: dict[str, Any] | None) -> str:
+    if snapshot is None:
+        return ""
+    cp = snapshot.get("pending_checkpoint")
+    if isinstance(cp, dict):
+        return (
+            f"autopilot={snapshot['phase']} r{snapshot['round']}/{snapshot['max_rounds']} "
+            f"[CHECKPOINT:{cp['short_node']}:{cp['phase']}] {snapshot['elapsed_seconds']:.1f}s"
+        )
+    active = snapshot.get("active_leaves") or []
+    if active:
+        names = ",".join(f"{item['short_node']}({item['elapsed_seconds']:.1f}s)" for item in active)
+        return (
+            f"autopilot={snapshot['phase']} r{snapshot['round']}/{snapshot['max_rounds']} "
+            f"active={len(active)}[{names}] {snapshot['elapsed_seconds']:.1f}s"
+        )
+    return (
+        f"autopilot={snapshot['phase']} r{snapshot['round']}/{snapshot['max_rounds']} "
+        f"{snapshot['completed_leaves']}/{snapshot['total_leaves']} {snapshot['elapsed_seconds']:.1f}s"
+    )
+
+
+def _format_autopilot_panel_text(snapshot: dict[str, Any] | None, *, events_limit: int = 8) -> str:
+    if snapshot is None:
+        return "Autopilot panel: no active run bound to this session. Use `/autopilot start <goal>`."
+    lines = [
+        f"Autopilot Progress Panel — run={snapshot['run_id']} ({snapshot['workflow']})",
+        f"  Phase      : {snapshot['phase']} (round {snapshot['round']}/{snapshot['max_rounds']}, "
+        f"mode={snapshot['mode']}, max_concurrency={snapshot['max_concurrency']})",
+        f"  Progress   : {snapshot['completed_leaves']}/{snapshot['total_leaves']} leaves completed | "
+        f"elapsed={snapshot['elapsed_seconds']:.1f}s",
+    ]
+    active = snapshot.get("active_leaves") or []
+    if active:
+        active_desc = ", ".join(f"{item['short_node']} ({item['elapsed_seconds']:.1f}s)" for item in active)
+        lines.append(f"  Active ({len(active)}) : {active_desc}")
+    cp = snapshot.get("pending_checkpoint")
+    if isinstance(cp, dict):
+        opts = ", ".join(cp.get("options") or ())
+        lines.append(
+            f"  Badge      : [CHECKPOINT WAITING] {cp['short_node']} ({cp['phase']}) "
+            f"decision={str(cp.get('decision_id') or '')[:8]} options=[{opts}]"
+        )
+    events = (snapshot.get("recent_events") or [])[-events_limit:]
+    if events:
+        lines.append(f"  Recent events (latest seq #{snapshot['latest_event_seq']}):")
+        lines.extend(f"    {autopilot_engine.format_event_line(ev)}" for ev in events)
+    return "\n".join(lines)
+
+
+def _terminal_status_line(session: TuiSession, activity: str) -> str:
+    badge = _format_autopilot_hud_badge(session._cached_autopilot_progress)
+    line1 = (
+        f" {activity}  |  Project {session.project or 'none'}  |  "
+        f"Session {session.resume_session or 'local'}"
+    )
+    line2 = (
+        f" Mode {session.mode}  |  Goal {session.goal_state.status}  |  "
+        f"Model {session.model or 'project default'}"
+    )
+    return f"{line1}\n{line2}  |  {badge}" if badge else f"{line1}\n{line2}"
+
+
+def _fetch_live_autopilot_update(
+    session: TuiSession,
+    cursor_run_id: str | None,
+    cursor_seq: int,
+) -> tuple[str | None, int, list[dict[str, Any]], dict[str, Any] | None]:
+    """Read supervisor session, run state, and incremental events in one single off-loop pass."""
+    try:
+        sess = autopilot_supervisor.load_session(session.state, session.supervisor_session_id)
+        run_id = sess.get("active_run_id")
+        if not isinstance(run_id, str) or not run_id:
+            return None, 0, [], None
+        after_seq = cursor_seq if cursor_run_id == run_id else 0
+        run = autopilot_engine.inspect_run(session.state, run_id)
+        events_doc = autopilot_engine.read_run_events(session.state, run_id, after_seq=after_seq, limit=50)
+    except (OSError, ValueError):
+        return cursor_run_id, cursor_seq, [], session._cached_autopilot_progress
+    new_events = list(events_doc["events"])
+    next_seq = int(events_doc["last_seq"]) if new_events else after_seq
+    prev_recent = (
+        list(session._cached_autopilot_progress.get("recent_events") or ())
+        if isinstance(session._cached_autopilot_progress, dict)
+        and session._cached_autopilot_progress.get("run_id") == run_id
+        else []
+    )
+    merged_recent = [*prev_recent, *new_events][-50:] if after_seq > 0 else new_events
+    snap = _snapshot_from_run_and_events(run, events_doc, heartbeat_events=merged_recent)
+    snap["recent_events"] = merged_recent
+    return run_id, next_seq, new_events, snap
+
+
+async def _poll_autopilot_events_once(
+    session: TuiSession,
+    cursor: dict[str, Any],
+    append: Callable[[str], None],
+    app: Any,
+) -> None:
+    run_id, next_seq, new_events, snap = await asyncio.to_thread(
+        _fetch_live_autopilot_update,
+        session,
+        cursor.get("run_id"),
+        int(cursor.get("seq") or 0),
+    )
+    session._cached_autopilot_progress = snap
+    if run_id is None:
+        return
+    cursor["run_id"] = run_id
+    cursor["seq"] = next_seq
+    if new_events:
+        lines = [autopilot_engine.format_event_line(ev) for ev in new_events]
+        append("\n".join(lines))
+    app.invalidate()
+
+
+async def _run_live_autopilot_poller(
+    session: TuiSession,
+    stop_poll: asyncio.Event,
+    append: Callable[[str], None],
+    app: Any,
+) -> None:
+    initial = await asyncio.to_thread(session.autopilot_progress_snapshot, events_limit=1)
+    cursor: dict[str, Any] = {
+        "run_id": initial["run_id"] if initial is not None else None,
+        "seq": initial["latest_event_seq"] if initial is not None else 0,
+    }
+    while not stop_poll.is_set():
+        await asyncio.sleep(0.25)
+        if stop_poll.is_set():
+            break
+        await _poll_autopilot_events_once(session, cursor, append, app)
+
+
+async def _execute_terminal_line(
+    session: TuiSession,
+    line: str,
+    append: Callable[..., None],
+    app: Any,
+) -> tuple[bool, str]:
+    stop_poll = asyncio.Event()
+    poller = app.create_background_task(_run_live_autopilot_poller(session, stop_poll, append, app))
+    try:
+        result = await asyncio.to_thread(session.handle_line, line)
+        if result.should_exit:
+            return True, "Ready"
+        append(result.output, clear=result.data.get("clear_screen") is True)
+        status_label = {"error": "Error", "blocked": "Blocked", "cancelled": "Cancelled"}.get(result.status, "Ready")
+        return False, status_label
+    except (OSError, ValueError, RuntimeError) as error:
+        append(str(error))
+        return False, "Error"
+    finally:
+        stop_poll.set()
+        poller.cancel()
+        with suppress(asyncio.CancelledError):
+            await poller
+        await asyncio.to_thread(session.autopilot_progress_snapshot, events_limit=8)
+
+
 def parse_input_line(raw: str) -> ParsedInput:
     """Parse one input line into command, @ref, !shell, #note, ?help, or prompt."""
     stripped = raw.strip()
@@ -262,6 +544,7 @@ class TuiSession:
         self.shell_stop = Event()
         self.transcript: list[dict[str, str]] = []
         self.checkpoints: list[dict[str, Any]] = []
+        self._cached_autopilot_progress: dict[str, Any] | None = None
 
     @staticmethod
     def _resolve_supervisor_session_id(resume_session: str | None) -> str:
@@ -371,6 +654,17 @@ class TuiSession:
         self.checkpoints.append(snap)
         return snap
 
+    def autopilot_progress_snapshot(self, *, events_limit: int = 10) -> dict[str, Any] | None:
+        """Return live Autopilot progress snapshot (phase, active leaves, elapsed, checkpoint badge, events)."""
+        snap = _build_autopilot_progress_snapshot(self.state, self.supervisor_session_id, events_limit=events_limit)
+        self._cached_autopilot_progress = snap
+        return snap
+
+    def format_autopilot_panel(self, snapshot: dict[str, Any] | None = None, *, events_limit: int = 8) -> str:
+        """Format the TUI Autopilot / Supervisor real-time progress panel."""
+        snap = snapshot if snapshot is not None else self.autopilot_progress_snapshot(events_limit=events_limit)
+        return _format_autopilot_panel_text(snap, events_limit=events_limit)
+
     def hud_line(self) -> str:
         """Return one-line Obsidian header / bottom-toolbar HUD summary."""
         glyph = GLYPH_INLINE_UNICODE if self.color else GLYPH_INLINE_ASCII
@@ -386,7 +680,9 @@ class TuiSession:
             goal_tag = f"LOCAL GOAL PAUSED rev.{self.goal_state.active.contract_revision}"
         else:
             goal_tag = "local-goal=inactive"
-        return f"{glyph} {BRAND_NAME} v{__version__} | project={proj} | mode={mode_tag} | {goal_tag}"
+        base = f"{glyph} {BRAND_NAME} v{__version__} | project={proj} | mode={mode_tag} | {goal_tag}"
+        badge = _format_autopilot_hud_badge(self.autopilot_progress_snapshot(events_limit=8))
+        return f"{base} | {badge}" if badge else base
 
     def prepare_goal_draft(self, objective: str, *, auto_confirm: bool = False) -> CommandResult:
         """Prepare a local Goal Lock contract draft; freeze immediately if ``auto_confirm``."""
@@ -627,6 +923,12 @@ class TuiSession:
 
     def _cmd_autopilot(self, args: str) -> CommandResult:
         message = args.strip() or "status"
+        if message.lower() in ("panel", "progress"):
+            snapshot = self.autopilot_progress_snapshot(events_limit=12)
+            return CommandResult(
+                output=self.format_autopilot_panel(snapshot, events_limit=12),
+                data={"autopilot_progress": snapshot},
+            )
         try:
             try:
                 autopilot_supervisor.load_session(self.state, self.supervisor_session_id)
@@ -641,7 +943,11 @@ class TuiSession:
             turn = autopilot_supervisor.handle_message(self.state, self.supervisor_session_id, message)
         except (ValueError, OSError) as error:
             return CommandResult(output=str(error), status="error")
-        return CommandResult(output=turn["reply"], data={"autopilot": turn})
+        snapshot = self.autopilot_progress_snapshot(events_limit=10)
+        output = turn["reply"]
+        if turn["intent"] == "status" and snapshot is not None:
+            output = f"{output}\n\n{self.format_autopilot_panel(snapshot, events_limit=6)}"
+        return CommandResult(output=output, data={"autopilot": turn, "autopilot_progress": snapshot})
 
     def _cmd_review(self, _args: str) -> CommandResult:
         return CommandResult(
@@ -981,6 +1287,7 @@ class TuiSession:
 
     def _cmd_status(self, _args: str) -> CommandResult:
         items = projects.list_projects(self.state)
+        snapshot = self.autopilot_progress_snapshot(events_limit=5)
         lines = [
             self.hud_line(),
             f"  State root      : {self.state.root}",
@@ -989,7 +1296,12 @@ class TuiSession:
             f"  Resumed session : {self.resume_session or '(new)'}",
             f"  Turns / Notes   : {len(self.transcript)} turns, {len(self.constraints)} #constraints",
         ]
-        return CommandResult(output="\n".join(lines), data={"goal": self.goal_state.to_dict(), "mode": self.mode})
+        data: dict[str, Any] = {"goal": self.goal_state.to_dict(), "mode": self.mode}
+        if snapshot is not None:
+            lines.append("")
+            lines.append(self.format_autopilot_panel(snapshot, events_limit=5))
+            data["autopilot_progress"] = snapshot
+        return CommandResult(output="\n".join(lines), data=data)
 
     def _cmd_clear(self, _args: str) -> CommandResult:
         cleared = len(self.transcript)
@@ -1196,15 +1508,9 @@ def _build_terminal(session: TuiSession, startup: str) -> Any:
     async def submit(app, line: str) -> None:
         nonlocal busy, activity
         try:
-            result = await asyncio.to_thread(session.handle_line, line)
-            if result.should_exit:
+            should_exit, activity = await _execute_terminal_line(session, line, append, app)
+            if should_exit:
                 app.exit(result=0)
-            else:
-                append(result.output, clear=result.data.get("clear_screen") is True)
-                activity = {"error": "Error", "blocked": "Blocked", "cancelled": "Cancelled"}.get(result.status, "Ready")
-        except (OSError, ValueError, RuntimeError) as error:
-            append(str(error))
-            activity = "Error"
         finally:
             busy = False
             app.invalidate()
@@ -1289,9 +1595,7 @@ def _build_terminal(session: TuiSession, startup: str) -> Any:
             append(result.output)
 
     def status_line() -> str:
-        return (f" {activity}  |  Project {session.project or 'none'}  |  "
-                f"Session {session.resume_session or 'local'}\n"
-                f" Mode {session.mode}  |  Goal {session.goal_state.status}  |  Model {session.model or 'project default'}")
+        return _terminal_status_line(session, activity)
 
     body = HSplit([
         Window(FormattedTextControl(" Ergora"), height=1, style="reverse"),

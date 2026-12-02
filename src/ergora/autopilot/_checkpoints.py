@@ -1,0 +1,531 @@
+"""Human checkpoint resolution, expiry, acceptance reports, and decision transitions."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from ergora.autopilot import _events, _store, profiles
+from ergora.autopilot._types import (
+    ClockFn,
+    EventCallback,
+    ExecContext,
+    current_epoch,
+    format_epoch,
+)
+from ergora.storage.assets import canonical_sha256
+from ergora.storage.state import now
+
+
+def resolve_checkpoint_target(target: str, leaves: list[dict[str, Any]]) -> str:
+    """Resolve a full leaf path, unique suffix (e.g. ``kernel/assess``), or ``final_accept``."""
+    canonical = profiles.validate_checkpoint_target(target)
+    if canonical == profiles.FINAL_ACCEPT_GATE:
+        return canonical
+    paths = [leaf["path"] for leaf in leaves]
+    if canonical in paths:
+        return canonical
+    exact_short = [leaf["path"] for leaf in leaves if leaf["short_path"] == canonical]
+    if len(exact_short) == 1:
+        return exact_short[0]
+    suffix_matches = [path for path in paths if path.endswith("/" + canonical)]
+    if len(suffix_matches) == 1:
+        return suffix_matches[0]
+    if len(suffix_matches) > 1:
+        raise ValueError(f"Ambiguous checkpoint target {target!r}; matches: {', '.join(suffix_matches)}")
+    valid = ", ".join([*(leaf["short_path"] for leaf in leaves), profiles.FINAL_ACCEPT_GATE])
+    raise ValueError(f"Unknown checkpoint target {target!r}; valid targets: {valid}")
+
+
+def resolve_checkpoint_map(
+    raw_checkpoints: dict[str, dict[str, str]],
+    leaves: list[dict[str, Any]],
+) -> dict[str, dict[str, str]]:
+    resolved: dict[str, dict[str, str]] = {}
+    origins: dict[str, str] = {}
+    for target, spec in raw_checkpoints.items():
+        canonical = resolve_checkpoint_target(target, leaves)
+        normalized = dict(spec)
+        if canonical in resolved and resolved[canonical] != normalized:
+            raise ValueError(
+                f"Conflicting checkpoint policies for {canonical!r} from {origins[canonical]!r} and {target!r}"
+            )
+        resolved[canonical] = normalized
+        origins[canonical] = target
+    return resolved
+
+
+def gate_for_leaf(run: dict[str, Any], leaf_path: str) -> dict[str, str]:
+    specific = run["checkpoints"].get(leaf_path)
+    if specific is not None:
+        return specific
+    return {"mode": run["config"]["default_gate"], "when": "before"}
+
+
+def needs_before_checkpoint(run: dict[str, Any], leaf: dict[str, Any], nstate: dict[str, Any]) -> bool:
+    gate = gate_for_leaf(run, leaf["path"])
+    return (
+        gate["mode"] == "human"
+        and gate["when"] in ("before", "both")
+        and int(nstate.get("before_approved_round", 0)) < int(run["round"])
+    )
+
+
+def needs_after_checkpoint(run: dict[str, Any], leaf: dict[str, Any], nstate: dict[str, Any]) -> bool:
+    gate = gate_for_leaf(run, leaf["path"])
+    completed_round = int(nstate.get("completed_round") or run["round"])
+    return (
+        gate["mode"] == "human"
+        and gate["when"] in ("after", "both")
+        and int(nstate.get("after_approved_round", 0)) < completed_round
+    )
+
+
+def sync_cursor(run: dict[str, Any]) -> int:
+    """Advance run['cursor'] over the contiguous completed and after-approved prefix."""
+    leaves = run["leaves"]
+    cursor = max(0, int(run.get("cursor", 0)))
+    while cursor < len(leaves):
+        leaf = leaves[cursor]
+        nstate = run["node_states"][leaf["path"]]
+        if nstate["status"] != "completed" or needs_after_checkpoint(run, leaf, nstate):
+            break
+        cursor += 1
+    run["cursor"] = cursor
+    return cursor
+
+
+def build_acceptance_report(run: dict[str, Any]) -> dict[str, Any]:
+    leaf_rows: list[dict[str, Any]] = []
+    review_verdicts: list[dict[str, Any]] = []
+    for leaf in run["leaves"]:
+        nstate = run["node_states"][leaf["path"]]
+        row = {
+            "node": leaf["path"],
+            "short_node": leaf["short_path"],
+            "role": leaf["role"],
+            "status": nstate["status"],
+            "verdict": nstate["verdict"],
+            "agent_run_id": nstate["last_run_id"],
+            "input_digest": nstate["last_input_digest"],
+            "output_sha256": nstate["output_sha256"],
+            "summary": nstate["summary"],
+        }
+        leaf_rows.append(row)
+        if leaf["role"] == "reviewer":
+            review_verdicts.append({"node": leaf["short_path"], "verdict": nstate["verdict"]})
+    all_approved = all(item["verdict"] == "approve" for item in review_verdicts)
+    return {
+        "schema_version": 1,
+        "run_id": run["run_id"],
+        "project": run["project"],
+        "workflow": run["workflow"],
+        "goal": run["initial_context"]["goal"],
+        "round": run["round"],
+        "max_rounds": run["config"]["budget"]["max_rounds"],
+        "execution_elapsed_seconds": round(float(run["execution_elapsed_seconds"]), 3),
+        "budget_wall_seconds": run["config"]["budget"]["wall_seconds"],
+        "manifest_digest": run["manifest_digest"],
+        "all_reviews_approved": all_approved,
+        "review_verdicts": review_verdicts,
+        "leaf_results": leaf_rows,
+    }
+
+
+def checkpoint_expiry(run: dict[str, Any], clock: ClockFn | None) -> tuple[float | None, str | None]:
+    ttl = run["config"]["budget"].get("checkpoint_ttl_seconds")
+    if ttl is None:
+        return None, None
+    deadline = current_epoch(clock) + float(ttl)
+    return deadline, format_epoch(deadline)
+
+
+def new_decision_id(run: dict[str, Any], node: str, phase: str) -> str:
+    seq = len(run["decision_history"]) + 1
+    seed = {"run_id": run["run_id"], "seq": seq, "round": run["round"], "node": node, "phase": phase}
+    return canonical_sha256(seed)[:16]
+
+
+def expire_if_past_deadline(
+    run_dir: Path,
+    run: dict[str, Any],
+    clock: ClockFn | None,
+    *,
+    on_event: EventCallback | None = None,
+) -> bool:
+    pending = run.get("pending_decision")
+    if not isinstance(pending, dict):
+        return False
+    deadline = pending.get("expires_at_epoch")
+    if not isinstance(deadline, int | float):
+        return False
+    if current_epoch(clock) <= float(deadline):
+        return False
+    run["status"] = "expired"
+    run["stop_reason"] = f"Checkpoint {pending['short_node']} ({pending['phase']}) expired at {pending['expires_at']}"
+    run["pending_decision"] = None
+    run["finished_at"] = now()
+    _events.append_event(
+        run_dir,
+        "run_expired",
+        {"decision_id": pending["decision_id"], "node": pending["node"], "short_node": pending["short_node"]},
+        on_event=on_event,
+    )
+    return True
+
+
+def begin_next_round(
+    run_dir: Path,
+    run: dict[str, Any],
+    *,
+    source: str,
+    note: str,
+    on_event: EventCallback | None = None,
+) -> None:
+    run["round_history"].append({
+        "round": run["round"],
+        "partial": False,
+        "completed_at": now(),
+        "node_states": {k: dict(v) for k, v in run["node_states"].items()},
+    })
+    run["round"] += 1
+    run["cursor"] = 0
+    run["acceptance_report"] = None
+    run["feedback_notes"].append({"round": run["round"], "source": source, "note": note})
+    for nstate in run["node_states"].values():
+        _store.reset_node_outcome(nstate)
+    _events.append_event(
+        run_dir,
+        "round_started",
+        {
+            "round": run["round"],
+            "max_rounds": run["config"]["budget"]["max_rounds"],
+            "source": source,
+            "note": note,
+        },
+        on_event=on_event,
+    )
+
+
+def finish_round_or_loop(
+    run_dir: Path,
+    run: dict[str, Any],
+    clock: ClockFn | None,
+    *,
+    on_event: EventCallback | None = None,
+) -> bool:
+    """Return True if a new auto-revision round started, else finalize/pause for acceptance."""
+    rejected = [
+        (leaf, run["node_states"][leaf["path"]])
+        for leaf in run["leaves"]
+        if leaf["role"] == "reviewer" and run["node_states"][leaf["path"]]["verdict"] == "request-changes"
+    ]
+    if rejected and run["round"] < run["config"]["budget"]["max_rounds"]:
+        notes = "; ".join(f"{leaf['short_path']}: {nstate.get('summary') or 'request-changes'}" for leaf, nstate in rejected)
+        begin_next_round(run_dir, run, source="independent-reviewer", note=notes, on_event=on_event)
+        return True
+    report = build_acceptance_report(run)
+    run["acceptance_report"] = report
+    final_gate = run["checkpoints"].get(profiles.FINAL_ACCEPT_GATE, {"mode": "human", "when": "after"})
+    if final_gate["mode"] == "human" or rejected or not report["all_reviews_approved"]:
+        _pause_final_acceptance(
+            run_dir,
+            run,
+            report,
+            rejected=bool(rejected),
+            clock_and_cb=(clock, on_event),
+        )
+        return False
+    run["status"] = "completed"
+    run["pending_decision"] = None
+    run["finished_at"] = now()
+    _events.append_event(run_dir, "run_completed", {"round": run["round"], "auto_accepted": True}, on_event=on_event)
+    return False
+
+
+def _pause_final_acceptance(
+    run_dir: Path,
+    run: dict[str, Any],
+    report: dict[str, Any],
+    *,
+    rejected: bool,
+    clock_and_cb: tuple[ClockFn | None, EventCallback | None],
+) -> None:
+    clock, on_event = clock_and_cb
+    run["status"] = "awaiting_acceptance"
+    if rejected:
+        reason = "Independent review requested changes and max_rounds was reached; operator decision required."
+    elif not report["all_reviews_approved"]:
+        reason = "Independent review did not emit an explicit approval verdict; operator acceptance required."
+    else:
+        reason = "All workflow nodes completed; ready for final human acceptance."
+    expires_epoch, expires_iso = checkpoint_expiry(run, clock)
+    options = ["approve", "abort"] if run["round"] >= run["config"]["budget"]["max_rounds"] else ["approve", "revise", "abort"]
+    decision_id = new_decision_id(run, profiles.FINAL_ACCEPT_GATE, "after")
+    run["pending_decision"] = {
+        "decision_id": decision_id,
+        "kind": "final_acceptance",
+        "node": profiles.FINAL_ACCEPT_GATE,
+        "short_node": profiles.FINAL_ACCEPT_GATE,
+        "phase": "after",
+        "round": run["round"],
+        "role": "operator",
+        "summary": reason,
+        "all_reviews_approved": report["all_reviews_approved"],
+        "expires_at": expires_iso,
+        "expires_at_epoch": expires_epoch,
+        "options": options,
+    }
+    _events.append_event(
+        run_dir,
+        "checkpoint_waiting",
+        {
+            "kind": "final_acceptance",
+            "node": profiles.FINAL_ACCEPT_GATE,
+            "short_node": profiles.FINAL_ACCEPT_GATE,
+            "phase": "after",
+            "round": run["round"],
+            "decision_id": decision_id,
+            "all_reviews_approved": report["all_reviews_approved"],
+            "options": options,
+            "summary": reason,
+        },
+        on_event=on_event,
+    )
+
+
+def pause_at_leaf(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    leaf: dict[str, Any],
+    *,
+    kind: str,
+    phase: str,
+) -> None:
+    nstate = run["node_states"][leaf["path"]]
+    run["status"] = "awaiting_decision"
+    if kind == "workspace_handoff_required":
+        summary = (
+            f"Leaf {leaf['short_path']} (role={leaf['role']}) requests workspace write/shell/network permissions "
+            "beyond read-only Autopilot execution. Run it through formal development authorization (`ergora run development ...`) "
+            "or stop this Autopilot run."
+        )
+        options = ["abort"]
+    elif phase == "before":
+        summary = f"Human checkpoint before node {leaf['short_path']} (role={leaf['role']}, round {run['round']})."
+        options = ["approve", "revise", "abort"]
+    else:
+        summary = f"Human checkpoint after node {leaf['short_path']}: {nstate.get('summary') or '(completed)'}"
+        options = ["approve", "abort"] if run["round"] >= run["config"]["budget"]["max_rounds"] else ["approve", "revise", "abort"]
+    expires_epoch, expires_iso = checkpoint_expiry(run, ctx.clock)
+    decision_id = new_decision_id(run, leaf["path"], phase)
+    run["pending_decision"] = {
+        "decision_id": decision_id,
+        "kind": kind,
+        "node": leaf["path"],
+        "short_node": leaf["short_path"],
+        "phase": phase,
+        "round": run["round"],
+        "role": leaf["role"],
+        "summary": summary,
+        "verdict": nstate.get("verdict"),
+        "agent_run_id": nstate.get("last_run_id"),
+        "input_digest": nstate.get("last_input_digest"),
+        "expires_at": expires_iso,
+        "expires_at_epoch": expires_epoch,
+        "options": options,
+    }
+    _events.append_event(
+        ctx.run_dir,
+        "checkpoint_waiting",
+        {
+            "kind": kind,
+            "node": leaf["path"],
+            "short_node": leaf["short_path"],
+            "phase": phase,
+            "round": run["round"],
+            "decision_id": decision_id,
+            "options": options,
+            "summary": summary,
+        },
+        on_event=ctx.on_event,
+    )
+
+
+def checkpoint_still_gates_pending(pending: dict[str, Any], spec: dict[str, str]) -> bool:
+    if spec["mode"] != "human":
+        return False
+    if pending["kind"] == "final_acceptance":
+        return True
+    return spec["when"] in (pending["phase"], "both")
+
+
+def checkpoint_scope(run: dict[str, Any], canonical: str, spec: dict[str, str]) -> str:
+    if canonical == profiles.FINAL_ACCEPT_GATE:
+        return "current_round"
+    node_status = run["node_states"][canonical]["status"]
+    if node_status == "dispatched":
+        return "next_round" if spec["when"] == "before" else "current_round"
+    if node_status == "completed":
+        if spec["when"] in ("after", "both"):
+            cursor = int(run.get("cursor", 0))
+            leaf_idx = next((idx for idx, item in enumerate(run["leaves"]) if item["path"] == canonical), -1)
+            if leaf_idx >= cursor:
+                return "current_round"
+        pending = run.get("pending_decision")
+        paused_after = isinstance(pending, dict) and pending.get("node") == canonical and pending.get("phase") == "after"
+        return "current_round" if paused_after else "next_round"
+    return "current_round"
+
+
+def release_pending_checkpoint_if_unblocked(run: dict[str, Any], canonical: str, spec: dict[str, str]) -> bool:
+    pending = run.get("pending_decision")
+    if (
+        not isinstance(pending, dict)
+        or pending.get("kind") not in ("node_checkpoint", "final_acceptance")
+        or pending.get("node") != canonical
+        or checkpoint_still_gates_pending(pending, spec)
+    ):
+        return False
+    if pending["kind"] == "node_checkpoint":
+        nstate = run["node_states"][canonical]
+        if pending["phase"] == "before":
+            nstate["before_approved_round"] = run["round"]
+        else:
+            nstate["after_approved_round"] = int(nstate.get("completed_round") or run["round"])
+            sync_cursor(run)
+        run["pending_decision"] = None
+        run["status"] = "running"
+        return True
+    if (run.get("acceptance_report") or {}).get("all_reviews_approved"):
+        run["pending_decision"] = None
+        run["status"] = "running"
+        return True
+    return False
+
+
+def apply_final_decision(
+    run_dir: Path,
+    run: dict[str, Any],
+    action: str,
+    note: str | None,
+    *,
+    on_event: EventCallback | None = None,
+) -> None:
+    if action == "approve":
+        run["status"] = "completed"
+        run["acceptance_note"] = note
+        run["pending_decision"] = None
+        run["finished_at"] = now()
+        _events.append_event(
+            run_dir,
+            "run_completed",
+            {"round": run["round"], "auto_accepted": False, "note": note},
+            on_event=on_event,
+        )
+        return
+    if note is None:
+        raise ValueError("Action 'revise' requires a non-empty --note describing what to change")
+    if run["round"] >= run["config"]["budget"]["max_rounds"]:
+        raise ValueError("Cannot start another revision round: budget.max_rounds reached")
+    run["pending_decision"] = None
+    run["status"] = "running"
+    begin_next_round(run_dir, run, source="operator-acceptance", note=note, on_event=on_event)
+
+
+def apply_node_decision(
+    run_dir: Path,
+    run: dict[str, Any],
+    action: str,
+    note: str | None,
+    *,
+    on_event: EventCallback | None = None,
+) -> None:
+    pending = run["pending_decision"]
+    target_path = pending["node"]
+    nstate = run["node_states"][target_path]
+    if action == "approve":
+        if note is not None:
+            run["feedback_notes"].append({"round": run["round"], "source": "operator-checkpoint", "note": note})
+        if pending["phase"] == "before":
+            nstate["before_approved_round"] = run["round"]
+        else:
+            nstate["after_approved_round"] = int(nstate.get("completed_round") or run["round"])
+            sync_cursor(run)
+        run["pending_decision"] = None
+        run["status"] = "running"
+        return
+    if note is None:
+        raise ValueError("Action 'revise' requires a non-empty --note describing what to adjust")
+    if pending["phase"] == "before":
+        run["feedback_notes"].append({"round": run["round"], "source": f"operator-revise:{pending['short_node']}", "note": note})
+        nstate["before_approved_round"] = run["round"]
+    else:
+        if run["round"] >= run["config"]["budget"]["max_rounds"]:
+            raise ValueError("Cannot re-run node after revision: budget.max_rounds reached")
+        run["round_history"].append({
+            "round": run["round"],
+            "partial": True,
+            "revised_node": pending["short_node"],
+            "completed_at": now(),
+            "node_states": {k: dict(v) for k, v in run["node_states"].items()},
+        })
+        run["round"] += 1
+        run["acceptance_report"] = None
+        run["feedback_notes"].append({"round": run["round"], "source": f"operator-revise:{pending['short_node']}", "note": note})
+        _store.reset_node_outcome(nstate)
+        nstate["before_approved_round"] = run["round"]
+        target_idx = next((idx for idx, item in enumerate(run["leaves"]) if item["path"] == target_path), 0)
+        run["cursor"] = min(int(run.get("cursor", 0)), target_idx)
+        _events.append_event(
+            run_dir,
+            "round_started",
+            {
+                "round": run["round"],
+                "max_rounds": run["config"]["budget"]["max_rounds"],
+                "source": f"operator-revise:{pending['short_node']}",
+                "note": note,
+            },
+            on_event=on_event,
+        )
+    run["pending_decision"] = None
+    run["status"] = "running"
+
+
+def apply_decision(
+    run_dir: Path,
+    run: dict[str, Any],
+    action: str,
+    note: str | None,
+    *,
+    on_event: EventCallback | None = None,
+) -> None:
+    pending = run["pending_decision"]
+    cleaned_note = note.strip() if isinstance(note, str) and note.strip() else None
+    history_entry = {
+        "decision_id": pending["decision_id"],
+        "recorded_at": now(),
+        "action": action,
+        "node": pending["node"],
+        "short_node": pending["short_node"],
+        "phase": pending["phase"],
+        "round": run["round"],
+        "note": cleaned_note,
+    }
+    if action == "abort":
+        run["decision_history"].append(history_entry)
+        _events.append_event(run_dir, "decision_recorded", history_entry, on_event=on_event)
+        run["status"] = "aborted"
+        run["stop_reason"] = cleaned_note or "aborted by operator"
+        run["pending_decision"] = None
+        run["finished_at"] = now()
+        _events.append_event(run_dir, "run_aborted", {"reason": run["stop_reason"], "round": run["round"]}, on_event=on_event)
+        return
+    if pending["kind"] == "workspace_handoff_required":
+        raise ValueError("Leaf requires formal workspace authorization; abort autopilot or execute via ergora run development")
+    if pending["kind"] == "final_acceptance":
+        apply_final_decision(run_dir, run, action, cleaned_note, on_event=on_event)
+    else:
+        apply_node_decision(run_dir, run, action, cleaned_note, on_event=on_event)
+    run["decision_history"].append(history_entry)
+    _events.append_event(run_dir, "decision_recorded", history_entry, on_event=on_event)

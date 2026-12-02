@@ -30,7 +30,7 @@ STATE_BACKUP = json.loads((_SCHEMAS / "state-backup.json").read_text(encoding="u
 AGENT_DEFINITION = json.loads((_SCHEMAS / "agent-definition.json").read_text(encoding="utf-8"))
 
 WORKFLOW_DEFINITION = json.loads((_SCHEMAS / "workflow-definition.json").read_text(encoding="utf-8"))
-WORKFLOW_DEFINITIONS = {1: WORKFLOW_DEFINITION, 2: WORKFLOW_DEFINITION}
+WORKFLOW_DEFINITIONS = {1: WORKFLOW_DEFINITION}
 COMPOSITION_GRANT = {"$defs": WORKFLOW_DEFINITION["$defs"], "$ref": "#/$defs/grant"}
 COMPOSITION_INPUT = json.loads((_SCHEMAS / "composition-input.json").read_text(encoding="utf-8"))
 COMPOSITION_MANIFEST = json.loads((_SCHEMAS / "composition-manifest.json").read_text(encoding="utf-8"))

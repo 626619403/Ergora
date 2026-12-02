@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "review-requirements",
   "version": "1.0.0",
   "description": "Static required structure review and advisory test-value review; formal advisory execution is pending.",

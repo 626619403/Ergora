@@ -142,7 +142,7 @@ def test_current_large_change_cli_compilation_and_conversion_keep_the_complete_c
     compiled = json.loads(target.read_text(encoding="utf-8"))
     converted_directory = tmp_path / "converted current request"
     subprocess.run(
-        [sys.executable, "-m", "ergora", "workflow", "convert-v2", "--request", str(task_type / "examples/request.json"),
+        [sys.executable, "-m", "ergora", "workflow", "convert-request", "--request", str(task_type / "examples/request.json"),
          "--project-id", parts["task"]["project_id"], "--out-dir", str(converted_directory)],
         cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", check=True, timeout=30,
     )

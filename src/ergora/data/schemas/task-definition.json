@@ -12,10 +12,7 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "enum": [
-        1,
-        8
-      ]
+      "const": 1
     },
     "task_id": {
       "type": "string",
@@ -95,6 +92,9 @@
                 "minLength": 1,
                 "maxLength": 2000,
                 "pattern": "\\S"
+              },
+              "allow_provider_switch": {
+                "type": "boolean"
               }
             }
           }
@@ -511,51 +511,39 @@
   "allOf": [
     {
       "if": {
-        "required": [
-          "schema_version"
-        ],
-        "properties": {
-          "schema_version": {
-            "const": 8
+        "anyOf": [
+          {
+            "required": [
+              "composition"
+            ]
+          },
+          {
+            "required": [
+              "budget"
+            ]
+          },
+          {
+            "required": [
+              "source"
+            ]
+          },
+          {
+            "required": [
+              "context"
+            ]
+          },
+          {
+            "required": [
+              "amendment"
+            ]
           }
-        }
+        ]
       },
       "then": {
         "required": [
           "composition",
           "budget"
         ]
-      },
-      "else": {
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "composition"
-              ]
-            },
-            {
-              "required": [
-                "budget"
-              ]
-            },
-            {
-              "required": [
-                "source"
-              ]
-            },
-            {
-              "required": [
-                "context"
-              ]
-            },
-            {
-              "required": [
-                "amendment"
-              ]
-            }
-          ]
-        }
       }
     }
   ]

@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-optimization-report-concise",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Readonly explicitly selected concise optimization-report author with six-section evidence-linked template; collection, quality acceptance and adoption remain separately owned.",
   "resources": [
     {

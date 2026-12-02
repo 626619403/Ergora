@@ -57,7 +57,7 @@ ergora project registration my-project
 
 ## 固定 CPU 文本检查
 
-首次 schema1 统一登记除普通 argv `checks` 外，还可包含非空 `trusted_checks` 映射。此时四份原生投影文件必须均不存在；不支持向已有登记追加声明或从原生文件导入。中断的原登记须用保存的意图恢复。包含此类声明的项目强制走当前 Definition8/Input12 路由，原始及旧版任务创建会在写文件前失败。
+首次统一登记（`schema_version: 1`）除普通 argv `checks` 外，还可包含非空 `trusted_checks` 映射。此时四份原生投影文件必须均不存在；不支持向已有登记追加声明或从原生文件导入。中断的原登记须用保存的意图恢复。包含此类声明的项目强制走组合正式任务创建路由，原始及直接原生任务创建会在写文件前失败。
 
 每项检查声明 `format: "fixed-text-observations"`、`coverage` 义务、`entrypoint`、精确 `candidate_paths`、包含唯一 `id`/`input`/`expected` 的 `cases` 以及 1–60 秒的 `wall_seconds`。其 `source` 含 `files`（将普通相对路径映射到完整 UTF-8 `text`、原始 `sha256` 与 `executable_bits`）及既有文件清单 `digest`；`runtime` 将 `executable` 固定为所选安装的 `.venv/bin/python`、规范 `resolved` 目标及完整二进制 `sha256`。登记会校验这些身份并冻结完整声明，候选代码不能替换脚本或预期值。
 
@@ -69,9 +69,9 @@ ergora project registration my-project
 
 ## 设计策略登记的当前限制
 
-上例使用登记 schema1。schema2 可为真正的首次统一登记保存完整 `design_policy` 及其 profile/policy 摘要，`project registration` 返回生效的最低问题/知识要求及 `execution_supported: false`；配置 owner 不构成人类身份认证。已有统一登记（含空 schema1）不能升级为 schema2，schema2 登记也不能重新登记、替换或降级，已有原生投影不算首次登记。完整输入格式见[登记 schema2](../../../src/ergora/data/schemas/project-registration.json)。
+上例使用统一 `schema_version: 1`。在真正的首次统一登记中附带可选 `design_policy`（与 `trusted_checks` 互斥），可保存完整 `design_policy` 及其 profile/policy 摘要，`project registration` 返回生效的最低问题/知识要求及 `execution_supported: false`；配置 owner 不构成人类身份认证。已有统一登记不能追加 `design_policy`，含 `design_policy` 的登记也不能重新登记、替换或移除策略，已有原生投影不算首次登记。完整输入格式见[项目登记 schema](../../../src/ergora/data/schemas/project-registration.json)。
 
-当前 schema2 项目不能创建或执行旧任务输入：普通/预算任务创建与受管原生执行准入均以 `design_policy_execution_unsupported` / `human_channel_unavailable` 拒绝。这并非可执行设计批准流程；来源日志、可信所有者决策与后续门禁在[当前计划](../PLAN.md)中分阶段交付。切勿通过删除登记、改回 schema1 或切换控制目录绕过拒绝。schema1 示例保留原有任务与恢复合同。
+含 `design_policy` 的项目不能创建或执行旧任务输入：普通/预算任务创建与受管原生执行准入均以 `design_policy_execution_unsupported` / `human_channel_unavailable` 拒绝。这并非可执行设计批准流程；来源日志、可信所有者决策与后续门禁在[当前计划](../PLAN.md)中分阶段交付。切勿通过删除登记、移除 `design_policy` 或切换控制目录绕过拒绝。不含 `design_policy` 的登记保留原有任务与恢复合同。
 
 ## 发布中断与恢复
 

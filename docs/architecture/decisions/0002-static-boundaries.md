@@ -1,12 +1,12 @@
-# ADR 0002: Static dependency protection and the R8 exit
+# ADR 0002: Static dependency protection and boundary exit criteria
 
 English · [简体中文](../../zh-CN/architecture/decisions/0002-static-boundaries.md) · [Documentation](../../README.md)
 
-Date: 2026-11-02 (Superseded by [ADR 0008](0008-subpackage-topology-and-write-ownership-gates.md) for the current 13-subpackage topology, package-cycle ratchet, Ruff/Pyright gates, and AST write-ownership gates). This ADR preserves the original R8 static boundary decision; see the [architecture](../module-map.md#modules-and-dependencies) and [component protocols](../component-change-protocols.md) for current owners and checks.
+Date: 2026-11-02 (Superseded by [ADR 0008](0008-subpackage-topology-and-write-ownership-gates.md) for the current 13-subpackage topology, package-cycle ratchet, Ruff/Pyright gates, and AST write-ownership gates). This ADR preserves the original static boundary decision; see the [architecture](../module-map.md#modules-and-dependencies) and [component protocols](../component-change-protocols.md) for current owners and checks.
 
 ## Problem and choice
 
-R1–R7 centralized components/schema/DDL, separated assets/adoption from invocation use cases, established the reference boundary, and split the frontend. Subsequent feature additions need timely detection of reverse imports and new cycles, without freezing the structure through a complete import allowlist for every file.
+Prior foundational refactoring centralized components/schema/DDL, separated assets/adoption from invocation use cases, established the reference boundary, and split the frontend. Subsequent feature additions need timely detection of reverse imports and new cycles, without freezing the structure through a complete import allowlist for every file.
 
 |Alternative|Capabilities and costs|Conclusion|
 |---|---|---|
@@ -33,6 +33,6 @@ python -m pytest -q tests/test_architecture_boundaries.py
 
 The test locates the package under test through `ergora.__file__`; CI first installs a non-editable wheel, so it also constrains the actually installed code. For direct source development, explicitly select the corresponding interpreter or `PYTHONPATH=src` to avoid accidentally checking an old installation.
 
-Static checks do not parse Python in strings, `importlib` dynamic module names, JS, subprocess commands, implicit attribute access, or runtime configuration, and do not prove permissions/cancellation/recovery/model effectiveness. The dedicated compilation/dynamic execution bridge in `reference`, SDK drivers, frontend ES modules, package resource identities, and platform lifecycles are validated by existing tests and real probes respectively. R8 injects reverse imports and cycles into isolated installed copies and records actual rejection results; do not add a self-mirroring test framework to the product or CI.
+Static checks do not parse Python in strings, `importlib` dynamic module names, JS, subprocess commands, implicit attribute access, or runtime configuration, and do not prove permissions/cancellation/recovery/model effectiveness. The dedicated compilation/dynamic execution bridge in `reference`, SDK drivers, frontend ES modules, package resource identities, and platform lifecycles are validated by existing tests and real probes respectively. Acceptance testing injects reverse imports and cycles into isolated installed copies and records actual rejection results; do not add a self-mirroring test framework to the product or CI.
 
-R8 changes no runtime code, defaults, evidence digests, or SQLite schema, and introduces no data migration or new synchronous dual writer. The existing two project configuration entry points remain explicit; one-way effective configuration belongs to F1, and formal tasks/pages belong to F3/F4. Reverting this node reverts only its documentation/test commit; it cannot downgrade data already migrated by R3.
+This boundary gate changes no runtime code, defaults, evidence digests, or SQLite schema, and introduces no data migration or new synchronous dual writer. The existing two project configuration entry points remain explicit; one-way effective configuration and formal task pages are tracked separately as follow-on feature milestones. Reverting this change reverts only its documentation/test commit; it cannot downgrade data already migrated by storage schema upgrades.

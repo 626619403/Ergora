@@ -1771,7 +1771,7 @@ def test_positive_proc_files_bind_actual_kernel_mount_before_read(monkeypatch, o
     from types import SimpleNamespace
 
     import ergora.training.materials as m
-    entries, positions, next_fd = {}, {}, [10]
+    entries, positions, next_fd = {}, {}, [10000]
     proc_dev, group_dev = os.makedev(0, 5), os.makedev(0, 25)
     def stat_line(pid, ticks):
         fields = ['0'] * 20

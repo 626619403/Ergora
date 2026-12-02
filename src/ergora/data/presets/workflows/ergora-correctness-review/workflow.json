@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-correctness-review",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Check requirements, candidate correctness and recovery.",
   "resources": [
     {

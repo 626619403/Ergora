@@ -2,7 +2,7 @@
 
 English · [简体中文](../../zh-CN/architecture/execution/development.md) · [Documentation](../../README.md)
 
-This page describes the actual current execution owners. The [supported definition/input sets and limits](../contracts/formats.md#supported-task-routes-and-material-limits) are authoritative; current prepared recipes use definition8/Input12. Supported earlier inputs retain their own original behavior and identity. Removed8–11 inputs have no current execution route, and old records are not upgraded by changing a label.
+This page describes the actual current execution owners. The [supported definition/input sets and limits](../contracts/formats.md#supported-task-routes-and-material-limits) are authoritative; prepared recipes use composed `schema_version: 1` task definitions and `composition-task-admission` envelopes. Direct native inputs retain their own original behavior and identity. Retired historical input formats have no current execution route, and old records are not upgraded by changing a label.
 
 ## Formal development path
 
@@ -11,7 +11,7 @@ This page describes the actual current execution owners. The [supported definiti
 ```mermaid
 flowchart LR
   Definitions[exact definitions / ancestor resources / explicit grant] --> Prepare[original budgeted preparation]
-  Prepare --> Creation[preview / dual-digest creation / Input12]
+  Prepare --> Creation[preview / dual-digest creation / composed admission]
   Creation --> Submission[original task and run submission]
   Submission --> Inventory[inventory experts and coordinator]
   Inventory --> Plan[plan experts and coordinator]
@@ -26,7 +26,7 @@ Structural inheritance supplies all ancestor resources; control dependencies ord
 
 ## Execution materials and recovery
 
-`development.runtime.executor` binds stage requests, original jobs, claims, receipts, invocations and exact Git baseline/candidate objects. Material v2/`stage-artifacts` passes complete declared artifacts, trusted checks and opinions without recursively copying predecessor prompts. Current12 retains complete selected structural resources and preparation expert results. Required Skill attachments must have continuous actual MCP read coverage; inline complete bodies need no duplicate read.
+`development.runtime.executor` binds stage requests, original jobs, claims, receipts, invocations and exact Git baseline/candidate objects. Material v2/`stage-artifacts` passes complete declared artifacts, trusted checks and opinions without recursively copying predecessor prompts. Composed formal admission retains complete selected structural resources and preparation expert results. Required Skill attachments must have continuous actual MCP read coverage; inline complete bodies need no duplicate read.
 
 `agents.runs` owns invocation records, and `agents.mcp` delivers only fixed declared resources. Backend loading/capability requests, resource delivery and actual model reading/quality remain distinct facts. Capacity is checked using the original contract's [scoped limits](../contracts/formats.md#supported-task-routes-and-material-limits); no complete material is silently truncated. Current bindings, clocks or active library heads do not replace saved task selections during recovery.
 
@@ -34,7 +34,7 @@ External actions retain attempt-before-send. A lost reply remains unknown until 
 
 ## Complete preparation materials
 
-Definition8 freezes the actual inventory and plan DAGs, explicit coordinators, every selected leaf/backend/mode, source paths and complete graph coverage. `development.envelopes` owns pure frozen reads; current input12 uses its own queue/request namespace through `PreparationDAGInput`. Preparation branches are scheduled by the original Workflow rather than a separate generic graph runtime.
+A composed task definition (`schema_version: 1`) freezes the actual inventory and plan DAGs, explicit coordinators, every selected leaf/backend/mode, source paths and complete graph coverage. `development.envelopes` owns pure frozen reads; composed formal admissions use their own queue/request namespace through `PreparationDAGInput`. Preparation branches are scheduled by the original Workflow rather than a separate generic graph runtime.
 
 Inventory/plan use exact starting Git objects and required ancestor instructions. Coordinators receive complete verified expert-results, and plan input binds the original inventory artifacts. Handoff checks retain original request, receipt, claim, invocation and artifact identities. Static completeness is not proof of understanding or business acceptance. See [preparation contracts](../../definitions/workflows/contracts.md#complete-inventory-and-planning-materials).
 
@@ -42,7 +42,7 @@ Inventory/plan use exact starting Git objects and required ancestor instructions
 
 `development.budget` owns standard-library policy/instance/known-slot contracts. The first prepare saves authorization and a unique attempt before installation/material work; original supervised workers compile and collect within the same deadline, reap their owned trees and clean scratch before publishing results/witnesses. Preview reads those frozen results; creation confirms prepare and preview SHAs. Recovery does not compile again, renew the clock or refund a consumed slot.
 
-Current12's dispatch/start methods check original remaining time and bound RPC timeout; `BudgetedJob` and `development.runtime.jobs` retain original owner, slot and finalization checks. Waiting, retries, model work, collection and cleanup share the nonrenewable budget. Reservations are not proof of provider spending. Original OWNED jobs retain occupancy across restarts; receipt/ledger uncertainty requires reconciliation. Terminal publication requires actual owned-process stopping and complete collection/budget checks, with one reaper/finalizer.
+`PreparationDAGInput`'s dispatch/start methods check original remaining time and bound RPC timeout; `BudgetedJob` and `development.runtime.jobs` retain original owner, slot and finalization checks. Waiting, retries, model work, collection and cleanup share the nonrenewable budget. Reservations are not proof of provider spending. Original OWNED jobs retain occupancy across restarts; receipt/ledger uncertainty requires reconciliation. Terminal publication requires actual owned-process stopping and complete collection/budget checks, with one reaper/finalizer.
 
 ## Single-instance native six stages
 
@@ -50,6 +50,6 @@ Current12's dispatch/start methods check original remaining time and bound RPC t
 
 ## Explicit project sources
 
-The current definition8 can select exact valid memory revisions and active Skill head revision/digest. `development.context` derives a same-id new root only in original supervised scratch, using the existing definition library, complete resources, permissions and capacity checks. Before first intent, original reservation/publication locking checks canonical sources; drift rejects the selection. `development.envelopes.selected_context` verifies saved selection, root differences and complete attachments using standard-library code.
+A composed task definition (`schema_version: 1`) can select exact valid memory revisions and active Skill head revision/digest. `development.context` derives a same-id new root only in original supervised scratch, using the existing definition library, complete resources, permissions and capacity checks. Before first intent, original reservation/publication locking checks canonical sources; drift rejects the selection. `development.envelopes.selected_context` verifies saved selection, root differences and complete attachments using standard-library code.
 
 `PreparationDAGInput.stage_material` carries optional selected context through the original stage interface. Recovery uses archived source bytes; later expiry, corrections, deletion, rollback or library revisions do not silently swap in new materials. Context freezing adds no second memory/resource library, mutable state ledger or execution grant. [Explicit material selection](../../development/preparation.md#select-project-memories-and-active-skills-for-a-formal-task) explains the current operator steps.

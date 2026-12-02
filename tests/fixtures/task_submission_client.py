@@ -14,6 +14,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from ergora.development import envelopes as task_envelopes
 from ergora.development.inputs import execution_input
 from ergora.development.runtime.submission import _Submission, main
 
@@ -21,7 +22,7 @@ payload = json.load(sys.stdin)
 sys.stdin = io.StringIO(json.dumps(payload))
 scenario = os.environ.get('ERGORA_TEST_SUBMISSION_SCENARIO', 'normal')
 direct_start = payload['operation'] == 'native-cli-start'
-selected_input = core.task_spec(payload['task_id']).get('schema_version') == 12
+selected_input = task_envelopes.is_composed_admission(core.task_spec(payload['task_id']))
 fixture = Path(payload['project']['registration']['definition']['execution']['state_directory']) / 'sdk-fixture'
 fixture.mkdir(exist_ok=True)
 server = fixture / 'server.json'

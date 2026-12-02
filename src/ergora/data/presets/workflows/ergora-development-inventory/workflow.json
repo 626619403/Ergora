@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-development-inventory",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "Readonly inventory specialists for module boundaries and current-contract validation, with one canonical coordinator.",
   "resources": [
     {

@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-document-correction",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "One explicit read-only project-document proposal; the original host owns preview, consent and application.",
   "resources": [
     {

@@ -1,15 +1,29 @@
 export async function api(path, body, method = "POST", decode) {
-  const options =
-    body === undefined
-      ? {}
-      : {
-          method,
-          headers: {
-            "Content-Type": "application/json",
-            "X-Ergora-Request": "1",
-          },
-          body: JSON.stringify(body),
-        };
+  const normalizedMethod = String(method || "POST").toUpperCase();
+  let options;
+  if (body !== undefined) {
+    options = {
+      method: normalizedMethod,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Ergora-Request": "1",
+      },
+      body: JSON.stringify(body),
+    };
+  } else if (
+    normalizedMethod !== "POST" &&
+    normalizedMethod !== "GET" &&
+    normalizedMethod !== "HEAD"
+  ) {
+    options = {
+      method: normalizedMethod,
+      headers: {
+        "X-Ergora-Request": "1",
+      },
+    };
+  } else {
+    options = {};
+  }
   const response = await fetch(path, options);
   if (response.ok) return decode ? decode(response) : response.json();
   const raw = await response.text();

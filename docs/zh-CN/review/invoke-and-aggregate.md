@@ -26,11 +26,11 @@
 
 先按[领域审查手册](training.md)安装 `pretraining-review` 或 `posttraining-review`，并准备所选的完整 manifest 与显式授权（grant）。自定义审查组合请按[定义手册](../definitions/workflows/compose.md)导入，无需修改 Python 代码。每个叶节点的专长、祖先 Skill、上下文、MCP 声明及逐级收窄的权限均来自该冻结组合；后端在调用时按叶节点选择。
 
-下面的示例使用本地材料包和预训练根 `ergora-pretraining-review@1.1.8`。`review-grant.json` 应包含所选根的 `permissions` 和 `limits`，格式请参阅[组合分享](../definitions/workflows/compose.md)。从 prepare-manifest 回执的 `digest` 获取 `MANIFEST_DIGEST`，从原始材料回执获取 `PACKET_SHA256`，并显式核对两者。
+下面的示例使用本地材料包和预训练根 `ergora-pretraining-review@1.1.9`。`review-grant.json` 应包含所选根的 `permissions` 和 `limits`，格式请参阅[组合分享](../definitions/workflows/compose.md)。从 prepare-manifest 回执的 `digest` 获取 `MANIFEST_DIGEST`，从原始材料回执获取 `PACKET_SHA256`，并显式核对两者。
 
 ```bash
 ergora workflow install-preset pretraining-review
-ergora workflow prepare-manifest ergora-pretraining-review 1.1.8 \
+ergora workflow prepare-manifest ergora-pretraining-review 1.1.9 \
   --grant ./review-grant.json --directory ./reviews/pretraining-manifest
 
 ergora run review prepare-input ./reviews/candidate-01 \
@@ -45,7 +45,7 @@ ergora run review verify-input ./reviews/candidate-01 \
   --input ./reviews/domain-input --input-digest INPUT_DIGEST
 ```
 
-对于外部 PR / MR，将材料目录替换为完整的外部来源目录并使用 `--source-kind external --source-sha256 SOURCE_SHA256`，以保留完整平台观察及其内部来源材料包。后训练根为 `ergora-posttraining-review@1.1.8`，领域路径同样为 `root/domain/review`；两个根中的通用叶节点均为 `root/general/structure/review`、`root/general/correctness/review` 和 `root/general/test-value/review`。一次 prepare 操作仅准备选定的单个叶节点，不会运行其他分支或 `all-join`。
+对于外部 PR / MR，将材料目录替换为完整的外部来源目录并使用 `--source-kind external --source-sha256 SOURCE_SHA256`，以保留完整平台观察及其内部来源材料包。后训练根为 `ergora-posttraining-review@1.1.9`，领域路径同样为 `root/domain/review`；两个根中的通用叶节点均为 `root/general/structure/review`、`root/general/correctness/review` 和 `root/general/test-value/review`。一次 prepare 操作仅准备选定的单个叶节点，不会运行其他分支或 `all-join`。
 
 新生成的目录是原格式的完整组合输入。`task.txt` 包含原始需求、全部源码 / 显式上下文 / 祖先规范 / 检查、外部观察以及选定的来源与 manifest 身份；`prompt.txt` 附加完整的祖先模板材料。从新回执中获取 `input_digest`；完整 prompt（包含 JSON 编码与材料）上限为 1,000,000B，可通过 `--max-prompt-bytes` 设定更小的上限。超出上限会显式失败，绝不截断材料。需要未运行前驱节点、拥有写 / shell / 网络权限，或缺少材料包中任意源文件读取权限的叶节点也会被拒绝。
 
@@ -111,7 +111,7 @@ ergora run review report demo ./reviews/candidate-01 \
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "finding-validation",
   "version": "1.0.0",
   "description": "独立核查单条原始发现",

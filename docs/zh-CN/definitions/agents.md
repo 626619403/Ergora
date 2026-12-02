@@ -10,7 +10,7 @@ Agent 定义包保存一名专家的角色、专长、后端、初始指令、�
 
 定义导入、静态图预览与已保存 manifest 均不证明后端已安装、已认证、模型具备能力或获准执行。Skill 与上下文沿完整结构祖先链累积，同时每个子节点的权限必须保持在父节点与项目授权范围内。新定义或绑定不会改写任务已冻结的后端、资源或合同；恢复已有任务须沿用其原始身份。
 
-内置专家显式选择 Codex `gpt-6.2-sol`：规划、契约设计与 kernel 候选设计使用 `max`；声明 planner 角色的可复用开发 Agent 在其 inspector 和 implementer 角色上也采用相同的 Agent 级 `max` 下限；不含 planner 角色的长程实现定义至少使用 `xhigh`；审查与纯文档定义至少使用 `high`。可选的 `invocation_minimum` 固定模型和最低 `reasoning_effort`；同模型上调允许，低于下限、缺少强度或模型，或使用其他无法比较的后端/模型会在调用及正式任务校验时失败。明确限定范围的短程实现定义可声明 `medium`；当前没有独立的短程内置模板。通用自定义定义可省略下限。请求值与实际原生行为仍作为独立证据核验；planner/automatic 选型尚未实现。
+大多数内置专家显式选择 Codex `gpt-6.2-sol`：规划、契约设计与 kernel 候选设计使用 `max`；声明 planner 角色的可复用开发 Agent 在其 inspector 和 implementer 角色上也采用相同的 Agent 级 `max` 下限；不含 planner 角色的长程实现定义至少使用 `xhigh`；审查与纯文档定义至少使用 `high`。在优化组合中，`ergora-experiment-designer` 与 `ergora-measurement-reviewer` 显式选择 `antigravity-cli` `gemini-4-neon-xhigh`（`effort: "xhigh"`），其余优化分析、算子设计与专题专家继续使用 Codex `gpt-6.2-sol`。可选的 `invocation_minimum` 固定所需后端工具（省略 `tool` 时默认为 `codex`）、模型和对应推理强度下限（`codex` 用 `reasoning_effort`，`claude-code` 与 `antigravity-cli` 用 `effort`）；同后端同模型上调允许，低于下限、缺少强度或模型，或切换后端/模型会在调用及正式任务校验时失败（除非通过 `--allow-provider-switch` 或正式任务 `backend_overrides` 的 `allow_provider_switch: true` 并附明确原因授权切换，且仍须满足映射后的推理强度下限）。明确限定范围的短程实现定义可声明 `medium`；当前没有独立的短程内置模板。通用自定义定义可省略下限。请求值与实际原生行为仍作为独立证据核验；planner/automatic 选型尚未实现。
 
 受限组合调用会忽略环境中的用户配置。若使用自定义 provider，通过 `--codex-config ./inference.toml` 提供原始推理配置并保留环境变量凭据引用；模板不保存 provider 或私有路径。显式模型/强度会覆盖该配置中的对应项，同时保留 provider 配置。省略 `--backend` 时继承模板 binding；选择同一后端时保留模板中未指定的字段。
 
@@ -52,7 +52,7 @@ ergora workflow agents export architecture-reviewer 1.0.0 ./shared-architecture-
 |`roles`|专家可承担的现有角色；逐项复用后端能力校验。|
 |`specialties`|用于 `list --specialty` 的专长标签；既不授予权限也不证明模型能力。|
 |`backend`|现有工具绑定，复用组件配置；不探测可用性，也不安装或认证后端。|
-|`invocation_minimum`|可选模型与思考强度下限，例如 `{"model":"gpt-6.2-sol","reasoning_effort":"high"}`；默认后端与实际覆盖均须满足。|
+|`invocation_minimum`|可选后端、模型与思考强度下限，例如 `{"model":"gpt-6.2-sol","reasoning_effort":"high"}`（默认 `codex`）或 `{"tool":"antigravity-cli","model":"gemini-4-neon-xhigh","effort":"xhigh"}`；默认后端与实际覆盖均须满足。|
 |`resources`|有序资源列表，逻辑 ID 唯一，且必须有且仅有一份 `instructions` 资源。|
 
 每个 `resources` 条目包含 `id`、`kind` 和 `path`。`instructions` 与 `context` 指向非空文本文件并要求 `sha256`。`skill` 指向包含合法 `SKILL.md` 的完整目录并要求 `digest`，其目录名必须与 frontmatter 的 `name` 一致；摘要覆盖 Skill 中的所有文件。查看材料返回完整 `SKILL.md` 指令，脚本和其他按需资源保持文件形式。

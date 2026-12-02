@@ -36,17 +36,17 @@ def capacity(value, limit: int, label: str, *, reserve: int = 0, compact: bool =
         raise ValueError(label + ' exceeds its complete encoded capacity; nothing was truncated')
 
 
-def _fields(value, names, label):
+def require_fields(value, names, label) -> None:
     if not isinstance(value, dict) or set(value) != set(names):
         raise ValueError(label + ' has missing or unsupported fields')
 
 
-def _digest(value):
+def require_digest(value) -> None:
     if not isinstance(value, str) or re.fullmatch('[a-f0-9]{64}', value) is None:
         raise ValueError('Fixed verification requires complete SHA-256 identities')
 
 
-def _id(value):
+def require_check_id(value) -> None:
     if not isinstance(value, str) or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,63}', value) is None:
         raise ValueError('Fixed verification requires stable check and case IDs')
 
@@ -88,8 +88,8 @@ def validate_checks(checks: dict, *, installation: Path | None = None, live: boo
         raise ValueError('Fixed verification requires 1–4 mandatory checks')
     total, cases_count = 0, 0
     for ident, check in checks.items():
-        _id(ident)
-        _fields(check, ('format', 'coverage', 'entrypoint', 'source', 'runtime', 'candidate_paths', 'cases', 'wall_seconds'), 'Fixed check')
+        require_check_id(ident)
+        require_fields(check, ('format', 'coverage', 'entrypoint', 'source', 'runtime', 'candidate_paths', 'cases', 'wall_seconds'), 'Fixed check')
         if check['format'] != 'fixed-text-observations':
             raise ValueError('Unsupported fixed verification format')
         if not isinstance(check['coverage'], str) or not check['coverage'].strip() or len(check['coverage']) > 4096:
@@ -97,7 +97,7 @@ def validate_checks(checks: dict, *, installation: Path | None = None, live: boo
         if type(check['wall_seconds']) is not int or not 1 <= check['wall_seconds'] <= 60:
             raise ValueError('Fixed verification wall cap must be 1–60 seconds')
         source = check['source']
-        _fields(source, ('files', 'digest'), 'Fixed source')
+        require_fields(source, ('files', 'digest'), 'Fixed source')
         if not isinstance(source['files'], dict) or not 1 <= len(source['files']) <= 64:
             raise ValueError('Fixed verification source requires 1–64 ordinary files')
         inventory = {}
@@ -105,7 +105,7 @@ def validate_checks(checks: dict, *, installation: Path | None = None, live: boo
             relative(name)
             if '.git' in PurePosixPath(name).parts or any(parent.as_posix() in source['files'] for parent in PurePosixPath(name).parents):
                 raise ValueError('Fixed source paths conflict or contain .git')
-            _fields(item, ('text', 'sha256', 'executable_bits'), 'Fixed source file')
+            require_fields(item, ('text', 'sha256', 'executable_bits'), 'Fixed source file')
             if not isinstance(item['text'], str):
                 raise ValueError('Fixed source must retain complete UTF-8 text')
             raw = item['text'].encode('utf-8')
@@ -119,8 +119,8 @@ def validate_checks(checks: dict, *, installation: Path | None = None, live: boo
         if relative(check['entrypoint']) not in source['files'] or not check['entrypoint'].endswith('.py'):
             raise ValueError('Fixed verification requires one frozen Python entrypoint')
         runtime = check['runtime']
-        _fields(runtime, ('executable', 'resolved', 'sha256'), 'Fixed runtime')
-        _digest(runtime['sha256'])
+        require_fields(runtime, ('executable', 'resolved', 'sha256'), 'Fixed runtime')
+        require_digest(runtime['sha256'])
         for key in ('executable', 'resolved'):
             value = runtime[key]
             if not isinstance(value, str) or '\0' in value:
@@ -144,8 +144,8 @@ def validate_checks(checks: dict, *, installation: Path | None = None, live: boo
             raise ValueError('Fixed verification requires named cases')
         ids = set()
         for case in cases:
-            _fields(case, ('id', 'input', 'expected'), 'Fixed case')
-            _id(case['id'])
+            require_fields(case, ('id', 'input', 'expected'), 'Fixed case')
+            require_check_id(case['id'])
             if case['id'] in ids:
                 raise ValueError('Duplicate fixed verification case')
             ids.add(case['id'])
@@ -169,9 +169,9 @@ def snapshot(project: dict, *, revision: int | None = None) -> dict | None:
 
 
 def validate_snapshot(value: dict, *, owner: dict | None = None) -> dict:
-    _fields(value, ('format', 'project', 'project_revision', 'registration_sha256', 'checks', 'sha256'), 'Fixed verification snapshot')
-    _id(value['project'])
-    _digest(value['registration_sha256'])
+    require_fields(value, ('format', 'project', 'project_revision', 'registration_sha256', 'checks', 'sha256'), 'Fixed verification snapshot')
+    require_check_id(value['project'])
+    require_digest(value['registration_sha256'])
     if (value['format'] != 'fixed-text-verification' or type(value['project_revision']) is not int
             or value['project_revision'] < 1 or value['sha256'] != sha({key: item for key, item in value.items() if key != 'sha256'})):
         raise ValueError('Fixed verification snapshot identity mismatch')

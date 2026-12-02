@@ -4,7 +4,7 @@
 
 ## 为正式任务冻结审查组合
 
-任务定义 1 使用项目的四角色绑定和完整六阶段。若需冻结完整组合、阶段成员、后端与预算，请使用任务定义 8。准备阶段生成正式 Input 12。
+直接原生任务定义（`schema_version: 1`，不含 `composition`/`budget`）使用项目的四角色绑定和完整六阶段。若需冻结完整组合、阶段成员、后端与预算，请在同一 `schema_version: 1` 任务定义中添加 `composition` 与 `budget`。准备阶段生成组合正式准入信封（`schema_version: 1`，`kind: "composition-task-admission"`）。
 
 先按[完整组合包说明](../definitions/workflows/compose.md#保存和分享完整组合)准备 manifest。用 `ergora workflow verify-manifest` 读取摘要。选择包含原生六阶段实例及其审查子树的根。从[完整任务示例](../../../examples/composition/optimization-selected-moe/task.example.json)开始，填入实际 manifest 路径、摘要、执行绑定与成员路径。按[单次预算授权](#在单次预算授权下完成准备)执行预览、准备和创建。
 
@@ -14,13 +14,13 @@
 
 ## 为盘点和规划选择模板 Agent
 
-[盘点与规划的完整材料配置](../definitions/workflows/contracts.md#盘点与规划的完整材料)使用当前 task-definition schema8 与正式 input12。两个准备阶段各选一个只读工作流子树和标准协调者：盘点成员为只读 `inspector`，规划成员为只读 `planner`。就绪专家在原祖先并发上限内运行，标准协调者消费完整原前驱结果。每位规划者接收原标准盘点结果；仅盘点协调者拥有可信基线检查。
+[盘点与规划的完整材料配置](../definitions/workflows/contracts.md#盘点与规划的完整材料)使用组合任务定义（`schema_version: 1`）及其组合正式准入信封。两个准备阶段各选一个只读工作流子树和标准协调者：盘点成员为只读 `inspector`，规划成员为只读 `planner`。就绪专家在原祖先并发上限内运行，标准协调者消费完整原前驱结果。每位规划者接收原标准盘点结果；仅盘点协调者拥有可信基线检查。
 
 当前图形向导、CLI 与 HTTP 共用此合同；单成员组使用相同表示。准备、工作与审查恰好覆盖全部叶。必需 Skill 附件读取、可信来源绑定、完整输出字节、原所有者计划批准与候选证据仍为强制项。具体阶段化优化树示例见 [18 叶 MoE 示例](../../../examples/composition/optimization-selected-moe/README.md)；该准备过程不执行训练或采集 profile。
 
 ## 在单次预算授权下完成准备
 
-在 Linux/WSL2 上使用 [task-definition schema8](../../../src/ergora/data/schemas/task-definition.json) 配合显式 native 与 preparation-DAG 选择，为原六阶段赋予单次授权总预算。添加 `budget`，例如 `{"wall_seconds":3600,"cleanup_seconds":60,"model_invocations":16}`。清理预留包含在总时长内；调用次数上限覆盖盘点、规划、每个工作单元和每位审查者（含建议审查），至少应覆盖已知槽位；它计数的是模型启动槽位，而非后端内部 API 请求、token 或费用。
+在 Linux/WSL2 上使用组合[任务定义（`schema_version: 1`）](../../../src/ergora/data/schemas/task-definition.json)配合显式 native 与 preparation-DAG 选择，为原六阶段赋予单次授权总预算。添加 `budget`，例如 `{"wall_seconds":3600,"cleanup_seconds":60,"model_invocations":16}`。清理预留包含在总时长内；调用次数上限覆盖盘点、规划、每个工作单元和每位审查者（含建议审查），至少应覆盖已知槽位；它计数的是模型启动槽位，而非后端内部 API 请求、token 或费用。
 
 ```bash
 ergora run development preview my-project --definition task-definition.json --revision 1
@@ -35,7 +35,7 @@ ergora run development create my-project --definition task-definition.json --rev
 
 首次 prepare 在读取安装或材料前保存单次预算。重复调用或回执丢失时，继续读取原 TASK_ID 而不重置开始时间。prepare 报告 `status: prepared` 后，再次预览返回完整冻结结果及 create 所需的两个 SHA；时间流逝不改变其正文，但过期后 create 不再允许发布。已保存意图继续通过原 `creation`/`resume-create` 恢复而不重新编译材料。准备绑定项目修订与登记身份，修改这些信息不会把旧授权变成新预算。
 
-`authorized` 表示预算已保存但正文尚未启动；`unknown` 表示原尝试或清理尚未确认；`failed`/`exhausted` 不发布可用准备结果。请检查 `budget_status` 与原私有输出。失败或不确定不会自动重跑正文，须先对账原身份；新的独立授权需要新任务 ID。单次观察超过 30 秒返回 unknown 并保留原清理进程而不延长业务时长。`prepared` 仅证明准备完成。创建后沿原 `task start`/`submission`/`resume-start`/`status`/`plan`/`approve` 执行。请升级并重启本版 Worker/Executor 以消费 `.composition` 队列与 `requests-composition` 请求根，并按[显式服务管理](../operations/services.md)启动所需栈。预算自首次 prepare 起算：材料读取、排队、人工批准、重试、等待并发槽位、模型/可信命令、结果收集与进程清理均消耗同一授权，重启不续期。授权真实任务前请先备妥服务与认证。既有记录保留原身份；已移除的准备输入 8–11 须在升级前用原安装完成、取消或对账，当前安装明确报告不支持。
+`authorized` 表示预算已保存但正文尚未启动；`unknown` 表示原尝试或清理尚未确认；`failed`/`exhausted` 不发布可用准备结果。请检查 `budget_status` 与原私有输出。失败或不确定不会自动重跑正文，须先对账原身份；新的独立授权需要新任务 ID。单次观察超过 30 秒返回 unknown 并保留原清理进程而不延长业务时长。`prepared` 仅证明准备完成。创建后沿原 `task start`/`submission`/`resume-start`/`status`/`plan`/`approve` 执行。请升级并重启本版 Worker/Executor 以消费 `.composition` 队列与 `requests-composition` 请求根，并按[显式服务管理](../operations/services.md)启动所需栈。预算自首次 prepare 起算：材料读取、排队、人工批准、重试、等待并发槽位、模型/可信命令、结果收集与进程清理均消耗同一授权，重启不续期。授权真实任务前请先备妥服务与认证。既有记录保留原身份；历史旧版输入格式须在升级前用原安装完成、取消或对账，当前安装明确报告不支持。
 
 工作截止时间为总时长减去清理预留。到达工作截止后不再启动新工作，清理遵循原围栏。若总额在停止确认前耗尽，原 `unknown`/`CANCEL_UNCONFIRMED` 保持不变。确认停止后迟到的结果只能成为失败终态，不能发布过期 `SUCCEEDED`。一次 Agent CLI 调用不等同于一次 provider API 调用，预留槽位也不证明实际启动。输入预算与原 outcome 的 `budget` 保留原身份、期限与观察事实，既非账单，也非内核级硬实时保证。
 
@@ -47,26 +47,26 @@ ergora run development create my-project --definition task-definition.json --rev
 
 ## 将六阶段作为一个子模板调用
 
-task-definition schema8 / 正式 input12 在同一预算合同中纳入 `composition.native`，将所选工作流实例绑定到原六阶段任务。若 manifest 根直接拥有所选准备、工作与审查，设 `instance: "root"` 并选择其直接工作与审查子级。[native-development](../../../examples/composition/native-development/workflow.json) 展示了嵌套 [prepared-delivery](../../../examples/composition/prepared-delivery/workflow.json) 的用法：按[示例依赖顺序](../../../examples/composition/README.md)导入依赖，再从目标根生成完整 manifest。
+组合任务定义（`schema_version: 1`）在同一预算合同中纳入 `composition.native`，将所选工作流实例绑定到原六阶段任务。若 manifest 根直接拥有所选准备、工作与审查，设 `instance: "root"` 并选择其直接工作与审查子级。[native-development](../../../examples/composition/native-development/workflow.json) 展示了嵌套 [prepared-delivery](../../../examples/composition/prepared-delivery/workflow.json) 的用法：按[示例依赖顺序](../../../examples/composition/README.md)导入依赖，再从目标根生成完整 manifest。
 
-保持 schema8、其输入、预算与模式，使用父 manifest 的实际路径与摘要并在该实例内选择路径：
+保持 `schema_version: 1`、其输入、预算与模式，使用父 manifest 的实际路径与摘要并在该实例内选择路径：
 
 ```json
 {"native":{"protocol":"six-stage","instance":"root/development"},
  "review_instance":"root/development/review"}
 ```
 
-将上述两个字段写入 `composition`，其余必填字段见[当前 schema8](../../../src/ergora/data/schemas/task-definition.json)。对应 `execution.instance` 为 `root/development/work`，各单元分配至实际 Agent 叶；`preparation.inventory`/`plan` 通过 `{instance, coordinator}` 对象选择子树，协调者路径附加 `/coordinator`；`backend_overrides` 同样使用新的完整路径。仍须显式选择受信任写者边界并遵循执行/审查后端多样性策略。
+将上述两个字段写入 `composition`，其余必填字段见[任务定义 schema](../../../src/ergora/data/schemas/task-definition.json)。对应 `execution.instance` 为 `root/development/work`，各单元分配至实际 Agent 叶；`preparation.inventory`/`plan` 通过 `{instance, coordinator}` 对象选择子树，协调者路径附加 `/coordinator`；`backend_overrides` 同样使用新的完整路径。仍须显式选择受信任写者边界并遵循执行/审查后端多样性策略。
 
 沿相同的 `task preview → prepare → preview → create → start` 顺序推进，create 仍确认 prepare 与 preview 双摘要，再批准原计划。升级并重启 Worker/Executor 后使用 `.composition` 队列与 `requests-composition` 请求根，旧版本队列与历史保持完整。原任务创建记录的 `composition.native` 保存精确父定义链，原状态与终态 outcome 中的 `native_invocation` 投影同一调用。任务/运行/候选身份、批准、取消、未知恢复与证据仍由原所有者负责。
 
-初始支持形状要求祖先仅包含此单次调用并直接转发 task 与 result；work 与 review 须为所选六阶段实例的直接子模板，inventory/plan 可有自身结构包装。准备阶段拒绝额外父分支、第二个原生实例、未执行外部输入或控制依赖。内部 work/review 继续支持既有串并行 DAG，不授权任意外层图执行。图形化任务向导可按[在正式任务页面选择组合](../definitions/workflows/compose.md#在正式任务页面选择组合)选择原生六阶段、显式授权准备后预览并创建 schema8/input12；CLI/HTTP 仍可提交完整定义。
+初始支持形状要求祖先仅包含此单次调用并直接转发 task 与 result；work 与 review 须为所选六阶段实例的直接子模板，inventory/plan 可有自身结构包装。准备阶段拒绝额外父分支、第二个原生实例、未执行外部输入或控制依赖。内部 work/review 继续支持既有串并行 DAG，不授权任意外层图执行。图形化任务向导可按[在正式任务页面选择组合](../definitions/workflows/compose.md#在正式任务页面选择组合)选择原生六阶段、显式授权准备后预览并创建组合正式任务；CLI/HTTP 仍可提交完整定义。
 
 ## 为正式任务选择项目记忆与活动 Skill
 
 从复盘候选经独立采用到冻结新任务的完整串联流程，见[改进工作流](../improvement/workflow.md)。
 
-在 Linux/WSL2 上使用同一 [task-definition schema8](../../../src/ergora/data/schemas/task-definition.json) / 正式 input12 并附带可选 `context`。先运行 `ergora project memory catalog PROJECT` 查看当前有效记忆的 `id`/`revision`，运行 `ergora project skill list PROJECT` 查看活动头的 `name`/`digest`/`revision`。保持 `schema_version: 8`，追加以下字段并替换为真实身份：
+在 Linux/WSL2 上使用同一组合[任务定义（`schema_version: 1`）](../../../src/ergora/data/schemas/task-definition.json)并附带可选 `context`。先运行 `ergora project memory catalog PROJECT` 查看当前有效记忆的 `id`/`revision`，运行 `ergora project skill list PROJECT` 查看活动头的 `name`/`digest`/`revision`。保持 `schema_version: 1`，追加以下字段并替换为真实身份：
 
 ```json
 {
@@ -114,7 +114,7 @@ task-definition schema8 / 正式 input12 在同一预算合同中纳入 `composi
 
 ```bash
 ergora workflow install-preset refactoring
-ergora workflow prepare-manifest ergora-refactoring-template 1.3.9 \
+ergora workflow prepare-manifest ergora-refactoring-template 1.3.10 \
   --grant examples/composition/refactoring/grant.json \
   --directory ./refactoring-manifest
 ```

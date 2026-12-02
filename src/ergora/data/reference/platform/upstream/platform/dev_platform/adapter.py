@@ -231,7 +231,10 @@ def main():
                 raise
             oversized = True
         admission = envelope["context"].get("admission", {}) if not oversized else {}
-        if oversized or isinstance(admission, dict) and admission.get("schema_version") == 12:
+        if (oversized or isinstance(admission, dict)
+                and type(admission.get("schema_version")) is int
+                and admission.get("schema_version") == 1
+                and admission.get("kind") == "composition-task-admission"):
             # Ordinary native jobs keep their standalone reader. Complete
             # Ergora jobs require only the pure, current admission contract.
             try:

@@ -44,7 +44,7 @@ class Handle:
 
     async def query(self, query, **kwargs):
         return {'phase': 'AWAITING_PLAN_APPROVAL', 'request_sha256': spec['request_sha256'], 'plan_sha256': 'a'*64,
-                **({'admission_sha256': document['sha256']} if selected.version == 12 else {})}
+                **({'admission_sha256': document['sha256']} if selected.composed else {})}
 
     async def result(self, **kwargs):
         assert kwargs['follow_runs'] is False
@@ -63,7 +63,7 @@ async def connect():
     if scenario == 'connection-failed':
         raise RuntimeError('controlled connection failure')
     original = deepcopy(document)
-    projection = original['legacy_spec'] if selected.version == 12 else original
+    projection = original['legacy_spec'] if selected.composed else original
     if scenario == 'collision':
         projection['request']['input']['goal'] = 'Another admitted spec'
     elif scenario == 'boolean-collision':

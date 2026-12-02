@@ -749,7 +749,7 @@ function formValues(current) {
   if (!strings(definition.inputs) || !Array.isArray(definition.nodes) || !definition.nodes.length ||
       !definition.nodes.every((item) => {
         if (!item || typeof item.id !== "string" || !strings(item.depends_on)) return false;
-        if (item.operation !== undefined) return definition.schema_version === 2 && standaloneOperations.has(item.operation) &&
+        if (item.operation !== undefined) return definition.schema_version === 1 && standaloneOperations.has(item.operation) &&
           (item.operation !== chooseAgent || strings(item.branches));
         if (item.ref) return ["agent", "workflow"].includes(item.ref.kind) &&
           ["id", "version", "digest"].every((key) => typeof item.ref[key] === "string");
@@ -766,7 +766,7 @@ function formValues(current) {
   if (selected.ref?.kind === "agent") {
     values.role = selected.role;
     values.nodePermissions = textOf(selected.permissions);
-    if (definition.schema_version === 2) values.requirement = selected.review_requirement || "required";
+    if (definition.schema_version === 1) values.requirement = selected.review_requirement || "";
   }
   return Object.values(values).every((value) => typeof value === "string") ? values : null;
 }
@@ -797,7 +797,7 @@ function formDocument(current, values) {
     if (selected.ref?.kind === "agent") {
       selected.role = values.role;
       nodeFragments.permissions = values.nodePermissions;
-      if (definition.schema_version === 2 && selected.role === "reviewer") selected.review_requirement = values.requirement;
+      if (definition.schema_version === 1 && selected.role === "reviewer" && values.requirement) selected.review_requirement = values.requirement;
       else delete selected.review_requirement;
     }
     fragments.nodes = "[" + definition.nodes.map((item, index) => index === current.selectedNode
@@ -855,8 +855,8 @@ function definitionForm(current, render, action, updateControls) {
       const roles = [...new Set([values.role, ...app.agentRoles])];
       fields.append(node("label", {}, "实例职能", select(roles, values.role, "role")),
         field("实例权限 JSON", "nodePermissions", values.nodePermissions, "textarea", { spellcheck: "false" }));
-      if (current.definition.schema_version === 2) fields.append(node("label", {}, "审查职责（仅 reviewer 生效）",
-        select([["required", "必需"], ["advisory", "建议"]], values.requirement, "requirement")));
+      if (current.definition.schema_version === 1) fields.append(node("label", {}, "审查职责（仅 reviewer 生效）",
+        select([["", "未声明（可选）"], ["required", "必需"], ["advisory", "建议"]], values.requirement, "requirement")));
     }
   }
   const retainFields = () => {
@@ -915,19 +915,19 @@ function definitionForm(current, render, action, updateControls) {
       if (kind === "agent") {
         item.role = reference.roles[0];
         item.permissions = structuredClone(next.permissions);
-        if (next.schema_version === 2 && item.role === "reviewer") item.review_requirement = "required";
+        if (next.schema_version === 1 && item.role === "reviewer") item.review_requirement = "required";
       }
     }
     next.nodes.push(item);
     return convertCandidate(current, render, { text: textOf(next) });
   };
   const nodeTypes = [["agent", "增加 Agent 实例"], ["workflow", "增加子工作流实例"], ["join", "增加 all-join"]];
-  if (current.definition.schema_version === 2)
+  if (current.definition.schema_version === 1)
     nodeTypes.push([verifyEvidence, "增加证据验证实例"], [chooseAgent, "增加条件分派实例"]);
   return node("div", {}, row(node("label", {}, "编辑实例", picker),
     ...nodeTypes.map(([kind, label]) =>
       action(label, () => add(kind), () => pending(current) || Boolean(current.request))),
-    ...(current.definition.schema_version === 2 ? [...toolNodes.values()].map((item) =>
+    ...(current.definition.schema_version === 1 ? [...toolNodes.values()].map((item) =>
       action(`增加 ${item.label_zh || item.label}`, () => add(toolOperation, item.capability),
         () => pending(current) || Boolean(current.request))) : [])), fields,
     action("删除当前实例", () => {

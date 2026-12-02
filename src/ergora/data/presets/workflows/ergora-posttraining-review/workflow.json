@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-posttraining-review",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "description": "General three-way engineering plus posttraining specialist review, explicit all-join.",
   "resources": [
     {
@@ -47,8 +47,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-delivery-review",
-        "version": "1.2.8",
-        "digest": "a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7"
+        "version": "1.2.9",
+        "digest": "5aa1aeec686fb8b2dd105248744f72402d862e74f6b32c9389325265ad472be1"
       },
       "depends_on": [],
       "inputs": {
@@ -62,8 +62,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-posttraining-domain-review",
-        "version": "1.0.2",
-        "digest": "83b90bf6dbd449351eddfb18d0c3078f0c7cb0a65ac7a9dbc1a183608b9cc02f"
+        "version": "1.0.3",
+        "digest": "55f80c14f18a98653aee165479da0b60d16e2b69f327407c5facc187cb69bb6b"
       },
       "depends_on": [],
       "inputs": {

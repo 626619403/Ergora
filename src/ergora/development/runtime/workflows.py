@@ -34,14 +34,13 @@ WORK_PRIORITY_UPDATE_ID_PREFIX = 'ergora-work-priority/'
 
 
 class PreparationDAGAdapter(FileAdapter):
-    envelope_version = 12
     context_limit_bytes = task_envelopes.WIRE_LIMIT
     job_limit_bytes = task_envelopes.WIRE_LIMIT
 
     def validate_submission(self, context):
         try:
             spec, composition = task_envelopes.unwrap(context['admission'])
-            if (composition is None or context['admission']['schema_version'] != self.envelope_version
+            if (composition is None or not task_envelopes.is_composed_admission(context['admission'])
                     or not task_envelopes.matches_context(spec, context)):
                 raise ValueError('Composition context differs from its complete admission')
         except (ValueError, TypeError, KeyError) as error:
@@ -146,11 +145,10 @@ class PreparationDAGActivities(Activities):
             raise ApplicationError(str(error), type='ContractViolation', non_retryable=True) from error
 
 
-@workflow.defn(name='ErgoraCompositionWorkflowV12')
+@workflow.defn(name='ErgoraCompositionWorkflow')
 class PreparationDAGWorkflow(DevelopmentWorkflow):
     """Run frozen preparation DAGs inside the original budget and six stages."""
 
-    envelope_version = 12
     operations: ClassVar[dict[str, str]] = {'dev_submit': task_envelopes.WORK_SUBMIT, 'dev_poll': task_envelopes.WORK_POLL}
 
     def __init__(self):
@@ -582,8 +580,8 @@ class PreparationDAGWorkflow(DevelopmentWorkflow):
     async def _run_document(self, document: dict) -> dict:
         try:
             spec, composition = task_envelopes.unwrap(document)
-            if composition is None or document['schema_version'] != self.envelope_version:
-                raise ValueError(f"The composition workflow requires a v{self.envelope_version} formal admission envelope")
+            if composition is None or not task_envelopes.is_composed_admission(document):
+                raise ValueError("The composition workflow requires a formal composition admission envelope")
         except (ValueError, TypeError, KeyError) as error:
             raise ApplicationError(str(error), type="ContractViolation", non_retryable=True) from error
         self.admission = document

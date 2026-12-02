@@ -32,7 +32,7 @@ def test_offline_publication_preserves_full_origin_and_uses_a_distinct_input(iss
     preview = prepared_preview(state, definition, 3)
     assert preview == tasks.preview(state, 'demo', definition, 3)
     document = preview['files']['task.spec.json']
-    assert preview['schema_version'] == 8 and document['schema_version'] == 12
+    assert preview['schema_version'] == 1 and document['schema_version'] == 1
     assert document['issue_source'] == saved and saved['payload']['observation']['context_only'] is True
     selected = execution_input(document)
     assert selected.spec == preview['files']['compiled.json']['spec']

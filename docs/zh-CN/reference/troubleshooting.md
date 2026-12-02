@@ -2,7 +2,7 @@
 
 [English](../../reference/troubleshooting.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-本页汇总在安装与运行 Ergora `v0.1.0` 过程中经实盘验证的常见故障、根因与精确修复方法。
+本页介绍如何诊断和解决 Ergora `v0.2.0` 的安装与运行故障。
 
 ## 1. 安装与 Web 控制台问题
 
@@ -33,7 +33,7 @@
 ### `prepare-from-manifest` 因提示词字节上限失败
 
 - **现象**：未指定 `--max-prompt-bytes` 或设为 `32768` 时，`ergora workflow prepare-from-manifest` 拒绝 `root/flow/map`。
-- **原因**：`ergora-training-proposal@4.2.17` 会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `36` KiB（实测为 `36377` 字节）。
+- **原因**：`ergora-training-proposal@4.2.18` 会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `36` KiB（实测为 `36377` 字节）。
 - **修复**：显式传入 `--max-prompt-bytes 65536`：
 
 ```bash
@@ -45,13 +45,13 @@ ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
 
 - **现象**：修改 `grant.json` 或 `task.json` 后，Ergora 拒绝旧的 `--preview-sha256` 或 `--input-digest`。
 - **原因**：Ergora 将每个状态变更步骤严格绑定到前一步预览或装配产生的精确内容哈希，防止静默漂移。
-- **修复**：重新运行 `composition preview`（更新 `PREVIEW_SHA`）或重新运行 `composition prepare-from-manifest`（更新 `INPUT_DIGEST`）。
+- **修复**：重新运行 `workflow preview`（更新 `PREVIEW_SHA`）或重新运行 `workflow prepare-from-manifest`（更新 `INPUT_DIGEST`）。
 
 ### 默认 Codex 路由失败但显式供应商配置成功
 
 - **现象**：`check-input` 通过，但使用默认 Codex 登录运行 `ergora workflow run-input` 时报路由或认证错误。
 - **原因**：`check-input` 仅离线核验静态契约与权限上限，不会请求模型接口。部分环境需要显式指定推理供应商 TOML 配置，而非默认工作区路由。
-- **修复**：先用 `ergora run graph leaf demo-opt "$RUN_ID"` 离线检查失败回执（`inspect-run` 退出码为 `0`，字段显示 `run.status: "failed"`、`input.available: true`、`result.available: false`），再用 `--codex-config "$CODEX_CONFIG"` 指向你的私有供应商 TOML 文件重新执行。
+- **修复**：先用 `ergora run graph leaf demo-opt "$RUN_ID"` 离线检查失败回执（读取命令的退出码为 `0`，字段显示 `run.status: "failed"`、`input.available: true`、`result.available: false`），再用 `--codex-config "$CODEX_CONFIG"` 指向你的私有供应商 TOML 文件重新执行。
 
 ## 3. 状态备份与升级问题
 

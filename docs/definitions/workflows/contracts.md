@@ -22,11 +22,11 @@ The package entry point is `workflow.json`; see [workflow schema](../../../src/e
 
 |Field|Consumer and meaning|
 |---|---|
-|`schema_version`, `id`, `version`, `description`|Version-library and CLI display; format version is strictly integer 1 or 2, IDs use lowercase kebab case, versions have three exact numeric parts, with no implicit latest.|
+|`schema_version`, `id`, `version`, `description`|Version-library and CLI display; format version is strictly integer `1`, IDs use lowercase kebab case, versions have three exact numeric parts, with no implicit latest.|
 |`resources`|Ordered local instructions/context/Skills; may be empty. Reuses Agent resource formats and complete digest checks.|
 |`inputs`|Array of input-port names; mappings are checked statically, and formal `dag` projects the root task or completed predecessors' named outputs using frozen bindings.|
 |`outputs`|Output port → source binding, from this workflow's inputs or local nodes' outputs.|
-|`nodes`|Agent references, Workflow references, all-join and the Workflow v2 `verify-evidence` and `choose-agent` operations determine instances and the local graph.|
+|`nodes`|Agent references, Workflow references, all-join, and standalone `verify-evidence`, `verify-fixed-check`, `tool`, and `choose-agent` operations determine instances and the local graph.|
 |`permissions`|This workflow's request/child ceilings; checked along the complete structural ancestor chain and against the project grant.|
 |`limits`|This subtree's depth, instance, concurrency and complete static-material ceilings; root/project totals cover every subtree.|
 
@@ -34,17 +34,17 @@ Agent/Workflow references require `kind`, `id`, `version` and `digest`. `digest`
 
 `{"input":"task"}` passes the complete value of a workflow input. `{"node":"implement","output":"result"}` passes one complete named output from a direct dependency. A reference does not implicitly add a dependency. Port values are opaque data consumed at execution time. Static checks resolve the references before execution.
 
-In a standalone Workflow v2, an Agent or subworkflow input can assemble one object with `{"fields":{"request":{"input":"task"},"analysis":{"node":"analyze","output":"result"}}}`. Each field uses one ordinary binding. Field names are unique, use the port-name syntax, and number from 1 to 32. Declare all referenced predecessor nodes in `depends_on`. The graph assembles the object from the original inputs and completed outputs, then applies the complete input and prompt limits before reserving the dependent Agent. Named-field bindings are supported by the standalone graph route. For a prepared single-leaf call, the caller supplies the entire task.
+In a standalone Workflow, an Agent or subworkflow input can assemble one object with `{"fields":{"request":{"input":"task"},"analysis":{"node":"analyze","output":"result"}}}`. Each field uses one ordinary binding. Field names are unique, use the port-name syntax, and number from 1 to 32. Declare all referenced predecessor nodes in `depends_on`. The graph assembles the object from the original inputs and completed outputs, then applies the complete input and prompt limits before reserving the dependent Agent. Named-field bindings are supported by the standalone graph route. For a prepared single-leaf call, the caller supplies the entire task.
 
 `{"id":"gather","join":"all","depends_on":["structure","correctness","test-value"]}` declares a join whose intended `result` output is a map of every dependency branch's complete named outputs. A join is a data barrier waiting for all listed branches. Formal read-only parallel review requires the root output to point to an explicit all-join covering every leaf; the original trusted runner checks each required branch's candidate, session and receipt before producing an aggregate reference. Static all-join alone is neither majority voting nor human approval.
 
 ## Original fixed verification evidence
 
-Use `operation: "verify-evidence"` in a Workflow v2 definition and execute it through the standalone graph route. The compiler records the instance as kind `verify-evidence`. Its `source` binding must trace through Workflow input ports to an explicitly supplied root input. This applies to nested workflows as well as the root. The fragment below exposes the operation's fixed `result` port as a Workflow output.
+Use `operation: "verify-evidence"` in a Workflow definition (`schema_version: 1`) and execute it through the standalone graph route. The compiler records the instance as kind `verify-evidence`. Its `source` binding must trace through Workflow input ports to an explicitly supplied root input. This applies to nested workflows as well as the root. The fragment below exposes the operation's fixed `result` port as a Workflow output.
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "inputs": ["source"],
   "outputs": {"evidence": {"node": "verify", "output": "result"}},
   "nodes": [
@@ -62,7 +62,7 @@ The locator binds the original `task_id`, `run_id`, `event_id`, `candidate_sha` 
 
 ## Conditional Agent routing
 
-A Workflow v2 `choose-agent` node takes its `source` from the `result` of its sole dependency, a sibling analyzer Agent. Declare one to eight distinct sibling Agent IDs in `branches`, in order. Each branch depends directly on the selector and can use unconditional inputs. Each analyzer supplies one selector, and each branch belongs to one selector. The original analyzer reply includes required `artifacts.route`, a string enum of those local IDs plus the reserved `none` for an explicit no-follow-up decision. The existing Agent runner validates and saves the original result. A missing or invalid route fails the graph before any branch dispatch.
+A Workflow `choose-agent` node takes its `source` from the `result` of its sole dependency, a sibling analyzer Agent. Declare one to eight distinct sibling Agent IDs in `branches`, in order. Each branch depends directly on the selector and can use unconditional inputs. Each analyzer supplies one selector, and each branch belongs to one selector. The original analyzer reply includes required `artifacts.route`, a string enum of those local IDs plus the reserved `none` for an explicit no-follow-up decision. The existing Agent runner validates and saves the original result. A missing or invalid route fails the graph before any branch dispatch.
 
 The selector's `result` contains the chosen local ID or `none`, for example `{"choice":"structure"}`. Use an all-join to depend on a conditional branch or expose its output. The join maps each skipped branch's full instance path to `{"status":"skipped"}` and each executed branch's path to its usual `{"result":...}` wrapper. A conditional branch cannot feed another branch or act as another selector’s analyzer. Formal task admission rejects `choose-agent`. [Define and run a conditional workflow](compose.md#choose-a-follow-up-agent)
 
@@ -70,7 +70,7 @@ Each `run.json` entry in `route_decisions` binds the selector decision to the an
 
 ## Static required and advisory review declarations
 
-WorkflowDefinition v2 requires every Agent node with `role: reviewer` to explicitly declare `review_requirement: required` or `advisory`. This is a workflow-instance responsibility; the same specialist may have different responsibilities at different nodes. AgentDefinition remains v1. Other roles, subworkflow references and joins do not accept this field. To change a nested review leaf's responsibility, save a new child-definition version and update exact references along the parent chain. Permission, Skill and context inheritance rules remain unchanged.
+An Agent node with `role: reviewer` in `WorkflowDefinition` (`schema_version: 1`) may optionally declare `review_requirement: required` or `advisory`. This is a workflow-instance responsibility; the same specialist may have different responsibilities at different nodes. AgentDefinition also uses strictly integer `schema_version: 1`. Other roles, subworkflow references and joins do not accept this field. To change a nested review leaf's responsibility, save a new child-definition version and update exact references along the parent chain. Permission, Skill and context inheritance rules remain unchanged.
 
 For example, [review-requirements](../../../examples/composition/review-requirements/workflow.json) makes structure review required and test-value review advisory:
 
@@ -81,7 +81,7 @@ ergora workflow preview review-requirements 1.0.0 --grant examples/composition/p
 ergora workflow prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
 ```
 
-First import the structure reviewer and test-value reviewer from the beginning of this guide. Preview displays each leaf's declaration; any recursively referenced v2 definition makes `composition-preview.schema_version` 2, and complete bundles/backups preserve the original identity. All-v1 compositions retain their preview version and bytes; active templates do not downgrade historical members.
+First import the structure reviewer and test-value reviewer from the beginning of this guide. Preview displays each leaf's declaration on `composition-preview` (`schema_version: 1`), and complete bundles/backups preserve the original identity.
 
 Formal development supports this composition; see [freeze a review composition](../../development/preparation.md#freeze-a-review-composition-for-a-formal-task). It must contain at least one required reviewer, and every required and advisory branch must finish. The selected output must point to an explicit all-join covering every member, including a single reviewer. Only after checking the same candidate, independent sessions, complete artifacts and actual model opinions does the trusted runner allow an advisory `request-changes` into the join with its original findings. Its original receipt remains `FAILED`, and the join records responsibility and opinion. Required requests for changes, runtime failure, missing output, timeout, contract violations and unconfirmed cleanup still block progress. Independent `run-input` calls only the selected leaf; it neither aggregates the workflow nor produces formal approval.
 
@@ -95,7 +95,7 @@ ergora workflow prepare-manifest serial-review 1.0.0 --grant examples/compositio
 ergora workflow verify-manifest ./serial-review-manifest
 ```
 
-Embed `serial-review` under the selected native six-stage instance. In a [definition8 task](../../development/preparation.md#prepare-under-a-single-budget-authorization), set `review_protocol` to `dag` and select the full manifest and the review subtree's instance path. Review follows integration and verification of the original candidate.
+Embed `serial-review` under the selected native six-stage instance. In a [composed formal task](../../development/preparation.md#prepare-under-a-single-budget-authorization), set `review_protocol` to `dag` and select the full manifest and the review subtree's instance path. Review follows integration and verification of the original candidate.
 
 The structural parent determines ancestor resources and permissions; `depends_on` controls order alone, and `inputs/outputs` select data sources. Reviews connected only by control dependencies still enter the final aggregate but do not automatically become downstream prompts or Skills. A nested Workflow publishes named outputs only after all its nodes finish and may have multiple outputs. The selected review subtree has one terminal output; its projection chain must end at explicit all-join, and the transitive closure of completion dependencies must cover every reviewer, including serial upstream reviewers.
 
@@ -118,7 +118,7 @@ ergora workflow prepare-manifest specialist-delivery 1.0.0 --grant examples/comp
 ergora workflow verify-manifest ./specialist-delivery-manifest
 ```
 
-Use task-definition v8 and select the work and review subtrees under the native instance. The paths below apply when the selected native instance is the manifest root.
+Use a composed task definition (`schema_version: 1`) and select the work and review subtrees under the native instance. The paths below apply when the selected native instance is the manifest root.
 
 ```json
 {
@@ -143,7 +143,7 @@ Retain the actual `manifest` path and `manifest_digest`. Keys in `assignments` m
 
 Work inherits and narrows the complete permission chain; every path in each original unit must fall wholly within its effective write scope (logical prefix `workspace/`). The Executor still owns independent checkouts, dependency-commit merging, path gates, deterministic checks, cancellation fences and trusted commits. Agents cannot commit or move HEAD; invalid results do not reach successors. Every writer simultaneously obeys original unit concurrency, executor capacity and all structural ancestor limits.
 
-`work-units` is the work-unit contract inside Input12. The worker uses `.composition` and the executor uses `requests-composition`. `composition check-input/run-input` is the independent read-only leaf interface. The writable executor uses Git and scope gates within the registered Linux/WSL2 container. Native workspace tools retain the operating-system access of their execution environment.
+`work-units` is the work-unit contract inside a composed formal task admission (`schema_version: 1`). The worker uses `.composition` and the executor uses `requests-composition`. `composition check-input/run-input` is the independent read-only leaf interface. The writable executor uses Git and scope gates within the registered Linux/WSL2 container. Native workspace tools retain the operating-system access of their execution environment.
 
 Actual work input contains all ancestor instructions, context, Skill bodies/attachment entry points and the approved plan. `stage-artifacts` passes every declared stage artifact and trusted check/opinion: the profile's `artifacts_by_stage`, work's trusted `test-results`, verify's trusted `check-results`, every checks reference in the receipt, and review's trusted `composition-review-decision`. These bodies are fully inlined; model summaries are not the artifacts promised by this contract. Complete originals such as logs, previous prompts and MCP audits remain in original receipt indexes, `task evidence` and offline handoff, without recursively copying them again as downstream results. Retaining an index does not establish that downstream models read the complete audit.
 
@@ -155,7 +155,7 @@ Original attempt/monitor/unknown and cancellation-recovery rules remain. Recover
 
 ## Complete inventory and planning materials
 
-Use current [task-definition schema8](../../../src/ergora/data/schemas/task-definition.json), producing formal input12. Inventory and plan each select a readonly workflow subtree and a canonical coordinator. The original six-stage owner runs ready experts within the frozen ancestor concurrency limits, passes complete predecessor originals to the coordinator, waits for owner approval of the canonical plan, and retains trusted checks, candidate identity and cleanup.
+Use a composed [task definition (`schema_version: 1`)](../../../src/ergora/data/schemas/task-definition.json), producing a composed formal task admission envelope (`schema_version: 1`, `kind: "composition-task-admission"`). Inventory and plan each select a readonly workflow subtree and a canonical coordinator. The original six-stage owner runs ready experts within the frozen ancestor concurrency limits, passes complete predecessor originals to the coordinator, waits for owner approval of the canonical plan, and retains trusted checks, candidate identity and cleanup.
 
 After the specialist-work and parallel-review dependencies, import the preparation Agent, both current groups, their wrapper and native parent:
 
@@ -169,7 +169,7 @@ ergora workflow import examples/composition/native-development
 ergora workflow prepare-manifest native-development 1.1.0 --grant examples/composition/preview-grant.json --directory ./native-development-manifest
 ```
 
-The complete schema8 definition includes `budget`, original work/review selections and a single native invocation. Its preparation selection is:
+The complete composed task definition includes `budget`, original work/review selections and a single native invocation. Its preparation selection is:
 
 ```json
 {
@@ -196,7 +196,7 @@ Non-coordinator inventory specialists use supplied source and existing evidence.
 
 Required non-inlined Skill attachments use task-MCP's original complete-read coverage checks. Complete inlined bodies need no duplicate read. Coverage proves byte delivery, not model understanding. The complete context/prompt ceiling remains 1,000,000 bytes, with the original plan-material item limit; overflow rejects before the successor model.
 
-Run [budgeted prepare → preview → dual-digest create](../../development/preparation.md#prepare-under-a-single-budget-authorization), then the original start/approval/cancellation/recovery operations. The one birth clock covers compilation, queues, human waiting, every finite member slot and cleanup. Current workers consume `.composition` / `requests-composition`. Optional issue sources and selected project context stay on this same schema8/input12 contract. Existing frozen records retain their original identities; this current installation does not execute removed preparation inputs8–11. Finish, cancel or reconcile them with their original installation before upgrading.
+Run [budgeted prepare → preview → dual-digest create](../../development/preparation.md#prepare-under-a-single-budget-authorization), then the original start/approval/cancellation/recovery operations. The one birth clock covers compilation, queues, human waiting, every finite member slot and cleanup. Current workers consume `.composition` / `requests-composition`. Optional issue sources and selected project context stay on this same composed `schema_version: 1` contract. Existing frozen records retain their original identities; this installation does not execute retired historical input formats. Finish, cancel or reconcile them with their original installation before upgrading.
 
 The [formal selected-MoE example](../../../examples/composition/optimization-selected-moe/README.md) fixes source/profile/topic inventory experts, experiment/topic/kernel planning and four final reviews in one 18-leaf native tree. Its common policy snapshot is inherited from one development ancestor. The nineteen independent topic presets retain their explicit readonly proposal interface; selecting a topic root does not automatically execute training.
 

@@ -55,7 +55,7 @@ ergora workflow run my-project ./complete-manifest --manifest-digest MANIFEST_DI
 
 ### 在声明的分支失败后继续独立工作
 
-仅使用 Agent、子工作流与 all-join 且不含 FlowMap 门控的独立 Workflow v2 根可包含以下声明。示例中根有直接 Agent `dependency`，以及依赖它的 all-join 输出 `review`；其余根输出 `structure` 为必需项。
+仅使用 Agent、子工作流与 all-join 且不含 FlowMap 门控的独立 Workflow 根可包含以下声明。示例中根有直接 Agent `dependency`，以及依赖它的 all-join 输出 `review`；其余根输出 `structure` 为必需项。
 
 ```json
 {
@@ -127,13 +127,13 @@ ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST
 
 #### 确认一次打包咨询
 
-配合 `--recoverable` 与原 `--pause-before-route` 实例使用 `--packaging-consultation`。冻结一张根 `task` 输入结构审查者的图，为一个依赖审查者配置一条 `choose-agent` 分支，并将其 `task` 端口绑定到结构审查者的原结果；在对应角色中选用完整随包引用 `ergora-structure-reviewer@1.0.3` 和 `ergora-dependency-reviewer@1.0.2`。根任务以字符串提供原 `input_id`、`candidate_id`、`candidate_import` 和 `pyproject_excerpt`。该咨询核实一次急切导入是否会使独立 CLI 安装强制依赖 `temporalio`。
+配合 `--recoverable` 与原 `--pause-before-route` 实例使用 `--packaging-consultation`。冻结一张根 `task` 输入结构审查者的图，为一个依赖审查者配置一条 `choose-agent` 分支，并将其 `task` 端口绑定到结构审查者的原结果；在对应角色中选用完整随包引用 `ergora-structure-reviewer@1.0.4` 和 `ergora-dependency-reviewer@1.0.2`。根任务以字符串提供原 `input_id`、`candidate_id`、`candidate_import` 和 `pyproject_excerpt`。该咨询核实一次急切导入是否会使独立 CLI 安装强制依赖 `temporalio`。
 
 通过 `resume-graph` 批准原路由检查点。图对照冻结问题核验请求并确认原输入、提示与结果，再记录请求并预留专家；专家接收所选字段与稳定请求 ID。图确认匹配的原专家证据并记录决定后，才使依赖输出可用。在 `inspect-graph` 的 `packaging_consultation` 中可连同原叶回执一并读取发出的请求与已核验的答复决定。若已完成图的答复回执缺失，检查会将咨询报告为缺失，同时仍展示历史图与叶结果。原专家结果也可通过 `inspect-run` 读取。原图截止时间与 STOP 覆盖请求、专家与依赖输出。
 
 ### 读取原始固定验证证据
 
-对于包含 `verify-evidence` 节点的 Workflow v2 图，使用已登记项目运行同一命令，并通过声明的根输入提供原固定验证定位器，填入原 verify 作业的 Activity 调度事件 ID、候选 SHA 与回执 SHA256。下例假定图声明了 `source` 端口；见[读取原作业回执与文本证据](../../development/run-and-recover.md)。
+对于包含 `verify-evidence` 节点的 Workflow 图，使用已登记项目运行同一命令，并通过声明的根输入提供原固定验证定位器，填入原 verify 作业的 Activity 调度事件 ID、候选 SHA 与回执 SHA256。下例假定图声明了 `source` 端口；见[读取原作业回执与文本证据](../../development/run-and-recover.md)。
 
 ```json
 {
@@ -151,11 +151,11 @@ ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST
 
 ### 用已完成的固定检查门控建议性审查
 
-在 Linux/WSL2 上创建一个包含 `verify-fixed-check` 门控与恰好一个随包 `ergora-correctness-review@1.0.3` 子节点的 Workflow v2 根。子节点依赖该门控并原样转发根 `task`。将该片段加入带自身身份、描述、资源、只读权限与上限的根定义中；`engineering-review` preset 会安装该固定子节点。见[保存和分享完整组合](#保存和分享完整组合)。
+在 Linux/WSL2 上创建一个包含 `verify-fixed-check` 门控与恰好一个随包 `ergora-correctness-review@1.0.4` 子节点的 Workflow 根。子节点依赖该门控并原样转发根 `task`。将该片段加入带自身身份、描述、资源、只读权限与上限的根定义中；`engineering-review` preset 会安装该固定子节点。见[保存和分享完整组合](#保存和分享完整组合)。
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "inputs": ["task", "check"],
   "outputs": {
     "proof": {"node": "verify", "output": "result"},
@@ -165,8 +165,8 @@ ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST
     {"id": "verify", "operation": "verify-fixed-check", "depends_on": [],
      "inputs": {"source": {"input": "check"}}},
     {"id": "correctness", "ref": {
-       "kind": "workflow", "id": "ergora-correctness-review", "version": "1.0.2",
-       "digest": "f7b5e13770fd64d54b9fe8380e8c70f49b2f6ce140168f2a6eb5cf9e0f4d0ae7"
+       "kind": "workflow", "id": "ergora-correctness-review", "version": "1.0.4",
+       "digest": "79bc931c3be6088a0ae48feceb4204058b98826808f5f6b5361a99e4bb0677e4"
      }, "depends_on": ["verify"], "inputs": {"task": {"input": "task"}}}
   ]
 }
@@ -223,11 +223,11 @@ ergora run graph recover PROJECT ./gated-review-run --manifest-digest MANIFEST_D
 
 ### 选择后续 Agent
 
-在 ID 为 `conditional-review`、版本为 `1.0.0` 的 Workflow v2 `workflow.json` 中使用以下片段，并保留常规根描述、资源、只读权限与上限。将每个示例 `ref` 替换为已导入 Agent 的精确 ID、版本与包摘要；在分析器指令中说明如何在 `artifacts.route` 中选择 `structure`、`dependency` 或 `none`。两位审查者均以根任务为输入。见[创建与修改 Agent 定义](../agents.md#创建与修改定义) · [条件 Agent 路由合同](contracts.md#条件-agent-路由)。
+在 ID 为 `conditional-review`、版本为 `1.0.0` 的 `workflow.json`（`schema_version: 1`）中使用以下片段，并保留常规根描述、资源、只读权限与上限。将每个示例 `ref` 替换为已导入 Agent 的精确 ID、版本与包摘要；在分析器指令中说明如何在 `artifacts.route` 中选择 `structure`、`dependency` 或 `none`。两位审查者均以根任务为输入。见[创建与修改 Agent 定义](../agents.md#创建与修改定义) · [条件 Agent 路由合同](contracts.md#条件-agent-路由)。
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "inputs": ["task"],
   "outputs": {"findings": {"node": "gather", "output": "result"}},
   "nodes": [
@@ -291,7 +291,7 @@ ergora workflow install-preset optimization-report
 ergora workflow install-preset pretraining-review
 ergora workflow install-preset posttraining-review
 ergora workflow install-preset engineering-review
-ergora workflow show ergora-large-change-template 1.1.11 --material
+ergora workflow show ergora-large-change-template 1.1.12 --material
 ergora workflow agents show ergora-server-implementer 2.0.3 --material
 ```
 
@@ -303,18 +303,18 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 
 |组合|根 ID/版本|默认关系与支持用途|
 |---|---|---|
-|repository-governance|`ergora-governance-template@1.1.9`|共享模块/校验/协调者盘点与规划 → 并行知识地图与架构回归工作 → 可信集成/验证与三路审查；11 个模型槽位|
-|large-change|`ergora-large-change-template@1.1.11`|共享模块/校验/协调者盘点与规划 → 当前契约 → 并行服务端/客户端工作 → 集成验证 → 可信集成/验证与三路审查；13 个模型槽位|
-|training-optimization|`ergora-training-proposal@4.2.17`|只读提案，包含经校验的 FlowMap 交付至性能诊断、独立实验设计、kernel 评估与测量审查；支持独立交接与显式单叶调用，详见[专家提案](../../training/proposals.md)|
-|refactoring|`ergora-refactoring-template@1.3.9`|共享模块/校验/协调者盘点与规划 → 串行重写/兼容工作 → 可信集成/验证与三路审查；11 个模型槽位，正式任务类型沿用 large-change，definition8/input12|
-|optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.2`|受限症状/兼容读取专家与本地测试设计及测量提案；实际 profile 采集仍归原所有者|
+|repository-governance|`ergora-governance-template@1.1.10`|共享模块/校验/协调者盘点与规划 → 并行知识地图与架构回归工作 → 可信集成/验证与三路审查；11 个模型槽位|
+|large-change|`ergora-large-change-template@1.1.12`|共享模块/校验/协调者盘点与规划 → 当前契约 → 并行服务端/客户端工作 → 集成验证 → 可信集成/验证与三路审查；13 个模型槽位|
+|training-optimization|`ergora-training-proposal@4.2.18`|只读提案，包含经校验的 FlowMap 交付至性能诊断、独立实验设计、kernel 评估与测量审查；支持独立交接与显式单叶调用，详见[专家提案](../../training/proposals.md)|
+|refactoring|`ergora-refactoring-template@1.3.10`|共享模块/校验/协调者盘点与规划 → 串行重写/兼容工作 → 可信集成/验证与三路审查；11 个模型槽位，正式任务类型沿用 large-change，组合任务定义（`schema_version: 1`）|
+|optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.3`|受限症状/兼容读取专家与本地测试设计及测量提案；实际 profile 采集仍归原所有者|
 |training-flow-map|`ergora-training-flow-map`|只读 `root/map` 独立产出算法/执行依赖图谱、状态生命周期与可证伪冗余假设；不自动触发下游专家或训练执行|
 |evidence-report|`ergora-evidence-report`|只读 `root/author` 生成绑定来源的 Markdown/静态 HTML 报告；保留原证据、运行记录与独立审查/放行|
 |optimization-report|`ergora-optimization-report`|同一只读作者接口，附专用优化 Skill 与完整模板上下文：源码流程/冗余 → 可比结果 → 诊断/决定；仅使用明确提供的证据|
-|pretraining-review|`ergora-pretraining-review` 1.1.8|原通用三路审查并列预训练专家，required/all-join；四叶共同继承共享后端指导；领域叶可独立调用|
-|posttraining-review|`ergora-posttraining-review` 1.1.8|原通用三路审查并列后训练专家，required/all-join；四叶共同继承共享后端指导；领域叶可独立调用|
+|pretraining-review|`ergora-pretraining-review` 1.1.9|原通用三路审查并列预训练专家，required/all-join；四叶共同继承共享后端指导；领域叶可独立调用|
+|posttraining-review|`ergora-posttraining-review` 1.1.9|原通用三路审查并列后训练专家，required/all-join；四叶共同继承共享后端指导；领域叶可独立调用|
 
-`engineering-review` 目录导入 `ergora-delivery-review@1.2.8` 以及可选的性能、资源生命周期、依赖、安全与测量审查者，默认仍保留三支核心分支。[五成员修订示例](../../../../examples/composition/pr-review-selected/README.md)在冻结前选入性能与资源生命周期审查者，将全部所选成员保持为 required，并记录完整源码输入、只读权限、模型下限与监督者后续交接。独立源码调用每次运行单个叶；源码报告要求包含全部已声明叶。正式开发继续使用既有 ReviewDAG、候选、固定调用槽位、原时钟与清理所有者。训练根的所有领域与通用叶均继承各自外层根的报告合同；回复合规性与 schema/决定覆盖率分别核对。
+`engineering-review` 目录导入 `ergora-delivery-review@1.2.9` 以及可选的性能、资源生命周期、依赖、安全与测量审查者，默认仍保留三支核心分支。[五成员修订示例](../../../../examples/composition/pr-review-selected/README.md)在冻结前选入性能与资源生命周期审查者，将全部所选成员保持为 required，并记录完整源码输入、只读权限、模型下限与监督者后续交接。独立源码调用每次运行单个叶；源码报告要求包含全部已声明叶。正式开发继续使用既有 ReviewDAG、候选、固定调用槽位、原时钟与清理所有者。训练根的所有领域与通用叶均继承各自外层根的报告合同；回复合规性与 schema/决定覆盖率分别核对。
 
 冻结前，监督者按任务选择成员与依赖。在开发中，为每个已批准工作单元指派具名负责人、写入范围、依赖与验收标准；在 PR 审查中，按适用范围与所需证据选择审查者。派发已授权的就绪工作，在现有写权限范围内将负责人、状态、受影响文件、阻塞点、下一步以及原 Job 或运行 ID 写入持久任务清单。会话丢失后须按原身份对账外部 Job，保留正式所有者批准、冻结候选、授权、预算、截止时间、STOP 与清理约束。训练优化的人员配置见[优化 Skill](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision)。
 
@@ -336,7 +336,7 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 
 面向[十六个优化方向与三个支持角色](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#sixteen-optimization-directions-and-three-support-roles)的十九个 `optimization-*` 方法 preset 在 `root/specialist` 选择定向专家，并配备 `root/design` 与 `root/measurement/review`。Profiling 与性能诊断复用同一证据分析专家但配以不同主题指令，kernel 复用 kernel 设计者，其余方向使用各自的专家定义与完整方法。低精度方向在分析与测量之间保留 `root/kernel`，且测量要求其完整结果。
 
-单独的方向根仅构成定向主题提案。[所选 MoE 示例](../../../../examples/composition/optimization-selected-moe/README.md)使用固定 18 叶原生树（`ergora-selected-moe-development@1.1.14`），在原六阶段所有者上执行自动阶段扇出/汇合，并显式固定其修订基准与完整资源文件绑定。所有叶从同一开发祖先继承两份公共 Skill 与环境记录，没有第二套策略源树。独立 `run-input` 仍只执行所选单叶并要求调用方提供完整前驱材料。
+单独的方向根仅构成定向主题提案。[所选 MoE 示例](../../../../examples/composition/optimization-selected-moe/README.md)使用固定 18 叶原生树（`ergora-selected-moe-development@1.1.15`），在原六阶段所有者上执行自动阶段扇出/汇合，并显式固定其修订基准与完整资源文件绑定。所有叶从同一开发祖先继承两份公共 Skill 与环境记录，没有第二套策略源树。独立 `run-input` 仍只执行所选单叶并要求调用方提供完整前驱材料。
 
 共享优化 Skill 在分配的资源、预算与实际工具授权内定义了[专家执行与监督规则](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision)以及[GPU 对比与池校验指南](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#gpu-comparisons-and-pool-validation)。只读叶保留声明能力。该配方提供指导与显式交接，未实现自动实验调度或外部集群调度器后端。
 

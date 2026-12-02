@@ -2,14 +2,14 @@
 
 This example selects five required reviewers for a process/concurrency change with performance implications: the existing structure, correctness and test-value branches, plus performance and resource lifecycle. The bundled `engineering-review` default remains the three core branches. Select specialists with facts before preview/freeze; there is no automatic diff classifier. Dependency, security and measurement are installed options and do not run unless selected. Missing evidence is `blocked`, not automatically `not-applicable`.
 
-The revision uses the existing `ergora-delivery-review@1.2.8` base, digest `a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7`. It publishes `ergora-selected-engineering-review@1.0.8`, digest `c3b82bc4316302ab3364cd0136875f8da8f1266288a70e3a6bb77059ee7cceb4`. The standard revision contains references only; inherited instructions and Skills remain in their original bundles. Old library objects and frozen tasks retain their identities.
+The revision uses the existing `ergora-delivery-review@1.2.9` base, digest `5aa1aeec686fb8b2dd105248744f72402d862e74f6b32c9389325265ad472be1`. It publishes `ergora-selected-engineering-review@1.0.8`, digest `70ac7bf08ec422972bbd09d3416163ac2e6202257dd6e4bb363c36e37b659dc0`. The standard revision contains references only; inherited instructions and Skills remain in their original bundles. Old library objects and frozen tasks retain their identities.
 
 From the repository root, use an explicit definition-library home. Every command below uses that same home:
 
 ```bash
 ergora --home ./review-home workflow install-preset engineering-review
-ergora --home ./review-home workflow revise ergora-delivery-review 1.2.8 \
-  --base-digest a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7 \
+ergora --home ./review-home workflow revise ergora-delivery-review 1.2.9 \
+  --base-digest 5aa1aeec686fb8b2dd105248744f72402d862e74f6b32c9389325265ad472be1 \
   --document examples/composition/pr-review-selected/root.revision.example.json
 ergora --home ./review-home workflow prepare-manifest ergora-selected-engineering-review 1.0.8 \
   --grant examples/composition/pr-review-selected/grant.json --directory ./selected-review-manifest

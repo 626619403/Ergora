@@ -5,8 +5,8 @@ from __future__ import annotations
 FIXED_CHECK_REVIEW = {
     'kind': 'workflow',
     'id': 'ergora-correctness-review',
-    'version': '1.0.3',
-    'digest': '7b365ce7d61396440e9845db29bb941185d19d3ae90eba3d9cdf7b6637c85244',
+    'version': '1.0.4',
+    'digest': '79bc931c3be6088a0ae48feceb4204058b98826808f5f6b5361a99e4bb0677e4',
 }
 
 

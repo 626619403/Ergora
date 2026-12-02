@@ -36,7 +36,7 @@ cp platform/a2a.example.json a2a.production.json
 新任务按 [PORTABILITY.md](PORTABILITY.md) 分别配置 task、package、policy、binding。迁移现有 v2 请求可用：
 
 ```bash
-.venv/bin/python -m dev_platform.portable convert-v2 \
+.venv/bin/python -m dev_platform.portable convert-request \
   --request request.json --project-id my-project --out-dir task-r1
 .venv/bin/python -m dev_platform.portable validate task-r1/compiled.json
 ```

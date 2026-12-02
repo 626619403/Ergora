@@ -48,6 +48,7 @@ _RE_STATUS = re.compile(
     r"^(?:status|check|pending|decisions?|what\s+needs.*|状态|进度|需要我决策.*|待决策.*)$",
     re.IGNORECASE,
 )
+_RE_EVENTS = re.compile(r"^(?:events|progress|log|事件|进度日志)(?:\s+(\d+))?$", re.IGNORECASE)
 _RE_LIST_PROFILES = re.compile(r"^(?:profiles|list\s+profiles|配置列表|查看配置)$", re.IGNORECASE)
 _RE_HELP = re.compile(r"^(?:help|\?|帮助|命令)$", re.IGNORECASE)
 
@@ -69,6 +70,7 @@ class TurnContext:
 
     leaf_runner: engine.LeafRunner | None = None
     clock: engine.ClockFn | None = None
+    on_event: engine.EventCallback | None = None
 
 
 def validate_session_id(session_id: str) -> str:
@@ -264,6 +266,11 @@ def _format_run_summary(run: dict[str, Any]) -> tuple[str, bool, list[str]]:
         f"  Workflow : {run['workflow']['preset'] or run['workflow']['id']}@{run['workflow']['version']}",
         f"  Progress : {sum(1 for s in run['node_states'].values() if s['status'] == 'completed')}/{len(run['leaves'])} leaves completed",
     ]
+    active = run.get("in_flight_leaves")
+    if isinstance(active, list) and active:
+        names = ", ".join(str(item.get("short_node") or item.get("node")) for item in active if isinstance(item, dict))
+        if names:
+            lines.append(f"  Active   : {names}")
     if run.get("stop_reason"):
         lines.append(f"  Reason   : {run['stop_reason']}")
     reconciliation = run.get("reconciliation")
@@ -407,6 +414,29 @@ def _persist_session_bindings(
         baseline.update(updated)
 
 
+def _handle_events_command(state: State, session: dict[str, Any], text: str, turn_ctx: TurnContext) -> dict[str, Any] | None:
+    match_events = _RE_EVENTS.match(text)
+    if not match_events:
+        return None
+    run_id = session.get("active_run_id")
+    if not run_id:
+        return _turn_payload(
+            session,
+            "events",
+            "No active Autopilot run in this session. Load a profile and send `start <goal>`.",
+            suggested=["profiles", "start <goal>"],
+        )
+    limit = min(200, max(1, int(match_events.group(1)))) if match_events.group(1) else 20
+    run = engine.inspect_run(state, run_id, clock=turn_ctx.clock)
+    events_doc = engine.read_run_events(state, run_id, after_seq=0, limit=limit)
+    lines = [f"Run {run_id} recent events ({len(events_doc['events'])}/{events_doc['total_events']}):"]
+    lines.extend(f"  {engine.format_event_line(ev)}" for ev in events_doc["events"])
+    payload = _turn_payload(session, "events", "\n".join(lines), run, suggested=["status"])
+    payload["events"] = events_doc["events"]
+    payload["latest_event_seq"] = events_doc["latest_seq"]
+    return payload
+
+
 def _handle_run_commands(
     state: State,
     session: dict[str, Any],
@@ -414,6 +444,10 @@ def _handle_run_commands(
     turn_ctx: TurnContext,
     persist_bindings: Any = None,
 ) -> dict[str, Any] | None:
+    events_turn = _handle_events_command(state, session, text, turn_ctx)
+    if events_turn is not None:
+        return events_turn
+
     if _RE_STATUS.match(text):
         run_id = session.get("active_run_id")
         if not run_id:
@@ -431,7 +465,13 @@ def _handle_run_commands(
         run_id = session.get("active_run_id")
         if not run_id:
             raise ValueError("No active Autopilot run to advance")
-        run = engine.advance_run(state, run_id, leaf_runner=turn_ctx.leaf_runner, clock=turn_ctx.clock)
+        run = engine.advance_run(
+            state,
+            run_id,
+            leaf_runner=turn_ctx.leaf_runner,
+            clock=turn_ctx.clock,
+            on_event=turn_ctx.on_event,
+        )
         reply, _, suggested = _format_run_summary(run)
         return _turn_payload(session, "advance", reply, run, suggested=suggested)
 
@@ -457,6 +497,7 @@ def _handle_run_commands(
                 auto_advance=False,
                 leaf_runner=turn_ctx.leaf_runner,
                 clock=turn_ctx.clock,
+                on_event=turn_ctx.on_event,
             ),
         )
         session["active_run_id"] = created["run_id"]
@@ -467,6 +508,7 @@ def _handle_run_commands(
             created["run_id"],
             leaf_runner=turn_ctx.leaf_runner,
             clock=turn_ctx.clock,
+            on_event=turn_ctx.on_event,
         )
         reply, _, suggested = _format_run_summary(run)
         return _turn_payload(session, "start", reply, run, suggested=suggested)
@@ -482,7 +524,13 @@ def _checkpoint_turn_reply(
 ) -> dict[str, Any]:
     latest = run["checkpoint_changes"][-1]
     if latest.get("released_paused_checkpoint") and run["status"] == "running":
-        run = engine.advance_run(state, run["run_id"], leaf_runner=turn_ctx.leaf_runner, clock=turn_ctx.clock)
+        run = engine.advance_run(
+            state,
+            run["run_id"],
+            leaf_runner=turn_ctx.leaf_runner,
+            clock=turn_ctx.clock,
+            on_event=turn_ctx.on_event,
+        )
         summary, _, suggested = _format_run_summary(run)
         return _turn_payload(session, "checkpoint", f"{prefix}\n{summary}", run, suggested=suggested)
     return _turn_payload(session, "checkpoint", prefix, run, suggested=["status"])
@@ -582,6 +630,7 @@ def _handle_decision_commands(
                 auto_advance=True,
                 leaf_runner=turn_ctx.leaf_runner,
                 clock=turn_ctx.clock,
+                on_event=turn_ctx.on_event,
             ),
         )
         reply, _, suggested = _format_run_summary(run)

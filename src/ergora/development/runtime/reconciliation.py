@@ -588,7 +588,7 @@ async def _amendment_checkpoint_body(payload: dict, submission: _Submission) -> 
     from temporalio.service import RPCError
 
     submission.prepare()
-    if submission.input.version != 12:
+    if not submission.input.composed:
         raise ValueError('Plan amendments require an original budgeted native task')
     origin = _amendment_origin(submission)
     status = submission.status(submission.load())
@@ -636,7 +636,7 @@ async def _amendment_release(payload: dict) -> dict:
     """Recheck the local release during the successor's final write reservation."""
     owner = _Reconciliation(payload)
     with bounded_native_readers(owner.creation):
-        if owner.inspection.submission.input.version != 12:
+        if not owner.inspection.submission.input.composed:
             raise ValueError('Amendment requires the current budgeted native task')
         _, closure = owner.release_checkpoint(check_ledger=True)
         return {'issue_id': owner.claim['tracker']['issue_id'],

@@ -87,7 +87,7 @@ def test_current_public_creation_preserves_one_frame_for_source_context_combinat
     preview = tasks.preview(state, 'demo', definition, revision)
     document = preview['files']['task.spec.json']
     spec, composition = task_envelopes.unwrap(document)
-    assert preview['schema_version'] == 8 and document['schema_version'] == 12
+    assert preview['schema_version'] == 1 and document['schema_version'] == 1 and document['kind'] == 'composition-task-admission'
     assert ('context' in document) is with_context and ('issue_source' in document) is with_source
     assert document['budget']['instance'] == prepared['budget']
     initial = task_envelopes.initial_preparation_contexts(document, spec['request']['repository']['starting_sha'])
@@ -504,7 +504,7 @@ def test_v2_old_budgeted_definition_is_rejected_without_authorization_or_intent(
     registered['execution'] = {**registered['execution'],
         'config_directory': str(state.root.parent / 'design-config'),
         'state_directory': str(state.root.parent / 'design-runtime')}
-    registered.update(schema_version=2, design_policy=design_policy())
+    registered.update(design_policy=design_policy())
     project = registrations.register(state, registered, 0)
     before = _files(state.root)
     starts = []
@@ -560,7 +560,7 @@ def test_lost_preparation_reply_keeps_one_budget_and_preview_is_read_only(budget
     assert _files(prefix.parent) == original and not (_root(registered) / 'tasks').exists()
     document = preview['files']['task.spec.json']
     selected = execution_input(document)
-    assert selected.document == document and document['schema_version'] == 12
+    assert selected.document == document and document['schema_version'] == 1 and selected.composed is True
     assert document['budget']['instance'] == result['budget']
     assert len(document['budget']['slots']) == (len(document['composition']['preparation']['members'])
         + len(definition['input']['work_units']) + len(document['composition']['members']))

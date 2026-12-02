@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/reference/cli.md) · [Documentation](../README.md)
 
-This page lists the command groups in Ergora `v0.1.0` with UI extensions. Run `ergora <group> --help` or `ergora <group> <subcommand> --help` to inspect every flag on your installed binary.
+This page lists the command groups in Ergora `v0.2.0` with UI extensions. Run `ergora <group> --help` or `ergora <group> <subcommand> --help` to inspect every flag on your installed binary.
 
 ## 1. Global Options and Output Contracts
 
@@ -12,7 +12,7 @@ Every `ergora` invocation accepts these top-level options before the subcommand:
 ergora [--version] [--home HOME] <command> [args...]
 ```
 
-- `--version`: Print the installed package version (`0.1.0`) and exit `0`.
+- `--version`: Print the installed package version (`0.2.0`) and exit `0`.
 - `--home HOME`: Override `ERGORA_HOME` (default `~/.local/share/ergora`) for one command.
 
 Type a unique prefix at any command level. For example, `ergora wo temp l` runs `ergora workflow templates list`. If several commands match, Ergora lists them and asks for a longer prefix.
@@ -86,7 +86,7 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 
 | Command | Purpose | Key Flags |
 |---|---|---|
-| `ergora workflow autopilot` | Run config-driven profiles, pluggable `auto`/`human` checkpoints, and Supervisor chat | `profile`, `start`, `advance`, `status`, `runs`, `decide`, `stop`, `checkpoint`, `chat` |
+| `ergora workflow autopilot` | Run config-driven profiles, pluggable `auto`/`human` checkpoints, and Supervisor chat | `profile`, `start`, `advance`, `status`, `events`, `runs`, `decide`, `stop`, `checkpoint`, `chat`, `handoff` |
 | `ergora workflow templates list` | List bundled templates (`repository-governance`, `large-change`, `training-optimization`) | — |
 | `ergora workflow templates copy` | Copy one template bundle and `agent-contract.json` into a target directory | Template ID, target path |
 | `ergora workflow templates agents` | Inspect role capability requirements for a template | Template ID |

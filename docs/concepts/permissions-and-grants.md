@@ -24,7 +24,7 @@ flowchart TD
 
 ## Permission fields and static budgets
 
-In `demo-opt`, `$WORK_DIR/grant.json` restricts `ergora-training-proposal@4.2.17` to read-only ceilings and bounded static expansion:
+In `demo-opt`, `$WORK_DIR/grant.json` restricts `ergora-training-proposal@4.2.18` to read-only ceilings and bounded static expansion:
 
 ```json
 {

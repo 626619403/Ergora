@@ -475,7 +475,7 @@ async def _candidate_check(root, state, runtime, spec, candidate, records, *, ga
     selected = workflows.get(state, ref['id'], ref['version'])['definition']
     wrapper = root / 'candidate-check-wrapper'
     wrapper.mkdir()
-    definition = {'schema_version': 2, 'id': 'candidate-check-wrapper', 'version': '1.0.0',
+    definition = {'schema_version': 1, 'id': 'candidate-check-wrapper', 'version': '1.0.0',
         'description': 'Review one exported candidate.', 'resources': [],
         'permissions': selected['permissions'], 'limits': selected['limits'], 'inputs': ['task'],
         'nodes': [{'id': 'correctness', 'ref': {key: ref[key] for key in ('kind', 'id', 'version', 'digest')},

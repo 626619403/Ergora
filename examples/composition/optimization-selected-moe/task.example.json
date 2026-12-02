@@ -1,5 +1,5 @@
 {
-  "schema_version": 8,
+  "schema_version": 1,
   "task_id": "selected-moe-example",
   "task_type": "large-change",
   "issue_id": "REPLACE_WITH_ISSUE_ID",
@@ -103,6 +103,24 @@
       "instance": "root/development"
     },
     "backend_overrides": {
+      "root/development/preparation/plan/design": {
+        "binding": {
+          "tool": "codex",
+          "model": "gpt-6.2-sol",
+          "reasoning_effort": "max"
+        },
+        "reason": "Formal six-stage task-mcp mode requires a task-mcp-capable backend; preserve the xhigh+ effort floor on codex.",
+        "allow_provider_switch": true
+      },
+      "root/development/review/measurement/review": {
+        "binding": {
+          "tool": "codex",
+          "model": "gpt-6.2-sol",
+          "reasoning_effort": "xhigh"
+        },
+        "reason": "Formal six-stage task-mcp mode requires a task-mcp-capable backend; preserve the xhigh+ effort floor on codex.",
+        "allow_provider_switch": true
+      },
       "root/development/work/contract": {
         "binding": {
           "tool": "codex",

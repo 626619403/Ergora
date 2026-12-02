@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/operations/autopilot.md) · [Documentation](../README.md)
 
-`ergora workflow autopilot` lets you start a workflow from a 3–5 line YAML, TOML, or JSON file (or a saved reusable profile), run proposal and independent review nodes automatically under frozen budgets and manifests, insert manual `human` checkpoints on any DAG node before or during a run, and converse with a persistent Template Supervisor.
+`ergora workflow autopilot` lets you start a workflow from a 3–5 line YAML, TOML, or JSON file (or a saved reusable profile), run proposal and independent review nodes automatically under frozen budgets and manifests, insert manual `human` checkpoints on any DAG node before or during a run, observe live execution progress across CLI, TUI, and Web Console, hand accepted proposals to explicit training or development preparation, and converse with a persistent Template Supervisor.
 
 ## 1. Quick Start: 4-Line Config
 
@@ -31,11 +31,17 @@ ergora workflow autopilot start ./autopilot.yaml
 
 All `ergora workflow autopilot` subcommands support unique prefix completion (for example, `ergora wo au p l` runs `ergora workflow autopilot profile list`).
 
-## 2. Default Automation and Pluggable Checkpoints
+## 2. Default Automation, Concurrency, Timeout Semantics, and Checkpoints
 
 By default:
 
 - Every read-only DAG leaf runs automatically (`default_gate: auto`) through frozen manifests (`prepare-manifest`) and per-leaf inputs (`prepare-from-manifest`), verifying structured results and SHA-256 receipts through `agent_runs.inspect_run` and passing upstream evidence bodies to downstream leaves.
+- Independent ready DAG branches can execute in parallel up to `budget.max_concurrency` (bounded by the frozen workflow graph's dependency edges and per-ancestor concurrency limits).
+- Execution mode supports `text-only` (default), `task-mcp`, and `readonly-tools`. Use `readonly-tools` only when each leaf has the whole `workspace` read grant and a backend with native read-only inspection tools.
+- Leaf execution separates **inactivity tolerance** from **hard wall caps**:
+  - `budget.inactivity_timeout_seconds` defaults to `600` seconds and cancels a leaf only when the backend produces no output activity for that window, matching standalone leaf invocation semantics.
+  - `budget.leaf_timeout_seconds` is an optional explicit hard upper bound per leaf when you want to cap total single-leaf runtime regardless of ongoing output.
+  - Both are always bounded by the remaining run-level `budget.wall_seconds` budget.
 - When an independent reviewer leaf returns a change-request verdict (such as `request-changes` or `needs-changes`), Autopilot automatically loops into the next revision round up to `budget.max_rounds`, threading reviewer feedback into downstream prompts.
 - Reviewer verdicts fail closed: if a reviewer omits an explicit approval verdict, Autopilot pauses for human acceptance even if `auto_accept: true` is configured.
 - The run pauses at `final_accept` (`status: awaiting_acceptance`) with a structured `acceptance_report` so the operator performs final sign-off.
@@ -49,19 +55,11 @@ goal: Profile and review kernel candidates
 mode: text-only
 budget:
   wall_seconds: 1800
-  leaf_timeout_seconds: 300
+  inactivity_timeout_seconds: 600
+  leaf_timeout_seconds: 900
+  max_concurrency: 2
   max_rounds: 3
   checkpoint_ttl_seconds: 3600
-routing:
-  backend: codex
-  model: gpt-5.4
-  effort: high
-  codex_config: ~/.codex/config.toml
-  review_backend: claude-code
-  review_model: claude-sonnet-4-6
-  review_effort: high
-  allow_provider_switch: true
-  backend_reason: Independent cross-provider review
 human_gates:
   - kernel/assess
   - final_accept
@@ -76,13 +74,22 @@ inputs:
 
 Target names match either a full leaf path (`root/kernel/assess`), a unique suffix (`kernel/assess`), or `final_accept`.
 
-## 3. Inspect, Decide, Adjust Checkpoints, and Stop
+This example uses each leaf's definition-selected backend, model, and effort. If Codex leaves need a custom inference provider, set `routing.codex_config` to the Codex TOML path. This supplies inference fields to Codex leaves while the workflow still determines backend selection and tool permissions. Create `docs/perf-notes.md` in the registered checkout or replace it with an existing repository-relative file. [Codex inference settings](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf)
 
-Every paused run emits a pending decision card with a unique `decision_id` (preventing duplicate or stale approvals) and optional expiration timestamp (`checkpoint_ttl_seconds`):
+## 3. Inspect, Stream Progress, Decide, Adjust Checkpoints, and Stop
+
+Every paused run emits a pending decision card with a unique `decision_id` (preventing duplicate or stale approvals) and optional expiration timestamp (`checkpoint_ttl_seconds`). Structured lifecycle events—including leaf dispatch, periodic elapsed heartbeats, parallel branch states, checkpoint pauses, and terminal receipts—are appended to `events.jsonl` and surfaced through the `events` feed, CLI live progress streaming, and the TUI live Autopilot panel:
 
 ```bash
-# Inspect state, pending decision card, and leaf receipts
-ergora workflow autopilot status RUN_ID
+# Inspect state, pending decision card, and leaf receipts (optionally with recent events)
+ergora workflow autopilot status RUN_ID --events
+
+# Read structured progress events (dispatch, heartbeats, completions; supports --after and --ndjson)
+ergora workflow autopilot events RUN_ID --after 0
+
+# Stream live progress to stderr during start or advance while stdout stays clean JSON
+ergora workflow autopilot start --profile opt-train \
+  --inactivity-timeout 600 --max-concurrency 2 --stream --stream-format human
 
 # Approve, request targeted revision, or abort the pending checkpoint
 ergora workflow autopilot decide RUN_ID approve --decision-id DECISION_ID --note "Proceed"
@@ -94,7 +101,7 @@ ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode human --when be
 ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode auto
 
 # Continue a run launched with --no-advance, or halt any active/paused run immediately
-ergora workflow autopilot advance RUN_ID
+ergora workflow autopilot advance RUN_ID --stream
 ergora workflow autopilot stop RUN_ID --reason "Operator halted experiment"
 ```
 
@@ -112,14 +119,57 @@ Or send a single structured turn (JSON-clean when `--json` is passed):
 ergora workflow autopilot chat --session sup-opt --profile opt-train -m "start Optimize memory footprint" --json
 ```
 
-Inside `ergora ui terminal`, the same Supervisor session backs `/autopilot <message>` and persists `/goal` contracts across restarts (`--resume SESSION_ID`).
+Inside `ergora ui terminal`, the same Supervisor session backs `/autopilot <message>`, refreshes the TUI live Autopilot status panel during active runs, and persists `/goal` contracts across restarts (`--resume SESSION_ID`).
 
 Supported Supervisor directives include `profiles`, `use profile <name>`, `load config <path>`, `save profile <name>`, `start [goal]`, `advance`, `status`, `pause [before|after] <node>`, `auto <node>`, `approve [note]`, `revise <note>`, `stop [reason]`, and `abort [reason]` (matching Chinese directives are also accepted; see the Simplified Chinese guide for the full Chinese command table).
 
-## 5. Security and Permission Boundaries
+## 5. Web Console Autopilot Dashboard
 
-- **Zero secrets in configs**: Autopilot rejects credential-named keys (such as `api_key`, `token`, `secret`, `password`, `authorization`) anywhere in configs or saved profiles, rejects YAML anchors/aliases, rejects non-JSON native types, and refuses symlinked config paths.
+The local Web Console (`ergora ui web`, see [Web Console](console.md)) exposes the same Autopilot state and Supervisor sessions over `/api/autopilot/*`:
+
+- **Run list, profiles, and live detail**: manage saved profiles (`/api/autopilot/profiles`), launch or browse Autopilot runs by project (`GET` / `POST /api/autopilot/runs`), and inspect node progress, concurrency status, and leaf receipts (`GET /api/autopilot/runs/{run_id}`).
+- **Checkpoint approval cards**: when a run pauses at an intermediate node or `final_accept`, the dashboard renders the pending decision card with `approve`, `revise`, and `abort` actions bound to the exact `decision_id` compare-and-swap token (`POST /api/autopilot/runs/{run_id}/decide`).
+- **Live control**: advance runnable runs (`POST /api/autopilot/runs/{run_id}/advance`), toggle per-node `human`/`auto` checkpoints under the original run identity (`POST /api/autopilot/runs/{run_id}/checkpoint`), and trigger immediate `STOP` (`POST /api/autopilot/runs/{run_id}/stop`) without waiting on an in-flight leaf.
+- **Supervisor chat panel**: converse with persistent bilingual Supervisor sessions directly from the browser (`GET /api/autopilot/sessions`, `POST /api/autopilot/chat`) while sharing state with CLI and TUI sessions.
+
+All mutating `/api/autopilot/*` requests retain the Web Console's same-origin check and `X-Ergora-Request: 1` guard.
+
+## 6. Proposal-to-Execution Handoff and Evidence Return
+
+Export a handoff for an accepted proposal, then prepare and authorize the training or development work through its formal entry point. Use the `HANDOFF_ID` returned by export. After the work finishes, attach its evidence and use the returned packet path as `PACKET_PATH`.
+
+```bash
+ergora workflow autopilot handoff export RUN_ID --kind training-experiment
+ergora workflow autopilot handoff list RUN_ID
+ergora workflow autopilot handoff inspect RUN_ID HANDOFF_ID
+ergora workflow autopilot handoff attach-evidence RUN_ID HANDOFF_ID \
+  --evidence-file ./artifacts/paired-ab-report.json --correctness passed
+ergora workflow autopilot handoff verify PACKET_PATH
+```
+
+Use `--kind development-work` for a development proposal. The commands return JSON, and `verify` exits 1 if the packet is stale or mismatched. `--correctness passed` records operator attestation. The formal runner's original acceptance remains the source for trusted execution evidence.
+
+The CLI uses the `ergora.autopilot.handoff` APIs below.
+
+1. **Export a cryptographically bound handoff bundle (`export_execution_handoff`)**:
+   - Accepts only runs in a verified terminal accepted state (`status == "completed"` with a matching accepted `acceptance_report`). Any `awaiting_acceptance`, `aborted`, `stopped`, `running`, or `needs_reconciliation` run is rejected fail-closed.
+   - Re-verifies the frozen workflow manifest and every recorded leaf receipt's SHA-256 against its on-disk `result.json` via `agent_runs.inspect_run`, failing closed if any receipt is missing, symlinked, or tampered.
+   - Supports two explicit target kinds, both hard-pinned to **`execution_authorized: false`**:
+     - `kind="training-experiment"`: binds run ID, manifest SHA-256, verified predecessor leaf receipts (`flow/map`, `analysis/design`, `analysis/profile`, `kernel/assess`, `measurement/review`), proposed candidate summary, workload/budget parameters, and a non-authorizing `experiment.json` scaffold (`contract_approved: false`) ready for explicit operator preparation via `ergora run training ...` (see [Prepare an exact training experiment](../training/prepare-experiments.md)).
+     - `kind="development-work"`: binds run ID, verified planning/contract/review leaf receipts, validated repo-relative `allowed_paths`, acceptance/constraint scope, and a task draft scaffold ready for explicit operator preparation via `ergora run development ...` (see [Prepare a task's frozen composition](../development/preparation.md)).
+   - Writes an immutable canonical JSON bundle with `handoff_sha256` atomically under `$ERGORA_HOME/autopilot/runs/<run_id>/handoffs/<handoff_id>.json` (and an optional validated `output_dir/handoff.json`). Use `list_handoffs` and `inspect_handoff` to verify stored bundles on read.
+
+2. **Attach real execution evidence and feed the next round (`attach_execution_evidence` / `verify_evidence_packet`)**:
+   - After an operator explicitly runs and validates the experiment or development work unit through Ergora's formal gates, pass an `EvidenceSubmission(evidence_files=..., correctness_passed=..., metrics=..., summary=...)` to `attach_execution_evidence(state, run_id, handoff_id, submission)` with regular evidence files (non-symlink across the entire ancestor chain, `<= 4 MiB` each, bounded count) and finite JSON `metrics`.
+   - Every evidence packet explicitly records `"evidence_trust_level": "operator_attestation"` and `"operator_attestation": {"correctness_passed": ..., "verified_by_training_readback": false, ...}` in both the packet body and `next_round_inputs["extra"]`, making clear that `correctness_passed` is caller-supplied operator attestation and SHA-256 verifies file integrity only—not independent training-runner readback.
+   - Atomically writes an immutable `evidence-<id>.json` packet under the run's `handoffs/` directory and returns a ready-to-feed `next_round_inputs` payload (`context_files` for repo-relative UTF-8 artifacts + `extra` binding exact `handoff_id`, `handoff_sha256`, `evidence_sha256`, `correctness_passed`, `evidence_trust_level`, `operator_attestation`, and `metrics`) that can be passed directly into `ergora.autopilot.profiles.normalize_config(...)` and the next Autopilot round.
+   - `verify_evidence_packet(packet_path)` independently re-checks the packet digests, `next_round_inputs` bindings, and every referenced evidence file's on-disk SHA-256 and non-symlink status.
+
+## 7. Security and Permission Boundaries
+
+- **Zero secrets in configs and metrics**: Autopilot rejects credential-named keys (such as `api_key`, `token`, `secret`, `password`, `authorization`) anywhere in configs, saved profiles, or attached evidence metrics, rejects YAML anchors/aliases, rejects non-JSON native types and non-finite `NaN`/`Infinity` numbers, and refuses symlinked paths.
 - **Repository-contained inputs**: `inputs.task_file` and `inputs.context_files` must be ordinary repository-relative paths with no `..` traversal or intermediate symlinks, bounded by per-file (`64 KiB`) and combined (`256 KiB`) limits.
-- **No silent privilege escalation**: Autopilot executes strictly within read-only leaf admission (`text-only` or `task-mcp`). If a workflow reaches a leaf requesting workspace `write`, `shell`, or `network` permissions, Autopilot fails closed with `workspace_handoff_required` and directs you to formal authorization (`ergora run development`). Graphs containing `tool`, `choose-agent`, `verify-evidence`, or `verify-fixed-check` nodes fail closed at start and should run via `ergora workflow run`.
-- **Budget and TTL enforcement**: Neither Autopilot nor the Supervisor can exceed frozen `budget.wall_seconds`, `budget.max_rounds`, or `budget.checkpoint_ttl_seconds`.
-- **Non-blocking live control and lost-parent recovery**: `stop` and `checkpoint` update run control state without waiting on an in-flight leaf process; `stop` signals active leaves through `stop_requested` (`stopping` → `stopped`) and permanently blocks further `advance`. Before spawning any leaf backend, Autopilot persists the exact `agent_run_id` and `input_digest` (`status: dispatched`); if the driver process exits unexpectedly, a later `advance` inspects only that original attempt and holds `needs_reconciliation` rather than blindly dispatching a duplicate backend process.
+- **No silent privilege escalation**: Autopilot executes strictly within read-only leaf admission (`text-only`, `task-mcp`, or `readonly-tools`). If a workflow reaches a leaf requesting workspace `write`, `shell`, or `network` permissions, Autopilot fails closed with `workspace_handoff_required` and directs you to formal authorization (`ergora run development`). Graphs containing `tool`, `choose-agent`, `verify-evidence`, or `verify-fixed-check` nodes fail closed at start and should run via `ergora workflow run`.
+- **Explicit execution handoff gate**: Handoff bundles always record `execution_authorized: false` and reject any tampered or forged `execution_authorized: true` record on read. Proposal acceptance never bypasses `ergora run training` or `ergora run development` human confirmation gates.
+- **Budget and TTL enforcement**: Neither Autopilot nor the Supervisor can exceed frozen `budget.wall_seconds`, `budget.inactivity_timeout_seconds`, `budget.leaf_timeout_seconds`, `budget.max_concurrency`, `budget.max_rounds`, or `budget.checkpoint_ttl_seconds`.
+- **Non-blocking live control and lost-parent recovery**: `stop` and `checkpoint` update run control state without waiting on in-flight leaf processes; `stop` signals active leaves through `stop_requested` (`stopping` → `stopped`) and permanently blocks further `advance`. Before spawning any leaf backend, Autopilot persists the exact `agent_run_id` and `input_digest` (`status: dispatched`); if the driver process exits unexpectedly, a later `advance` inspects only that original attempt and holds `needs_reconciliation` rather than blindly dispatching a duplicate backend process.

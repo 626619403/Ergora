@@ -15,7 +15,8 @@ def require_execution_support(project: dict) -> None:
     executable design input. Configuring an owner requirement grants neither.
     """
     registration = project.get('registration')
-    if registration and (registration.get('schema_version') != 1
+    if registration and (type(registration.get('schema_version')) is not int
+                         or registration['schema_version'] != 1
                          or 'design_policy' in registration['definition']):
         raise ValueError('design_policy_execution_unsupported: registered design requirements cannot execute '
                          'with legacy task inputs; human_channel_unavailable')

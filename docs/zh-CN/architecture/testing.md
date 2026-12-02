@@ -2,7 +2,7 @@
 
 [English](../../architecture/testing.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-在仓库根目录使用 Python 3.11 或更新版本（当前为首个开源版本 `0.1.0`）。日常检查可安装 `.[dev,web,gepa,temporal,task-mcp]` 后执行 `python -m pytest tests`。真实 Temporal 检查需通过 `ERGORA_TEMPORAL_TEST_ADDRESS` 指定隔离服务，或通过 `ERGORA_TEST_TEMPORAL_BIN` 指定固定版本的 Temporal CLI 二进制；未提供服务或可选能力时，原测试的 skip 保持不变。
+在仓库根目录使用 Python 3.11 或更新版本运行 Ergora `0.2.0` 的检查。日常检查可安装 `.[dev,web,gepa,temporal,task-mcp]` 后执行 `python -m pytest tests`。真实 Temporal 检查需通过 `ERGORA_TEMPORAL_TEST_ADDRESS` 指定隔离服务，或通过 `ERGORA_TEST_TEMPORAL_BIN` 指定固定版本的 Temporal CLI 二进制；未提供服务或可选能力时，原测试的 skip 保持不变。
 
 ## GitHub Actions 工作流
 

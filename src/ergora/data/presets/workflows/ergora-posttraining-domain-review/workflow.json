@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-posttraining-domain-review",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Independent readonly posttraining specialist review.",
   "resources": [
     {

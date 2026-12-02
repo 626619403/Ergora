@@ -811,7 +811,7 @@ def test_campaign_recipient_requires_original_parent_before_reporting_revocation
     gate = object.__new__(runs.RecipientGate)
     gate.native_clock = None
     gate.binding = {'context_digest': 'a' * 64, 'role': 'implementer', 'native_id': 'original-native'}
-    gate.attempt = {'native_run_id': runs._continuation_run_id('session', 'intent')}
+    gate.attempt = {'native_run_id': runs.continuation_run_id('session', 'intent')}
     gate.declaration = {'session_id': 'session', 'parent_run_id': 'parent', 'intent_id': 'intent',
                         'prompt': 'Read the result.', 'timeout_seconds': 20}
     gate.opening = {'project_revision': 1}
@@ -864,7 +864,7 @@ def test_native_continuation_forwards_original_context_to_inert_reservation(tmp_
     native_id, revision, timeout = f'{route}-native', 7, 23
     prompt = 'Use the frozen original evidence'
     digest = {'ordinary': 'a', 'campaign-result': 'b', 'campaign-assignment': 'c', 'campaign-bound-assignment': 'd'}[route] * 64
-    native_run_id = runs._continuation_run_id(session, intent_id)
+    native_run_id = runs.continuation_run_id(session, intent_id)
     root = {'id': session, 'context_digest': digest}
     parent = {'id': parent_id, 'session': {'id': session}, 'status': 'succeeded', 'execution_stopped': True,
               'native_session': {'id': native_id}}
@@ -1117,7 +1117,7 @@ def test_continuation_reconciles_duplicate_committed_before_slot_acquisition(
     request = (state, 'demo', first['id'], first['id'], 'same intent')
     options = {'expected_revision': revision, 'intent_id': 'duplicate-race', 'timeout': 10}
     original_find = runs.native_sources.find_run
-    selected = runs._continuation_run_id(first['id'], options['intent_id'])
+    selected = runs.continuation_run_id(first['id'], options['intent_id'])
     concurrent = []
 
     def find_after_concurrent_reservation(state, project, ident):
@@ -2831,7 +2831,7 @@ def test_codex_composition_policy_inference_routing_exposes_default_vs_explicit_
     monkeypatch.delenv('HOME', raising=False)
     with monkeypatch.context() as no_home_ctx:
         no_home_ctx.setattr(
-            agent_backends.Path,
+            Path,
             'home',
             classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError('Could not determine home directory.'))),
         )

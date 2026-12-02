@@ -31,12 +31,12 @@
 | 原 Temporal 运行与快照 | 不重写，不因新模板安装而重新解释 |
 | 新 portable task/package/policy/binding | 编译为冻结 envelope，同时生成原开发 spec |
 | 新任务通过 A2A | 可信操作员准入精确 envelope 哈希与调用方，保留完整快照 |
-| 新任务通过 Symphony | `export-v2` 导出兼容请求，再走原有准入；额外归档 compiled 快照 |
+| 新任务通过 Symphony | `export-request` 导出兼容请求，再走原有准入；额外归档 compiled 快照 |
 | 原 bridge 未配置共享库 | 保留单入口兼容；不可同时给同一项目开放 A2A |
 | 已配置共享库的 bridge | 活动记录存在时禁止移除共享库配置 |
 | DSH / ADK / LangGraph | 本次没有完成其真实端到端适配；支持 A2A 不等于理解本平台任务数据 |
 
-`export-v2` 是显式兼容边界：原始请求保留执行所需的范围、目标和 profile，**不包含完整 portable 策略与绑定快照**。维护者应将 `compiled.json` 与导出请求一起归档，并在准入证据中记录 compiled 摘要；旧 bridge 仍以原始请求字节摘要和受信 repository policy revision 进行准入。需要完整快照级远程准入时使用本次新增 A2A 路径。
+`export-request` 是显式兼容边界：原始请求保留执行所需的范围、目标和 profile，**不包含完整 portable 策略与绑定快照**。维护者应将 `compiled.json` 与导出请求一起归档，并在准入证据中记录 compiled 摘要；旧 bridge 仍以原始请求字节摘要和受信 repository policy revision 进行准入。需要完整快照级远程准入时使用本次新增 A2A 路径。
 
 ## 哈希与版本
 

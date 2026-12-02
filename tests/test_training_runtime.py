@@ -2107,3 +2107,40 @@ def test_training_reader_cleanup_interrupt_keeps_original_wait(tmp_path, monkeyp
             child.wait()
         (tmp_path / 'cleanup-after-harness.json').write_text(json.dumps({
             'returncodes': [child.returncode for child in children], 'waits': waits}, indent=2) + '\n')
+
+
+def test_training_cycle_workflow_sandbox_isolates_worker_impl_workflow():
+    import asyncio
+
+    pytest.importorskip('temporalio')
+    from temporalio import workflow
+    from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
+
+    from ergora.training.runtime import worker
+    from ergora.training.runtime.worker_impl import workflow as outer_wf
+
+    captured = []
+
+    class InspectingRunner(SandboxedWorkflowRunner):
+        def create_instance(self, det):
+            instance = super().create_instance(det)
+            captured.append(instance)
+            return instance
+
+    async def prepare():
+        defn = workflow._Definition.must_from_class(worker.TrainingCycleWorkflow)
+        InspectingRunner().prepare_workflow(defn)
+
+    asyncio.run(prepare())
+    assert len(captured) == 1
+    sandbox_cls = captured[0].globals_and_locals['__temporal_in_sandbox'].instance._defn.cls
+    sandbox_finite_cls = sandbox_cls.__mro__[1]
+    sandbox_base_cls = sandbox_cls.__mro__[2]
+    assert sandbox_cls is not worker.TrainingCycleWorkflow
+    assert sandbox_finite_cls.__name__ == '_FiniteCycleWorkflow'
+    assert sandbox_finite_cls is not outer_wf._FiniteCycleWorkflow
+    assert sandbox_base_cls.__name__ == '_CycleWorkflowBase'
+    assert sandbox_base_cls is not outer_wf._CycleWorkflowBase
+    assert sandbox_base_cls.__init__.__globals__ is not outer_wf.__dict__
+    assert sys.modules['ergora.training.runtime.worker_impl.workflow'] is outer_wf
+    assert sys.modules['ergora.training.runtime.worker_impl'].workflow is outer_wf

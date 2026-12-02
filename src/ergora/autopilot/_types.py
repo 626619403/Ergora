@@ -1,0 +1,161 @@
+"""Shared constants, dataclasses, and clock helpers for the Autopilot engine."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from ergora.storage.state import State
+
+MAX_RUN_STATE_BYTES = 2_097_152
+MAX_CONTEXT_FILE_BYTES = 65_536
+MAX_TOTAL_CONTEXT_BYTES = 262_144
+MAX_RESPONSE_EXCERPT_CHARS = 8_192
+MAX_SUMMARY_CHARS = MAX_RESPONSE_EXCERPT_CHARS
+DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
+MAX_EVENT_LINE_BYTES = 262_144
+MAX_EVENT_READ_LIMIT = 1_000
+DEFAULT_EVENT_READ_LIMIT = 200
+
+RUN_ID_RE = re.compile(r"^[a-f0-9]{12,64}$")
+SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
+TERMINAL_STATUSES = frozenset({"completed", "aborted", "stopped", "expired", "failed"})
+NON_EDITABLE_STATUSES = TERMINAL_STATUSES | frozenset({"stopping", "needs_reconciliation"})
+SUPPORTED_INSTANCE_KINDS = frozenset({"agent", "workflow", "join"})
+REQUEST_CHANGES_TOKENS = frozenset({
+    "request-changes",
+    "request_changes",
+    "changes-requested",
+    "changes_requested",
+    "needs-changes",
+    "needs_changes",
+    "reject",
+    "rejected",
+    "revise",
+    "fail",
+    "failed",
+    "deny",
+    "denied",
+    "block",
+    "blocked",
+})
+APPROVE_TOKENS = frozenset({"approve", "approved", "pass", "passed", "accept", "accepted"})
+
+LeafRunner = Callable[[dict[str, Any]], dict[str, Any]]
+ClockFn = Callable[[], float]
+EventCallback = Callable[[dict[str, Any]], None]
+
+
+@dataclass(frozen=True)
+class StartOptions:
+    """Optional inline overrides when launching an Autopilot run."""
+
+    goal: str | None = None
+    mode: str | None = None
+    human_gates: tuple[str, ...] = ()
+    auto_accept: bool | None = None
+    wall_seconds: int | None = None
+    inactivity_timeout_seconds: int | None = None
+    max_concurrency: int | None = None
+    max_rounds: int | None = None
+    checkpoint_ttl_seconds: int | None = None
+    auto_advance: bool = True
+    leaf_runner: LeafRunner | None = None
+    clock: ClockFn | None = None
+    on_event: EventCallback | None = None
+    heartbeat_interval_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class DecisionOptions:
+    """Options controlling human checkpoint decision recording and resumption."""
+
+    note: str | None = None
+    expected_decision_id: str | None = None
+    auto_advance: bool = True
+    leaf_runner: LeafRunner | None = None
+    clock: ClockFn | None = None
+    on_event: EventCallback | None = None
+    heartbeat_interval_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class CheckpointOptions:
+    """Optional timing and clock parameters for runtime checkpoint updates."""
+
+    when: str | None = None
+    clock: ClockFn | None = None
+
+
+@dataclass(frozen=True)
+class ExecContext:
+    """Execution context threaded through Autopilot state transitions and dispatch."""
+
+    state: State
+    run_dir: Path
+    leaf_runner: LeafRunner | None = None
+    clock: ClockFn | None = None
+    on_event: EventCallback | None = None
+    heartbeat_interval_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class DispatchTicket:
+    """Pre-dispatched leaf identity and runtime parameters."""
+
+    leaf: dict[str, Any]
+    agent_run_id: str
+    input_dir: Path
+    input_digest: str
+    task_text: str
+    timeout: int | None
+    hard_timeout_seconds: float
+    inactivity_timeout: int
+    mode: str
+    routing: dict[str, Any]
+    round_num: int
+    project: str
+    run_id: str
+    expected_revision: int | None = None
+    expected_workspace: dict[str, Any] | None = None
+    leaf_cap_enforced: bool = False
+
+
+@dataclass(frozen=True)
+class RunVerificationPolicy:
+    """Expected admission/policy contract when verifying an inspected agent run."""
+
+    mode: str | None = None
+    expected_workspace: dict[str, Any] | None = None
+    has_leaf_timeout_cap: bool = False
+
+
+@dataclass(frozen=True)
+class LeafOutcome:
+    """Normalized result of one executed or reconciled leaf attempt."""
+
+    status: str
+    summary: str
+    verdict: str | None
+    output_sha256: str | None
+    response_excerpt: str | None
+    needs_reconciliation: bool = False
+    error: str | None = None
+    timeout_reason: str | None = None
+
+
+def current_epoch(clock: ClockFn | None) -> float:
+    return float(clock()) if clock is not None else time.time()
+
+
+def measure_tick(clock: ClockFn | None) -> float:
+    return float(clock()) if clock is not None else time.monotonic()
+
+
+def format_epoch(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, tz=UTC).isoformat().replace("+00:00", "Z")

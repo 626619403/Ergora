@@ -27,7 +27,7 @@ flowchart LR
 Never mix outputs from different evidence tiers. The `demo-opt` journey illustrates all five tiers:
 
 1. **Template contract files**: Unfilled placeholders copied by `ergora workflow templates copy`.
-2. **Frozen proposal contract**: Immutable manifest digest (`46f56617...`, `execution_authorized: false`).
+2. **Frozen proposal contract**: Immutable manifest digest (`87f6a2f7...`, `execution_authorized: false`).
 3. **Static admission receipt**: `check-input` checks prompt size and permission ceilings without running a model.
 4. **Advisory model receipt**: `run-input` plus `inspect-run` returning a checked `training-flow-map` bound to `source_sha256` and `baseline_sha256` with zero repository edits.
 5. **Measured evidence and human adoption**: Synthetic CPU demos (`perfctl.py gate`) prove format and recomputation (`quality_assessment: NOT_EVALUATED`, `promotion_approved: false`). Real GPU promotion requires real paired runs, independent quality checks, and explicit human approval.

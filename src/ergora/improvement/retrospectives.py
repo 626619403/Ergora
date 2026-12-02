@@ -438,7 +438,7 @@ def prepare_workflow(state: State, project_id: str, packet: Path, selection: lis
 def _workflow_scope(baseline: dict, definition: dict) -> None:
     """Keep authority, ports, implementations and existing ordering gates fixed."""
     original = baseline['definition']
-    contracts.validate(definition, contracts.WORKFLOW_DEFINITIONS[original['schema_version']], 'Candidate workflow')
+    contracts.validate(definition, contracts.WORKFLOW_DEFINITION, 'Candidate workflow')
     allowed = {'version', 'description', 'resources', 'nodes'}
     if (definition['version'] != baseline['next_version'] or
             {key: value for key, value in definition.items() if key not in allowed} !=

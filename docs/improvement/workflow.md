@@ -52,7 +52,7 @@ ergora project skill adopt my-project --baseline-run BASELINE_RUN --candidate-ru
 
 ## Freeze a new task and recover later
 
-On Linux / WSL2, use [formal task material selection](../development/preparation.md#select-project-memories-and-active-skills-for-a-formal-task): the current task definition8/Input12 explicitly selects optional `context` to the existing native six-stage composition configuration. The following shows only that field; merge it into your complete configured task definition.
+On Linux / WSL2, use [formal task material selection](../development/preparation.md#select-project-memories-and-active-skills-for-a-formal-task): a composed task definition (`schema_version: 1`) explicitly adds optional `context` to the native six-stage composition configuration. The following shows only that field; merge it into your complete configured task definition.
 
 ```json
 {

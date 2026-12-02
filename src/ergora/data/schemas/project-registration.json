@@ -16,10 +16,7 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "enum": [
-        1,
-        2
-      ]
+      "const": 1
     },
     "id": {
       "type": "string",
@@ -522,35 +519,10 @@
       }
     }
   },
-  "allOf": [
-    {
-      "if": {
-        "required": [
-          "schema_version"
-        ],
-        "properties": {
-          "schema_version": {
-            "const": 2
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "design_policy"
-        ],
-        "not": {
-          "required": [
-            "trusted_checks"
-          ]
-        }
-      },
-      "else": {
-        "not": {
-          "required": [
-            "design_policy"
-          ]
-        }
-      }
-    }
-  ]
+  "not": {
+    "required": [
+      "design_policy",
+      "trusted_checks"
+    ]
+  }
 }

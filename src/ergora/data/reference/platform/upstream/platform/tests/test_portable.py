@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dev_platform.contracts import ContractError, canonical_sha, make_spec
-from dev_platform.portable import (ROOT, CAPABILITIES, compile_task, convert_v2,
+from dev_platform.portable import (ROOT, CAPABILITIES, compile_task, convert_request,
     load_package, loads, read_json, validate_compiled, validate_package)
 
 
@@ -21,7 +21,7 @@ def original(kind="repository-governance"):
 
 
 def parts(kind="repository-governance"):
-    value = convert_v2(original(kind))
+    value = convert_request(original(kind))
     return [value[k] for k in ("task", "package", "policy", "binding")]
 
 
@@ -35,7 +35,7 @@ class PortableTests(unittest.TestCase):
     def test_both_conversions_preserve_exact_legacy_spec(self):
         for kind in ("repository-governance", "large-change"):
             with self.subTest(kind=kind):
-                envelope = convert_v2(original(kind))
+                envelope = convert_request(original(kind))
                 self.assertEqual(envelope["spec"], make_spec(original(kind)))
                 self.assertEqual(validate_compiled(envelope), envelope)
                 self.assertNotIn("tracker", envelope["task"])
@@ -61,7 +61,7 @@ class PortableTests(unittest.TestCase):
         validate_compiled(envelope)
 
     def test_recovery_does_not_read_live_registry(self):
-        envelope = convert_v2(original())
+        envelope = convert_request(original())
         with patch("dev_platform.registry.load_profile", side_effect=AssertionError("live read")):
             self.assertEqual(validate_compiled(envelope), envelope)
 
@@ -72,13 +72,13 @@ class PortableTests(unittest.TestCase):
                 compile_task(*values)
 
     def test_snapshot_cannot_replace_frozen_spec(self):
-        envelope = convert_v2(original())
+        envelope = convert_request(original())
         envelope["spec"]["request"]["input"]["goal"] = "other"
         with self.assertRaisesRegex(ContractError, "differs"):
             validate_compiled(envelope)
 
     def test_outer_tampering_fails_even_with_unchanged_inner_spec(self):
-        envelope = convert_v2(original())
+        envelope = convert_request(original())
         envelope["task"]["input"]["goal"] = "other"
         with self.assertRaisesRegex(ContractError, "digest mismatch"):
             validate_compiled(envelope)
@@ -227,13 +227,13 @@ class PortableTests(unittest.TestCase):
             base = [sys.executable, "-m", "dev_platform.portable"]
             import os
             env = dict(os.environ, PYTHONPATH=str(ROOT.parent))
-            args = base + ["convert-v2", "--request", str(ROOT.parent / "task-types/repository-governance/examples/request.json"), "--out-dir", str(folder)]
+            args = base + ["convert-request", "--request", str(ROOT.parent / "task-types/repository-governance/examples/request.json"), "--out-dir", str(folder)]
             result = subprocess.run(args, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             repeat = subprocess.run(args, env=env, text=True, capture_output=True)
             self.assertNotEqual(repeat.returncode, 0)
             out = Path(d) / "outbox.json"
-            args = base + ["export-v2", "--compiled", str(folder / "compiled.json"), "--out", str(out)]
+            args = base + ["export-request", "--compiled", str(folder / "compiled.json"), "--out", str(out)]
             result = subprocess.run(args, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(read_json(out), original())

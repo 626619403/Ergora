@@ -22,8 +22,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-large-change-delivery",
-        "version": "1.6.14",
-        "digest": "f4ebdc5af1f6373e7d2b6107afabb7466d05037b0a1eeb73033b017de7394040"
+        "version": "1.6.15",
+        "digest": "35e5b8dfc8d0ff2ef2f967950de19ff5642a62bd2dc8bfab45d2aed76e8ca80a"
       }
     }
   ],
@@ -52,6 +52,6 @@
       "sha256": "d02aa5023a04b59156dabbb4542f0233f39b45869789a0ceb9e05ff24efc7ab3"
     }
   ],
-  "schema_version": 2,
-  "version": "1.1.14"
+  "schema_version": 1,
+  "version": "1.1.15"
 }

@@ -71,8 +71,8 @@ def _admit_project(spec: dict, home: Path) -> None:
     published = directory / 'task.spec.json'
     document = task_envelopes.decode_admission(read_raw(published, task_envelopes.WIRE_LIMIT)) if published.exists() else spec
     if 'trusted_checks' in native:
-        require(document.get('schema_version') == 12 and 'verification' in document,
-                'Fixed verification requires current unified Definition8/Input12 task creation')
+        require(task_envelopes.is_composed_admission(document) and 'verification' in document,
+                'Fixed verification requires current unified composed formal task creation')
         fixed = verification.validate_snapshot(document['verification'])
         require(verification.sha(fixed['checks']) == verification.sha(native['trusted_checks']) and fixed['project'] == native['name']
                 and marker is not None and fixed['registration_sha256'] == marker['definition_sha256'],
@@ -547,6 +547,7 @@ class Executor(original.Executor):
                 and call['admission_sha256'] == self.context['admission']['sha256']
                 and call['manifest_digest'] == self.composition['manifest']['digest'] and call['selection'] == selected
                 and invocation['status'] == 'succeeded' and invocation['binding'] == selected['binding']
+                and (invocation.get('provider_switch_authorized') is True) == (selected.get('provider_switch_authorized') is True)
                 and {key: invocation['policy'][key] for key in selected['policy']} == selected['policy']
                 and invocation['input_digest'] == call['input_digest']
                 and invocation['prompt_sha256'] == call['prompt_sha256']
@@ -785,7 +786,8 @@ class Executor(original.Executor):
         self.artifact('composition-prompt', (destination / 'prompt.txt').read_bytes().decode('utf-8'))
         return {'composition': {'home': str(self.home), 'project': self.project['name'], 'input': str(destination),
                 **({'workspace_call': str(protocol / 'formal-call.json')} if writing else {}),
-                'backend_reason': selected['backend_reason'], 'mode': selected['mode']},
+                'backend_reason': selected['backend_reason'], 'mode': selected['mode'],
+                **({'allow_provider_switch': True} if (not writing and selected.get('provider_switch_authorized') is True) else {})},
                 'prompt_sha256': call['prompt_sha256']}, selected['binding']
 
     def _composition_context(self):
@@ -910,6 +912,7 @@ Return exactly one JSON object matching result_schema; include concrete artifact
                 selected = self.selected
                 assert selected is not None
                 require(invocation['binding'] == binding
+                        and (invocation.get('provider_switch_authorized') is True) == (selected.get('provider_switch_authorized') is True)
                         and {key: invocation['policy'][key] for key in selected['policy']} == selected['policy']
                         and invocation['input_digest'] == read(protocol / 'formal-call.json')['input_digest']
                         and invocation['prompt_sha256'] == request['prompt_sha256'],
@@ -959,7 +962,7 @@ Return exactly one JSON object matching result_schema; include concrete artifact
             role = self.spec["profile"]["roles"][self.stage]
             binding = self.selected['binding'] if self.selected is not None else self.selection['bindings'][role]
             receipt["actor"]["id"] = binding["tool"] + ":" + role
-        if state == 'SUCCEEDED' and self.input.version == 12 and self.stage in ('inventory', 'plan'):
+        if state == 'SUCCEEDED' and self.input.composed and self.stage in ('inventory', 'plan'):
             self._preparation_sources(receipt)
         return receipt
 

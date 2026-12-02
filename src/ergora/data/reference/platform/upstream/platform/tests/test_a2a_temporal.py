@@ -28,7 +28,7 @@ from dev_platform.a2a_gateway.store import Store
 from dev_platform.activities import Activities
 from dev_platform.contracts import canonical_sha
 from dev_platform.ingress import IngressLeases, OwnershipError
-from dev_platform.portable import convert_v2
+from dev_platform.portable import convert_request
 from dev_platform.workflow import DevelopmentWorkflow, workflow_id
 from test_workflow import AutomaticFileAdapter, fixture
 
@@ -42,7 +42,7 @@ class A2ATemporalTests(unittest.IsolatedAsyncioTestCase):
         self.store = Store(root / "gateway" / "ledger.sqlite")
         self.leases = IngressLeases(root / "ownership" / "leases.sqlite")
         self.adapter = AutomaticFileAdapter(root / "executor")
-        self.compiled = convert_v2(fixture(task_id="a2a-temporal-test")["request"])
+        self.compiled = convert_request(fixture(task_id="a2a-temporal-test")["request"])
         self.spec = self.compiled["spec"]
         self.ref = self.store.admit(self.compiled, "alice", time.time() + 3600)
         self.queue = "a2a-real-temporal"

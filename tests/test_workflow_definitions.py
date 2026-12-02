@@ -337,7 +337,7 @@ def test_examples_expand_serial_and_parallel_all_join_without_dependency_inherit
                 assert resource["text"] in item["prompt"]
     assert workflows.preview(state.root, "kernel-delivery", "1.0.0", permissions) == result
     new = workflows.preview(state.root, "review-requirements", "1.0.0", permissions)
-    assert new["schema_version"] == 2
+    assert new["schema_version"] == 1
     assert {item["path"]: item["review_requirement"] for item in new["instances"] if item["kind"] == "agent"} == {
         "root/structure": "required", "root/test-value": "advisory"}
 
@@ -608,13 +608,13 @@ def test_review_requirement_belongs_to_each_versioned_instance_and_survives_nest
         {**leaf("required", agent), "review_requirement": "required"},
         {**leaf("advice", agent), "review_requirement": "advisory"},
         {"id": "gather", "join": "all", "depends_on": ["required", "advice"]}])
-    doc.update(schema_version=2, version="2.0.0")
+    doc["version"] = "2.0.0"
     updated = imported(base, doc)
     outer = definition("nested-requirements", [child("one", ref(updated, "workflow")),
                                                 child("two", ref(updated, "workflow"))])
     imported(base, outer)
     preview = workflows.preview(state.root, "nested-requirements", "1.0.0", grant())
-    assert preview["schema_version"] == 2
+    assert preview["schema_version"] == 1
     members = {item["path"]: item for item in preview["instances"] if item["kind"] == "agent"}
     assert {path: item["review_requirement"] for path, item in members.items()} == {
         "root/one/advice": "advisory", "root/one/required": "required",
@@ -624,7 +624,7 @@ def test_review_requirement_belongs_to_each_versioned_instance_and_survives_nest
     assert before["schema_version"] == 1 and "review_requirement" not in before["instances"][-1]
     assert workflows.get(state, "expert-review", "1.0.0")["digest"] == original["digest"]
     manifest = workflows.prepare_manifest(state.root, "nested-requirements", "1.0.0", grant(), directory / "manifest")
-    exported = workflows.export(state, "expert-review", "2.0.0", directory / "export-v2")
+    exported = workflows.export(state, "expert-review", "2.0.0", directory / "export-pkg")
     assert exported["digest"] == updated["digest"]
     assert workflows.inspect_bundle(Path(exported["destination"]))["definition"] == doc
     archive = directory / "requirements-backup"
@@ -636,17 +636,12 @@ def test_review_requirement_belongs_to_each_versioned_instance_and_survives_nest
     assert workflows.preview(state.root, "expert-review", "1.0.0", grant()) == before
 
 
-@pytest.mark.parametrize("failure", ["v1-field", "missing", "invalid", "non-reviewer", "workflow", "join", "unknown-version"])
-def test_review_requirement_is_explicit_and_only_valid_on_v2_reviewer_instances(base, failure):
+@pytest.mark.parametrize("failure", ["invalid", "non-reviewer", "workflow", "join", "v2-version", "bool-version", "float-version", "unknown-version"])
+def test_review_requirement_and_schema_version_constraints_on_unified_v1(base, failure):
     state, agent, directory = base
     node = {**leaf("review", agent), "review_requirement": "advisory"}
     doc = definition("bad-requirement", [node])
-    doc["schema_version"] = 2
-    if failure == "v1-field":
-        doc["schema_version"] = 1
-    elif failure == "missing":
-        del doc["nodes"][0]["review_requirement"]
-    elif failure == "invalid":
+    if failure == "invalid":
         doc["nodes"][0]["review_requirement"] = "ignore-errors"
     elif failure == "non-reviewer":
         doc["nodes"][0]["role"] = "implementer"
@@ -656,6 +651,12 @@ def test_review_requirement_is_explicit_and_only_valid_on_v2_reviewer_instances(
     elif failure == "join":
         doc["nodes"].append({"id": "gather", "join": "all", "depends_on": ["review"],
                              "review_requirement": "advisory"})
+    elif failure == "v2-version":
+        doc["schema_version"] = 2
+    elif failure == "bool-version":
+        doc["schema_version"] = True
+    elif failure == "float-version":
+        doc["schema_version"] = 1.0
     else:
         doc["schema_version"] = 3
     registered = workflows.definitions(state)
@@ -669,7 +670,7 @@ def completion_definition(agent):
     doc = definition("branch-completion", [
         *leaves, {"id": "gather", "join": "all", "depends_on": ["dependency", "structure"]},
     ])
-    doc.update(schema_version=2, outputs={
+    doc.update(outputs={
         "structure": {"node": "structure", "output": "result"},
         "review": {"node": "gather", "output": "result"},
     }, completion={"continue_after_failure": ["dependency"], "optional_outputs": ["review"]})
@@ -737,7 +738,6 @@ def test_named_fields_validate_sources_and_expose_the_exact_standalone_route(bas
     second.update(depends_on=['first'], inputs={'task': {'fields': {
         'request': {'input': 'task'}, 'review': {'node': 'first', 'output': 'result'}}}})
     doc = definition('named-input-fields', [first, second])
-    doc['schema_version'] = 2
     for impossible, message in (({'input': 'unknown'}, 'Unknown Workflow input port'),
                                 ({'node': 'first', 'output': 'unknown'}, 'Unknown or non-dependent Workflow output')):
         invalid = deepcopy(doc)

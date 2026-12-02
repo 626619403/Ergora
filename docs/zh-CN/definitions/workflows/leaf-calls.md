@@ -18,7 +18,7 @@ ergora workflow verify-input ./prepared-review --material
 
 `max-prompt-bytes` 必须为 1–1,000,000，按完整用户 prompt 的 UTF-8 字节计数，超限直接拒绝且不截断；它不证明模型 token 容量或后端额外系统提示的余量。完整输入包上限为 10 MB、500 文件、1,000 目录和 48 层深度，并在复制过程中同步校验，失败不发布半成品。只能保存到不可变定义库之外的新目录。原子无覆盖发布支持 Linux（需 `renameat2`）与 Windows，不支持时显式失败。核验前后会校验整树一致性；操作员应保持输入目录稳定，此检查不隔离同用户进程。输入摘要覆盖任务、组合、prompt 与全部资产，仅证明内容一致，不认证作者或授予执行权。跨平台可执行位与同平台字节保留限制与定义包一致。
 
-输入元数据使用 [composition-input v1](../../../../src/ergora/data/schemas/composition-input.json)，包内保留所引用 Agent v1 与 Workflow v1/v2 的原始格式。实际调用须通过下方独立入口再次准入。
+输入元数据使用 [composition-input v1](../../../../src/ergora/data/schemas/composition-input.json)，包内保留所引用 Agent v1 与 Workflow v1 的原始格式。实际调用须通过下方独立入口再次准入。
 
 ## 调用准备好的叶
 
@@ -36,13 +36,13 @@ ergora run agent output my-project RUN_ID
 
 独立叶默认在后端连续 600 秒没有标准输出或标准错误输出时超时。后端启动后，每次有新输出都重新计时。用 `--inactivity-timeout` 设置无活动时限，或用 `--timeout` 设置后端的固定执行时限。两个参数同时设置时，先达到的时限结束调用。每个参数可设为 1–3600 秒。无活动超时在原 Run 中记录为 `timeout_reason: "inactivity"`。
 
-也可以在精确叶定义中配置 [DeepSeek Harness 只读叶后端](../../agents/deepseek-harness.md#deepseek-harness-只读叶后端)，保留完整解释器、模型、API 服务与凭据变量引用，避免仅用不完整的 `--backend` 覆盖。它支持本节的两种只读模式；原生工作区执行、正式任务恢复与持久会话仍不受该后端支持。持久项目会话遵循[项目原生开发会话合同](../../agents/deepseek-harness.md#项目原生开发会话)。
+也可以在精确叶定义中配置 [DeepSeek Harness 只读叶后端](../../agents/deepseek-harness.md#deepseek-harness-只读叶后端)，保留完整解释器、模型、API 服务与凭据变量引用，避免仅用不完整的 `--backend` 覆盖。它支持 `text-only` 和 `task-mcp`。原生工作区执行、正式任务恢复与持久会话仍不受该后端支持。持久项目会话遵循[项目原生开发会话合同](../../agents/deepseek-harness.md#项目原生开发会话)。
 
 默认模式为 `text-only`。完整祖先指令、上下文、Skill 的 `SKILL.md` 正文与原始任务进入模型；Skill 附件虽保留在快照中，但本模式不提供文件/命令/Web/MCP 工具，无法按路径读取其他材料或编辑项目。审查时请将候选代码及必要证据放入任务正文。请求 write、shell 或工具 network 权限的叶会在调用前被拒绝（例如示例实现叶无法通过此模式运行）。原生结构化响应或交互工具可能保留。
 
-运行使用全新空工作目录、原生 CLI 规则/工具禁用选项与独立会话。这些限制约束模型可用工具，但不提供操作系统或网络隔离，也不隔离用户进程或模型服务本身的通信。缺少必要选项的后端会显式失败。Codex 受限调用始终传入 `--ignore-user-config`，使用自定义 `model_provider` 的环境必须通过 `--codex-config` 显式提供推理路由：仅消费模型、provider、推理强度、`model_context_window`、服务层级及 provider 传输字段（含 `base_url`、`wire_api`、`supports_websockets` 与凭据环境变量引用），其中的工具、MCP、Skill、审批与 sandbox 设置不会覆盖此模式。使用 Codex 原生登录时可省略该文件；Claude 使用原生认证或对应环境变量。勿将密钥写入定义或任务正文。
+`text-only` 运行使用全新空工作目录、原生 CLI 规则/工具禁用选项与独立会话。这些限制约束模型可用工具，但不提供操作系统或网络隔离，也不隔离用户进程或模型服务本身的通信。缺少必要选项的后端会显式失败。Codex 受限调用始终传入 `--ignore-user-config`，使用自定义 `model_provider` 的环境必须通过 `--codex-config` 显式提供推理路由：仅消费模型、provider、推理强度、`model_context_window`、服务层级及 provider 传输字段（含 `base_url`、`wire_api`、`supports_websockets` 与凭据环境变量引用），其中的工具、MCP、Skill、审批与 sandbox 设置不会覆盖此模式。使用 Codex 原生登录时可省略该文件；Claude 使用原生认证或对应环境变量。勿将密钥写入定义或任务正文。
 
-每次运行会在 State 的 `runs/` 下保存经完整核验的输入副本、新空工作目录、完整 prompt、实际 argv、stdout/stderr 及结构化结果，复用既有 Agent 运行列表/输出与完整备份。记录绑定输入摘要、项目修订、请求/实际绑定及覆盖原因。运行列表仅包含资源身份与来源；如需查看完整正文，可对返回的 `input_path` 运行 `composition verify-input --material`。读取返回的 `result` 文件可获得 `summary` 与 `artifacts.response`，审查者另提供 `approve`/`request-changes`。进程成功与审查批准需分别判断。
+每次运行会在 State 的 `runs/` 下保存经完整核验的输入副本、完整 prompt、实际 argv、stdout/stderr 及结构化结果，复用既有 Agent 运行列表/输出与完整备份。记录绑定输入摘要、项目修订、请求/实际绑定及覆盖原因。运行列表仅包含资源身份与来源；如需查看完整正文，可对返回的 `input_path` 运行 `composition verify-input --material`。读取返回的 `result` 文件可获得 `summary` 与 `artifacts.response`，审查者另提供 `approve`/`request-changes`。进程成功与审查批准需分别判断。
 
 单叶调用的任务由操作员提供，图前驱与端口不会执行。原输入保持 `execution_authorized: false`，本次调用不创建正式候选或批准。正式串并行调度、候选与批准请使用[正式审查端口](contracts.md#正式只读审查的数据端口)与[专长写者合同](contracts.md#专长写者与原工作单元)。
 
@@ -81,7 +81,20 @@ ergora workflow check-input my-project ./prepared-review --mode task-mcp --backe
 
 `policy.capabilities` 将支持级别分为 `enforced`（可信 CLI 或任务 URI 服务实现的机制）、`advisory`（无强制保证的请求/提示）和 `unsupported`（无对应能力）。Codex 实际发送只读请求但不宣称宿主机隔离；Claude 禁用原生工具但不额外请求操作系统沙箱。任务 MCP 仅提供已声明固定材料的 list/read；实时工作区访问、写入、shell、工具网络 origin 与外部 MCP 仍不支持。基础设施推理 HTTP、stdio 进程及日志/状态写入依然存在。
 
-这是一份实现合同与当前准入报告，不启动服务或模型、不创建运行，也不检查 CLI 版本或认证。对 Codex 调用，`check-input` 准入报告附带 `inference_routing`（不写入 `run-input` 运行记录或标准 `policy`），记录本次是否显式传入 `--codex-config` 或默认受 `--ignore-user-config` 约束，展示经脱敏的 provider/传输元数据（不含密钥值），并在省略 `--codex-config` 时仅做只读预检提示宿主 Codex 配置中的 `model_provider` 而绝不暗中加载。使用 Codex 的 `--codex-config` 时，检查与运行共用推理字段解析与校验；不可读文件、无效 TOML、非法 provider 表、非法凭据环境变量名或无法编码字段会在创建运行前被拒绝。它不验证 provider 接受度、模型可用性或容量；Claude 忽略该 Codex 专用参数。`task-mcp` 仅检查 Linux 与顶层 SDK 存在性，实际 SDK 兼容性与连接在运行期预检。检查通过不构成正式批准，`formal_execution_authorized` 保持 false。实际执行会重新执行准入并保存同结构 `policy`，不会将先前检查当作授权令牌。
+这是一份实现合同与当前准入报告，不启动服务或模型、不创建运行，也不检查 CLI 版本或认证。对 Codex 调用，`check-input` 准入报告附带 `inference_routing`，记录本次是否显式传入 `--codex-config` 或默认受 `--ignore-user-config` 约束，展示经脱敏的 provider/传输元数据（不含密钥值），并在省略 `--codex-config` 时仅做只读预检提示宿主 Codex 配置中的 `model_provider` 而绝不暗中加载。`run-input` 原回执记录配置来源、是否检测到宿主配置以及是否忽略该配置。本机配置路径、provider URL 和凭据状态不写入回执。使用 Codex 的 `--codex-config` 时，检查与运行共用推理字段解析与校验；不可读文件、无效 TOML、非法 provider 表、非法凭据环境变量名或无法编码字段会在创建运行前被拒绝。它不验证 provider 接受度、模型可用性或容量；Claude 忽略该 Codex 专用参数。`task-mcp` 仅检查 Linux 与顶层 SDK 存在性，实际 SDK 兼容性与连接在运行期预检。检查通过不构成正式批准，`formal_execution_authorized` 保持 false。实际执行会重新执行准入并保存同结构 `policy`，不会将先前检查当作授权令牌。
+
+## 用只读工具检查登记的工作区
+
+在支持 Landlock 的 Linux/WSL2 上登录 Antigravity CLI，再显式选择 `--mode readonly-tools`。叶的读取权限必须明确包含整个 `workspace`，且请求须在所供授权及每级祖先的范围内。准入会拒绝请求写入、shell 或工具网络访问的叶。读取范围更窄时，可用 `text-only` 内联材料或为 `task-mcp` 声明固定资源。
+
+```bash
+ergora workflow check-input my-project ./prepared-review --mode readonly-tools --backend antigravity-cli
+ergora workflow run-input my-project ./prepared-review --mode readonly-tools --backend antigravity-cli
+```
+
+此模式读取登记工作区中的实时文件。准入 policy 记录登记路径与目录身份，运行另存冻结的叶输入。适配器允许原生工具读取文件、搜索和列目录，拒绝 shell 命令、写入、MCP 和 URL 工具，并审计原生工具事件。Landlock 强制工作区文件系统只读。宿主网络不隔离，CLI 仍会连接推理服务。[Antigravity 后端细节](../../agents/backends.md#antigravity-cli-与-deepseek-cli)
+
+对独立图运行，可在 `workflow run` 中指定 `--mode readonly-tools`。每个 Agent 叶都必须声明整工作区读取权限并选择支持该模式的后端。图的默认模式为 `text-only`。
 
 ## 通过任务 MCP 读取固定附件
 

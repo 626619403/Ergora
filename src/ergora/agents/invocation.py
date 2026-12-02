@@ -11,6 +11,7 @@ from typing import Any
 
 import ergora.agents.backends as agent_backends
 from ergora.agents import native_sources
+from ergora.agents.backend_adapters.base import AgentBackend, Invocation
 from ergora.configuration import bindings as layer_bindings
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
@@ -61,6 +62,7 @@ _MAX_EVENT_LINE_BYTES = 1_048_576
 _MAX_TOKEN_CHARS = 128
 _MAX_TRACKED_READS = 1024
 _CODEX_READ_TOOLS = frozenset({"read", "read_mcp_resource", "read_file"})
+_CODEX_ROUTING_FAILURE = "workspace routing discovery failed"
 _CLAUDE_READ_TOOLS = frozenset({"mcp__ergora_task__read", "Read"})
 _ANTIGRAVITY_READ_TOOLS = frozenset({"read_file", "view_file"})
 _Stamp = tuple[str | None, float | None]
@@ -106,8 +108,9 @@ def _build_error_summary(
     *,
     returncode: int | None = None,
     error_kind: str | None = None,
+    known_diagnostic: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Summarize failure strictly by stage, event type, and original output references."""
+    """Summarize failure metadata and recognized diagnostics with original output references."""
     ref: dict[str, Any] = {"stage": stage, "event_type": event_type, "output_files": output_files}
     detail = f"{stage}: event {event_type}"
     if returncode is not None:
@@ -116,6 +119,8 @@ def _build_error_summary(
     if error_kind is not None:
         ref["error_kind"] = error_kind
         detail += f" ({error_kind})"
+    if known_diagnostic is not None:
+        detail += f": {known_diagnostic}"
     if output_files:
         detail += f" (see {', '.join(output_files)})"
     return detail, ref
@@ -288,7 +293,9 @@ class _StageTimingTracker:
         self.last_output: dict[str, Any] | None = None
         self.terminal_event: dict[str, Any] | None = None
         self.terminal_error_event: str | None = None
+        self.terminal_error_diagnostic: str | None = None
         self.last_stream_error_event: str | None = None
+        self.disallowed_tool_activity = False
         self.structured_result: dict[str, Any] | None = None
         self.structured_result_error_kind: str | None = None
 
@@ -514,6 +521,13 @@ class _StageTimingTracker:
                 "sequence_index": self.event_sequence,
             }
             self.terminal_error_event = "turn.failed"
+            error = event.get("error")
+            # Match the complete message and project only a fixed diagnostic into the receipt.
+            self.terminal_error_diagnostic = (
+                _CODEX_ROUTING_FAILURE
+                if isinstance(error, dict) and error.get("message") == _CODEX_ROUTING_FAILURE
+                else None
+            )
         elif kind == "error":
             self.last_stream_error_event = "error"
 
@@ -634,7 +648,11 @@ class _StageTimingTracker:
         if state != "ERROR":
             self.non_error_model_items += 1
             self._record_first_model_event("step_update", stamp)
-        if _safe_token(step.get("step_type")) != "tool":
+        step_type = _safe_token(step.get("step_type"))
+        if self.mode == "text-only" and step_type in ("tool", "subagent"):
+            self.disallowed_tool_activity = True
+            self.last_stream_error_event = "step_update"
+        if step_type != "tool":
             return
         tool_name = _safe_token(step.get("tool_name"))
         if tool_name is None or tool_name not in _ANTIGRAVITY_READ_TOOLS:
@@ -723,7 +741,10 @@ class _StageTimingTracker:
                 stage, "structured_result", output_files, error_kind=self.structured_result_error_kind
             )
         if self.terminal_error_event is not None:
-            return _build_error_summary(stage, self.terminal_error_event, output_files)
+            return _build_error_summary(
+                stage, self.terminal_error_event, output_files,
+                known_diagnostic=self.terminal_error_diagnostic if status == "failed" else None,
+            )
         if status != "failed":
             return None, None
         if self.last_stream_error_event is not None:
@@ -834,7 +855,7 @@ def validate_result(result: dict, schema: dict, *, allow_omitted_response: bool 
     return result
 
 
-def _cleanup_invocation(backend: agent_backends.AgentBackend, request: agent_backends.Invocation) -> None:
+def _cleanup_invocation(backend: AgentBackend, request: Invocation) -> None:
     try:
         backend.cleanup_invocation(request)
     except Exception:
@@ -866,7 +887,7 @@ def invoke(binding: dict, role: str, prompt: str, cwd: Path, output: Path, timeo
     (protocol / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
     if schema:
         (protocol / "schema.json").write_text(json.dumps(schema), encoding="utf-8", newline="\n")
-    request = agent_backends.Invocation(role, prompt, cwd, protocol, timeout, schema, mode, task_mcp, session)
+    request = Invocation(role, prompt, cwd, protocol, timeout, schema, mode, task_mcp, session)
     try:
         return _invoke_body(
             binding,
@@ -884,8 +905,8 @@ def invoke(binding: dict, role: str, prompt: str, cwd: Path, output: Path, timeo
 
 def _invoke_body(
     binding: dict,
-    backend: agent_backends.AgentBackend,
-    request: agent_backends.Invocation,
+    backend: AgentBackend,
+    request: Invocation,
     options: tuple[Any, ...],
 ) -> dict:
     cwd, protocol, timeout, schema, mode, session = (
@@ -925,7 +946,17 @@ def _invoke_body(
         run_kwargs["payload_executable"] = payload_executable
     if observe_direct_child_start:
         run_kwargs["observe_direct_child_start"] = True
-    if stop_requested is not None:
+    policy_stop = False
+
+    def stop_disallowed_tool_activity() -> bool:
+        nonlocal policy_stop
+        operator_stopped = stop_requested is not None and stop_requested()
+        policy_stop = not operator_stopped and tracker.disallowed_tool_activity
+        return bool(operator_stopped or policy_stop)
+
+    if binding["tool"] == "antigravity-cli" and mode == "text-only":
+        run_kwargs["stop_requested"] = stop_disallowed_tool_activity
+    elif stop_requested is not None:
         run_kwargs["stop_requested"] = stop_requested
     if record_lifecycle:
         run_kwargs["record_lifecycle"] = True
@@ -933,6 +964,8 @@ def _invoke_body(
         run_kwargs["lock_fd"] = lock_fd
     document = processes.run(argv, cwd, output, timeout, stdin, env, **run_kwargs)
     _backfill_stage_timing(tracker, output, document)
+    if document["status"] == "cancelled" and policy_stop:
+        document.update(status="failed", error="Antigravity text-only call executed disallowed step; see native stdout.txt")
     process_succeeded = document["status"] == "succeeded"
     if process_succeeded and schema:
         try:

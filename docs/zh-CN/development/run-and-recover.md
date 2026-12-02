@@ -37,7 +37,7 @@ ergora run development work-priority my-project TASK_ID DECISION_ID --run-id RUN
 
 ## 预览需求修订并准备后续任务
 
-为同一登记项目、仓库与原生工单准备一个新任务 ID 及修订后的 schema-8 定义（包含修订要求与新预算策略），先对照精确的原带预算运行执行预览比较：
+为同一登记项目、仓库与原生工单准备一个新任务 ID 及修订后的组合任务定义（`schema_version: 1`，包含修订要求与新预算策略），先对照精确的原带预算运行执行预览比较：
 
 ```bash
 ergora run development preview-amendment my-project ORIGINAL_TASK --run-id ORIGINAL_RUN \
@@ -135,7 +135,7 @@ API：`POST .../tasks/TASK_ID/start`（正文 `revision`/`creation_sha256`/`time
 
 在 Linux/WSL2 上全程使用已登记参考运行时与同一控制目录。读取 `task export-status PROJECT SOURCE_TASK_ID` 获取已保存的 `exported` 回执、源 run ID、完整 SHA-1 候选与导出意图摘要；以同一候选为 head 准备本地审查包并保留 `packet_sha256`；从 `project registration PROJECT` 获取当前 `revision` 与 `verification.snapshot_sha256`。见[导出精确候选](evidence-and-export.md#导出精确候选与恢复回执) · [准备本地审查包](../review/materials.md)。
 
-冻结完整审查 manifest 并保留其 `digest`。选择直接位于固定 `ergora-correctness-review@1.0.3` 子工作流下的只读审查者叶（内置 `engineering-review` preset 在 `ergora-delivery-review@1.2.8` 中提供 `root/correctness/review`）；该叶须直接接收根任务并对审查包路径具备读权限。见[保存和分享完整组合](../definitions/workflows/compose.md#保存和分享完整组合)。
+冻结完整审查 manifest 并保留其 `digest`。选择直接位于固定 `ergora-correctness-review@1.0.4` 子工作流下的只读审查者叶（内置 `engineering-review` preset 在 `ergora-delivery-review@1.2.9` 中提供 `root/correctness/review`）；该叶须直接接收根任务并对审查包路径具备读权限。见[保存和分享完整组合](../definitions/workflows/compose.md#保存和分享完整组合)。
 
 将以下字段保存为 `candidate-check.json`，替换占位符为原值及审查包和 manifest 的绝对目录路径；设置整数额度满足 `1 <= cleanup_seconds < wall_seconds <= 3600`（清理预留包含在总墙钟内）：
 

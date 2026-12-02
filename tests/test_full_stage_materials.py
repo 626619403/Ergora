@@ -161,7 +161,7 @@ def test_deep_fixed_values_preserve_complete_comparisons_and_raw_output():
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Preparing the original native fixture requires Linux/WSL2')
-def test_nonempty_fixed_input12_reads_frozen_bytes_in_dependency_isolation(full_creation, monkeypatch):
+def test_nonempty_fixed_reads_frozen_bytes_in_dependency_isolation(full_creation, monkeypatch):
     """A controlled admission extension exercises the actual stdlib reader, without re-registration."""
     pytest.importorskip('temporalio')
     import ergora
@@ -346,11 +346,12 @@ def test_frozen_preparation_survives_source_removal_and_keeps_its_original_route
     document = preview['files']['task.spec.json']
     selected = execution_input(document)
     selected.require_submission()
-    assert document['schema_version'] == 12 and preview['schema_version'] == 8
+    assert document['schema_version'] == 1 and preview['schema_version'] == 1
+    assert selected.composed is True
     assert selected.task_queue('dev') == 'dev.composition'
     assert selected.request_root(Path('requests')) == Path('requests-composition')
     sdk_definition = _Definition.must_from_run_fn(selected.entrypoint)
-    assert sdk_definition.name == 'ErgoraCompositionWorkflowV12'
+    assert sdk_definition.name == 'ErgoraCompositionWorkflow'
     import asyncio
 
     from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner

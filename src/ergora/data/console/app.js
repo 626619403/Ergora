@@ -13,6 +13,7 @@ import { issuesView } from "./issues.js";
 import { trainingView } from "./training.js";
 import { workflowView, resetWorkflow, disposeGraph, drawGraph } from "./workflow.js";
 import { definitionsView, disposeDefinitionGraph, drawDefinitionGraph } from "./definitions.js";
+import { autopilotView } from "./autopilot.js";
 import {
   initStudio,
   invalidateGoalStatus,
@@ -143,6 +144,10 @@ function render({ sourceSnapshot = "" } = {}) {
   if (app.tab === "definitions" && app.bootstrap) {
     $("#main").replaceChildren(...definitionsView(render));
     drawDefinitionGraph();
+    return;
+  }
+  if (app.tab === "autopilot" && app.bootstrap) {
+    $("#main").replaceChildren(...autopilotView({ refresh, render }));
     return;
   }
   if (!app.data) {

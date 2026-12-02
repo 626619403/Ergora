@@ -14,7 +14,7 @@
 
 ## 当前设计流程的可用范围
 
-首次统一登记可保存 schema2 设计策略及其有效摘要，但报告 `execution_supported: false` 与 `human_channel_unavailable`；schema2 任务创建与受管原生执行均以 `design_policy_execution_unsupported` 拒绝。已有登记不能经该入口升级、替换或降级，详见[设计策略登记限制](../projects/registration.md#设计策略登记的当前限制)。这些记录仅提供策略存储，不提供可执行设计批准。设计来源日志存储及可信所有者/材料/门禁处理仍在[当前计划](../PLAN.md)中推进，计划与调研不构成已交付支持。既有 schema1 任务合同保持有效。
+首次统一登记（`schema_version: 1`）可保存可选的 `design_policy` 及其有效摘要，但报告 `execution_supported: false` 与 `human_channel_unavailable`；含 `design_policy` 项目的任务创建与受管原生执行均以 `design_policy_execution_unsupported` 拒绝。已有登记不能经该入口追加、替换或移除 `design_policy`，详见[设计策略登记限制](../projects/registration.md#设计策略登记的当前限制)。这些记录仅提供策略存储，不提供可执行设计批准。设计来源日志存储及可信所有者/材料/门禁处理仍在[当前计划](../PLAN.md)中推进，计划与调研不构成已交付支持。不含 `design_policy` 的登记保留原有任务合同。
 
 逐 Agent 显式思考强度字段可请求所选后端/模型支持的等级；统一的 fixed/preset/planner/automatic 选择及其配置冻结合同仍是后续工作。请求等级不证明原生实际使用等级，也不授权切换模型、隐式降档或扩大预算。
 

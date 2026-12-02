@@ -272,7 +272,7 @@ def validate_compiled(value):
     return value
 
 
-def convert_v2(request, project_id="demo-project"):
+def convert_request(request, project_id="demo-project"):
     """Lossless legacy conversion. Generated policy/binding are reviewable drafts.
 
     It does NOT authorize a runtime start, and does NOT change existing history.
@@ -306,15 +306,15 @@ def main():
     for field in ("task", "package", "policy", "binding", "out"):
         c.add_argument("--" + field, required=True)
     c.add_argument("--spec-out", help="Optional legacy runtime spec, immutable publication")
-    v = sub.add_parser("convert-v2"); v.add_argument("--request", required=True); v.add_argument("--out-dir", required=True)
+    v = sub.add_parser("convert-request"); v.add_argument("--request", required=True); v.add_argument("--out-dir", required=True)
     v.add_argument("--project-id", default="demo-project")
     verify = sub.add_parser("validate"); verify.add_argument("compiled")
-    export = sub.add_parser("export-v2"); export.add_argument("--compiled", required=True); export.add_argument("--out", required=True)
+    export = sub.add_parser("export-request"); export.add_argument("--compiled", required=True); export.add_argument("--out", required=True)
     a = p.parse_args()
     from .adapter import publish
     if a.action == "validate":
         compiled = validate_compiled(read_json(a.compiled))
-    elif a.action == "export-v2":
+    elif a.action == "export-request":
         compiled = validate_compiled(read_json(a.compiled))
         publish(Path(a.out), compiled["spec"]["request"])
     elif a.action == "compile":
@@ -322,7 +322,7 @@ def main():
         publish(Path(a.out), compiled)
         if a.spec_out: publish(Path(a.spec_out), compiled["spec"])
     else:
-        compiled = convert_v2(read_json(a.request), a.project_id)
+        compiled = convert_request(read_json(a.request), a.project_id)
         root = Path(a.out_dir)
         need(not root.exists(), "Conversion destination already exists; use a new revision directory")
         root.mkdir(parents=True)

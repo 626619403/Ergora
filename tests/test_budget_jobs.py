@@ -597,7 +597,7 @@ def test_v2_rejects_original_budgeted_input_before_job_constructor_or_claim(budg
     registered = json.loads(json.dumps(budget_creation[1]))
     state = State(tmp_path / 'design-control')
     config, runtime = tmp_path / 'design-config', tmp_path / 'design-runtime'
-    registered.update(schema_version=2, design_policy=design_policy())
+    registered.update(design_policy=design_policy())
     registered['execution'].update(config_directory=str(config), state_directory=str(runtime))
     registrations.register(state, registered, 0)
     # Replay an intact, genuinely published v1 budget document/job into the new

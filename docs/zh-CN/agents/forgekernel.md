@@ -30,7 +30,7 @@ ergora tools native forgekernel run my-project CAMPAIGN_ID --timeout 3600
 
 ### 在工作流中生成候选
 
-在 Workflow v2 编辑器增加 **生成内核候选**，或在 `workflow.json` 中声明工具节点。
+在 Workflow 编辑器增加 **生成内核候选**，或在 `workflow.json` 中声明工具节点。
 
 ```json
 {
@@ -52,6 +52,6 @@ ergora tools native forgekernel run my-project CAMPAIGN_ID --timeout 3600
 
 除原生任务快照外，campaign 还冻结 `models.toml`、`loop.toml` 与 `backends.toml` 的 SHA；后续配置漂移会显式拒绝执行，须恢复匹配配置。运行期间勿修改共享默认配置；备份与换机须同时保留工具源码、这些配置与 campaign。报告以及实际 `best/kernel.py` 或 `best/kernel.cu` 的身份都会被保存。`native_finished` 仅表示生成器完成，`native_failed` 保留上游失败信息。选定候选提交后，继续通过训练模板 manifest、可信 runner、正确性/质量与配对性能证据推进，再基于证据 SHA 人工放行。ForgeKernel 内部评判、`target_met` 或报告文字不等同于 perfctl PASS；GPU 与模型质量需要独立工作负载验收。
 
-后端扩展复用 `agents/backends.py` 中的共享 `AgentBackend` 合同与本地映射。各实现负责自身命令、结果提取、专用配置与诊断；公开配置 schema 与能力仍只在 `components.json` 中声明。`agents`、正式阶段与 doctor 复用这些实现，`processes` 负责进程监控与取消。集成与调用路径见[源码所有权地图](../architecture/module-map.md)。新增专长定义、模板成员与嵌套资源继承遵循[继承与权限指南](../definitions/workflows/permissions.md)。
+后端扩展实现共享的 `AgentBackend` 合同，并在 `agents/backends.py` 中注册。各实现负责自身命令、结果提取、专用配置与诊断；公开配置 schema 与能力仍只在 `components.json` 中声明。`agents`、正式阶段与 doctor 复用这些实现，`processes` 负责进程监控与取消。集成与调用路径见[源码所有权地图](../architecture/module-map.md)。新增专长定义、模板成员与嵌套资源继承遵循[继承与权限指南](../definitions/workflows/permissions.md)。
 
 继续阅读：[开始训练优化试用](../training/overview.md) · [读取训练证据与精确批准](../training/evidence-and-approval.md)。

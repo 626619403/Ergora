@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-large-change-template",
-  "version": "1.1.11",
+  "version": "1.1.12",
   "description": "Native parent for the large-change six-stage delivery.",
   "resources": [
     {
@@ -43,8 +43,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-large-change-delivery",
-        "version": "1.5.9",
-        "digest": "15840b13575891bcb4fcb3cdb2c45a9f50a4417c4af13480c9a03032045df0c8"
+        "version": "1.5.10",
+        "digest": "2b3aa9e166cf19603845e2ecd65477c02d0aacd02968267565ce4c4b227f2776"
       },
       "depends_on": [],
       "inputs": {

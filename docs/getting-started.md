@@ -2,7 +2,7 @@
 
 English · [简体中文](zh-CN/getting-started.md) · [Documentation](README.md)
 
-This guide uses Ergora `v0.1.0` (commit `057e5be29ac895c19ea87d6be77390928e99c805`). Every example uses synthetic data in one project (`demo-opt`). The guide marks each output as a proposal contract, an advisory model map, a synthetic demo receipt, or a real measurement.
+This guide uses Ergora `v0.2.0`. Every example uses synthetic data in one project (`demo-opt`). The guide marks each output as a proposal contract, an advisory model map, a synthetic demo receipt, or a real measurement.
 
 ![Ergora quickstart terminal session](assets/demos/quickstart-flow.svg)
 
@@ -17,25 +17,25 @@ Install these tools before you install Ergora:
 - Python 3.11 or newer with `venv` and `pip`
 - [Install the Codex CLI](agents/configuration.md#install-and-authenticate-agent-clis) for Section 2.5. Install it separately from the Ergora control plane. Use native login or your existing provider.
 
-### Install Ergora `v0.1.0`
+### Install Ergora `v0.2.0`
 
-Clone the `v0.1.0` tag into a local directory.
+Clone the `v0.2.0` tag.
 
 ```bash
-git clone --branch v0.1.0 https://github.com/inferiorMouse/Ergora.git
+git clone --branch v0.2.0 https://github.com/inferiorMouse/Ergora.git
 cd Ergora
 ```
 
-Check the exact source commit.
+Check the exact tag of the checked-out commit.
 
 ```bash
-git rev-parse HEAD
+git describe --tags --exact-match
 ```
 
 Expected output:
 
 ```text
-057e5be29ac895c19ea87d6be77390928e99c805
+v0.2.0
 ```
 
 Run the installer script for the default `control` profile.
@@ -58,7 +58,7 @@ ergora --version
 Expected output:
 
 ```text
-0.1.0
+0.2.0
 ```
 
 Check the bundled reference archive.
@@ -100,7 +100,7 @@ The installation does not start background services, contact model APIs, or requ
 
 ## 2. Start Your First Task With an Optimization Template
 
-In this section, you use the bundled `training-optimization` template and preset on one synthetic project (`demo-opt`). You freeze the static manifest, prepare the first specialist leaf (`root/flow/map`), run that leaf with `run-input`, and read the saved `training-flow-map` result with `inspect-run`.
+In this section, you use the bundled `training-optimization` template and preset on one synthetic project (`demo-opt`). You freeze the static manifest, prepare the first specialist leaf (`root/flow/map`), run that leaf with `run-input`, and read the saved `training-flow-map` result with `run graph leaf`.
 
 ```mermaid
 flowchart LR
@@ -108,7 +108,7 @@ flowchart LR
   S2 --> S3["2.3 Install preset + freeze manifest"]
   S3 --> S4["2.4 Build task.json + check root/flow/map"]
   S4 --> S5["2.5 Run leaf + inspect saved result"]
-  S3 -. "Proposal contract" .-> R1["manifest digest 46f56617"]
+  S3 -. "Proposal contract" .-> R1["manifest digest 87f6a2f7"]
   S4 -. "Admission receipt" .-> R2["policy.mode=text-only"]
   S5 -. "Advisory model receipt" .-> R3["succeeded + training-flow-map"]
 ```
@@ -129,7 +129,7 @@ Create two minimal synthetic files in `$WORK_DIR/demo-repo`.
 cat > "$WORK_DIR/demo-repo/README.md" <<'EOF'
 # Synthetic Optimization Demo
 
-Minimal synthetic repository for the Ergora v0.1.0 quick-start guide.
+Minimal synthetic repository for the Ergora quick-start guide.
 EOF
 
 cat > "$WORK_DIR/demo-repo/train.py" <<'EOF'
@@ -188,9 +188,9 @@ Check the JSON output for these exact fields:
 - `"id"`: `"training-optimization"`
 - `"runtime"`: `"proposal-leaves"`
 - `"execution_authorized"`: `false`
-- `"root"`: `ergora-training-proposal` version `4.2.17` (digest `137bee26ceb64cd86a06e90c7f7aba3592593a858c08b7abc05ac6d930fe0531`)
+- `"root"`: `ergora-training-proposal` version `4.2.18` (digest `60fd8a7a9197738572102699af0ee2807771d6ef6f9c4d6e210edd1acc7eb156`)
 
-The preset imports five readonly specialist agents (`ergora-training-flow-analyst@1.1.1`, `ergora-experiment-designer@2.1.1`, `ergora-performance-analyst@2.3.1`, `ergora-kernel-designer@2.2.1`, and `ergora-measurement-reviewer@2.0.2`).
+The preset imports five readonly specialist agents (`ergora-training-flow-analyst@1.1.1`, `ergora-experiment-designer@2.1.2`, `ergora-performance-analyst@2.3.1`, `ergora-kernel-designer@2.2.1`, and `ergora-measurement-reviewer@2.0.3`).
 
 Write a readonly permission grant file in `$WORK_DIR/grant.json`.
 
@@ -217,7 +217,7 @@ EOF
 Preview the resolved composition graph. Save the output to `$WORK_DIR/preview.json`.
 
 ```bash
-ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.17 \
+ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.18 \
   > "$WORK_DIR/preview.json"
 ```
 
@@ -228,7 +228,7 @@ PREVIEW_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["
 echo "$PREVIEW_SHA"
 ```
 
-Expected digest: `0f4f65f599aafb38ad7dde70f1b6f1d50b2f87ad05dd0e8aaf71be21ec6451e2`.
+Expected digest: `421677cc50b00f0990be75328267931b962523ab0fbc041e300a5aa188106459`.
 
 Freeze the static manifest from that exact preview digest.
 
@@ -236,7 +236,7 @@ Freeze the static manifest from that exact preview digest.
 ergora workflow freeze-manifest \
   --grant "$WORK_DIR/grant.json" \
   --preview-sha256 "$PREVIEW_SHA" \
-  ergora-training-proposal 4.2.17 \
+  ergora-training-proposal 4.2.18 \
   > "$WORK_DIR/manifest-receipt.json"
 ```
 
@@ -249,7 +249,7 @@ ergora workflow verify-manifest "$MANIFEST_PATH"
 
 Expected receipt fields:
 
-- `"digest"`: `"46f56617bd8143a4e1b3cac83f16f70fd34b8fd953056d5c6f06bba1f87cafb7"`
+- `"digest"`: `"87f6a2f743efac263724c3a3650cca9c0efd54d95075d5e8117e14e7f624ff2f"`
 - `"manifest.execution_authorized"`: `false`
 
 ### 2.4 Build the source-bound task and prepare `root/flow/map`
@@ -316,7 +316,7 @@ ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
   > "$WORK_DIR/flow-prepare.json"
 ```
 
-Read the frozen input digest from `$WORK_DIR/flow-prepare.json`. Check the input bundle and leaf admission for `demo-opt`.
+Read the digest from `$WORK_DIR/flow-prepare.json`. The digest includes your synthetic Git commit, so use the value from your own run. Check the input bundle and leaf admission for `demo-opt`.
 
 ```bash
 INPUT_DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$WORK_DIR/flow-prepare.json")"
@@ -361,14 +361,14 @@ ergora workflow run-input demo-opt "$WORK_DIR/flow-input" \
 
 If the call fails, check `flow-run.json` for its saved run ID. An invalid configuration can prevent Ergora from creating a run. If there is an ID, read the saved run below.
 
-Read `id` from `$WORK_DIR/flow-run.json`. Inspect the complete original run record offline with `inspect-run`.
+Read `id` from `$WORK_DIR/flow-run.json`. Inspect the complete original run record offline with `run graph leaf`.
 
 ```bash
 RUN_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$WORK_DIR/flow-run.json")"
 ergora run graph leaf demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
 ```
 
-`inspect-run` verifies the saved input, prompt, and result. Run the script below to check the map type and its two hashes against `task.json`.
+`run graph leaf` verifies the saved input, prompt, and result. Run the script below to check the map type and its two hashes against `task.json`.
 
 ```bash
 python3 - "$WORK_DIR/original-run.json" "$WORK_DIR/task.json" <<'PY'
@@ -447,7 +447,7 @@ Every output in this quick start belongs to a specific evidence tier. Never trea
 | 2.2 | `ergora workflow templates copy training-optimization` | Template contract files | Ready-to-edit 11-file experiment layout | Real commits, hardware, or measured metrics |
 | 2.3 | `ergora workflow freeze-manifest` | Frozen proposal contract | Immutable 5-specialist composition graph and digest | Execution authorization or model output |
 | 2.4 | `ergora workflow check-input` | Static admission receipt | Exact leaf prompt digest and readonly permission ceilings | Model authentication, live API run, or code change |
-| 2.5 | `ergora workflow run-input` and `inspect-run` | Advisory model receipt | Saved run evidence plus a local check of the map type and both hashes against the task | Real GPU throughput, code edits, or formal training authorization |
+| 2.5 | `ergora workflow run-input` and `run graph leaf` | Advisory model receipt | Saved run evidence plus a local check of the map type and both hashes against the task | Real GPU throughput, code edits, or formal training authorization |
 | 5.2 | `demo.py`, `compare_runs.py`, `perfctl.py gate` | Synthetic demo receipt | Deterministic AB/BA comparison recomputation and gate format (`ELIGIBLE_FOR_HUMAN_REVIEW`) | Real GPU performance, training quality, or promotion approval |
 | Next | Real runner with registered project | Real measurement | Actual paired training runs, independent quality checks, and human adoption by `evidence_sha256` | Automatic promotion without human review |
 
@@ -460,7 +460,7 @@ Section 2 ran a complete first leaf on `demo-opt`. This section explains the fou
 An optimization task splits its input into two parts.
 
 1. **Domain contract and task files**: `$WORK_DIR/training-task` holds 11 files from `training-optimization` (`workload-contract.md`, `baseline.json`, `experiment.json`, `runner-template.example.json`, `negative-results.jsonl`, and related records). `$WORK_DIR/task.json` supplies the concrete source text, commit SHA, and baseline hashes for one leaf call.
-2. **Permission and budget grant**: `$WORK_DIR/grant.json` sets the ceiling for `ergora-training-proposal@4.2.17`.
+2. **Permission and budget grant**: `$WORK_DIR/grant.json` sets the ceiling for `ergora-training-proposal@4.2.18`.
 
 In Section 2.3, `grant.json` lists `workspace` and `definitions` as the read permission limits. It sets `write` to `[]`, `shell` to `false`, and `network` to `[]`. It caps static expansion at `depth: 8`, `instances: 16`, `concurrency: 4`, and `material_bytes: 262144`. In `text-only` mode, Ergora includes the frozen material in the prompt. The mode supplies no project file, shell, or network tools. The Codex CLI still contacts the model provider. The host process retains its operating system permissions.
 
@@ -468,33 +468,33 @@ Read [Prepare an exact training experiment](training/prepare-experiments.md) and
 
 ### 3.2 Execution roles and authority boundaries
 
-`ergora-training-proposal@4.2.17` divides proposal work across five specialist leaves. Every leaf stays readonly (`policy.mode = "text-only"`).
+`ergora-training-proposal@4.2.18` divides proposal work across five specialist leaves. Every leaf stays readonly (`policy.mode = "text-only"`).
 
 | Leaf instance path | Agent definition | Role | Required input or review contract |
 |---|---|---|---|
 | `root/flow/map` | `ergora-training-flow-analyst@1.1.1` | `performance-analyst` | Reads `task` and returns a source-anchored `training-flow-map` |
-| `root/analysis/design` | `ergora-experiment-designer@2.1.1` | `experiment-planner` | Reads `task` and designs an experiment plan |
+| `root/analysis/design` | `ergora-experiment-designer@2.1.2` | `experiment-planner` | Reads `task` and designs an experiment plan |
 | `root/analysis/profile` | `ergora-performance-analyst@2.3.1` | `performance-analyst` | Requires `flow` output (`required_flow_map: "flow"`) |
 | `root/kernel/assess` | `ergora-kernel-designer@2.2.1` | `kernel-tuner` | Reads `task` and `analysis` output to assess kernel changes |
-| `root/measurement/review` | `ergora-measurement-reviewer@2.0.2` | `reviewer` | Reads `flow`, `analysis`, and `kernel` (`review_requirement: "required"`) |
+| `root/measurement/review` | `ergora-measurement-reviewer@2.0.3` | `reviewer` | Reads `flow`, `analysis`, and `kernel` (`review_requirement: "required"`) |
 
 Proposal agents do not write repository files, run shell commands, or start training jobs. A separate registered runner executes real experiments after explicit approval. An operator approves final adoption by exact `evidence_sha256`.
 
 ```mermaid
 flowchart TD
   subgraph Proposal["Read-only proposal (no file, shell, or network tools)"]
-    F["root/flow/map - ergora-training-flow-analyst@1.1.1"] --> A1["root/analysis/design - ergora-experiment-designer@2.1.1"]
+    F["root/flow/map - ergora-training-flow-analyst@1.1.1"] --> A1["root/analysis/design - ergora-experiment-designer@2.1.2"]
     F --> A2["root/analysis/profile - ergora-performance-analyst@2.3.1"]
     A1 --> K["root/kernel/assess - ergora-kernel-designer@2.2.1"]
     A2 --> K
-    F --> M["root/measurement/review - ergora-measurement-reviewer@2.0.2"]
+    F --> M["root/measurement/review - ergora-measurement-reviewer@2.0.3"]
     A1 --> M
     A2 --> M
     K --> M
     M --> G["gather output: advisory proposal only"]
   end
 
-  F -. "Section 2.5 inspect-run" .-> MapReceipt["training-flow-map (source + baseline SHA bound)"]
+  F -. "Section 2.5 run graph leaf" .-> MapReceipt["training-flow-map (source + baseline SHA bound)"]
   G -->|"Explicit operator contract approval"| Runner["Trusted Runner (separate authority)"]
   Runner -->|"Paired AB/BA runs"| Bundle["Content-Addressed Evidence Bundle"]
   Bundle -->|"Read-only perfctl.py gate"| Gate["Gate Receipt (evidence_sha256)"]
@@ -509,10 +509,10 @@ Each command in Section 2 saves a JSON receipt with explicit status flags and SH
 
 ```text
 # demo-opt proposal and first-leaf receipt chain (Section 2.3 through Section 2.5)
-preview_sha256 (0f4f65f5...)
-  -> manifest digest (46f56617..., execution_authorized: false)
+preview_sha256 (421677cc...)
+  -> manifest digest (87f6a2f7..., execution_authorized: false)
   -> leaf input_digest (pins task.json + prompt + Skills, formal_execution_authorized: false)
-  -> inspect-run (run.status: succeeded, input.available: true, result.available: true, kind: training-flow-map)
+  -> run graph leaf (run.status: succeeded, input.available: true, result.available: true, kind: training-flow-map)
 ```
 
 Read the verification fields after you inspect the run. A saved failed run has `run.status: failed`. Its result can be unavailable. Check the saved input and prompt fields separately. When a run succeeds, use the script in Section 2.5 to check the returned map.
@@ -548,7 +548,7 @@ The console uses first-party assets with no Node build and no external CDN. Open
 
 Ergora keeps three decisions separate so an agent message never grants approval.
 
-1. **Proposal**: `ergora-training-proposal@4.2.17` recommends changes under readonly permissions (`training-flow-map`, plans, and reviews).
+1. **Proposal**: `ergora-training-proposal@4.2.18` recommends changes under readonly permissions (`training-flow-map`, plans, and reviews).
 2. **Execution**: A registered trusted runner executes one approved experiment manifest.
 3. **Promotion**: An operator inspects the archived evidence bundle and adopts or rejects the exact `evidence_sha256`.
 
@@ -562,7 +562,7 @@ The `demo-opt` workflow shows how Ergora organizes static definitions, execution
 
 In Section 2.4, `root/flow/map` produced a `36`-KiB prompt because Ergora expands three graph relationships cleanly:
 
-- **Structural inheritance**: The root workflow `ergora-training-proposal@4.2.17` attaches its instructions (`ergora-training-proposal-instructions`), two bundled Skills (`ergora-bottleneck-optimization-skill` and `ergora-library-environment-optimization-skill`), and `ergora-environment-change-record` to every child node. Child permissions can narrow parent permissions, never widen them.
+- **Structural inheritance**: The root workflow `ergora-training-proposal@4.2.18` attaches its instructions (`ergora-training-proposal-instructions`), two bundled Skills (`ergora-bottleneck-optimization-skill` and `ergora-library-environment-optimization-skill`), and `ergora-environment-change-record` to every child node. Child permissions can narrow parent permissions, never widen them.
 - **Control dependencies**: `depends_on` orders `flow`, then `analysis`, then `kernel`, then `measurement`, then `gather`.
 - **Named data ports**: `flow` passes its `result` output into `analysis` and `measurement`. `analysis` passes its `result` into `kernel` and `measurement`. `kernel` passes its `result` into `measurement`.
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-structure-reviewer",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Review module boundaries and change ownership for the exact supplied candidate.",
   "roles": [
     "reviewer"
@@ -26,7 +26,7 @@
       "id": "ergora-structure-reviewer-skill",
       "kind": "skill",
       "path": "skills/ergora-structure-reviewer",
-      "digest": "976a8a8ab7c941dcbe57d58b6a74be3eaeff31237b75628ce2db853f9bd99f9b"
+      "digest": "2eb3a25a1ae4c9323638bc69b3f0b2c9c4cb954589f6ec5355d25aeb1b955e18"
     }
   ],
   "invocation_minimum": {

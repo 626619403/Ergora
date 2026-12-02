@@ -55,7 +55,7 @@ Read `run.json` in the selected directory for the original manifest, inputs, att
 
 ### Continue independent work after a declared failure
 
-A standalone Workflow v2 root can include the following declaration when its graph uses only Agents, Workflows and all-joins without a FlowMap gate. In this example the root has a direct Agent named `dependency` and an existing `review` output from an all-join depending on it. The remaining root output `structure` is required.
+A standalone Workflow root can include the following declaration when its graph uses only Agents, Workflows and all-joins without a FlowMap gate. In this example the root has a direct Agent named `dependency` and an existing `review` output from an all-join depending on it. The remaining root output `structure` is required.
 
 ```json
 {
@@ -127,13 +127,13 @@ For a bounded Python follow-up, pass `fixed_follow_up=PinnedFixedReview(branch, 
 
 #### Confirm one packaging consultation
 
-Use `--packaging-consultation` with `--recoverable` and the original `--pause-before-route` instance. Freeze a graph whose root `task` supplies the structure reviewer. Configure one `choose-agent` branch for the dependency reviewer, with its task port bound to the structure reviewer's original result. Select the complete packaged references `ergora-structure-reviewer@1.0.3` and `ergora-dependency-reviewer@1.0.2` in those roles. The root task supplies the original `input_id`, `candidate_id`, `candidate_import` and `pyproject_excerpt` as strings. The consultation asks whether an eager import makes `temporalio` required by the standalone CLI installation.
+Use `--packaging-consultation` with `--recoverable` and the original `--pause-before-route` instance. Freeze a graph whose root `task` supplies the structure reviewer. Configure one `choose-agent` branch for the dependency reviewer, with its task port bound to the structure reviewer's original result. Select the complete packaged references `ergora-structure-reviewer@1.0.4` and `ergora-dependency-reviewer@1.0.2` in those roles. The root task supplies the original `input_id`, `candidate_id`, `candidate_import` and `pyproject_excerpt` as strings. The consultation asks whether an eager import makes `temporalio` required by the standalone CLI installation.
 
 Approve the original route checkpoint through `resume-graph`. The graph checks the request against the frozen question and confirms the original input, prompt and result before recording the request and reserving the specialist. The specialist receives the selected fields and stable request ID. The graph confirms the matching original specialist evidence and records its decision before making dependent output available. Read `packaging_consultation` in `inspect-graph` to see the issued request and verified reply decision alongside the original leaf receipts. When a completed graph's reply receipt is missing, inspection reports the consultation as missing and still shows the historical graph and leaf outcomes. The original specialist result is also readable via `inspect-run`. The original graph deadline and STOP apply to the request, specialist and dependent output.
 
 ### Read original fixed verification evidence
 
-For a Workflow v2 graph with a `verify-evidence` node, run the same command with the registered project. Supply the original fixed-verify locator through the declared root input. Use the original verify job's activity scheduling event ID, candidate SHA and receipt SHA256. This input example assumes the graph declares `source`. [Read original job receipts](../../development/run-and-recover.md#read-original-job-receipts-and-text-evidence)
+For a Workflow graph with a `verify-evidence` node, run the same command with the registered project. Supply the original fixed-verify locator through the declared root input. Use the original verify job's activity scheduling event ID, candidate SHA and receipt SHA256. This input example assumes the graph declares `source`. [Read original job receipts](../../development/run-and-recover.md#read-original-job-receipts-and-text-evidence)
 
 ```json
 {
@@ -151,11 +151,11 @@ Replace the placeholders and example event ID with values from the original run.
 
 ### Gate an advisory review on a completed fixed check
 
-On Linux/WSL2, create a Workflow v2 root with a `verify-fixed-check` gate and exactly one shipped `ergora-correctness-review@1.0.3` child. The child depends on the gate and forwards the root `task` unchanged. Add this fragment to the root definition with its own identity, description, resources, read-only permissions and limits. The `engineering-review` preset installs the pinned child. [Freeze the exact graph manifest](#save-and-share-a-complete-composition)
+On Linux/WSL2, create a Workflow root with a `verify-fixed-check` gate and exactly one shipped `ergora-correctness-review@1.0.4` child. The child depends on the gate and forwards the root `task` unchanged. Add this fragment to the root definition with its own identity, description, resources, read-only permissions and limits. The `engineering-review` preset installs the pinned child. [Freeze the exact graph manifest](#save-and-share-a-complete-composition)
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "inputs": ["task", "check"],
   "outputs": {
     "proof": {"node": "verify", "output": "result"},
@@ -165,8 +165,8 @@ On Linux/WSL2, create a Workflow v2 root with a `verify-fixed-check` gate and ex
     {"id": "verify", "operation": "verify-fixed-check", "depends_on": [],
      "inputs": {"source": {"input": "check"}}},
     {"id": "correctness", "ref": {
-       "kind": "workflow", "id": "ergora-correctness-review", "version": "1.0.2",
-       "digest": "f7b5e13770fd64d54b9fe8380e8c70f49b2f6ce140168f2a6eb5cf9e0f4d0ae7"
+       "kind": "workflow", "id": "ergora-correctness-review", "version": "1.0.4",
+       "digest": "79bc931c3be6088a0ae48feceb4204058b98826808f5f6b5361a99e4bb0677e4"
      }, "depends_on": ["verify"], "inputs": {"task": {"input": "task"}}}
   ]
 }
@@ -223,11 +223,11 @@ The original executor retains the fixed-check Job's execution, stop and cleanup 
 
 ### Choose a follow-up Agent
 
-Use the fragment in a Workflow v2 `workflow.json` with ID `conditional-review` and version `1.0.0`. Keep the usual root description, resources, read-only permissions and limits. Replace each example `ref` with an imported Agent's exact ID, version and bundle digest. Give the analyzer instructions for choosing `structure`, `dependency` or `none` in `artifacts.route`. Both reviewers take the root task as input. [Agent definitions](../agents.md#create-and-modify-definitions) · [Routing contract](contracts.md#conditional-agent-routing)
+Use the fragment in a `workflow.json` (`schema_version: 1`) with ID `conditional-review` and version `1.0.0`. Keep the usual root description, resources, read-only permissions and limits. Replace each example `ref` with an imported Agent's exact ID, version and bundle digest. Give the analyzer instructions for choosing `structure`, `dependency` or `none` in `artifacts.route`. Both reviewers take the root task as input. [Agent definitions](../agents.md#create-and-modify-definitions) · [Routing contract](contracts.md#conditional-agent-routing)
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "inputs": ["task"],
   "outputs": {"findings": {"node": "gather", "output": "result"}},
   "nodes": [
@@ -291,7 +291,7 @@ ergora workflow install-preset optimization-report
 ergora workflow install-preset pretraining-review
 ergora workflow install-preset posttraining-review
 ergora workflow install-preset engineering-review
-ergora workflow show ergora-large-change-template 1.1.11 --material
+ergora workflow show ergora-large-change-template 1.1.12 --material
 ergora workflow agents show ergora-server-implementer 2.0.3 --material
 ```
 
@@ -303,18 +303,18 @@ The [evidence-report author](../../review/evidence-reports.md) provides an indep
 
 |Composition|Root ID/version|Default relationships and supported use|
 |---|---|---|
-|repository-governance|`ergora-governance-template@1.1.9`|Shared module/validation/coordinator inventory and planning → parallel knowledge-mapping and architecture-regression work → trusted integrate/verify and three reviews; 11 model slots|
-|large-change|`ergora-large-change-template@1.1.11`|Shared module/validation/coordinator inventory and planning → current contract → parallel server/client work → integration validation → trusted integrate/verify and three reviews; 13 model slots|
-|training-optimization|`ergora-training-proposal@4.2.17`|Read-only proposal with checked FlowMap delivery to profile, independent design, kernel assessment and measurement review. Supports the standalone handoff and explicit leaf calls. [Proposal inputs and original evidence](../../training/proposals.md#organize-complete-proposals-around-bottlenecks)|
-|refactoring|`ergora-refactoring-template@1.3.9`|Shared module/validation/coordinator inventory and planning → serial rewrite/compatibility work → trusted integrate/verify and three reviews; 11 model slots, large-change formal task type, definition8/input12|
-|optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.2`|Limited symptom/compatible-reader specialist plus local test design and measurement proposal; actual profile collection stays with its original owner|
+|repository-governance|`ergora-governance-template@1.1.10`|Shared module/validation/coordinator inventory and planning → parallel knowledge-mapping and architecture-regression work → trusted integrate/verify and three reviews; 11 model slots|
+|large-change|`ergora-large-change-template@1.1.12`|Shared module/validation/coordinator inventory and planning → current contract → parallel server/client work → integration validation → trusted integrate/verify and three reviews; 13 model slots|
+|training-optimization|`ergora-training-proposal@4.2.18`|Read-only proposal with checked FlowMap delivery to profile, independent design, kernel assessment and measurement review. Supports the standalone handoff and explicit leaf calls. [Proposal inputs and original evidence](../../training/proposals.md#organize-complete-proposals-around-bottlenecks)|
+|refactoring|`ergora-refactoring-template@1.3.10`|Shared module/validation/coordinator inventory and planning → serial rewrite/compatibility work → trusted integrate/verify and three reviews; 11 model slots, large-change formal task type, composed `schema_version: 1` task definition|
+|optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.3`|Limited symptom/compatible-reader specialist plus local test design and measurement proposal; actual profile collection stays with its original owner|
 |training-flow-map|`ergora-training-flow-map`|Read-only `root/map` separately produces algorithm/execution dependency maps, state lifecycles and falsifiable redundancy hypotheses; no automatic downstream specialist or training execution|
 |evidence-report|`ergora-evidence-report`|Read-only `root/author` produces Markdown/static HTML reports bound to sources; preserves original evidence, run records and independent review/release|
 |optimization-report|`ergora-optimization-report`|Same read-only author interface, with dedicated optimization Skill and full template context: source flow/redundancy → comparable results → diagnosis/decisions; explicitly supplied evidence only|
-|pretraining-review|`ergora-pretraining-review` 1.1.8|Original general three-way review alongside a pretraining specialist, required/all-join; all four leaves inherit shared backend guidance; the domain leaf can be called independently|
-|posttraining-review|`ergora-posttraining-review` 1.1.8|Original general three-way review alongside a posttraining specialist, required/all-join; all four leaves inherit shared backend guidance; the domain leaf can be called independently|
+|pretraining-review|`ergora-pretraining-review` 1.1.9|Original general three-way review alongside a pretraining specialist, required/all-join; all four leaves inherit shared backend guidance; the domain leaf can be called independently|
+|posttraining-review|`ergora-posttraining-review` 1.1.9|Original general three-way review alongside a posttraining specialist, required/all-join; all four leaves inherit shared backend guidance; the domain leaf can be called independently|
 
-The `engineering-review` catalog imports `ergora-delivery-review@1.2.8` plus optional performance/resource-lifecycle/dependency/security/measurement reviewers. Its default remains three core branches. The [five-member revision example](../../../examples/composition/pr-review-selected/README.md) selects performance and resource lifecycle before freeze, keeps every selected member required and documents full source inputs, readonly permissions, model floors and supervisor follow-up handoff. Independent source calls run one leaf each; the source report requires all declared leaves. Formal development uses its existing ReviewDAG, candidate, fixed call slots, original clock and cleanup owners. All training-root domain/general leaves inherit their own outer root reporting contract; full response compliance is read separately from schema/decision coverage.
+The `engineering-review` catalog imports `ergora-delivery-review@1.2.9` plus optional performance/resource-lifecycle/dependency/security/measurement reviewers. Its default remains three core branches. The [five-member revision example](../../../examples/composition/pr-review-selected/README.md) selects performance and resource lifecycle before freeze, keeps every selected member required and documents full source inputs, readonly permissions, model floors and supervisor follow-up handoff. Independent source calls run one leaf each; the source report requires all declared leaves. Formal development uses its existing ReviewDAG, candidate, fixed call slots, original clock and cleanup owners. All training-root domain/general leaves inherit their own outer root reporting contract; full response compliance is read separately from schema/decision coverage.
 
 The supervisor selects members and dependencies before freezing. In development, assign each approved work unit to a named owner with a write scope, dependencies and acceptance criteria. In PR review, select reviewers by applicable scope and required evidence. Dispatch authorized ready work. Record the owner, state, affected files, blocker, next step and original Job or run IDs in the durable task list within existing write authority. Reconcile an external Job by its original identity after session loss. Retain formal owner approvals, the frozen candidate, grants, budgets, deadlines, STOP and cleanup. For training optimization staffing, use the [optimization Skill](../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision).
 

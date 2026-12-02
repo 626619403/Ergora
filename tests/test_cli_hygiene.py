@@ -1,0 +1,212 @@
+"""CLI hygiene regressions for broken pipes, readonly-tools flags, and portable subcommands."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ergora.agents import graphs
+from ergora.interfaces import cli
+from ergora.operations import tools
+
+
+class _BrokenPipeStream(io.StringIO):
+    def write(self, s: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def _run_with_closed_stdout_pipe(command: list[str]) -> tuple[int, str]:
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "ergora", *command],
+            stdout=write_fd,
+            stderr=subprocess.PIPE,
+            env=dict(os.environ),
+        )
+    finally:
+        os.close(write_fd)
+    assert process.stderr is not None
+    try:
+        stderr = process.stderr.read().decode("utf-8", errors="replace")
+        returncode = process.wait(timeout=15)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        process.stderr.close()
+    return returncode, stderr
+
+
+@pytest.mark.parametrize("command", (["tools", "list"], ["workflow", "presets"]))
+def test_cli_piped_stdout_handles_broken_pipe_cleanly(command: list[str]) -> None:
+    process = subprocess.Popen(
+        [sys.executable, "-m", "ergora", *command],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(os.environ),
+    )
+    assert process.stdout is not None and process.stderr is not None
+    try:
+        lines = [process.stdout.readline() for _ in range(3)]
+        assert any(lines)
+        process.stdout.close()
+        stderr = process.stderr.read().decode("utf-8", errors="replace")
+        returncode = process.wait(timeout=15)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        process.stderr.close()
+
+    assert returncode == 0, f"Unexpected exit code {returncode} with stderr={stderr!r}"
+    assert stderr == "", f"Broken pipe emitted unexpected stderr: {stderr!r}"
+
+
+@pytest.mark.parametrize("command", (["--help"], ["workflow", "--help"]))
+def test_cli_help_with_closed_stdout_pipe_exits_cleanly(command: list[str]) -> None:
+    returncode, stderr = _run_with_closed_stdout_pipe(command)
+    assert returncode == 0, f"Unexpected exit code {returncode} with stderr={stderr!r}"
+    assert stderr == "", f"Help broken pipe emitted unexpected stderr: {stderr!r}"
+
+
+def test_cli_main_catches_in_process_broken_pipe_without_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = _BrokenPipeStream()
+    monkeypatch.setattr(sys, "stdout", broken)
+    assert cli.main(["tools", "list"]) == 0
+    assert sys.stdout is broken
+    assert capsys.readouterr().err == ""
+
+
+def test_cli_main_does_not_swallow_handler_broken_pipe_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    silenced: list[tuple[Any, Any]] = []
+    original_stdout = sys.stdout
+
+    def fail_socket() -> dict[str, Any]:
+        raise BrokenPipeError("socket peer reset")
+
+    monkeypatch.setattr(tools, "catalog", fail_socket)
+    monkeypatch.setattr(cli, "_silence_broken_stream", lambda stream, proc: silenced.append((stream, proc)))
+
+    assert cli.main(["tools", "list"]) == 2
+    captured = capsys.readouterr()
+    assert "ERROR:" in captured.err and "socket peer reset" in captured.err
+    assert silenced == []
+    assert sys.stdout is original_stdout
+
+
+def test_cli_main_handles_broken_stderr_when_reporting_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_command() -> dict[str, Any]:
+        raise ValueError("simulated failure")
+
+    monkeypatch.setattr(tools, "catalog", fail_command)
+    monkeypatch.setattr(sys, "stderr", _BrokenPipeStream())
+    assert cli.main(["tools", "list"]) == 2
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["run", "re"])
+    assert exited.value.code == 2
+
+
+@pytest.mark.parametrize("operation", ("check-input", "run-input"))
+@pytest.mark.parametrize("mode", ("text-only", "readonly-tools", "task-mcp"))
+def test_workflow_leaf_cli_accepts_supported_modes(operation: str, mode: str) -> None:
+    command_parser = cli.parser()
+    parsed = command_parser.parse_args(["workflow", operation, "demo", "input-dir", "--mode", mode])
+    assert parsed.mode == mode
+
+    default_parsed = command_parser.parse_args(["workflow", operation, "demo", "input-dir"])
+    assert default_parsed.mode == "text-only"
+
+
+@pytest.mark.parametrize("operation", ("check-input", "run-input"))
+def test_workflow_leaf_cli_rejects_unknown_mode(operation: str) -> None:
+    with pytest.raises(SystemExit) as exited:
+        cli.parser().parse_args(["workflow", operation, "demo", "input-dir", "--mode", "invalid-mode"])
+    assert exited.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ("text-only", "readonly-tools"))
+def test_workflow_run_cli_accepts_readonly_modes_and_rejects_unsupported(mode: str) -> None:
+    command_parser = cli.parser()
+    base = [
+        "workflow", "run", "demo", "manifest.json",
+        "--manifest-digest", "a" * 64,
+        "--inputs", "inputs.json",
+        "--directory", "out-dir",
+        "--max-prompt-bytes", "1024",
+    ]
+    assert command_parser.parse_args(base).mode == "text-only"
+    assert command_parser.parse_args([*base, "--mode", mode]).mode == mode
+
+    with pytest.raises(SystemExit) as exited:
+        command_parser.parse_args([*base, "--mode", "task-mcp"])
+    assert exited.value.code == 2
+
+
+def test_workflow_run_forwards_selected_mode_to_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inputs_file = tmp_path / "inputs.json"
+    inputs_file.write_text(json.dumps({"task": "inspect"}), encoding="utf-8")
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text("{}", encoding="utf-8")
+    base = [
+        "--home", str(tmp_path / "home"), "workflow", "run", "demo", str(manifest_file),
+        "--manifest-digest", "a" * 64,
+        "--inputs", str(inputs_file),
+        "--directory", str(tmp_path / "run-out"),
+        "--max-prompt-bytes", "1024",
+    ]
+
+    recorded_modes: list[str] = []
+
+    def fake_run_graph_with_mode(*_args: Any, mode: str, **_kwargs: Any) -> dict[str, Any]:
+        recorded_modes.append(mode)
+        return {"status": "succeeded", "mode": mode}
+
+    monkeypatch.setattr(graphs, "run_graph", fake_run_graph_with_mode)
+    assert cli.main(base) == 0
+    assert json.loads(capsys.readouterr().out)["mode"] == "text-only"
+    assert cli.main([*base, "--mode", "readonly-tools"]) == 0
+    assert json.loads(capsys.readouterr().out)["mode"] == "readonly-tools"
+    assert recorded_modes == ["text-only", "readonly-tools"]
+
+
+def test_portable_workflow_subcommands_use_request_names_and_retire_v2() -> None:
+    command_parser = cli.parser()
+    converted = command_parser.parse_args(
+        ["workflow", "convert-request", "--request", "req.json", "--out-dir", "out", "--project-id", "demo"]
+    )
+    assert converted.command == "compiler"
+    assert converted.operation == "convert-request"
+    assert converted.project_id == "demo"
+
+    exported = command_parser.parse_args(
+        ["workflow", "export-request", "--compiled", "compiled.json", "--out", "req.json"]
+    )
+    assert exported.command == "compiler"
+    assert exported.operation == "export-request"
+
+    bundle_export = command_parser.parse_args(["workflow", "export", "wf-id", "1.0.0", "dest"])
+    assert bundle_export.command == "workflow"
+    assert bundle_export.operation == "export"
+
+    for retired in ("convert-v2", "export-v2"):
+        with pytest.raises(SystemExit) as exited:
+            command_parser.parse_args(["workflow", retired])
+        assert exited.value.code == 2

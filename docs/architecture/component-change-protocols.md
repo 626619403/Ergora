@@ -23,9 +23,9 @@ For behavior-preserving reorganization, retain configuration, persistent formats
 
 ## Agents and external sources
 
-The shared Agent backend interface is [AgentBackend](../../src/ergora/agents/backends.py); that file's `_BACKENDS` and `for_binding` own selection. [agents](../../src/ergora/agents/invocation.py) calls the same interface and owns result schemas and process results. To extend an actual backend:
+The shared Agent backend interface is [AgentBackend](../../src/ergora/agents/backend_adapters/base.py). The backend registry in `agents/backends.py` owns selection. [agents](../../src/ergora/agents/invocation.py) calls the same interface and owns result schemas and process results. To extend an actual backend:
 
-1. Implement native commands, stdin, result extraction, diagnostics, and actually supported modes. If archiving or continuation is supported, add original session identity and resource recovery under the interface. When [CommandBackend](../../src/ergora/agents/backends.py)'s `stage-json` already satisfies the requirement, use the existing configurable command entry first.
+1. Implement native commands, stdin, result extraction, diagnostics, and actually supported modes. If archiving or continuation is supported, add original session identity and resource recovery under the interface. When [CommandBackend](../../src/ergora/agents/backend_adapters/command.py)'s `stage-json` already satisfies the requirement, use the existing configurable command entry first.
 2. Register in the family factory and, where needed, declare configuration/role capabilities and platform support in the [component catalog](../../src/ergora/data/components.json); optional SDKs still belong in extras or separate tool environments. `agents`, task scheduling, CLI, and pages continue to call the shared interface, without adding another dispatch path by new backend name.
 3. Validate changed modes at the actual construction/protocol seams of existing [Agent tests](../../tests/test_agents.py), covering real failures rather than only literal argv assertions. Record `available`, credential presence, mode admission, actual invocation, and business acceptance separately; unsupported modes fail explicitly. Different-backend review is a preference, and fallbacks retain actual reasons.
 

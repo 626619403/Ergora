@@ -2,9 +2,9 @@
 
 [English](../../architecture/framework-tour.md) · 简体中文 · [文档索引](../../README.zh-CN.md) · [架构合同](current.md)
 
-Ergora（`0.1.0` 初始开源版本）是一个面向项目绑定专项 Agent、工作流组合、正式软件交付、训练实验以及可复用改进的控制平面。定义描述可复用行为；每次操作都会冻结自身输入、校验执行权限，并在其原始身份下产出证据。
+Ergora `0.2.0` 是一个面向项目绑定专项 Agent、工作流组合、正式软件交付、训练实验以及可复用改进的控制平面。定义描述可复用行为；每次操作都会冻结自身输入、校验执行权限，并在其原始身份下产出证据。
 
-本导览覆盖当前的 `0.1.0` 架构以及在 `portability.yml`、`quality-gates.yml` 与独立的 `campaign-temporal.yml` 中强制执行的静态治理门禁（全仓 Ruff 深规则、Pyright `standard` 目标、AST 权威写所有权门禁、包环棘轮以及公共卫生与保密门禁；详见[测试与 CI](testing.md)）。下文中的历史线上控制引用保留其原始发布提交（例如 `ea8838b0dba3fb75ce64a6ae44e4540f438ada78` 以及位于 `b62fa02` 的日常 CLI 与控制台核验）。本地定义库拥有各自的修订身份。[原始 Portability 运行记录](https://github.com/inferiorMouse/Ergora/actions/runs/46358670705/attempts/1) · [交付与日常启用](../PLAN.md)
+本导览覆盖当前的 `0.2.0` 架构以及在 `portability.yml`、`quality-gates.yml` 与独立的 `campaign-temporal.yml` 中强制执行的静态治理门禁（全仓 Ruff 深规则、Pyright `standard` 目标、AST 权威写所有权门禁、包环棘轮以及公共卫生与保密门禁；详见[测试与 CI](testing.md)）。下文中的历史线上控制引用保留其原始发布提交（例如 `ea8838b0dba3fb75ce64a6ae44e4540f438ada78` 以及位于 `b62fa02` 的日常 CLI 与控制台核验）。本地定义库拥有各自的修订身份。[原始 Portability 运行记录](https://github.com/inferiorMouse/Ergora/actions/runs/46358670705/attempts/1) · [交付与日常启用](../PLAN.md)
 
 ## 系统全貌
 
@@ -51,7 +51,7 @@ flowchart TB
   Select --> Improve["复盘与 Skill 评价<br/>improvement"]
 
   Check --> CheckJob["已登记执行器<br/>原固定检查 Job"]
-  Graph --> GraphProof["离线 inspect-graph<br/>已保存恢复与历史 Agent 证据"]
+  Graph --> GraphProof["离线 run graph inspect<br/>已保存恢复与历史 Agent 证据"]
   Graph -->|仅所选路径等待| Choice["可选监督检查点<br/>原始建议与可选分支"]
   Choice -. "已保存决定" .-> GraphProof
   Choice -. "后续或显式选择" .-> Specialist["单个冻结 Agent 分支<br/>原始时钟与 STOP"]
@@ -69,7 +69,7 @@ flowchart TB
   CandidateRead -. "已核验证据" .-> GraphProof
   Graph --> FlowMap["训练提案<br/>性能剖析前核验 FlowMap"]
   FlowMap -. "原生产者或阻塞" .-> GraphProof
-  Graph -. "Agent 图、已存证明或中断等待" .-> Resume["可选 resume-graph<br/>获取原锁并检查已存截止点"]
+  Graph -. "Agent 图、已存证明或中断等待" .-> Resume["可选 run graph recover<br/>获取原锁并检查已存截止点"]
   Resume --> GraphProof
   Session --> Turn["原叶结果或 Codex 轮次<br/>分派与原生观察"]
   Dev -. "显式准备选择" .-> CaseLeaf["单个冻结准备叶节点<br/>如要求则在首次意图时检查现行案例<br/>按已存意图重放"]
@@ -190,7 +190,7 @@ flowchart TB
 
 “新建模板”会预选随包六阶段图，其余随包图与精确已保存版本为平级选项。选定起始模板后，会在其目标 ID 与版本下打开可编辑草稿。正式任务准入则会单独检查已发布的图与显式选定的路径。[选择起始模板并保存模板](../definitions/workflows/revisions.md)
 
-只读命令 `composition plan-revisions` 接受精确的已发布替换项以及受影响父级的显式版本，按所选授权校验候选根，并按依赖顺序返回每个完整的父级草稿及其经校验摘要。发布使用 `composition revise`。[基于已发布替换项准备父级草稿](../definitions/workflows/revisions.md)
+只读命令 `workflow plan-revisions` 接受精确的已发布替换项以及受影响父级的显式版本，按所选授权校验候选根，并按依赖顺序返回每个完整的父级草稿及其经校验摘要。发布使用 `workflow revise`。[基于已发布替换项准备父级草稿](../definitions/workflows/revisions.md)
 
 定义预览中的可选路径检查接受所选独立图输入、完整正式任务定义或已准备叶节点。CLI、HTTP 与控制台会展示来自原始执行门禁的静态准入结果及必需绑定；当门禁定位到具体实例时，拒绝信息会明确指出受影响的实例。路径事实保留图与 manifest 身份，而实时就绪度保持 `not_queried`。[检查所选执行路径](../definitions/workflows/compose.md) · [预览入口](../../../src/ergora/interfaces/composition_preview.py)
 
@@ -198,28 +198,28 @@ flowchart TB
 
 `ergora workflow run` 按摘要选定一份完整 manifest、精确根输入以及一个全新运行目录。只读、`text-only` Agent 叶节点在依赖满足且项目、根与祖先并发限额均有余量时启动；即使无关分支仍在运行，已就绪的后继也可开始执行。图协调者在分派前预留每次原始尝试；默认情况下，失败会阻断新分派，全局 STOP 与到期会阻断分派并排空归属的原调用。嵌套工作流通过声明端口传值，`all-join` 按精确实例路径收集输出。[图命令与限额](../definitions/workflows/compose.md) · [图运行器](../../../src/ergora/agents/graphs.py)
 
-对于由 Agent、Workflow 与普通端口 `all-join` 构成的独立 Workflow v2 图，根工作流可在 `completion.continue_after_failure` 中显式指定直接 Agent 节点，并声明 `optional_outputs`。经核验的原始正常非零退出（退出码 1–255）会阻塞强依赖节点，但允许独立分支在同一截止时间内继续完成。图会保留原始失败，并在 `unavailable_outputs` 中记录受阻的可选端口；整图成功仍要求产出全部必选输出。其余失败、全局 STOP 与到期仍会阻断新工作。[声明的分支失败策略](../definitions/workflows/compose.md)
+对于由 Agent、Workflow 与普通端口 `all-join` 构成的独立 Workflow 图，根工作流可在 `completion.continue_after_failure` 中显式指定直接 Agent 节点，并声明 `optional_outputs`。经核验的原始正常非零退出（退出码 1–255）会阻塞强依赖节点，但允许独立分支在同一截止时间内继续完成。图会保留原始失败，并在 `unavailable_outputs` 中记录受阻的可选端口；整图成功仍要求产出全部必选输出。其余失败、全局 STOP 与到期仍会阻断新工作。[声明的分支失败策略](../definitions/workflows/compose.md)
 
 - `choose-agent` 读取经核验的分析器结果，并在任何后续分派前记录决定。其类型化路由选择一个已声明的同级 Agent 或 `none`。`all-join` 携带所选分支的原始结果，并为未走分支记录显式跳过状态。[路由合同](../definitions/workflows/contracts.md)
-- 操作者可通过 `run-graph --recoverable --pause-before-route` 选择单个冻结的 `choose-agent` 实例。专家建议会在预留前暂停该路由，协调者继续在原始授权、并发限额与截止时间内推进依赖就绪的独立工作，待可运行工作落定后返回 `awaiting_route_decision`。在同一检查点摘要下，`resume-graph` 可接受 `follow-up`、`finish`，或配合 `--route-branch` 指定一个合格普通冻结 Agent 实例的 `select`。检查点同时保留分析器建议与已保存的操作者决定，分派沿用原所有者锁、时钟与 STOP 屏障。若建议为 `none`，选择器会自动完成。[决定是否执行建议后续](../definitions/workflows/compose.md)
+- 操作者可通过 `workflow run --recoverable --pause-before-route` 选择单个冻结的 `choose-agent` 实例。专家建议会在预留前暂停该路由，协调者继续在原始授权、并发限额与截止时间内推进依赖就绪的独立工作，待可运行工作落定后返回 `awaiting_route_decision`。在同一检查点摘要下，`run graph recover` 可接受 `follow-up`、`finish`，或配合 `--route-branch` 指定一个合格普通冻结 Agent 实例的 `select`。检查点同时保留分析器建议与已保存的操作者决定，分派沿用原所有者锁、时钟与 STOP 屏障。若建议为 `none`，选择器会自动完成。[决定是否执行建议后续](../definitions/workflows/compose.md)
 - Python 入口 `ergora.agents.graphs.run_graph` 在准入处于选定路由暂停点的可恢复父图时，可通过 `fixed_follow_up=PinnedFixedReview(...)` 固定一个固定检查审查子图。在 CLI 或 HTTP 路径预览中选择相同的 `fixed_follow_up` 可校验冻结分支、manifest、授权、输入与输出投影；报告展示其绑定关系，并在子图专属拒绝时保留原子图实例。执行需要通过 `follow-up` 批准原建议，并在原授权、截止时间与 STOP 屏障下实时校验通过的原 Job 回执。父图恢复会印证已保存的子图预留、原尝试、验证证明与命名输出；未完成的子图保持未解决状态。[Python 固定后续](../definitions/workflows/compose.md) · [所选路径预览](../definitions/workflows/compose.md) · [预览绑定](../../../src/ergora/interfaces/composition_preview.py#L35)
-- `--packaging-consultation` 复用原监督检查点，就独立 CLI 中的急切（eager）Temporal 导入提出一项固定咨询问题，并固定完整的 `ergora-structure-reviewer@1.0.3` 与 `ergora-dependency-reviewer@1.0.2` 引用。图在发出限定请求并在原截止时间与 STOP 下接受匹配回复之前，先校验原 Agent 的输入、prompt 与结果。不合要求的回复会阻塞下游输出，同时保持专家的原始结果可读。`inspect-graph` 可在原图身份下读取请求与回复证据。[确认单次打包咨询](../definitions/workflows/compose.md)
+- `--packaging-consultation` 复用原监督检查点，就独立 CLI 中的急切（eager）Temporal 导入提出一项固定咨询问题，并固定完整的 `ergora-structure-reviewer@1.0.4` 与 `ergora-dependency-reviewer@1.0.2` 引用。图在发出限定请求并在原截止时间与 STOP 下接受匹配回复之前，先校验原 Agent 的输入、prompt 与结果。不合要求的回复会阻塞下游输出，同时保持专家的原始结果可读。`run graph inspect` 可在原图身份下读取请求与回复证据。[确认单次打包咨询](../definitions/workflows/compose.md)
 - `verify-evidence` 从声明的根输入接收一个精确的原固定验证定位符。原生读取器使用已登记的参考安装、原 Temporal History 与 Job 产物来校验候选、回执、完整检查结果与进程记录。单次候选证据读取可与依赖就绪的 Agent 并行等待；图在暴露节点输出前先保存原定位符与经核验结果，并在停止或到期时汇合原读取器。该验证 Job 的执行归属正式执行器。[验证回读](../definitions/workflows/compose.md)
 - `verify-fixed-check` 读取一个独立授权的固定检查 Job。面对 `queued` 或 `attempted` 状态的 Job，它可等待至原图截止时间与请求观察窗口中的较早者；原执行器始终拥有检查执行、停止与清理控制权。门禁要求在启动固定的正确性审查者之前，取得绑定到精确候选、审查材料包、冻结 manifest 与已准备任务的通过回执及确认清理。图会在 `proof` 中发布经核验的回执与报告身份，与独立的建议审查结果并列。[受固定检查门控的建议审查](../definitions/workflows/compose.md)
 
-在独立的 `ergora-training-proposal@4.2.17` 图中，profile 节点接收原始任务及其经检查的 FlowMap 与生产者身份。门禁会根据原始源码与基线摘要校验该映射；为空、缺失、格式错误、不匹配或超限的证据会在预留前阻塞 profile，同时保留独立的设计结果。`inspect-graph` 可结合原任务与生产者印证已保存的阻塞记录。[训练提案与原始证据](../training/proposals.md)
+在独立的 `ergora-training-proposal@4.2.18` 图中，profile 节点接收原始任务及其经检查的 FlowMap 与生产者身份。门禁会根据原始源码与基线摘要校验该映射；为空、缺失、格式错误、不匹配或超限的证据会在预留前阻塞 profile，同时保留独立的设计结果。`run graph inspect` 可结合原任务与生产者印证已保存的阻塞记录。[训练提案与原始证据](../training/proposals.md)
 
-运行中断后，`composition inspect-graph` 使用原目录与 manifest 摘要以只读方式打开现有控制数据库，报告已保存的图状态与尝试，以及观察到的原 Agent 输入、prompt 与结果身份。经印证的路由会与冻结分支和原分析器证据核对一致；已保存的验证引用会将原生回执标为 `not_queried`。
+运行中断后，`run graph inspect` 使用原目录与 manifest 摘要以只读方式打开现有控制数据库，报告已保存的图状态与尝试，以及观察到的原 Agent 输入、prompt 与结果身份。经印证的路由会与冻结分支和原分析器证据核对一致；已保存的验证引用会将原生回执标为 `not_queried`。
 
 对于可恢复运行，`recovery` 会报告已保存的授权、锁文件身份、时钟与停止观察，以及本地固定检查尝试与完成见证的绑定关系。协调者推进之后，匹配的完成记录可能与先前捕获的 `attempted` 进度一并出现。即使无法与当前宿主机启动状态比对，有效的已保存证据仍保持可读，`owner_activity` 保持 `unknown`。[图运行观察](../definitions/workflows/compose.md)
 
-对于 Linux / WSL2 上已回收的 `text-only` 图叶节点，`original_run.process_start` 可展示历史直接本地子进程的 PID、boot ID 与启动 ticks。原进程所有者在启动时采样该子进程，并在等待结束后返回采样；叶节点读取器会校验该采样与原运行、冻结输入及 prompt 的绑定关系。图层级的 `process_start` 与 `stop_and_cleanup` 字段保持 `unknown`。如需查看完整结果内容，请按精确原叶运行 ID 使用 `composition inspect-run`。[原叶节点回读](../definitions/workflows/leaf-calls.md)
+对于 Linux / WSL2 上已回收的 `text-only` 图叶节点，`original_run.process_start` 可展示历史直接本地子进程的 PID、boot ID 与启动 ticks。原进程所有者在启动时采样该子进程，并在等待结束后返回采样；叶节点读取器会校验该采样与原运行、冻结输入及 prompt 的绑定关系。图层级的 `process_start` 与 `stop_and_cleanup` 字段保持 `unknown`。如需查看完整结果内容，请按精确原叶运行 ID 使用 `run graph leaf`。[原叶节点回读](../definitions/workflows/leaf-calls.md)
 
-在 Linux / WSL2 上，包含只读 `text-only` Agent 叶节点、嵌套 Workflow、`all-join` 与 `choose-agent` 的图可在启动时通过 `run-graph --recoverable` 启用恢复。`resume-graph` 获取原锁并针对同一目录、控制主目录、宿主机启动实例与已保存截止时间校验准入，通过核验原预留与成功的 Agent 结果重构图端口。恢复过程依据分析器原始结果及（在监督检查点处的）已保存操作者决定推导出每次类型化选择；若路由记录缺失且其下游工作尚未准备或预留，协调者会在继续前基于上述证据重构该选择。只有此前未预留且已就绪的 Agent 叶节点才能启动；活动、已停止、终态或已过期的图，或任何未获证明的原 Agent 尝试，均会阻止恢复。[独立图恢复](../definitions/workflows/compose.md)
+在 Linux / WSL2 上，包含只读 `text-only` Agent 叶节点、嵌套 Workflow、`all-join` 与 `choose-agent` 的图可在启动时通过 `workflow run --recoverable` 启用恢复。`run graph recover` 获取原锁并针对同一目录、控制主目录、宿主机启动实例与已保存截止时间校验准入，通过核验原预留与成功的 Agent 结果重构图端口。恢复过程依据分析器原始结果及（在监督检查点处的）已保存操作者决定推导出每次类型化选择；若路由记录缺失且其下游工作尚未准备或预留，协调者会在继续前基于上述证据重构该选择。只有此前未预留且已就绪的 Agent 叶节点才能启动；活动、已停止、终态或已过期的图，或任何未获证明的原 Agent 尝试，均会阻止恢复。[独立图恢复](../definitions/workflows/compose.md)
 
 固定的正确性审查图可以携带已完成定位符，或对其独立授权的固定检查 Job 进行有界等待来启用恢复。当通过证明已持久化时，恢复会在首次门禁读取保存的截止点与图截止时间内重新校验；对于来自初始等待的证明，原生读取器使用捕获的回执与报告摘要对同一 Job 执行已完成查询，图保留原有的等待定位符与证明。
 
-协调者丢失后，存活的读取器仍可能持有原锁。待 `resume-graph` 获取锁后，若某个未完成等待的持久尝试与已保存的 `attempted` 进度匹配且尚无完成记录或下游工作，恢复可以继续该等待。原生读取器在原截止点与图截止时间下观察同一个已授权 Job；图会在准备审查者之前先持久化通过证明。原执行器始终保留对该 Job 的所有权。正式 `verify-evidence` 则采用常规独立执行。[受固定检查门控的图恢复](../definitions/workflows/compose.md)
+协调者丢失后，存活的读取器仍可能持有原锁。待 `run graph recover` 获取锁后，若某个未完成等待的持久尝试与已保存的 `attempted` 进度匹配且尚无完成记录或下游工作，恢复可以继续该等待。原生读取器在原截止点与图截止时间下观察同一个已授权 Job；图会在准备审查者之前先持久化通过证明。原执行器始终保留对该 Job 的所有权。正式 `verify-evidence` 则采用常规独立执行。[受固定检查门控的图恢复](../definitions/workflows/compose.md)
 
 ### 独立授权的固定检查
 
@@ -317,15 +317,15 @@ History 会核验 `due_at` 之前的原始 Signal 与通知检查完成。类型
 
 ### 原生 CLI 实现者调用
 
-在 Linux / WSL2 上，`agent run` 可在可信工作区中使用 `antigravity-cli`（`agy`）或 `deepseek-cli`（`dsh`）执行单次原生实现者调用。Ergora 会校验原工作目录以及该次调用的成功终态事件；结构化调用还会校验 Ergora 结果 schema。Antigravity 会请求其终端沙箱，DeepSeek 则选择无头 `workspace-write` 预设。可执行文件探针报告 `authentication: not_checked`；账号权限、生效沙箱权限、实际编辑内容与测试结果均需各自独立证据。[Antigravity CLI 与 DeepSeek CLI](../agents/backends.md)
+在 Linux / WSL2 上，`run agent run` 可在可信工作区中使用 `antigravity-cli`（`agy`）或 `deepseek-cli`（`dsh`）执行单次原生实现者调用。Ergora 会校验原工作目录以及该次调用的成功终态事件；结构化调用还会校验 Ergora 结果 schema。Antigravity 会请求其终端沙箱，DeepSeek 则选择无头 `workspace-write` 预设。可执行文件探针报告 `authentication: not_checked`；账号权限、生效沙箱权限、实际编辑内容与测试结果均需各自独立证据。[Antigravity CLI 与 DeepSeek CLI](../agents/backends.md)
 
 ### 单叶调用或原生项目会话
 
-`composition run-input` 显式运行单个已准入叶节点，并随已准备输入提供其前置证据。后端会校验所请求的模式；使用固定任务 MCP 时，会暴露冻结资源表并记录资源读取。后端准入、投递字节、实际阅读与模型质量属于彼此独立的观察。[叶调用](../definitions/workflows/leaf-calls.md)
+`workflow run-input` 显式运行单个已准入叶节点，并随已准备输入提供其前置证据。后端会校验所请求的模式；使用固定任务 MCP 时，会暴露冻结资源表并记录资源读取。后端准入、投递字节、实际阅读与模型质量属于彼此独立的观察。[叶调用](../definitions/workflows/leaf-calls.md)
 
-受限 DeepSeek 叶节点使用 DeepSeek Harness SDK。对于已完成的 `text-only` Chat Completions 叶节点，`composition inspect-run` 会对照原原生结果哈希与从 0 开始的 assistant 事件索引校验 `native_usage`，保留 SDK 的 token 字段（包括提供时的独立 input 与 cache-read 计数器）。SDK 对省略用量和显式零用量均返回全零计数器，此处统一呈现为 `zero_or_unreported`。非法的必选之外用量观察可保持不可用，同时已接受的叶结果依然可读。账单与工作流级总成本各有独立证据。[DeepSeek Harness 叶节点回读](../agents/deepseek-harness.md)
+受限 DeepSeek 叶节点使用 DeepSeek Harness SDK。对于已完成的 `text-only` Chat Completions 叶节点，`run graph leaf` 会对照原原生结果哈希与从 0 开始的 assistant 事件索引校验 `native_usage`，保留 SDK 的 token 字段（包括提供时的独立 input 与 cache-read 计数器）。SDK 对省略用量和显式零用量均返回全零计数器，此处统一呈现为 `zero_or_unreported`。非法的必选之外用量观察可保持不可用，同时已接受的叶结果依然可读。账单与工作流级总成本各有独立证据。[DeepSeek Harness 叶节点回读](../agents/deepseek-harness.md)
 
-普通原生项目会话使用该角色的原始工作区授权，并在会话启动时冻结角色、仓库、所选后端配置与上下文。当前持久原生会话路径运行在 Linux / WSL2 的 Codex 上。续跑须指定最新已停止父轮次、已保存的原生会话身份及稳定轮次意图。通过 `agent continue --wait-for-slot` 启用的调用方可在同一轮次超时内等待原会话槽位。CLI 与控制台按原会话、父轮次与意图读取同一回执。[项目会话](../operations/services.md)
+普通原生项目会话使用该角色的原始工作区授权，并在会话启动时冻结角色、仓库、所选后端配置与上下文。当前持久原生会话路径运行在 Linux / WSL2 的 Codex 上。续跑须指定最新已停止父轮次、已保存的原生会话身份及稳定轮次意图。通过 `run agent continue --wait-for-slot` 启用的调用方可在同一轮次超时内等待原会话槽位。CLI 与控制台按原会话、父轮次与意图读取同一回执。[项目会话](../operations/services.md)
 
 新的普通轮次须提供当前项目修订版本，并记录准入时核对的版本。无关绑定更新可以保留冻结的会话上下文；但对所选角色、登记或修正策略的有效改动会吊销原授权——即便随后恢复旧设置亦然。Campaign 接手方则保留原 Campaign 所冻结的授权。[原生会话权限](../operations/services.md) · [Campaign 接手方选择](../improvement/campaigns.md#授权单个本地-codex-接手方)
 
@@ -341,9 +341,9 @@ History 会核验 `due_at` 之前的原始 Signal 与通知检查完成。类型
 
 ## 从开发请求到可审查候选
 
-当交付需要经批准的计划、精确的 Git 候选与可信检查时，应选择正式任务路径。在 Definition8 中，`composition.native` 可在 `root` 处或转发任务和结果的受支持父级下显式选择一个六阶段实例。`development.application` 校验已登记仓库、基线、权限、预算及可选工单、记忆与 Skill 快照，再准备并创建冻结任务。显式提交通过 Input12 与 `PreparationDAGWorkflow` 完成，原 Temporal Run 负责管理各阶段。[正式任务路径选择](../definitions/workflows/compose.md)
+当交付需要经批准的计划、精确的 Git 候选与可信检查时，应选择正式任务路径。在组合任务定义（`schema_version: 1`）中，`composition.native` 可在 `root` 处或转发任务和结果的受支持父级下显式选择一个六阶段实例。`development.application` 校验已登记仓库、基线、权限、预算及可选工单、记忆与 Skill 快照，再准备并创建冻结任务。显式提交通过组合正式准入信封（`schema_version: 1`，`kind: "composition-task-admission"`）与 `PreparationDAGWorkflow` 完成，原 Temporal Run 负责管理各阶段。[正式任务路径选择](../definitions/workflows/compose.md)
 
-对于已准备且受预算约束的原生任务，控制台在提供首次创建操作前会核对原准备与预览摘要并读取原创建状态。`task preview` 在标准错误上报告该就绪状态，同时保持其静态 JSON 输出与退出码不变。当原创建处于待决、已发布或不确定状态时，`task creation` 按原任务 ID 读取该意图；当原预算阻塞发布时，`task preparation` 读取其回执。创建所有者在显式发布时会再次检查该预算。[正式任务页面](../development/tasks.md)
+对于已准备且受预算约束的原生任务，控制台在提供首次创建操作前会核对原准备与预览摘要并读取原创建状态。`run development preview` 在标准错误上报告该就绪状态，同时保持其静态 JSON 输出与退出码不变。当原创建处于待决、已发布或不确定状态时，`task creation` 按原任务 ID 读取该意图；当原预算阻塞发布时，`task preparation` 读取其回执。创建所有者在显式发布时会再次检查该预算。[正式任务页面](../development/tasks.md)
 
 受预算约束的正式任务可为处于 `task-mcp` 模式的单个只读准备 Agent 显式设置 `context.shared_case`。准备阶段将精确 Markdown 与来源引用冻结到所选叶节点的上下文资源中；冻结输入校验会将案例 ID 和修订号绑定到 Markdown front matter，并将摘要绑定到完整字节。当 `require_current: true` 时，创建所有者在保存首次意图期间会在案例库锁下重新校验修订号、摘要与有效性；为 `false` 时，首次创建使用准备阶段冻结的有效案例。`task resume-create` 会沿用原冻结案例重放已保存意图，即便该案例随后被修订或撤回亦然。[为准备 Agent 选择单个共享案例](../development/preparation.md)
 

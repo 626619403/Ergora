@@ -6,8 +6,10 @@ import json
 import os
 import signal
 import sys
+from contextlib import suppress
 from pathlib import Path
 from threading import current_thread, main_thread
+from typing import Any, cast
 
 import ergora.agents.backends as agent_backends
 import ergora.agents.invocation as agents
@@ -296,22 +298,22 @@ def _register_templates_parser(commands) -> None:
 def _register_compiler_parsers(operations) -> None:
     for name, flags in (
         ("compile", ("task", "package", "policy", "binding", "out")),
-        ("convert-v2", ("request", "out-dir")),
+        ("convert-request", ("request", "out-dir")),
         ("validate", ()),
-        ("export-v2", ("compiled", "out")),
+        ("export-request", ("compiled", "out")),
     ):
         operation = operations.add_parser(name, help={
             "compile": "Compile a portable task contract",
-            "convert-v2": "Convert a portable request",
+            "convert-request": "Convert a portable request",
             "validate": "Validate a compiled portable contract",
-            "export-v2": "Export a request from a compiled contract",
+            "export-request": "Export a request from a compiled contract",
         }[name])
         operation.set_defaults(command="compiler", compiler_flags=flags)
         for flag in flags:
             operation.add_argument("--" + flag, required=True)
         if name == "compile":
             operation.add_argument("--spec-out")
-        elif name == "convert-v2":
+        elif name == "convert-request":
             operation.add_argument("--project-id")
         elif name == "validate":
             operation.add_argument("compiled")
@@ -347,7 +349,7 @@ def _register_composition_execution_parsers(operations) -> None:
         operation.add_argument("project")
         operation.add_argument("directory", type=Path)
         operation.add_argument("--input-digest", help="Require this complete input digest before admission")
-        operation.add_argument("--mode", choices=("text-only", "task-mcp"), default="text-only")
+        operation.add_argument("--mode", choices=("text-only", "readonly-tools", "task-mcp"), default="text-only")
         operation.add_argument("--backend", choices=sorted({tool for choices in agents.CHOICES.values() for tool in choices}),
                                help="Registered Agent backend; unsupported role/mode/configuration fails admission")
         operation.add_argument("--model")
@@ -357,7 +359,7 @@ def _register_composition_execution_parsers(operations) -> None:
         operation.add_argument("--routing-profile",
                                help="Resolve the leaf backend from a built-in routing profile (e.g. hybrid-gemini-codex)")
         operation.add_argument("--allow-provider-switch", action="store_true",
-                               help="Explicitly authorize switching away from a Codex-only invocation_minimum (requires --backend-reason)")
+                               help="Explicitly authorize switching away from an agent's invocation_minimum backend/model (requires --backend-reason)")
         operation.add_argument("--backend-reason")
         operation.add_argument(
             "--codex-config",
@@ -379,6 +381,8 @@ def _register_composition_execution_parsers(operations) -> None:
     graph.add_argument("--inputs", type=Path, required=True, help="JSON object of the exact root input port values")
     graph.add_argument("--directory", type=Path, required=True, help="New directory for the original graph run and receipts")
     graph.add_argument("--max-prompt-bytes", type=int, required=True)
+    graph.add_argument("--mode", choices=("text-only", "readonly-tools"), default="text-only",
+                       help="Leaf execution mode for read-only workflow nodes")
     graph.add_argument("--timeout", type=int, default=300, help="Overall graph deadline in seconds")
     graph.add_argument(
         "--codex-config",
@@ -2145,16 +2149,17 @@ def _handle_composition_graph(args) -> int:
     handlers = {signum: signal.signal(signum, request_stop) for signum in (signal.SIGINT, signal.SIGTERM)}
     try:
         if args.operation == "run":
-            overrides = _read_utf8_json(args.backend_overrides) if args.backend_overrides is not None else None
             output = graphs.run_graph(
                 State(args.home), args.project, args.manifest, args.manifest_digest,
                 definition_bundles.parse_json(raw.decode("utf-8-sig"), "Workflow inputs", finite=True),
-                args.directory, args.max_prompt_bytes, args.timeout, codex_config=args.codex_config,
-                stop_requested=lambda: stopped, recoverable=args.recoverable,
-                pause_before_route=args.pause_before_route, packaging_consultation=args.packaging_consultation,
-                backend_overrides=overrides, use_project_bindings=args.use_project_bindings,
-                routing_profile=args.routing_profile, allow_provider_switch=args.allow_provider_switch,
-                backend_reason=args.backend_reason, allowed_tools=args.allow_tool)
+                args.directory, args.max_prompt_bytes, args.timeout,
+                stop_requested=lambda: stopped, mode=args.mode, codex_config=args.codex_config,
+                recoverable=args.recoverable, pause_before_route=args.pause_before_route,
+                packaging_consultation=args.packaging_consultation,
+                backend_overrides=_read_utf8_json(args.backend_overrides) if args.backend_overrides is not None else None,
+                use_project_bindings=args.use_project_bindings, routing_profile=args.routing_profile,
+                allow_provider_switch=args.allow_provider_switch, backend_reason=args.backend_reason,
+                allowed_tools=args.allow_tool)
         else:
             output = graphs.resume_graph(
                 args.home, args.project, args.directory, args.manifest_digest,
@@ -2685,6 +2690,124 @@ _COMMAND_HANDLERS = {
 }
 
 
+class _BrokenStdoutPipeError(Exception):
+    """Sentinel raised only when writing or flushing CLI stdout hits EPIPE."""
+
+
+class _GuardedStdout:
+    """Proxy sys.stdout so only stdout EPIPE converts to _BrokenStdoutPipeError."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, data: str) -> int:
+        try:
+            return self._stream.write(data)
+        except BrokenPipeError as error:
+            raise _BrokenStdoutPipeError() from error
+
+    def writelines(self, lines: Any) -> None:
+        try:
+            self._stream.writelines(lines)
+        except BrokenPipeError as error:
+            raise _BrokenStdoutPipeError() from error
+
+    def flush(self) -> None:
+        try:
+            self._stream.flush()
+        except BrokenPipeError as error:
+            raise _BrokenStdoutPipeError() from error
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+def _silence_broken_stream(stream: Any, process_stream: Any) -> None:
+    """Redirect a broken process stdio FD to os.devnull so shutdown flush stays quiet."""
+    if stream is None or stream is not process_stream:
+        return
+    try:
+        fd = stream.fileno()
+        devnull = os.open(os.devnull, os.O_WRONLY)
+    except (AttributeError, OSError, ValueError):
+        return
+    try:
+        with suppress(OSError):
+            os.dup2(devnull, fd)
+        with suppress(OSError):
+            stream.flush()
+    finally:
+        os.close(devnull)
+
+
+def _flush_stdout() -> None:
+    if sys.stdout is not None:
+        sys.stdout.flush()
+
+
+def _flush_stderr_safely() -> None:
+    if sys.stderr is None:
+        return
+    try:
+        sys.stderr.flush()
+    except BrokenPipeError:
+        _silence_broken_stream(sys.stderr, sys.__stderr__)
+
+
+def _write_stderr_error(message: str) -> None:
+    if sys.stderr is None:
+        return
+    try:
+        print(message, file=sys.stderr)
+        sys.stderr.flush()
+    except BrokenPipeError:
+        _silence_broken_stream(sys.stderr, sys.__stderr__)
+
+
+def _resolve_argv(command_parser: argparse.ArgumentParser, argv: list[str]) -> tuple[str, ...]:
+    try:
+        return resolve_command_argv(command_parser, argv).argv
+    except CommandCompletionError as error:
+        try:
+            command_parser.error(str(error))
+        except BrokenPipeError:
+            _silence_broken_stream(sys.stderr, sys.__stderr__)
+            raise SystemExit(2) from None
+        except SystemExit:
+            _flush_stderr_safely()
+            raise
+
+
+def _flush_exit_streams(original_stdout: Any) -> None:
+    try:
+        _flush_stdout()
+    except _BrokenStdoutPipeError:
+        _silence_broken_stream(original_stdout, sys.__stdout__)
+    _flush_stderr_safely()
+
+
+def _dispatch_parsed(command_parser: argparse.ArgumentParser, resolved_argv: tuple[str, ...]) -> int:
+    original_stdout = sys.stdout
+    if original_stdout is not None:
+        sys.stdout = cast(Any, _GuardedStdout(original_stdout))
+    try:
+        args = command_parser.parse_args(resolved_argv)
+        code = _COMMAND_HANDLERS[args.command](args)
+        _flush_stdout()
+        return code
+    except _BrokenStdoutPipeError:
+        _silence_broken_stream(original_stdout, sys.__stdout__)
+        return 0
+    except SystemExit:
+        _flush_exit_streams(original_stdout)
+        raise
+    except (ValueError, OSError, RuntimeError) as error:
+        _write_stderr_error(f"ERROR: {error}")
+        return 2
+    finally:
+        sys.stdout = original_stdout
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt":
         for stream in (sys.stdout, sys.stderr):
@@ -2694,13 +2817,5 @@ def main(argv: list[str] | None = None) -> int:
     if not argv and sys.stdin.isatty() and sys.stdout.isatty():
         return ui_cli.launch_default_tui()
     command_parser = parser()
-    try:
-        resolved = resolve_command_argv(command_parser, argv)
-    except CommandCompletionError as error:
-        command_parser.error(str(error))
-    args = command_parser.parse_args(resolved.argv)
-    try:
-        return _COMMAND_HANDLERS[args.command](args)
-    except (ValueError, OSError, RuntimeError) as error:
-        print(f"ERROR: {error}", file=sys.stderr)
-        return 2
+    resolved_argv = _resolve_argv(command_parser, argv)
+    return _dispatch_parsed(command_parser, resolved_argv)

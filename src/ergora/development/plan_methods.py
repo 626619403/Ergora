@@ -4,7 +4,7 @@ import json
 import re
 from typing import Any
 
-from .envelopes import identity
+from .envelopes import identity, is_composed_admission
 
 METHOD_BYTES = 2048
 METHODS_BYTES = 8192
@@ -23,7 +23,7 @@ def validate_methods(methods: Any) -> None:
 
 def addendum(document: dict, run_id: str, original_plan_sha256: Any, methods: Any) -> dict:
     validate_methods(methods)
-    if document.get('schema_version') != 12:
+    if not is_composed_admission(document):
         raise ValueError('Method addenda require the current budgeted native task')
     if (not isinstance(run_id, str) or not 1 <= len(run_id) <= 128 or run_id.strip() != run_id
             or not isinstance(original_plan_sha256, str) or re.fullmatch('[0-9a-f]{64}', original_plan_sha256) is None):

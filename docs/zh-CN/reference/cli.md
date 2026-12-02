@@ -2,7 +2,7 @@
 
 [English](../../reference/cli.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-本页汇总 Ergora `v0.1.0` 及 UI 扩展中的全部命令分组。运行 `ergora <分组> --help` 或 `ergora <分组> <子命令> --help` 可查看当前已安装二进制的完整参数。
+本页汇总 Ergora `v0.2.0` 及 UI 扩展中的全部命令分组。运行 `ergora <分组> --help` 或 `ergora <分组> <子命令> --help` 可查看当前已安装二进制的完整参数。
 
 ## 1. 全局参数与输出契约
 
@@ -12,7 +12,7 @@
 ergora [--version] [--home HOME] <command> [args...]
 ```
 
-- `--version`：打印当前已安装包版本（`0.1.0`）并以退出码 `0` 结束。
+- `--version`：打印当前已安装包版本（`0.2.0`）并以退出码 `0` 结束。
 - `--home HOME`：仅为本次命令覆盖 `ERGORA_HOME`（默认 `~/.local/share/ergora`）。
 
 命令各级都可以使用唯一前缀。例如 `ergora wo temp l` 会执行 `ergora workflow templates list`。当前缀匹配多个命令时，Ergora 会列出候选。
@@ -86,7 +86,7 @@ ergora [--version] [--home HOME] <command> [args...]
 
 | 命令 | 用途 | 关键参数 |
 |---|---|---|
-| `ergora workflow autopilot` | 通过可复用配置档、可插拔 `auto`/`human` 节点检查点与模板监管者自动运行工作流 | `profile`、`start`、`advance`、`status`、`runs`、`decide`、`stop`、`checkpoint`、`chat` |
+| `ergora workflow autopilot` | 通过可复用配置档、可插拔 `auto`/`human` 节点检查点与模板监管者自动运行工作流 | `profile`、`start`、`advance`、`status`、`events`、`runs`、`decide`、`stop`、`checkpoint`、`chat`、`handoff` |
 | `ergora workflow templates list` | 列出内置模板（`repository-governance`、`large-change`、`training-optimization`） | — |
 | `ergora workflow templates copy` | 将指定模板包及 `agent-contract.json` 复制到目标目录 | 模板 ID、目标目录 |
 | `ergora workflow templates agents` | 查看某模板所需的角色能力要求 | 模板 ID |

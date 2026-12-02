@@ -56,7 +56,7 @@ def _prepare_readonly_leaf(tmp_path: Path, *, name: str = "stage-leaf") -> tuple
     wf_instructions = "Coordinate a single readonly leaf."
     (wf_dir / "instructions.md").write_text(wf_instructions, encoding="utf-8", newline="\n")
     wf_doc = {
-        "schema_version": 2,
+        "schema_version": 1,
         "id": "stage-workflow",
         "version": "1.0.0",
         "description": "Controlled test workflow",
@@ -237,13 +237,14 @@ raise SystemExit(1)
     assert timing["timing_source"] == "live_stream"
     assert timing["stage_durations_available"] is True
     assert timing["terminal_stage"] == "startup_failed"
-    assert timing["terminal_error"] == "startup_failed: event turn.failed (see stdout.txt)"
+    assert timing["terminal_error"] == (
+        "startup_failed: event turn.failed: workspace routing discovery failed (see stdout.txt)"
+    )
     assert timing["error_reference"] == {
         "stage": "startup_failed",
         "event_type": "turn.failed",
         "output_files": ["stdout.txt"],
     }
-    assert "workspace routing discovery failed" not in json.dumps(timing)
     first_event = timing["stages"]["first_model_event"]
     assert first_event["event_type"] == "thread.started"
     assert first_event["turn_started_offset_seconds"] >= first_event["offset_seconds"]
@@ -253,9 +254,14 @@ raise SystemExit(1)
     assert timing["events"]["terminal_event"]["type"] == "turn.failed"
     assert timing["events"]["non_error_model_items"] == 0
 
-    raw_lines = (Path(run["output"]) / "stdout.txt").read_text(encoding="utf-8").splitlines()
+    output = Path(run["output"])
+    raw_lines = (output / "stdout.txt").read_bytes().splitlines(keepends=True)
     assert len(raw_lines) == 5
-    assert json.loads(raw_lines[-1])["type"] == "turn.failed"
+    assert raw_lines[-1] == b'{"type": "turn.failed", "error": {"message": "workspace routing discovery failed"}}\n'
+    observed = agent_runs.inspect_run(state, "demo", run["id"])["stage_timing"]
+    assert observed["available"] is True
+    assert observed["terminal_error"] == timing["terminal_error"]
+    assert observed["sha256"] == hashlib.sha256((output / "stage-timing.json").read_bytes()).hexdigest()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable fake codex driver")
@@ -961,17 +967,26 @@ def test_post_run_fallback_preserves_event_order_without_fabricating_durations(t
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable fake codex driver")
-def test_error_summary_never_echoes_raw_stderr_or_provider_free_text(tmp_path):
+@pytest.mark.parametrize(
+    "provider_message",
+    [
+        "CANARY_PROVIDER_TEXT_TOKEN",
+        "workspace routing discovery failed\n\x1b[2J Authorization: Bearer CANARY_PROVIDER_TEXT_TOKEN",
+    ],
+    ids=["unrecognized-message", "diagnostic-with-untrusted-suffix"],
+)
+def test_error_summary_never_echoes_raw_stderr_or_provider_free_text(tmp_path, provider_message):
     state, _, prepared = _prepare_readonly_leaf(tmp_path, name="no-raw-error-echo")
     fake_codex = _make_fake_codex(
         tmp_path,
+        f"message = {provider_message!r}\n"
         """
 import json, sys
 sys.stderr.write("CANARY_RAW_STDERR_SECRET_TOKEN\\n")
 sys.stderr.flush()
 sys.stdout.write(json.dumps({"type": "thread.started", "thread_id": "01a23531-4acf-71b0-ad88-733873449bf7"}) + "\\n")
 sys.stdout.write(json.dumps({"type": "turn.started"}) + "\\n")
-sys.stdout.write(json.dumps({"type": "turn.failed", "error": {"message": "CANARY_PROVIDER_TEXT_TOKEN"}}) + "\\n")
+sys.stdout.write(json.dumps({"type": "turn.failed", "error": {"message": message}}) + "\\n")
 sys.stdout.flush()
 raise SystemExit(1)
 """,

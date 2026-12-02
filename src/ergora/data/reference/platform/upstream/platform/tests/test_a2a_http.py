@@ -27,7 +27,7 @@ from dev_platform.a2a_gateway.store import Store
 from dev_platform.a2a_gateway.server import create_app
 from dev_platform.contracts import canonical_sha
 from dev_platform.ingress import IngressLeases
-from dev_platform.portable import convert_v2
+from dev_platform.portable import convert_request
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = 'http://127.0.0.1:8765'
@@ -38,7 +38,7 @@ def compiled_fixture(task_id='a2a-http-task', issue_id='7'):
     request = json.loads((ROOT / 'task-types/repository-governance/examples/request.json').read_text())
     request['task_id'] = task_id
     request['tracker']['issue_id'] = issue_id
-    return convert_v2(request)
+    return convert_request(request)
 
 
 class FakeBackend:

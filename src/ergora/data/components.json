@@ -992,7 +992,8 @@
               "low",
               "medium",
               "high",
-              "xhigh"
+              "xhigh",
+              "max"
             ],
             "x-ergora-empty-label": "使用 agy 原有推理设置"
           }

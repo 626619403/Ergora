@@ -42,7 +42,6 @@ def native_definition(budget_creation, budget_graph, tmp_path, request):
     elif variant == 'ignored-output':
         document['outputs'] = {'result': {'input': 'task'}}
     elif variant == 'unsupported-formal-operation':
-        document['schema_version'] = 2
         document['inputs'].append('evidence')
         document['nodes'].append({'id': 'proof', 'operation': 'verify-evidence', 'depends_on': [],
                                   'inputs': {'source': {'input': 'evidence'}}})
@@ -72,7 +71,7 @@ def native_definition(budget_creation, budget_graph, tmp_path, request):
     option['backend_overrides'] = {nested(path): value for path, value in option['backend_overrides'].items()}
     option.update(manifest=manifest['path'], manifest_digest=manifest['digest'],
                   native={'protocol': 'six-stage', 'instance': position})
-    definition['schema_version'] = 8
+    definition['schema_version'] = 1
     return state, registered, definition
 
 
@@ -203,7 +202,7 @@ def selected_context_task(native_definition, tmp_path):
     (source / 'references/contract.md').write_text('Original attachment: complete evidence, no automatic adoption.\n')
     imported = skill_assets.import_bundle(state, 'demo', source)
     head = next(item for item in skill_assets.versions(state, 'demo')['active'] if item['name'] == imported['name'])
-    definition.update(schema_version=8, context={'root_version': '1.2.1',
+    definition.update(schema_version=1, context={'root_version': '1.2.1',
         'memories': [{'id': record['id'], 'revision': record['revision']}],
         'skills': [{key: head[key] for key in ('name', 'digest', 'revision')}]})
     definition['composition']['mode'] = 'task-mcp'
@@ -219,8 +218,8 @@ def test_selected_sources_are_inherited_complete_and_sdk_free(selected_context_t
     before = skill_assets.versions(state, 'demo')
     preview, document = _prepared(selected_context_task)
     selected = execution_input(document)
-    assert document['schema_version'] == 12 and selected.task_queue('dev') == 'dev.composition'
-    assert _Definition.must_from_run_fn(selected.entrypoint).name == 'ErgoraCompositionWorkflowV12'
+    assert document['schema_version'] == 1 and selected.composed is True and selected.task_queue('dev') == 'dev.composition'
+    assert _Definition.must_from_run_fn(selected.entrypoint).name == 'ErgoraCompositionWorkflow'
     frozen = task_envelopes.selected_context(document)
     assert frozen['selection'] == definition['context']
     assert frozen['base_manifest_digest'] == definition['composition']['manifest_digest']
@@ -371,9 +370,9 @@ def test_native_call_freezes_parent_chain_and_recovers_without_source(native_def
     assert not root.exists()
     preview, document = _prepared(native_definition)
     selected = execution_input(document)
-    assert document['schema_version'] == 12 and selected.task_queue('dev') == 'dev.composition'
+    assert document['schema_version'] == 1 and selected.composed is True and selected.task_queue('dev') == 'dev.composition'
     assert selected.request_root(Path('requests')) == Path('requests-composition')
-    assert _Definition.must_from_run_fn(selected.entrypoint).name == 'ErgoraCompositionWorkflowV12'
+    assert _Definition.must_from_run_fn(selected.entrypoint).name == 'ErgoraCompositionWorkflow'
     native = document['composition']['native']
     graph = task_envelopes.manifest_graph(document['composition']['manifest'])
     position = definition['composition']['native']['instance']

@@ -434,7 +434,7 @@ assert not any(name == 'jsonschema' or name.startswith('jsonschema.') for name i
         yield {'state': state, 'definition': definition, 'task': task, 'project': project, 'root': root,
             'packet': packet, 'receipt': receipt, 'receipt_path': receipt_path, 'packet_path': packet_path,
             'server_path': server_path, 'server': server, 'marker': marker, 'write': write, 'sha': sha,
-            'input_version': selected.version, 'request_path': request_path}
+            'input_version': selected.version, 'input_composed': selected.composed, 'request_path': request_path}
     finally:
         interpreter.unlink()
         interpreter.parent.rmdir()
@@ -1220,7 +1220,7 @@ def test_public_first_source_prepare_itself_reads_the_original_live_seed(native_
 
 def test_source_anchor_and_offline_read_keep_the_actual_composition_request_root(native_composed_design):
     data = native_composed_design
-    assert data['input_version'] == 12
+    assert data['input_version'] == 1 and data['input_composed'] is True
     assert data['request_path'].parent.parent.name == 'requests-composition'
     legacy = data['root'] / 'requests' / data['task']['task_id'] / data['request_path'].name
     assert not legacy.exists()

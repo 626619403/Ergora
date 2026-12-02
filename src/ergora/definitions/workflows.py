@@ -66,7 +66,8 @@ _REVISION_PLAN = {
 
 def _preset_catalog() -> dict:
     catalog = definition_bundles.read_json(_PRESETS / "presets.json")
-    if catalog["schema_version"] != 1:
+    version = catalog.get("schema_version") if isinstance(catalog, dict) else None
+    if type(version) is not int or version != 1:
         raise ValueError("Unsupported bundled preset catalog version")
     return catalog["presets"]
 
@@ -297,7 +298,6 @@ class _Compilation:
         self.agent_admission = agent_admission
         self.measure, self.replacement = measure, replacement
         self.documents, self.instances = {}, []
-        self.preview_version = 1
         self.total = {"path": "project", "limits": grant["limits"], "depth": 0, "instances": 0, "material_bytes": 0}
         self.scopes = [self.total]
         self.path = "root"
@@ -417,7 +417,9 @@ class _Compilation:
         definition = document["definition"]
         if path != "root" and "completion" in definition:
             raise ValueError(f"Only the root workflow can declare a completion policy: {path}")
-        self.preview_version = max(self.preview_version, definition["schema_version"])
+        schema_version = definition.get("schema_version")
+        if type(schema_version) is not int or schema_version != 1:
+            raise ValueError(f"Unsupported Workflow definition schema version: {schema_version!r}")
         reference = _reference(document, "workflow")
         identity = (reference["id"], reference["version"], reference["digest"])
         if identity in lineage:
@@ -508,7 +510,7 @@ class _Compilation:
 
     def compile(self, document: dict) -> dict:
         self.walk(document)
-        result = {"schema_version": self.preview_version, "kind": "composition-preview", "executable": False,
+        result = {"schema_version": 1, "kind": "composition-preview", "executable": False,
                   "root": _reference(document, "workflow"), "grant": self.grant, "instances": self.instances,
                   "usage": {key: self.total[key] for key in ("instances", "material_bytes")},
                   "pending": ["project admission and approved manifest", "backend permission and resource enforcement",

@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-memory-retrospective",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Complete source-bound memory text proposal and complementary readonly evidence review; original explicit save and restore remain separate.",
   "resources": [
     {

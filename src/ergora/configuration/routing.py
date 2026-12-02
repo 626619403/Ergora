@@ -65,7 +65,7 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
         "antigravity-cli",
         provider_family="gemini",
         supports_model=True,
-        suggested_models=["gemini-2.5-pro", "gemini-2.5-flash"],
+        suggested_models=["gemini-4-neon-xhigh", "gemini-2.5-pro", "gemini-2.5-flash"],
     ),
     "deepseek-cli": _model_catalog_entry(
         "deepseek-cli",
@@ -122,7 +122,7 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "roles": _profile_roles(
             {"tool": "antigravity-cli", "effort": "xhigh"},
             {"tool": "codex", "reasoning_effort": "max"},
-            {"tool": "antigravity-cli", "effort": "high"},
+            {"tool": "antigravity-cli", "effort": "xhigh"},
         ),
     },
     {
@@ -138,7 +138,7 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "roles": _profile_roles(
             {"tool": "claude-code", "effort": "max"},
             {"tool": "codex", "reasoning_effort": "max"},
-            {"tool": "claude-code", "effort": "high"},
+            {"tool": "claude-code", "effort": "xhigh"},
         ),
     },
     {
@@ -151,7 +151,7 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "roles": _profile_roles(
             {"tool": "antigravity-cli", "effort": "xhigh"},
             {"tool": "antigravity-cli", "effort": "xhigh"},
-            {"tool": "antigravity-cli", "effort": "high"},
+            {"tool": "antigravity-cli", "effort": "xhigh"},
         ),
     },
     {
@@ -164,7 +164,7 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "roles": _profile_roles(
             {"tool": "claude-code", "effort": "max"},
             {"tool": "claude-code", "effort": "max"},
-            {"tool": "claude-code", "effort": "high"},
+            {"tool": "claude-code", "effort": "xhigh"},
         ),
     },
     {
@@ -177,7 +177,7 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "roles": _profile_roles(
             {"tool": "codex", "reasoning_effort": "max"},
             {"tool": "codex", "reasoning_effort": "max"},
-            {"tool": "codex", "reasoning_effort": "high"},
+            {"tool": "codex", "reasoning_effort": "xhigh"},
         ),
     },
 )

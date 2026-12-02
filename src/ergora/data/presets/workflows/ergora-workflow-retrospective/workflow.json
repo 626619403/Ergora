@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-workflow-retrospective",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Source-bound root workflow proposal and complementary readonly review; original import and manifest selection remain separate.",
   "resources": [
     {

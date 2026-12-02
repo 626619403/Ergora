@@ -19,13 +19,13 @@ from ergora.development.runtime.status import VerifiedSpecClient
 pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Budgeted native preparation requires Linux/WSL2')
 
 
-@pytest.mark.parametrize('version', [1, 12])
-def test_each_input_version_starts_its_registered_entrypoint_with_the_complete_original_payload(original_input, version):
+@pytest.mark.parametrize('composed', [False, True])
+def test_each_input_kind_starts_its_registered_entrypoint_with_the_complete_original_payload(original_input, composed):
     from temporalio.workflow import _Definition
 
     from ergora.development.inputs import execution_input
 
-    document = original_input if version == 12 else original_input['legacy_spec']
+    document = original_input if composed else original_input['legacy_spec']
     selected = execution_input(document)
     native = SimpleNamespace(start_workflow=AsyncMock(return_value='native-handle'))
     client = VerifiedSpecClient(native, document)
@@ -33,13 +33,13 @@ def test_each_input_version_starts_its_registered_entrypoint_with_the_complete_o
     assert native.start_workflow.call_args.args == (selected.entrypoint, document)
     options = native.start_workflow.call_args.kwargs
     assert options['id'] == 'original-id'
-    assert options['task_queue'] == 'original-queue' + ('.composition' if version == 12 else '')
-    if version == 12:
+    assert options['task_queue'] == 'original-queue' + ('.composition' if composed else '')
+    if composed:
         assert 0 < options['rpc_timeout'].total_seconds() <= 20
     else:
         assert 'rpc_timeout' not in options
     contract = _Definition.must_from_run_fn(selected.entrypoint)
-    assert contract.name == ('ErgoraCompositionWorkflowV12' if version == 12 else 'DevelopmentWorkflow')
+    assert contract.name == ('ErgoraCompositionWorkflow' if composed else 'DevelopmentWorkflow')
     assert set(contract.signals) == {'approve_plan', 'request_cancel'} and set(contract.queries) == {'status'}
 
 
@@ -109,9 +109,14 @@ def test_composition_entrypoint_rejects_legacy_input_before_any_activity(origina
 
     run = PreparationDAGWorkflow()
     run.call = AsyncMock(side_effect=AssertionError('No activity before current admission'))
-    with pytest.raises(ApplicationError, match='requires a v12 formal admission'):
+    with pytest.raises(ApplicationError, match='requires a formal composition admission'):
         asyncio.run(run.run(original_input['legacy_spec']))
     run.call.assert_not_called()
+    for bad_version in (12, True, 1.0):
+        tampered = {**original_input, 'schema_version': bad_version}
+        assert task_envelopes.wire_limit(tampered) == 1_048_576
+        with pytest.raises(ValueError, match='Unsupported formal task admission envelope'):
+            task_envelopes.unwrap(tampered)
 
 
 @pytest.mark.parametrize('malformation', ['numeric-path', 'duplicate-path', 'deep-graph', 'null-document'])

@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-structure-review",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Check structural ownership and stable module interfaces.",
   "resources": [
     {
@@ -41,8 +41,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-structure-reviewer",
-        "version": "1.0.3",
-        "digest": "ddf5b3fb35eb6458442e7257b6421ba214595ca4ee8c6fc635d01ab56a61c7ad"
+        "version": "1.0.4",
+        "digest": "d75cb5d2f94facb31676e124cc3d718d1abaa1f4466c631675732cc463c17704"
       },
       "role": "reviewer",
       "depends_on": [],

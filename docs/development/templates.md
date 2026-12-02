@@ -8,10 +8,10 @@ Follow [source-branch selection](../install/linux.md#install-in-a-clean-environm
 
 |Template/preset|Current bundled root identity|Specialist relationships and entry points|
 |---|---|---|
-|repository-governance|`ergora-governance-template@1.1.9`|Parallel knowledge-map/boundary-test, then trusted integration/verification and structure, correctness and test-value reviews|
-|large-change|`ergora-large-change-template@1.1.11`|contract→parallel server/client→integration-tests, then trusted integration/verification and three reviews|
-|training-optimization|`ergora-training-proposal@4.2.17`|Source flow→planning/diagnosis→kernel implementation planning→measurement review; all five leaves inherit library/environment guidance, with actual experiments owned by trusted runners.|
-|refactoring|`ergora-refactoring-template@1.3.9`|Preparation→rewrite→compatibility→original trusted integration/verification→three reviews; ordinary parent references one native large-change six-stage instance|
+|repository-governance|`ergora-governance-template@1.1.10`|Parallel knowledge-map/boundary-test, then trusted integration/verification and structure, correctness and test-value reviews|
+|large-change|`ergora-large-change-template@1.1.12`|contract→parallel server/client→integration-tests, then trusted integration/verification and three reviews|
+|training-optimization|`ergora-training-proposal@4.2.18`|Source flow→planning/diagnosis→kernel implementation planning→measurement review; all five leaves inherit library/environment guidance, with actual experiments owned by trusted runners.|
+|refactoring|`ergora-refactoring-template@1.3.10`|Preparation→rewrite→compatibility→original trusted integration/verification→three reviews; ordinary parent references one native large-change six-stage instance|
 
 Assign each approved work unit to a named owner with its write scope, dependencies and acceptance criteria. Choose inventory, planning and review members by the work and evidence required. On completion or blockage, record the next step and reassess ready work under the existing stage order, candidate bindings and budgets. See the [supervisor dispatch and recovery rules](../definitions/workflows/compose.md#use-bundled-domain-compositions).
 
@@ -27,7 +27,7 @@ Ergora maintains these engineering roles, initial instructions and compositions;
 
 Presets and static graphs do not implement generalized Repeat, a mixed-graph scheduler or unified fixed/preset/planner/automatic reasoning selection. Current explicit backend fields request supported model options, without proving actual applied effort. Complete ancestor materials and narrowing permissions remain frozen into supported task/leaf inputs. [Current backend limits](../agents/backends.md#current-configuration-evidence-and-pending-capabilities) describe these boundaries.
 
-Schema2 design-policy registration remains storage-only with execution unsupported. Inspection-only [source-journal storage](design-and-approval.md#store-complete-design-sources-and-reported-answers) is Linux/WSL2-only and requires a legitimate original design-packet. Trusted human assurance and F/J/G remain unavailable. Finite training controllers use a separate [explicit authorization and submission flow](../training/controllers.md#start-a-local-training-budget-and-recover-original-authorization). Importing definitions or saving a manifest does not authorize these effects.
+Project registration with `design_policy` remains storage-only with execution unsupported. Inspection-only [source-journal storage](design-and-approval.md#store-complete-design-sources-and-reported-answers) is Linux/WSL2-only and requires a legitimate original design-packet. Trusted human assurance and F/J/G remain unavailable. Finite training controllers use a separate [explicit authorization and submission flow](../training/controllers.md#start-a-local-training-budget-and-recover-original-authorization). Importing definitions or saving a manifest does not authorize these effects.
 
 ## 1. Prepare templates and complete compositions
 
@@ -52,7 +52,7 @@ Copy destinations must be new. Reimporting a preset with identical identity reta
 For governance, read the original root declaration first and save explicitly reviewed permissions/budget as a grant:
 
 ```bash
-ergora workflow show ergora-governance-template 1.1.9 --material > "$WALKTHROUGH_HOME/root.json"
+ergora workflow show ergora-governance-template 1.1.10 --material > "$WALKTHROUGH_HOME/root.json"
 python3 - "$WALKTHROUGH_HOME" <<'PY'
 import json, pathlib, sys
 directory = pathlib.Path(sys.argv[1])
@@ -60,13 +60,13 @@ definition = json.loads((directory / "root.json").read_text())["definition"]
 grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
 (directory / "grant.json").write_text(json.dumps(grant, indent=2) + "\n")
 PY
-ergora workflow preview ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json"
+ergora workflow preview ergora-governance-template 1.1.10 --grant "$WALKTHROUGH_HOME/grant.json"
 ```
 
 Review the complete preview's instances, ancestor materials and authorization limits. Use the actual returned `preview_sha256` for `PREVIEW_SHA256` below:
 
 ```bash
-ergora workflow freeze-manifest ergora-governance-template 1.1.9 --grant "$WALKTHROUGH_HOME/grant.json" --preview-sha256 PREVIEW_SHA256
+ergora workflow freeze-manifest ergora-governance-template 1.1.10 --grant "$WALKTHROUGH_HOME/grant.json" --preview-sha256 PREVIEW_SHA256
 ```
 
 Retain returned complete-package `path`, package `digest` and `manifest.preview_sha256`, then run `ergora workflow verify-manifest FULL_MANIFEST_DIRECTORY`. When changing domain, use its root ID above and obtain/review that root's grant again; training roots request neither shell nor write permission. The page can also preview and “Save current preview as complete manifest”. Downloaded preview JSON is for reading; sharing/backups need the complete directory. See [complete bundles](../definitions/workflows/compose.md#save-and-share-a-complete-composition).

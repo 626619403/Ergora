@@ -2,13 +2,13 @@
 
 [English](../../architecture/current.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
 
-Ergora（`0.1.0` 初始开源版本）将项目契约、可组合专家 Agent、受控执行与可核验证据连接在一起。CLI 与 Web 共享同一套应用用例。独立工作流图 CLI 运行受支持的只读组合；正式交付使用随包参考实现的原始六阶段流程与 Temporal。[框架导览](framework-tour.md)将这些路径与单叶调用、原生项目会话、本地 Campaign 记录、训练和评测一并呈现。
+Ergora `0.2.0` 将项目契约、可组合专家 Agent、受控执行与可核验证据连接在一起。CLI 与 Web 共享同一套应用用例。独立工作流图 CLI 运行受支持的只读组合；正式交付使用随包参考实现的原始六阶段流程与 Temporal。[框架导览](framework-tour.md)将这些路径与单叶调用、原生项目会话、本地 Campaign 记录、训练和评测一并呈现。
 
 [源码所有权地图](module-map.md)用于定位当前模块及其真实消费方。定义继承、控制依赖与命名数据保持为[彼此独立的契约](../definitions/workflows/contracts.md)；新增资源不会扩大[权限边界](../definitions/workflows/permissions.md)。原始候选证据、预算、未知状态对账与进程清理均保留在其执行所有者手中。修改任何组件前，请先阅读[组件变更协议](component-change-protocols.md)及该目录的协作指令。
 
 ## 发布、CI 与治理门禁
 
-Ergora 以包版本 `0.1.0` 发布，同时独立管理控制平面 SQLite 架构版本（单一基线版本 `1`）以及结构化格式模式；详见[状态迁移](state-migrations.md)。仓库验证由三套 GitHub Actions 工作流分别承担：
+Ergora 以包版本 `0.2.0` 发布，同时独立管理控制平面 SQLite 架构版本（单一基线版本 `1`）以及结构化格式模式；详见[状态迁移](state-migrations.md)。仓库验证由三套 GitHub Actions 工作流分别承担：
 
 - **Portability CI**（`.github/workflows/portability.yml`）：在 Linux（通过 `scripts/ci/linux-groups.json` 分片）与 Windows（`all` 全量，外加 PowerShell 5.1 安装与升级校验）上构建并安装 wheel，同时校验随包参考资产（`ergora ops reference verify`）。
 - **Quality Gates**（`.github/workflows/quality-gates.yml`）：运行快速的静态代码检查、复杂度检查、Pyright 类型检查、架构边界门禁与仓库治理门禁。

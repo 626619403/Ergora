@@ -277,7 +277,7 @@ def candidate_for(writer, monkeypatch):
                 }
             }
         },
-        "admission_envelope": {"schema_version": 12, "issue_source": saved},
+        "admission_envelope": {"schema_version": 1, "kind": "composition-task-admission", "issue_source": saved},
     }
     writer.created = {"status": "published", "intent_sha256": "3" * 64, "compiled_sha256": "4" * 64}
     writer.exported = {

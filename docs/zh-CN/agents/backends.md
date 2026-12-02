@@ -46,7 +46,7 @@ ergora run agent output my-project RUN_ID
 
 ### 为每个 Agent 设置思考强度
 
-Codex 的 binding 可增加 `reasoning_effort`，Claude Code 可增加 `effort`，例如：
+Codex 的绑定可添加 `reasoning_effort`，Claude Code 或 Antigravity CLI 的绑定可添加 `effort`。以下是两个绑定示例。
 
 ```json
 {"tool":"codex","model":"YOUR_MODEL_ID","reasoning_effort":"high"}
@@ -58,13 +58,13 @@ Codex 的 binding 可增加 `reasoning_effort`，Claude Code 可增加 `effort`�
 
 项目角色在“工具绑定”表单或 `project bind` 中设置；专长实例在各自的 `agent.json.backend` 或正式任务的 `composition.backend_overrides[实例路径].binding` 中设置。正式任务会冻结这份完整配置；修改项目绑定或发布新的 Agent 版本不会改写已有任务。并行审查分支可分别选择后端、模型和强度，沿原 DAG 与祖先并发配额调度。
 
-Codex 的可选值为 `low/medium/high/xhigh/max/ultra`，显式 binding 会覆盖 `--codex-config` 文件中的 `model_reasoning_effort`。Claude 的可选值为 `low/medium/high/xhigh/max/ultracode`，投影为原生 `--effort`。Antigravity CLI 的可选值为 `low/medium/high/xhigh`，投影为 `--effort`；其 `text-only` 调用会在隔离工作目录写入 `PreToolUse` 拒绝钩子、传入会话级 `--settings` `permissions.deny` 规则、原样保留冻结提示词并执行事后 fail-closed 流审计；其 `readonly-tools` 模式以隔离 Python（`-I`）启动 Landlock 包装器，通过 Linux Landlock LSM 将工作区锁定为只读（不隔离网络且零污染仓库）、清理继承的 `ANTIGRAVITY_*` 环境变量、在协议与状态目录之外的按次临时 `HOME`/`TMPDIR` 中仅以只读链接挂载最小凭据且绝不开放宿主 `~/.gemini` 写权限、固定并收窄可执行文件只读白名单至解析后的二进制文件本身、对工作区活跃 `config.json`/hooks/plugins/MCP/sidecars/settings 入口 fail-closed 拒跑、仅保留 `agy` `run_command` 所需的 `/dev/ptmx` 与 `/dev/pts`（存在同用户 PTY 可见边界）、经会话级 `--settings` 拒绝写入/MCP/URL 权限、放行只读读取与只读命令，并对工具步骤执行事后 fail-closed 审计。省略字段时保留各 CLI 的原有设置；其他后端不暴露这些字段。等级是否可用取决于所选模型、CLI、账户和服务；Ergora 记录明确请求，不估算或承诺各后端使用相同计算量。Claude 的组织策略可能限制实际强度，JSON 模式的相关警告可能只出现在原生调试日志中，仅凭请求值不能认定实际强度。
+Codex 的可选值为 `low/medium/high/xhigh/max/ultra`。显式绑定会覆盖 `--codex-config` 文件中的 `model_reasoning_effort`。Antigravity CLI 1.5.22 与 Claude Code 2.1.312 的帮助均列出 `low/medium/high/xhigh/max`，两者都通过原生 `--effort` 接收该值。Claude Code 2.1.312 也接受 `ultracode`，这是受模型和账户条件限制的工作流模式。省略字段时由原生 CLI 决定强度。Claude 的组织策略可以限制实际强度，JSON 模式的上限警告可能只出现在原生调试日志中。
 
 参数说明见 [Codex 官方配置](https://developers.openai.com/codex/config-reference/)、[Claude CLI 参数](https://code.claude.com/docs/en/cli-reference#cli-flags) 和 [Claude 模型配置](https://code.claude.com/docs/en/model-config)。绑定校验会拒绝不支持的字段；已接受字段在模型端能否工作，仍需通过实际调用确认。
 
 ### 当前配置证据与待交付能力
 
-区分三项事实：binding/冻结配置中的请求等级；向原生 CLI 投影的参数/配置；以及实际观察到的原生/模型行为。Codex 将 `reasoning_effort` 投影为 `-c model_reasoning_effort=...`，Claude 将 `effort` 投影为 `--effort`；这些参数仅证明向 CLI 提出了请求，不证明模型实际应用的等级或 provider 已核验请求。没有原生证据时，实际强度保持未知，不能从进程成功、结构化输出或 binding 被接受推断生效。
+冻结绑定记录请求强度。原生参数记录 Ergora 发送的值，Codex 使用 `-c model_reasoning_effort=...`，Claude 和 Antigravity 使用 `--effort`。只有原生 CLI 或服务报告的值才能认定为实际强度，否则保持未知。进程成功与结构化输出分别证明调用完成和结果结构。
 
 Codex 保留原始结果 schema 用于本地校验。对于仅带 `minItems` 同级关键字的本地有界数组引用，后端可在单独的原生 schema 中展开完整数组定义并合并其下界约束，同时保留元素、上界、唯一性与对象约束。不安全的展开会在启动 CLI 前失败并给出 schema 位置和原因；无关 schema 保持既有行为。该转换不证明 provider 支持其余所有关键字或模型，provider 拒绝也不会触发重试或降级 schema。
 
@@ -72,7 +72,7 @@ Codex 保留原始结果 schema 用于本地校验。对于仅带 `minItems` 同
 
 DeepSeek 当前的 `context_window`/`max_tokens` 填充 SDK 模型注册表的容量描述，并非经验证的单请求 token 硬上限；仍保留原单次 wall-time、报告成本和续接语义，不将不同原生控制视为统一预算保证。
 
-选择后端不会启用新的设计关卡或训练效果。当前 schema2 设计策略登记仍[仅存储且不支持执行](../projects/registration.md)；仅用于检查的[来源日志记录](../development/design-and-approval.md)不提供可信 owner 批准；有限训练控制器沿用其[明确授权合同](../training/controllers.md)。原 schema1 任务合同保持原范围。
+选择后端不会启用新的设计关卡或训练效果。附带 `design_policy` 的项目登记仍[仅存储且不支持执行](../projects/registration.md)；仅用于检查的[来源日志记录](../development/design-and-approval.md)不提供可信 owner 批准；有限训练控制器沿用其[明确授权合同](../training/controllers.md)。不含 `design_policy` 的登记保留原有任务合同。
 
 ### 用 Ergora 审查自己的仓库
 
@@ -138,7 +138,9 @@ ergora tools check PROJECT --probe --timeout 5
 ergora run agent run PROJECT implementer --prompt task.md --timeout 300
 ```
 
-Antigravity 使用原生登录，可在绑定中设置可选的 `model` 和 `effort`。Ergora 通过 `--sandbox` 请求原生终端沙箱，实际效果取决于 Linux namespace 支持与原生权限。无头模式可能拒绝需要审批的工具请求后仍返回成功答复，须以实际 Git diff 和测试结果确认实现是否完成。[Antigravity 无头模式权限](https://antigravity.google/docs/cli/headless) · [沙箱要求](https://antigravity.google/docs/sandbox/)
+Antigravity 使用原生登录，可在绑定中设置可选的 `model` 和 `effort`。对于原生实现调用，Ergora 通过 `--sandbox` 请求终端沙箱，实际效果取决于 Linux namespace 支持与原生权限。无头模式可能拒绝需要审批的工具请求后仍返回成功答复，须以实际 Git diff 和测试结果确认实现是否完成。[Antigravity 无头模式权限](https://antigravity.google/docs/cli/headless) · [沙箱要求](https://antigravity.google/docs/sandbox/)
+
+独立调用的 `text-only` 在隔离目录中安装 `PreToolUse` 拒绝钩子，并传入仅本次会话生效的工具拒绝规则。显式选择 `readonly-tools` 时，可用原生工具读取文件、搜索和列目录。会话规则拒绝模型调用 shell、写入、MCP 和 URL 工具，Ergora 审计原生工具事件。Linux Landlock 限制文件系统访问，写入限于工作区之外的运行时路径。适配器固定可执行文件，为每次调用设置独立 `HOME` 和临时目录，仅读取认证材料。检测到启用的工作区自定义配置时拒绝启动。Landlock 不隔离宿主网络，CLI 仍会连接推理服务。[只读工作区调用](../definitions/workflows/leaf-calls.md#用只读工具检查登记的工作区)
 
 DeepSeek 使用原生配置的默认模型，通过 `headless` profile 和原生 `workspace-write` 预设运行。Ergora 从 stdin 提供任务，并用最终 CLI 叠加配置选择新会话与 JSON 输出。随附的 DeepSeek Harness CLI 0.2.2-rc.2 无头配置按启动环境变量、工作目录 `.env`、`DSH_HOME/.env` 的顺序解析 API key。使用 GUI 管理的密钥或登录状态需在原生配置中显式启用对应 provider。[DeepSeek 无头凭据](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.2/packages/bundle/headless/README.md#credentials)
 
@@ -162,9 +164,9 @@ python -m ergora.agents.a2a_codex_peer --workspace "$PWD" --ready-file ./peer.js
 
 表单目前支持 string、number、integer、array 和 enum。`x-ergora-*` 字段仅提供表单枚举标签、平台默认值、项目 task queue 默认值与输入步长。描述不会注入已保存绑定或运行快照，也不改变 Agent 运行时默认值。核心使用同一配置 JSON Schema 进行结构校验，既有角色、路径、URL 和可信门禁继续由业务所有者负责；具体类型、错误路径及兼容规则见[结构化格式合同](../architecture/contracts/formats.md)。目录不加载用户 Python 插件，也不保存密钥值。
 
-独立组合叶的默认 text-only 与可选 task-mcp 模式见[叶调用指南](../definitions/workflows/leaf-calls.md)。后者只读取所选叶与祖先的固定资源，不继承环境中的 ambient 工具；原生工具表、Claude bare 认证差异与 Linux 支持范围遵循该模式合同。普通 `agent run` 与正式阶段不会自动采用此模式。
+Claude Code 的独立组合叶支持 `text-only` 和 `task-mcp`。任务 MCP 只读取所选叶及其祖先的固定资源，使用 Claude 的 bare 模式认证。这两种模式通过 CLI 和服务限制工具。Antigravity 的工作区 `readonly-tools` 模式见上文。[通过任务 MCP 读取固定附件](../definitions/workflows/leaf-calls.md#通过任务-mcp-读取固定附件)
 
-独立组合调用前可用 `composition check-input` 检查[能力与权限链](../definitions/workflows/leaf-calls.md)。报告结合当前后端合同与原准入规则生成，不探测认证、不启动服务；实际调用会重复准入检查并保存相同结构的 policy。新增受限后端必须实现 `composition_policy`，不能仅声明模式名称。
+独立组合调用前可用 `workflow check-input` 检查[能力与权限链](../definitions/workflows/leaf-calls.md)。报告结合当前后端合同与原准入规则生成。实际调用会重复准入检查并保存相同结构的 policy。新增受限后端必须为对应模式实现 `composition_policy`。
 
 ## 专长工作实例的可写调用
 

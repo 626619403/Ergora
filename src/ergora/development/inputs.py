@@ -15,7 +15,8 @@ from ergora.development import envelopes as task_envelopes
 class WorkflowInput(ABC):
     """Keep the original document and its compatible six-stage projection."""
 
-    version: ClassVar[int]
+    version: ClassVar[int] = 1
+    composed: ClassVar[bool] = False
     queue_suffix = ''
     requests_suffix = ''
     submit_activity = 'dev_submit'
@@ -172,7 +173,8 @@ def _selected_prerequisites(selected_input, selection: dict, preparation: list) 
 class PreparationDAGInput(WorkflowInput):
     """One native six-stage admission schedules its frozen preparation groups."""
 
-    version = 12
+    version = 1
+    composed = True
     queue_suffix = '.composition'
     requests_suffix = '-composition'
     complete_resources = True

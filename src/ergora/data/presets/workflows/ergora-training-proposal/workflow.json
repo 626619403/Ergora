@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-training-proposal",
-  "version": "4.2.17",
+  "version": "4.2.18",
   "description": "Readonly shared optimization policy and explicit stage handoffs; selected topic descendants inherit complete methods and environment records. Independent leaves require caller-supplied predecessors.",
   "resources": [
     {
@@ -59,8 +59,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-training-flow-map",
-        "version": "1.1.1",
-        "digest": "275742951ec2c6aaacbe985824c8bf3c9b996f3e6302e6d8e641bdaae84aa8b5"
+        "version": "1.1.2",
+        "digest": "4b15f0122aac02d26647fc1e0528aa7ee9db161d0513eae5df5446367bdbceec"
       },
       "depends_on": [],
       "inputs": {
@@ -74,8 +74,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-training-analysis",
-        "version": "2.2.3",
-        "digest": "d342f9b9b99f343819fd574be6318cda53621a99e3107bf53a8a960d81688952"
+        "version": "2.2.4",
+        "digest": "fc3b461e261a1442e253bc6b5b2113af33ac709a949f0e064198a0db2a9791fe"
       },
       "depends_on": [
         "flow"
@@ -95,8 +95,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-kernel-assessment",
-        "version": "1.2.1",
-        "digest": "1eb98e56e7b09b5f36881ed09d8a7dae3897347b7e5cf585e691280dc1a48035"
+        "version": "1.2.2",
+        "digest": "fc98c521c5d3da7655e54408568f99ddd49e0e8dbc912fc352e3fdf20a4aa374"
       },
       "depends_on": [
         "analysis"
@@ -120,8 +120,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-measurement-review",
-        "version": "2.0.2",
-        "digest": "5042a91a1a214930935c1d5df5cdf0b1d8bebe092136f3fbc9346980976ea688"
+        "version": "2.0.3",
+        "digest": "fbb2840a4ea5b2603e10931cc35f8480b795f1eb538354052a66800392121ee2"
       },
       "depends_on": [
         "flow",

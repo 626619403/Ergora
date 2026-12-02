@@ -61,9 +61,15 @@ def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
     catalog_view = tools.catalog()
     agy_entry = next(item for item in catalog_view["reviewer"] if item["tool"] == "antigravity-cli")
     assert agy_entry["invocation_modes"] == ["native", "text-only", "readonly-tools"]
-    assert agy_entry["configuration"]["properties"]["effort"]["enum"] == ["low", "medium", "high", "xhigh"]
+    assert agy_entry["configuration"]["properties"]["effort"]["enum"] == ["low", "medium", "high", "xhigh", "max"]
+    agents.validate_binding("inspector", {"tool": "antigravity-cli", "effort": "max"})
     with pytest.raises(ValueError):
-        agents.validate_binding("inspector", {"tool": "antigravity-cli", "effort": "max"})
+        agents.validate_binding("inspector", {"tool": "antigravity-cli", "effort": "ultra"})
+    assert model_routing.MODEL_CATALOG["antigravity-cli"]["suggested_models"] == [
+        "gemini-4-neon-xhigh",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+    ]
     assert model_routing.MODEL_CATALOG["deepseek-cli"]["supports_model"] is False
     assert model_routing.MODEL_CATALOG["deepseek-cli"]["suggested_models"] == []
 
@@ -147,6 +153,11 @@ def test_validate_agent_minimum_preserves_codex_floor_and_enforces_switched_effo
     minimum = {"model": "gpt-6.2-sol", "reasoning_effort": "high"}
     with pytest.raises(ValueError, match=r"requires explicit Codex model.*--allow-provider-switch.*--backend-reason"):
         components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"}, minimum)
+    # Explicit tool="codex" form behaves identically to legacy omitted-tool form
+    components.validate_agent_minimum(
+        {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "xhigh"},
+        {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "high"},
+    )
     components.validate_agent_minimum(
         {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"},
         minimum,
@@ -157,26 +168,32 @@ def test_validate_agent_minimum_preserves_codex_floor_and_enforces_switched_effo
         {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
         allow_provider_switch=True,
     )
-    # max and ultra clamp to agy's top supported level (xhigh); unsupported max is rejected
+    # Cross-provider max/ultra cap at xhigh on antigravity-cli so effort-suffixed models (gemini-4-neon-xhigh)
+    # remain usable, while generic agy models at effort=max also satisfy >= xhigh and unsupported ultra is rejected.
     components.validate_agent_minimum(
-        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"},
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"},
         {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
         allow_provider_switch=True,
     )
     components.validate_agent_minimum(
-        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"},
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"},
         {"model": "gpt-6.2-sol", "reasoning_effort": "ultra"},
+        allow_provider_switch=True,
+    )
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
+        {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
         allow_provider_switch=True,
     )
     with pytest.raises(ValueError, match="requires effort at least xhigh"):
         components.validate_agent_minimum(
-            {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
-            {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
+            {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "ultra"},
+            {"model": "gpt-6.2-sol", "reasoning_effort": "ultra"},
             allow_provider_switch=True,
         )
     with pytest.raises(ValueError, match="requires effort at least xhigh"):
         components.validate_agent_minimum(
-            {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"},
+            {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "high"},
             {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
             allow_provider_switch=True,
         )
@@ -192,6 +209,138 @@ def test_validate_agent_minimum_preserves_codex_floor_and_enforces_switched_effo
             {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
             allow_provider_switch=True,
         )
+
+    # Multi-backend minimums: antigravity-cli (both xhigh and direct max) and claude-code
+    agy_min = {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"}
+    components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"}, agy_min)
+    # Direct antigravity-cli max minimum enforces max strictly (never capped down to xhigh on the same tool)
+    agy_max_min = {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"}
+    components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"}, agy_max_min)
+    with pytest.raises(ValueError, match="requires effort at least max"):
+        components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"}, agy_max_min)
+    with pytest.raises(ValueError, match="requires effort at least max"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-2.5-flash", "effort": "xhigh"},
+            agy_max_min,
+            allow_provider_switch=True,
+        )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "high"}, agy_min)
+    with pytest.raises(ValueError, match=r"requires explicit antigravity-cli model gemini-4-neon-xhigh") as err:
+        components.validate_agent_minimum({"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "max"}, agy_min)
+    assert "Codex" not in str(err.value)
+    with pytest.raises(ValueError, match=r"requires explicit antigravity-cli model gemini-4-neon-xhigh"):
+        components.validate_agent_minimum({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"}, agy_min)
+    # Cross-provider switch from antigravity-cli enforces mapped xhigh floor on target tool
+    components.validate_agent_minimum(
+        {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "xhigh"},
+        agy_min,
+        allow_provider_switch=True,
+    )
+    components.validate_agent_minimum(
+        {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "xhigh"},
+        agy_min,
+        allow_provider_switch=True,
+    )
+    with pytest.raises(ValueError, match="requires reasoning_effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "high"},
+            agy_min,
+            allow_provider_switch=True,
+        )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "high"},
+            agy_min,
+            allow_provider_switch=True,
+        )
+
+    claude_min = {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "max"}
+    components.validate_agent_minimum({"tool": "claude-code", "model": "claude-opus-4-6", "effort": "max"}, claude_min)
+    # claude-code ultracode is a workflow mode, NOT a linear reasoning tier >= max (direct or cross-provider)
+    with pytest.raises(ValueError, match="requires effort at least max"):
+        components.validate_agent_minimum({"tool": "claude-code", "model": "claude-opus-4-6", "effort": "ultracode"}, claude_min)
+    with pytest.raises(ValueError, match="requires effort at least max"):
+        components.validate_agent_minimum(
+            {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "ultracode"},
+            {"model": "gpt-6.2-sol", "reasoning_effort": "max"},
+            allow_provider_switch=True,
+        )
+    with pytest.raises(ValueError, match="requires effort at least max"):
+        components.validate_agent_minimum(
+            {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "ultracode"},
+            {"model": "gpt-6.2-sol", "reasoning_effort": "ultra"},
+            allow_provider_switch=True,
+        )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "ultracode"},
+            agy_min,
+            allow_provider_switch=True,
+        )
+    # Codex ultra clamps to claude-code's top linear tier (max), not ultracode
+    components.validate_agent_minimum(
+        {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "max"},
+        {"model": "gpt-6.2-sol", "reasoning_effort": "ultra"},
+        allow_provider_switch=True,
+    )
+    # claude-code linear progression low < medium < high < xhigh < max
+    claude_linear = ("low", "medium", "high", "xhigh", "max")
+    for idx, floor_lvl in enumerate(claude_linear[1:], start=1):
+        lvl_min = {"tool": "claude-code", "model": "claude-opus-4-6", "effort": floor_lvl}
+        for cand_idx, cand_lvl in enumerate(claude_linear):
+            binding = {"tool": "claude-code", "model": "claude-opus-4-6", "effort": cand_lvl}
+            if cand_idx >= idx:
+                components.validate_agent_minimum(binding, lvl_min)
+            else:
+                with pytest.raises(ValueError, match=f"requires effort at least {floor_lvl}"):
+                    components.validate_agent_minimum(binding, lvl_min)
+    with pytest.raises(ValueError, match=r"requires explicit claude-code model claude-opus-4-6"):
+        components.validate_agent_minimum({"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "max"}, claude_min)
+    with pytest.raises(ValueError, match="requires effort at least max"):
+        components.validate_agent_minimum({"tool": "claude-code", "model": "claude-opus-4-6", "effort": "xhigh"}, claude_min)
+    # Cross-provider switch from claude-code max to antigravity-cli (capped at xhigh) & codex (max)
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+        claude_min,
+        allow_provider_switch=True,
+    )
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"},
+        claude_min,
+        allow_provider_switch=True,
+    )
+    components.validate_agent_minimum(
+        {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "max"},
+        claude_min,
+        allow_provider_switch=True,
+    )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "high"},
+            claude_min,
+            allow_provider_switch=True,
+        )
+
+    # Strict minimum schema rejection (including claude-code ultracode as a minimum floor)
+    for bad_min in (
+        {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "ultracode"},
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "reasoning_effort": "xhigh"},
+        {"tool": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "ultra"},
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "low"},
+        {"tool": "antigravity-cli", "model": "   ", "effort": "xhigh"},
+        {"tool": "antigravity-cli", "model": "bad\x00model", "effort": "xhigh"},
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh", "extra": 1},
+        {"tool": "deepseek-cli", "model": "deepseek-chat", "effort": "high"},
+        {"tool": "unknown-tool", "model": "m", "effort": "high"},
+        {"model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+    ):
+        with pytest.raises(ValueError, match="Invalid Agent invocation minimum"):
+            components.validate_agent_minimum(
+                {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+                bad_min,
+            )
 
 
 def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
@@ -243,7 +392,7 @@ def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
     assert saved["project"]["bindings"]["reviewer"] == {
         "tool": "antigravity-cli",
         "model": "gemini-2.5-pro",
-        "effort": "high",
+        "effort": "xhigh",
     }
     assert saved["project"]["bindings"]["implementer"] == {
         "tool": "codex",
@@ -327,8 +476,8 @@ def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
     legacy_preview = model_routing.preview_role_bindings(
         state, "demo", model_routing.RoleSwitchRequest(expected_revision=4, profile="hybrid-gemini-codex")
     )
-    # implementer switches to codex:max and reviewer switches from inherited xhigh to high; other 5 stay agy:xhigh
-    assert legacy_preview["changed_count"] == 2
+    # implementer switches to codex:max while all 6 inherited non-implementer roles stay agy:xhigh
+    assert legacy_preview["changed_count"] == 1
     legacy_saved = model_routing.apply_role_bindings(
         state,
         "demo",
@@ -337,23 +486,32 @@ def test_routing_profiles_preview_and_atomic_bind_roles(tmp_path):
         preview_sha256=legacy_preview["preview_sha256"],
     )
     assert legacy_saved["project"]["revision"] == 5
-    assert legacy_saved["updated_roles"] == ["implementer", "reviewer"]
+    assert legacy_saved["updated_roles"] == ["implementer"]
     assert legacy_saved["configuration"]["layers"]["implementer"]["binding"] == {
         "tool": "codex",
         "reasoning_effort": "max",
     }
-    assert legacy_saved["configuration"]["layers"]["reviewer"]["binding"] == {
-        "tool": "antigravity-cli",
-        "effort": "high",
-    }
-    assert legacy_saved["project"]["native_authority_revisions"]["reviewer"] == 5
     assert legacy_saved["project"]["native_authority_revisions"]["implementer"] == 5
-    for non_impl in ("inspector", "planner", "experiment-planner", "performance-analyst", "kernel-tuner"):
+    for non_impl in ("inspector", "planner", "reviewer", "experiment-planner", "performance-analyst", "kernel-tuner"):
         assert legacy_saved["configuration"]["layers"][non_impl]["binding"] == {
             "tool": "antigravity-cli",
             "effort": "xhigh",
         }
         assert legacy_saved["project"]["native_authority_revisions"][non_impl] == 4
+
+    # Combining hybrid-gemini-codex with #1 suggested model gemini-4-neon-xhigh uses effort=xhigh (never conflicting effort=max)
+    neon_preview = model_routing.preview_role_bindings(
+        state,
+        "demo",
+        model_routing.RoleSwitchRequest(
+            expected_revision=5,
+            profile="hybrid-gemini-codex",
+            tool_models={"antigravity-cli": "gemini-4-neon-xhigh"},
+        ),
+    )
+    for role, binding in neon_preview["resolved_bindings"].items():
+        if binding["tool"] == "antigravity-cli":
+            assert binding == {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"}, role
 
 
 def test_parse_role_spec_and_tool_overrides():
@@ -444,6 +602,42 @@ def test_composition_input_project_bindings_and_provider_switch_audit(tmp_path, 
         db.execute("UPDATE agent_runs SET document=? WHERE id=?", (json.dumps(run), run["id"]))
     tampered = agent_runs.inspect_run(state, "demo", run["id"])
     assert tampered["input"]["available"] is False and "at least high" in tampered["input"]["error"]
+
+    # Multi-backend leaf (antigravity-cli minimum): unauthorized switch rejected; explicit switch enforces mapped floor
+    agy_dir = tmp_path / "agy"
+    agy_dir.mkdir()
+    agy_factory = make_restricted_composition_prepared(agy_dir)
+    agy_requested = {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"}
+    agy_state, _, agy_source = agy_factory(binding=agy_requested, minimum=agy_requested)
+    with pytest.raises(ValueError, match="requires explicit antigravity-cli model gemini-4-neon-xhigh"):
+        agent_runs.check_input(agy_state, "demo", agy_source, backend="codex", model="gpt-6.2-sol", effort="max")
+    with pytest.raises(ValueError, match="explicit non-empty backend reason"):
+        agent_runs.check_input(
+            agy_state, "demo", agy_source, backend="codex", model="gpt-6.2-sol", effort="max",
+            allow_provider_switch=True,
+        )
+    with pytest.raises(ValueError, match="requires reasoning_effort at least xhigh"):
+        agent_runs.check_input(
+            agy_state, "demo", agy_source, backend="codex", model="gpt-6.2-sol", effort="high",
+            allow_provider_switch=True, reason="Too low on codex",
+        )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        agent_runs.check_input(
+            agy_state, "demo", agy_source, backend="claude-code", model="claude-opus-4-6", effort="ultracode",
+            allow_provider_switch=True, reason="ultracode is non-linear workflow mode",
+        )
+    switched_codex = agent_runs.check_input(
+        agy_state, "demo", agy_source, backend="codex", model="gpt-6.2-sol", effort="xhigh",
+        allow_provider_switch=True, reason="Authorized switch to codex at xhigh",
+    )
+    assert switched_codex["binding"] == {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "xhigh"}
+    assert switched_codex["provider_switch_authorized"] is True
+    switched_claude = agent_runs.check_input(
+        agy_state, "demo", agy_source, backend="claude-code", model="claude-opus-4-6", effort="max",
+        allow_provider_switch=True, reason="Authorized switch to claude-code at max",
+    )
+    assert switched_claude["binding"] == {"tool": "claude-code", "model": "claude-opus-4-6", "effort": "max"}
+    assert switched_claude["provider_switch_authorized"] is True
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Antigravity headless invocation requires Linux")
@@ -933,3 +1127,153 @@ def test_legacy_inherited_implementer_sandbox_never_leaks_to_readonly_roles_and_
     assert agy_preview["resolved_bindings"]["implementer"]["executable"] == "/opt/agy/bin/agy"
     for ro_role in readonly_roles:
         assert "executable" not in agy_preview["resolved_bindings"][ro_role], ro_role
+
+
+def test_stage_driver_strict_bool_allow_provider_switch_propagation(tmp_path, monkeypatch):
+    """P2-2/P2-4: stage_driver passes allow_provider_switch=True strictly for boolean True, never truthy non-bools."""
+    import ergora.agents.stage_driver as stage_driver
+
+    seen_flags: list[bool] = []
+
+    def fake_run_input(*_args, **kwargs):
+        seen_flags.append(kwargs["allow_provider_switch"])
+        return {"status": "succeeded", "provider_switch_authorized": kwargs["allow_provider_switch"]}
+
+    monkeypatch.setattr(agent_runs, "run_input", fake_run_input)
+    creds = tmp_path / "creds.json"
+    codex_cfg = tmp_path / "codex.toml"
+    codex_cfg.write_text("", encoding="utf-8")
+
+    cases: list[tuple[dict[str, object], bool]] = [
+        ({}, False),
+        ({"allow_provider_switch": False}, False),
+        ({"allow_provider_switch": "true"}, False),
+        ({"allow_provider_switch": 1}, False),
+        ({"allow_provider_switch": True}, True),
+    ]
+    for idx, (extra, expected) in enumerate(cases):
+        req_path = tmp_path / f"req-{idx}.json"
+        out_dir = tmp_path / f"out-{idx}"
+        req_doc = {
+            "credentials": str(creds),
+            "codex_config": str(codex_cfg),
+            "schema": {"type": "object"},
+            "binding": {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "xhigh"},
+            "timeout": 30,
+            "output": str(out_dir),
+            "composition": {
+                "home": str(tmp_path / "home"),
+                "project": "demo",
+                "input": str(tmp_path / "input"),
+                "backend_reason": "Explicit task-mcp switch",
+                "mode": "task-mcp",
+                **extra,
+            },
+        }
+        req_path.write_text(json.dumps(req_doc), encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["stage_driver.py", str(req_path)])
+        assert stage_driver.main() == 0
+        assert seen_flags[-1] is expected
+        saved = json.loads((out_dir / "invocation.json").read_text(encoding="utf-8"))
+        assert saved["provider_switch_authorized"] is expected
+
+
+def test_antigravity_fixed_effort_family_table_and_cross_provider_floor_capping():
+    """Single-owner agy 1.5.22 family-tier table caps cross-provider floors by family max, never by low SKU."""
+    assert components.ANTIGRAVITY_FIXED_EFFORT_FAMILIES == {
+        "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+        "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+        "gemini-4-carbon": ("low", "medium", "high"),
+    }
+    assert components.antigravity_model_effort_info("gemini-4-neon-xhigh") == ("xhigh", "xhigh")
+    assert components.antigravity_model_effort_info("gemini-4-neon-low") == ("low", "xhigh")
+    assert components.antigravity_model_effort_info("gemini-4-hydrogen-high") == ("high", "xhigh")
+    assert components.antigravity_model_effort_info("gemini-4-carbon-high") == ("high", "high")
+    assert components.antigravity_model_effort_info("gemini-4-carbon-low") == ("low", "high")
+    assert components.antigravity_model_effort_info("gemini-2.5-pro") is None
+    assert components.antigravity_model_effort_info("gemini-4-neon-max") is None
+    assert components.antigravity_model_effort_info("gemini-4-neon") is None
+    assert components.antigravity_model_effort_info("") is None
+
+    codex_max = {"model": "gpt-6.2-sol", "reasoning_effort": "max"}
+    # 1. Family max tier (gemini-4-neon-xhigh / effort=xhigh) PASSES against Codex max
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+        codex_max,
+        allow_provider_switch=True,
+    )
+    # 2. Low SKU (gemini-4-neon-low / effort=low) is REJECTED (never clamped to selected low SKU)
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-4-neon-low", "effort": "low"},
+            codex_max,
+            allow_provider_switch=True,
+        )
+    # 3. Sub-max SKU (gemini-4-neon-high / effort=high) is REJECTED (family max is xhigh)
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-4-neon-high", "effort": "high"},
+            codex_max,
+            allow_provider_switch=True,
+        )
+    # 4. Low SKU smuggling a higher effort flag is ALSO REJECTED against family-max floor
+    with pytest.raises(ValueError, match="requires Antigravity model tier at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-4-neon-low", "effort": "xhigh"},
+            codex_max,
+            allow_provider_switch=True,
+        )
+    # 5. Hydrogen (family max xhigh) and Carbon (family max high) honor their family max tiers
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-4-hydrogen-xhigh", "effort": "xhigh"},
+        codex_max,
+        allow_provider_switch=True,
+    )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-4-hydrogen-high", "effort": "high"},
+            codex_max,
+            allow_provider_switch=True,
+        )
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-4-carbon-high", "effort": "high"},
+        codex_max,
+        allow_provider_switch=True,
+    )
+    with pytest.raises(ValueError, match="requires effort at least high"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-4-carbon-low", "effort": "low"},
+            codex_max,
+            allow_provider_switch=True,
+        )
+    # 6. Omitted or generic model keeps standard cross-provider cap at xhigh
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "effort": "xhigh"},
+        codex_max,
+        allow_provider_switch=True,
+    )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "effort": "high"},
+            codex_max,
+            allow_provider_switch=True,
+        )
+    components.validate_agent_minimum(
+        {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"},
+        codex_max,
+        allow_provider_switch=True,
+    )
+    with pytest.raises(ValueError, match="requires effort at least xhigh"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"},
+            codex_max,
+            allow_provider_switch=True,
+        )
+    # 7. Same-tool antigravity-cli max minimum is never capped down even for fixed-effort families
+    agy_max = {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "max"}
+    with pytest.raises(ValueError, match="requires effort at least max"):
+        components.validate_agent_minimum(
+            {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+            agy_max,
+            allow_provider_switch=True,
+        )

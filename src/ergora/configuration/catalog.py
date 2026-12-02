@@ -70,12 +70,115 @@ def _load_tool_effort_specs() -> dict[str, tuple[str, tuple[str, ...]]]:
 
 
 TOOL_EFFORT_SPECS: dict[str, tuple[str, tuple[str, ...]]] = _load_tool_effort_specs()
-_CODEX_EFFORTS = TOOL_EFFORT_SPECS["codex"][1]
+# Workflow-mode values accepted by a CLI's effort option that are not linear reasoning tiers.
+_NON_LINEAR_EFFORT_MODES: dict[str, frozenset[str]] = {
+    "claude-code": frozenset({"ultracode"}),
+}
+# Empirically verified agy 1.5.22 fixed-effort model families (ordered lowest -> highest).
+# Shared single source of truth for minimum-floor validation and backend invocation checks.
+ANTIGRAVITY_FIXED_EFFORT_FAMILIES: dict[str, tuple[str, ...]] = {
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    "gemini-4-carbon": ("low", "medium", "high"),
+}
+# Standard cross-provider floor cap when target antigravity-cli model is omitted or generic.
+_CROSS_PROVIDER_EFFORT_CAP: dict[str, str] = {
+    "antigravity-cli": "xhigh",
+}
+
+
+def antigravity_model_effort_info(model: str) -> tuple[str, str] | None:
+    """Return (fixed_tier, family_max_tier) for known fixed-effort agy slugs, else None."""
+    family, separator, variant = model.strip().rpartition("-")
+    if not separator:
+        return None
+    tiers = ANTIGRAVITY_FIXED_EFFORT_FAMILIES.get(family)
+    if tiers is None or variant not in tiers:
+        return None
+    return variant, tiers[-1]
+
+
+def _cross_provider_effort_cap(target_tool: str, model: object) -> str | None:
+    """Return the cross-provider floor cap for target_tool and optional model."""
+    if target_tool == "antigravity-cli":
+        if isinstance(model, str):
+            info = antigravity_model_effort_info(model)
+            if info is not None:
+                return info[1]
+        return _CROSS_PROVIDER_EFFORT_CAP["antigravity-cli"]
+    return _CROSS_PROVIDER_EFFORT_CAP.get(target_tool)
 
 
 def tool_effort_spec(tool: str) -> tuple[str, tuple[str, ...]] | None:
     """Return (effort_field, supported_values) derived from components.json for an agent tool."""
     return TOOL_EFFORT_SPECS.get(tool)
+
+
+def _linear_effort_spec(tool: str) -> tuple[str, tuple[str, ...]] | None:
+    """Return (effort_field, linear_tiers) excluding non-linear workflow modes."""
+    spec = tool_effort_spec(tool)
+    if spec is None:
+        return None
+    field, values = spec
+    excluded = _NON_LINEAR_EFFORT_MODES.get(tool, frozenset())
+    linear = tuple(value for value in values if value not in excluded)
+    return (field, linear) if linear else None
+
+
+def _parse_agent_minimum(minimum: object) -> tuple[str, str, str, tuple[str, ...], str]:
+    """Validate and normalize invocation_minimum into (tool, model, effort_field, linear_supported, floor)."""
+    if not isinstance(minimum, dict):
+        raise ValueError("Invalid Agent invocation minimum")
+    if "tool" in minimum:
+        min_tool = minimum["tool"]
+        if not isinstance(min_tool, str):
+            raise ValueError("Invalid Agent invocation minimum")
+        spec = _linear_effort_spec(min_tool)
+        if spec is None:
+            raise ValueError("Invalid Agent invocation minimum")
+        effort_field, supported = spec
+        expected_keys = {"tool", "model", effort_field}
+    else:
+        min_tool = "codex"
+        spec = _linear_effort_spec("codex")
+        assert spec is not None
+        effort_field, supported = spec
+        expected_keys = {"model", effort_field}
+    if set(minimum) != expected_keys:
+        raise ValueError("Invalid Agent invocation minimum")
+    model = minimum["model"]
+    floor = minimum[effort_field]
+    if (
+        not isinstance(model, str)
+        or not model.strip()
+        or "\0" in model
+        or floor not in supported[1:]
+    ):
+        raise ValueError("Invalid Agent invocation minimum")
+    return min_tool, model, effort_field, supported, floor
+
+
+def _validate_switched_agent_minimum(binding: dict, min_tool: str, min_floor: str) -> None:
+    target_tool = binding["tool"]
+    spec = _linear_effort_spec(target_tool)
+    if spec is None:
+        return
+    effort_field, supported = spec
+    effective_floor = min_floor if min_floor in supported else supported[-1]
+    model = binding.get("model")
+    if target_tool != min_tool:
+        cap = _cross_provider_effort_cap(target_tool, model)
+        if cap is not None and cap in supported and supported.index(effective_floor) > supported.index(cap):
+            effective_floor = cap
+    effort = binding.get(effort_field)
+    if effort not in supported or supported.index(effort) < supported.index(effective_floor):
+        raise ValueError(f"Agent invocation requires {effort_field} at least {effective_floor}")
+    if target_tool == "antigravity-cli" and isinstance(model, str):
+        info = antigravity_model_effort_info(model)
+        if info is not None and info[0] in supported and supported.index(info[0]) < supported.index(effective_floor):
+            raise ValueError(
+                f"Agent invocation requires Antigravity model tier at least {effective_floor} (got {model!r})"
+            )
 
 
 def validate_agent_minimum(
@@ -87,32 +190,21 @@ def validate_agent_minimum(
     """Check a definition's explicit floor without probing or substituting a model."""
     if minimum is None:
         return
-    if (not isinstance(minimum, dict) or set(minimum) != {"model", "reasoning_effort"}
-            or not isinstance(minimum["model"], str) or not minimum["model"].strip() or "\0" in minimum["model"]
-            or minimum["reasoning_effort"] not in _CODEX_EFFORTS[1:]):
-        raise ValueError("Invalid Agent invocation minimum")
+    min_tool, min_model, min_effort_field, min_supported, min_floor = _parse_agent_minimum(minimum)
     if not allow_provider_switch:
-        if not isinstance(binding, dict) or binding.get("tool") != "codex" or binding.get("model") != minimum["model"]:
+        if not isinstance(binding, dict) or binding.get("tool") != min_tool or binding.get("model") != min_model:
+            provider_label = "Codex" if min_tool == "codex" else min_tool
             raise ValueError(
-                "Agent invocation minimum requires explicit Codex model "
-                + minimum["model"]
-                + " (pass --allow-provider-switch with --backend-reason to authorize a cross-provider or alternate-model override)"
+                f"Agent invocation minimum requires explicit {provider_label} model {min_model}"
+                " (pass --allow-provider-switch with --backend-reason to authorize a cross-provider or alternate-model override)"
             )
-        effort = binding.get("reasoning_effort")
-        if effort not in _CODEX_EFFORTS or _CODEX_EFFORTS.index(effort) < _CODEX_EFFORTS.index(minimum["reasoning_effort"]):
-            raise ValueError("Agent invocation requires reasoning_effort at least " + minimum["reasoning_effort"])
+        effort = binding.get(min_effort_field)
+        if effort not in min_supported or min_supported.index(effort) < min_supported.index(min_floor):
+            raise ValueError(f"Agent invocation requires {min_effort_field} at least {min_floor}")
         return
     if not isinstance(binding, dict) or not isinstance(binding.get("tool"), str):
         raise ValueError("Agent invocation minimum requires a valid tool binding")
-    spec = tool_effort_spec(binding["tool"])
-    if spec is None:
-        return
-    effort_field, supported = spec
-    requested_floor = minimum["reasoning_effort"]
-    effective_floor = requested_floor if requested_floor in supported else supported[-1]
-    effort = binding.get(effort_field)
-    if effort not in supported or supported.index(effort) < supported.index(effective_floor):
-        raise ValueError(f"Agent invocation requires {effort_field} at least {effective_floor}")
+    _validate_switched_agent_minimum(binding, min_tool, min_floor)
 
 
 def configuration(layer: str, tool: str, platform: str) -> dict:

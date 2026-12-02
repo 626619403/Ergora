@@ -2,7 +2,7 @@
 
 [English](../../install/windows.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-Ergora `0.1.0` 提供原生 Windows CLI 与本地图形控制台，与 Linux 共享同一套项目、角色、模板和评价代码。建议使用已更新的 Windows 11 x64、Python 3.11+ 和 Git for Windows；Windows 10 也可按以下步骤安装，实际兼容性取决于所选 Agent 与设备策略。GitHub Actions CI（`portability.yml`）在 Windows runner 上运行应用与 PowerShell 5.1 安装器检查，并与 Linux 上的 `quality-gates.yml` 及独立 `campaign-temporal.yml` 并行；CI 通过不代表已完成每种配置的模型或 GPU 质量验收。
+Ergora `0.2.0` 提供原生 Windows CLI 与本地图形控制台，与 Linux 共享同一套项目、角色、模板和评价代码。建议使用已更新的 Windows 11 x64、Python 3.11+ 和 Git for Windows；Windows 10 也可按以下步骤安装，实际兼容性取决于所选 Agent 与设备策略。GitHub Actions CI（`portability.yml`）在 Windows runner 上运行应用与 PowerShell 5.1 安装器检查，并与 Linux 上的 `quality-gates.yml` 及独立 `campaign-temporal.yml` 并行；CI 通过不代表已完成每种配置的模型或 GPU 质量验收。
 
 ## 选择运行环境
 
@@ -27,20 +27,20 @@ Ergora `0.1.0` 提供原生 Windows CLI 与本地图形控制台，与 Linux 共
 
 ## 安装控制平面
 
-若已安装 Python 3.11+ 和 Git，在普通 PowerShell 会话中运行以下命令。本文所述能力随 `main` 分支发布，以下克隆与空环境 ZIP 步骤均选用该分支；已有克隆也请先切至 `main` 或固定验收记录要求的完整提交后再运行安装器。仅凭相同包版本号不能推断源码一致。
+在已安装 Python 3.11+ 和 Git 的普通 PowerShell 会话中运行以下命令。本指南安装 `v0.2.0` 标签。在已有克隆中，请先选择该标签，再运行安装器。如需安装某份验收记录对应的构建，请选择记录中的完整提交。
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source" | Out-Null
-git clone --branch main https://github.com/inferiorMouse/Ergora.git "$HOME\source\Ergora"
+git clone --branch v0.2.0 https://github.com/inferiorMouse/Ergora.git "$HOME\source\Ergora"
 Set-Location "$HOME\source\Ergora"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -AddToPath
 & "$env:LOCALAPPDATA\Ergora\bin\ergora.exe" --version
-& "$env:LOCALAPPDATA\Ergora\bin\ergora.exe" serve
+& "$env:LOCALAPPDATA\Ergora\bin\ergora.exe" ui web
 ```
 
 登录本地控制台。控制台资源已随包提供，无需 Node 或前端构建。`-AddToPath` 将命令目录加入当前用户 PATH，新终端可直接使用 `ergora`，已有终端可使用上方绝对路径。此命令中的 ExecutionPolicy 仅作用于该 PowerShell 进程；组织策略仍可能要求签名脚本或管理员部署。详见[控制台登录](../operations/services.md#登录本地控制台)。
 
-在空环境中，先下载[同一分支的源码 ZIP](https://github.com/inferiorMouse/Ergora/archive/refs/heads/main.zip)，解压到持久用户目录，并在包含 `pyproject.toml` 的目录打开 PowerShell：
+在空环境中，先下载[v0.2.0 标签的源码 ZIP](https://github.com/inferiorMouse/Ergora/archive/refs/tags/v0.2.0.zip)，解压到持久用户目录，并在包含 `pyproject.toml` 的目录打开 PowerShell：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -InstallPrerequisites -AddToPath
@@ -70,7 +70,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -I
 
 `ERGORA_INSTALL_ROOT`、`ERGORA_BIN_DIR` 与 `ERGORA_PYTHON` 可替代对应安装参数。运行数据独立于安装路径，可在启动前设置 `$env:ERGORA_HOME = "$HOME\ErgoraData"`，或使用 `ergora --home PATH ...`。安装器不启动后台服务、不登录 Agent、不调用模型，也不运行训练。
 
-开发者也可自行使用 `py -3 -m venv .venv`，随后执行 `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` 和 `.\.venv\Scripts\ergora.exe ui web`，无需激活脚本。在自定义虚拟环境中于同版本 `0.1.0` 的提交间重装，或从预发布旧版 `0.2.0` 切换至 `0.1.0` 时，执行 `.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps .` 以确保替换主包。
+开发者也可自行使用 `py -3 -m venv .venv`，随后执行 `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` 和 `.\.venv\Scripts\ergora.exe ui web`，无需激活脚本。如果已安装的包与目标源码使用同一版本号，例如早期预发布构建也使用 `0.2.0`，请先确认依赖已满足，再执行 `.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps .` 以确保替换主包。
 
 ## 安装与认证 Agent
 

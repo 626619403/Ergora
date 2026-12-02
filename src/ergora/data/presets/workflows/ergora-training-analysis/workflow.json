@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-training-analysis",
-  "version": "2.2.3",
+  "version": "2.2.4",
   "description": "Develop independent experiment-design and evidence-based performance hypotheses from the same fixed workload.",
   "resources": [
     {
@@ -42,8 +42,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-experiment-designer",
-        "version": "2.1.1",
-        "digest": "90cca8c6d2b453518007043ef3fb0475b0bc62a405badcdb4cd440f6daecb3af"
+        "version": "2.1.2",
+        "digest": "c9ac3f0d48103fa7f227b730b3a9520ed4140e459a20bd6c17caa0a013a4eeae"
       },
       "role": "experiment-planner",
       "depends_on": [],

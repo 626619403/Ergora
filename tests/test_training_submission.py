@@ -6366,7 +6366,7 @@ def test_pending_managed_gpu_request_loses_authority_after_source_drift(local_gp
         "while not Path('release').exists(): time.sleep(.02)\n", wall=75, reserve=5)
 
     def change_pending_source(current):
-        _until(lambda: any(request['state'] == 'pending' for request in pool.inspect()['requests']))
+        _until(lambda: any(request['state'] == 'pending' for request in pool.inspect()['requests']), timeout=16)
         relative = {'trusted payload': 'configuration-driver/guarded.py',
                     'candidate input': 'candidate/src/configuration.json',
                     'stored request': 'configuration-request.json'}[changed_source]
@@ -6408,7 +6408,7 @@ def test_managed_gpu_cleanup_uses_the_original_stop_reserve(local_gpu_configurat
     monkeypatch.setenv('ERGORA_TEST_BLOCK_GPU_STOP_RECORD', str(blocked_read))
 
     def stop_during_original_payload(current):
-        _until(lambda: (current['job'] / 'run-output/guarded-start').exists())
+        _until(lambda: (current['job'] / 'run-output/guarded-start').exists(), timeout=16)
         original = training.execution(item['state'], 'demo', 'alpha')
         assert original['local_gpu_lease']['status'] == 'consumed'
         assert original['local_gpu_lease']['release_ref'] is None

@@ -18,9 +18,9 @@ import ergora.development.application as tasks
 from ergora.storage.state import State
 
 
-def test_v2_old_definition_is_rejected_before_creation_intent(registration):
+def test_design_policy_definition_is_rejected_before_creation_intent(registration):
     state, registered = registration
-    registered.update(schema_version=2, design_policy=design_policy())
+    registered.update(design_policy=design_policy())
     project = registrations.register(state, registered, 0)
     definition = {'schema_version': 1, 'task_id': 'blocked-task', 'task_type': 'repository-governance', 'issue_id': '1',
         'input': {'goal': 'Requires a supported design gate', 'allowed_paths': ['src'], 'acceptance': ['Keep gates'],
@@ -57,12 +57,12 @@ def test_fixed_required_project_rejects_old_application_and_native_creation_with
     monkeypatch.setattr(tasks.creation_process, 'task_creation', creation)
     for operation in (lambda: tasks.preview(state, 'demo', definition, 1),
                       lambda: tasks.create(state, 'demo', definition, 1, '0' * 64)):
-        with pytest.raises(ValueError, match='Definition8/Input12'):
+        with pytest.raises(ValueError, match='composed formal task creation'):
             operation()
     assert calls == []
     # The dedicated compiler also refuses a direct application bypass before
     # it writes input.json or calls the original native task compiler.
-    with pytest.raises(ValueError, match='Definition8/Input12'):
+    with pytest.raises(ValueError, match='composed formal task creation'):
         original(project, state.root, 'preview', {'definition': definition})
     input_path = tmp_path / 'raw-input.json'
     input_path.write_text(json.dumps(definition['input']), encoding='utf-8')
@@ -113,6 +113,9 @@ def test_preview_is_stable_offline_and_create_freezes_the_original_contract(crea
 
 @pytest.mark.parametrize('mutation,match', [
     (lambda d: d.update(schema_version=True), 'schema_version'),
+    (lambda d: d.update(schema_version=8), 'schema_version'),
+    (lambda d: d.update(budget={'wall_seconds': 60, 'cleanup_seconds': 5, 'model_invocations': 4}), 'composition'),
+    (lambda d: d.update(source={'snapshot_sha256': '0' * 64}), 'composition'),
     (lambda d: d.update(task_id='../escape'), 'task_id'),
     (lambda d: d.update(task_type='training-optimization'), 'task_type'),
     (lambda d: d.update(extra=True), 'Additional properties'),
@@ -444,3 +447,106 @@ print('OK')
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'OK'
+
+
+@pytest.mark.parametrize('bad_version', [True, 1.0])
+def test_strict_integer_schema_version_rejects_bool_and_float(tmp_path, bad_version):
+    import hashlib
+
+    from ergora.configuration import verification as config_verification
+    from ergora.development import design, envelopes, verification
+    from ergora.storage.assets import manifest_digest
+
+    # 1. validate_amendment
+    base_ok = {'schema_version': 1, 'task_id': 'successor-task', 'composition': {}, 'budget': {}}
+    valid_amendment = {
+        **base_ok,
+        'amendment': {
+            'project': 'demo',
+            'project_revision': 1,
+            'change': 'Narrow allowed paths',
+            'definition_sha256': envelopes.identity(base_ok),
+            'predecessor': {'task_id': 'original-task'},
+        },
+    }
+    envelopes.validate_amendment(valid_amendment, 'demo', 1, task_id='successor-task')
+
+    base_bad = {**base_ok, 'schema_version': bad_version}
+    bad_amendment = {
+        **base_bad,
+        'amendment': {
+            **valid_amendment['amendment'],
+            'definition_sha256': envelopes.identity(base_bad),
+        },
+    }
+    with pytest.raises(ValueError, match='Amendment must bind'):
+        envelopes.validate_amendment(bad_amendment, 'demo', 1, task_id='successor-task')
+
+    # 2. require_execution_support
+    design.require_execution_support({'registration': {'schema_version': 1, 'definition': {}}})
+    with pytest.raises(ValueError, match='design_policy_execution_unsupported'):
+        design.require_execution_support({'registration': {'schema_version': bad_version, 'definition': {}}})
+
+    # 3. job_subject (both record.schema_version and record.definition.schema_version)
+    script_text = 'print("ok")\n'
+    script_sha = hashlib.sha256(script_text.encode('utf-8')).hexdigest()
+    source_files = {'check.py': {'text': script_text, 'sha256': script_sha, 'executable_bits': 0}}
+    trusted_checks = {
+        'smoke': {
+            'format': 'fixed-text-observations',
+            'coverage': 'Verify strict integer schema version checks',
+            'entrypoint': 'check.py',
+            'source': {
+                'files': source_files,
+                'digest': manifest_digest({'check.py': {'sha256': script_sha, 'executable_bits': 0}}),
+            },
+            'runtime': {'executable': '/usr/bin/python3', 'resolved': '/usr/bin/python3', 'sha256': 'a' * 64},
+            'candidate_paths': ['src/app.py'],
+            'cases': [{'id': 'c1', 'input': {}, 'expected': {'ok': True}}],
+            'wall_seconds': 5,
+        }
+    }
+    project = {
+        'id': 'demo',
+        'revision': 1,
+        'registration': {'sha256': 'b' * 64, 'definition': {'trusted_checks': trusted_checks}},
+    }
+    fixed = config_verification.snapshot(project)
+    assert fixed is not None
+    document = {
+        'sha256': 'c' * 64,
+        'legacy_spec': {'request': {'task_id': 'task-1'}},
+        'verification': fixed,
+    }
+    job = {'job_id': 'job-1', 'job_sha256': 'd' * 64, 'context': {'expected_candidate_sha': 'e' * 40}}
+    intent_path = tmp_path / 'ergora' / 'task-creations' / 'task-1.intent.json'
+    intent_path.parent.mkdir(parents=True)
+    valid_record = {
+        'schema_version': 1,
+        'project': 'demo',
+        'project_revision': 1,
+        'registration_sha256': 'b' * 64,
+        'definition': {'schema_version': 1, 'composition': {}, 'budget': {}},
+        'files': {'task.spec.json': document, 'project.json': {'trusted_checks': fixed['checks']}},
+    }
+    intent_path.write_text(json.dumps(valid_record), encoding='utf-8')
+    assert verification.job_subject(document, job, tmp_path)['task_id'] == 'task-1'
+
+    for mutated in (
+        {**valid_record, 'schema_version': bad_version},
+        {**valid_record, 'definition': {**valid_record['definition'], 'schema_version': bad_version}},
+    ):
+        intent_path.write_text(json.dumps(mutated), encoding='utf-8')
+        with pytest.raises(ValueError, match='Fixed verification differs from the complete original creation'):
+            verification.job_subject(document, job, tmp_path)
+
+
+def test_non_budgeted_creation_rejects_partial_composed_definition_keys(tmp_path):
+    from ergora.development.runtime.creation import _Creation
+
+    creator = object.__new__(_Creation)
+    creator.payload = {'operation': 'preview', 'definition': {'schema_version': 1, 'budget': {}}}
+    creator.project = {'id': 'demo', 'revision': 1}
+    creator.task_id = 'task-1'
+    with pytest.raises(ValueError, match='Budgeted creation requires its original preparation owner'):
+        creator._run(tmp_path)

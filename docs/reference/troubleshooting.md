@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/reference/troubleshooting.md) · [Documentation](../README.md)
 
-This guide lists verified failure modes, root causes, and exact fixes encountered when installing and running Ergora `v0.1.0`.
+Use this guide to diagnose installation and runtime failures in Ergora `v0.2.0`.
 
 ## 1. Installation and Web Console Issues
 
@@ -33,7 +33,7 @@ This guide lists verified failure modes, root causes, and exact fixes encountere
 ### `prepare-from-manifest` fails on prompt byte cap
 
 - **Symptom**: `ergora workflow prepare-from-manifest` rejects `root/flow/map` when `--max-prompt-bytes` is `32768` or omitted.
-- **Cause**: `ergora-training-proposal@4.2.17` inherits root instructions, two bundled Skills, and `task.json`, producing ~`36` KiB (`36377` bytes in verification).
+- **Cause**: `ergora-training-proposal@4.2.18` inherits root instructions, two bundled Skills, and `task.json`, producing ~`36` KiB (`36377` bytes in verification).
 - **Fix**: Pass `--max-prompt-bytes 65536`:
 
 ```bash
@@ -45,13 +45,13 @@ ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
 
 - **Symptom**: Ergora rejects `--preview-sha256` or `--input-digest` after you edit `grant.json` or `task.json`.
 - **Cause**: Ergora pins every state-changing step to the exact content hash from the previous preview or prepare step to block silent drift.
-- **Fix**: Rerun `composition preview` (then refresh `PREVIEW_SHA`) or rerun `composition prepare-from-manifest` (then refresh `INPUT_DIGEST`).
+- **Fix**: Rerun `workflow preview` (then refresh `PREVIEW_SHA`) or rerun `workflow prepare-from-manifest` (then refresh `INPUT_DIGEST`).
 
 ### Default Codex route fails while explicit provider config works
 
 - **Symptom**: `ergora workflow run-input` fails with a routing or authentication error using default Codex login, even though `check-input` passed.
 - **Cause**: `check-input` checks static contracts and permissions offline without contacting the model provider. Some environments require an explicit provider TOML config instead of default workspace routing.
-- **Fix**: Inspect the failed run offline with `ergora run graph leaf demo-opt "$RUN_ID"` (`inspect-run` returns exit `0` with `run.status: "failed"`, `input.available: true`, `result.available: false`), then rerun with `--codex-config "$CODEX_CONFIG"` pointing to your private provider TOML file.
+- **Fix**: Inspect the failed run offline with `ergora run graph leaf demo-opt "$RUN_ID"` (the reader returns exit `0` with `run.status: "failed"`, `input.available: true`, `result.available: false`), then rerun with `--codex-config "$CODEX_CONFIG"` pointing to your private provider TOML file.
 
 ## 3. State Backup and Upgrade Issues
 

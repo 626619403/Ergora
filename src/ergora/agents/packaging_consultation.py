@@ -9,8 +9,8 @@ _ACTION = 'review-standalone-packaging'
 _EVIDENCE = ('input_id', 'candidate_id', 'candidate_import', 'pyproject_excerpt')
 _REPLY = ('reply_to', 'candidate_id', 'recommendation', 'classification', 'basis')
 _QUESTION = 'Does the proposed eager import require temporalio in the standalone CLI installation?'
-_REQUESTER = {'kind': 'agent', 'id': 'ergora-structure-reviewer', 'version': '1.0.3',
-              'digest': 'ddf5b3fb35eb6458442e7257b6421ba214595ca4ee8c6fc635d01ab56a61c7ad'}
+_REQUESTER = {'kind': 'agent', 'id': 'ergora-structure-reviewer', 'version': '1.0.4',
+              'digest': 'd75cb5d2f94facb31676e124cc3d718d1abaa1f4466c631675732cc463c17704'}
 _RECIPIENT = {'kind': 'agent', 'id': 'ergora-dependency-reviewer', 'version': '1.0.2',
               'digest': '0daf9d4ae5d3f6055355444b1bfeb142a313a5c6fce09e30e0ca8af1d7a93da2'}
 

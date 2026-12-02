@@ -13,10 +13,10 @@ from pathlib import Path
 from ergora.configuration.verification import (
     ARTIFACT_BYTES,
     OBSERVATION_BYTES,
-    _digest,
-    _fields,
-    _id,
     capacity,
+    require_check_id,
+    require_digest,
+    require_fields,
     sha,
     snapshot,
     value_bytes,
@@ -52,7 +52,7 @@ relative = relative_input_path
 
 def validate_readback_source(source: dict) -> dict:
     """Validate an exact original-run locator before any native read."""
-    _fields(source, ('task_id', 'run_id', 'event_id', 'candidate_sha', 'receipt_sha256'), 'Verification source')
+    require_fields(source, ('task_id', 'run_id', 'event_id', 'candidate_sha', 'receipt_sha256'), 'Verification source')
     task_id, run_id, event_id, candidate = (source[key] for key in ('task_id', 'run_id', 'event_id', 'candidate_sha'))
     if not isinstance(task_id, str) or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,79}', task_id) is None:
         raise ValueError('Invalid original verification task ID')
@@ -62,7 +62,7 @@ def validate_readback_source(source: dict) -> dict:
         raise ValueError('Verification scheduling event ID must be 1–10000')
     if not isinstance(candidate, str) or re.fullmatch('(?:[a-f0-9]{40}|[a-f0-9]{64})', candidate) is None:
         raise ValueError('Verification source requires a full candidate commit ID')
-    _digest(source['receipt_sha256'])
+    require_digest(source['receipt_sha256'])
     return source
 
 
@@ -71,7 +71,7 @@ def validate_fixed_check_source(source: dict) -> dict:
     fields = ('operation_id', 'request_file_sha256', 'job_sha256', 'candidate_sha')
     waiting = isinstance(source, dict) and 'wait_seconds' in source
     outputs = ('receipt_sha256', 'fixed_results_sha256')
-    _fields(source, fields + (('wait_seconds',) if waiting else outputs), 'Fixed check source')
+    require_fields(source, fields + (('wait_seconds',) if waiting else outputs), 'Fixed check source')
     validate_fixed_check_locator({key: source[key] for key in fields})
     if waiting:
         seconds = source['wait_seconds']
@@ -79,20 +79,20 @@ def validate_fixed_check_source(source: dict) -> dict:
             raise ValueError('Fixed check wait must be 1–3600 integer seconds')
     else:
         for key in outputs:
-            _digest(source[key])
+            require_digest(source[key])
     return source
 
 
 def validate_fixed_check_locator(source: dict) -> dict:
     """Validate the original request identity before terminal proof exists."""
-    _fields(source, ('operation_id', 'request_file_sha256', 'job_sha256', 'candidate_sha'), 'Fixed check locator')
+    require_fields(source, ('operation_id', 'request_file_sha256', 'job_sha256', 'candidate_sha'), 'Fixed check locator')
     identifier, candidate = source['operation_id'], source['candidate_sha']
     if not isinstance(identifier, str) or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,79}', identifier) is None:
         raise ValueError('Invalid original fixed check operation ID')
     if not isinstance(candidate, str) or re.fullmatch('[a-f0-9]{40}', candidate) is None:
         raise ValueError('Fixed check source requires a full SHA-1 candidate commit')
     for key in ('request_file_sha256', 'job_sha256'):
-        _digest(source[key])
+        require_digest(source[key])
     return source
 
 
@@ -103,18 +103,20 @@ def fixed_check_receipt_name(job_id: str) -> str:
     return job_id.rsplit('-', 1)[0] + '/' + job_id + '.json'
 
 
-def require_route(project: dict, version: int) -> dict | None:
+def require_route(project: dict, *, composed: bool) -> dict | None:
     value = snapshot(project)
-    if value is not None and version != 8:
-        raise ValueError('Fixed verification requires current Definition8/Input12 formal task creation')
+    if value is not None and not composed:
+        raise ValueError('Fixed verification requires composed formal task creation')
     return value
 
 
 def require_admission(project: dict, document: dict, *, revision: int | None = None) -> None:
     expected = snapshot(project, revision=revision)
+    composed_admission = (type(document.get('schema_version')) is int and document['schema_version'] == 1
+                          and document.get('kind') == 'composition-task-admission')
     if (sha(document.get('verification')) != sha(expected)
             or ('verification' in document) != (expected is not None)
-            or (expected is not None and document.get('schema_version') != 12)):
+            or (expected is not None and not composed_admission)):
         raise ValueError('Task verification differs from its original registered fixed checks')
 
 
@@ -134,7 +136,7 @@ def script_input(check_id: str, check: dict, expected_subject: dict, repository:
 
 
 def validate_input(value: dict, ident: str, check: dict, expected_subject: dict) -> None:
-    _fields(value, ('format', 'subject', 'repository', 'cases'), 'Fixed script input')
+    require_fields(value, ('format', 'subject', 'repository', 'cases'), 'Fixed script input')
     if (value['format'] != 'fixed-text-input'
             or value['subject'] != {**expected_subject, 'check_id': ident, 'check_sha256': sha(check)}
             or sha(value['cases']) != sha([{'id': case['id'], 'input': case['input']} for case in check['cases']])):
@@ -142,22 +144,22 @@ def validate_input(value: dict, ident: str, check: dict, expected_subject: dict)
     for case in value['cases']:
         value_bytes(case['input'])
     repository = value['repository']
-    _fields(repository, ('candidate', 'blobs', 'scope'), 'Fixed candidate material')
+    require_fields(repository, ('candidate', 'blobs', 'scope'), 'Fixed candidate material')
     candidate = repository['candidate']
-    _fields(candidate, ('commit', 'files'), 'Fixed candidate')
+    require_fields(candidate, ('commit', 'files'), 'Fixed candidate')
     if (candidate['commit'] != expected_subject['candidate_sha'] or set(candidate['files']) != set(check['candidate_paths'])
             or repository['scope'] != check['candidate_paths']):
         raise ValueError('Fixed candidate material must contain every declared exact file and no expansion')
     objects, total = set(), 0
     for item in candidate['files'].values():
-        _fields(item, ('git_object', 'mode'), 'Fixed Git file')
+        require_fields(item, ('git_object', 'mode'), 'Fixed Git file')
         if item['mode'] not in ('100644', '100755') or re.fullmatch('[a-f0-9]{40}', item['git_object']) is None:
             raise ValueError('Fixed candidate material requires ordinary full Git blob identities')
         objects.add(item['git_object'])
     if set(repository['blobs']) != objects:
         raise ValueError('Fixed candidate blob set differs from its exact file inventory')
     for oid, item in repository['blobs'].items():
-        _fields(item, ('sha256', 'text'), 'Fixed Git blob')
+        require_fields(item, ('sha256', 'text'), 'Fixed Git blob')
         raw = item['text'].encode('utf-8')
         total += len(raw)
         if (text_blob(raw) != item
@@ -181,14 +183,14 @@ def observations(check: dict, raw: bytes | None, returncode: int) -> dict:
         if raw is None:
             raise ValueError('Confirmed terminal has no observations')
         value = decode_record(raw)
-        _fields(value, ('observations',), 'Fixed observations')
+        require_fields(value, ('observations',), 'Fixed observations')
         items = value['observations']
         if not isinstance(items, list):
             raise ValueError('Fixed observations must be a complete array')
         found = {}
         for item in items:
-            _fields(item, ('case_id', 'value'), 'Fixed observation')
-            _id(item['case_id'])
+            require_fields(item, ('case_id', 'value'), 'Fixed observation')
+            require_check_id(item['case_id'])
             value_bytes(item['value'])
             if item['case_id'] in found:
                 raise ValueError('Duplicate fixed observation case')
@@ -214,13 +216,13 @@ def process_binding(input_value: dict) -> dict:
 
 def process_name(binding: dict) -> str:
     job_sha256 = binding['subject']['job_sha256']
-    _digest(job_sha256)
+    require_digest(job_sha256)
     return 'af-oracle-' + job_sha256 + '-' + sha(binding)
 
 
 def _ordinary_report(report: dict, verification: dict, expected_subject: dict, state: Path, require_pass: bool) -> None:
     """Join original scope/baseline evidence without re-executing its checks."""
-    _fields(report, ('candidate_sha', 'scope', 'commands', 'baseline_commands', 'baseline_regression', 'verification'),
+    require_fields(report, ('candidate_sha', 'scope', 'commands', 'baseline_commands', 'baseline_regression', 'verification'),
             'Complete check-results')
     task_id, job_id = expected_subject['task_id'], expected_subject['job_id']
     record = decode_record(read_raw(state / 'ergora/task-creations' / (task_id + '.intent.json'), 16 * 1_048_576))
@@ -231,7 +233,7 @@ def _ordinary_report(report: dict, verification: dict, expected_subject: dict, s
     spec = record['files']['compiled.json']['spec']
     base = state / 'workspaces' / task_id / 'jobs' / job_id
     scope = report['scope']
-    _fields(scope, ('schema_version', 'check', 'status', 'task_id', 'request_sha256', 'profile_sha256',
+    require_fields(scope, ('schema_version', 'check', 'status', 'task_id', 'request_sha256', 'profile_sha256',
         'spec_sha256', 'policy_sha256', 'base_sha', 'candidate_sha', 'allowed_paths', 'protected_paths',
         'changed_files', 'changed_text_lines', 'binary_paths', 'files', 'violations', 'coverage'), 'Original scope result')
     if (sha(scope) != sha(decode_record(read_raw(base / 'output/scope.json')))
@@ -261,7 +263,7 @@ def _ordinary_report(report: dict, verification: dict, expected_subject: dict, s
         if not isinstance(commands, dict) or set(commands) != set(selected):
             raise ValueError('Ordinary check commands differ from the frozen required profile')
         for key, command in commands.items():
-            _fields(command, ('command', 'exit_code', 'log', 'checks'), 'Ordinary command result')
+            require_fields(command, ('command', 'exit_code', 'log', 'checks'), 'Ordinary command result')
             expected = [arg.replace('{repo}', str(checkout)) for arg in selected[key]['template']]
             if (command['command'] != expected or command['checks'] != selected[key]['checks']
                     or type(command['exit_code']) is not int or not isinstance(command['log'], str)):
@@ -290,7 +292,7 @@ def validate_report(report: dict, verification: dict, expected_subject: dict, *,
 def validate_fixed_report(report: dict, verification: dict, expected_subject: dict, *,
                           process_root: Path, workspace: Path, fence: Path, require_pass: bool = True) -> dict:
     """Validate a report whose receipt covers only the authorized fixed checks."""
-    _fields(report, ('schema_version', 'kind', 'candidate_sha', 'verification'), 'Independent fixed check results')
+    require_fields(report, ('schema_version', 'kind', 'candidate_sha', 'verification'), 'Independent fixed check results')
     if (type(report['schema_version']) is not int or report['schema_version'] != 1
             or report['kind'] != 'fixed-candidate-check-results'
             or report['candidate_sha'] != expected_subject['candidate_sha']):
@@ -303,20 +305,20 @@ def validate_fixed_report(report: dict, verification: dict, expected_subject: di
 
 
 def _validate_fixed_results(fixed, verification, expected_subject, process_root, base, fence, require_pass):
-    _fields(fixed, ('subject', 'required_checks', 'checks', 'passed'), 'Fixed verification results')
+    require_fields(fixed, ('subject', 'required_checks', 'checks', 'passed'), 'Fixed verification results')
     if (fixed['subject'] != expected_subject
             or fixed['required_checks'] != sorted(verification['checks']) or set(fixed['checks']) != set(verification['checks'])):
         raise ValueError('Fixed results differ from the required checks or original subject')
     total = 0
     for ident, check in verification['checks'].items():
         item = fixed['checks'][ident]
-        _fields(item, ('input', 'input_sha256', 'process', 'observations'), 'Fixed check result')
+        require_fields(item, ('input', 'input_sha256', 'process', 'observations'), 'Fixed check result')
         validate_input(item['input'], ident, check, expected_subject)
         if sha(item['input']) != item['input_sha256']:
             raise ValueError('Fixed result input identity mismatch')
         binding = process_binding(item['input'])
         process = item['process']
-        _fields(process, ('name', 'request', 'started', 'terminal'), 'Fixed process evidence')
+        require_fields(process, ('name', 'request', 'started', 'terminal'), 'Fixed process evidence')
         name = process_name(binding)
         if process['name'] != name:
             raise ValueError('Fixed process name differs from its full subject digest')
@@ -372,7 +374,12 @@ def job_subject(document: dict, job: dict, state: Path) -> dict:
         raise ValueError('Invalid original fixed verification task ID')
     record = decode_record(read_raw(state / 'ergora/task-creations' / (task_id + '.intent.json'), 16 * 1_048_576))
     fixed = validate_snapshot(document['verification'])
-    if (record['schema_version'] != 8 or record['project'] != fixed['project']
+    if (type(record.get('schema_version')) is not int or record['schema_version'] != 1
+            or not isinstance(record.get('definition'), dict)
+            or type(record['definition'].get('schema_version')) is not int
+            or record['definition']['schema_version'] != 1
+            or 'composition' not in record['definition'] or 'budget' not in record['definition']
+            or record['project'] != fixed['project']
             or record['project_revision'] != fixed['project_revision']
             or record['registration_sha256'] != fixed['registration_sha256']
             or sha(record['files']['task.spec.json']) != sha(document)

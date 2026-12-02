@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/install/windows.md) · [Documentation](../README.md)
 
-Ergora `0.1.0` provides a native Windows CLI and local graphical console using the same project, role, template and evaluation code as Linux. An updated Windows 11 x64 system, Python 3.11+ and Git for Windows are recommended. Windows 10 can also follow these installation steps; compatibility depends on the selected Agent and device policies. GitHub Actions CI (`portability.yml`) runs application and PowerShell 5.1 installer checks on a Windows runner alongside `quality-gates.yml` and independent `campaign-temporal.yml` on Linux; it does not establish model or GPU quality for every configuration.
+Ergora `0.2.0` provides a native Windows CLI and local graphical console using the same project, role, template and evaluation code as Linux. An updated Windows 11 x64 system, Python 3.11+ and Git for Windows are recommended. Windows 10 can also follow these installation steps; compatibility depends on the selected Agent and device policies. GitHub Actions CI (`portability.yml`) runs application and PowerShell 5.1 installer checks on a Windows runner alongside `quality-gates.yml` and independent `campaign-temporal.yml` on Linux; it does not establish model or GPU quality for every configuration.
 
 ## Choose an execution environment
 
@@ -27,20 +27,20 @@ Structural inheritance, serial/parallel dependencies, named ports and per-leaf d
 
 ## Install the control plane
 
-With Python 3.11+ and Git already installed, run the following in an ordinary PowerShell session. The capabilities described here ship on `main`. The clone and empty-environment ZIP instructions select that branch. In an existing clone, select `main` or pin the full commit required by the acceptance record, then run the installer. Identical package versions do not imply identical source.
+Use an ordinary PowerShell session with Python 3.11+ and Git installed. These instructions install the `v0.2.0` tag. In an existing clone, select that tag before running the installer. If you need a build from a specific acceptance record, select its full commit.
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source" | Out-Null
-git clone --branch main https://github.com/inferiorMouse/Ergora.git "$HOME\source\Ergora"
+git clone --branch v0.2.0 https://github.com/inferiorMouse/Ergora.git "$HOME\source\Ergora"
 Set-Location "$HOME\source\Ergora"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -AddToPath
 & "$env:LOCALAPPDATA\Ergora\bin\ergora.exe" --version
-& "$env:LOCALAPPDATA\Ergora\bin\ergora.exe" serve
+& "$env:LOCALAPPDATA\Ergora\bin\ergora.exe" ui web
 ```
 
 Sign in to the local console. The console assets ship in the package; Node and a frontend build are unnecessary. `-AddToPath` adds the command directory to the current user's PATH. New terminals can use `ergora` directly; existing terminals can use the absolute path above. ExecutionPolicy in this command applies only to that PowerShell process. Organization policies may still require signed scripts or administrator deployment. [Console sign-in](../operations/services.md#sign-in-to-the-local-console)
 
-In an empty environment, download the [source ZIP for the same branch](https://github.com/inferiorMouse/Ergora/archive/refs/heads/main.zip), extract it to a persistent user directory, and open PowerShell in the directory containing `pyproject.toml`:
+In an empty environment, download the [source ZIP for the v0.2.0 tag](https://github.com/inferiorMouse/Ergora/archive/refs/tags/v0.2.0.zip), extract it to a persistent user directory, and open PowerShell in the directory containing `pyproject.toml`:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -InstallPrerequisites -AddToPath

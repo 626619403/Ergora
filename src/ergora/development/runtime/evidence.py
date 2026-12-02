@@ -27,7 +27,7 @@ async def _job_body(payload: dict, submission, *, candidate_verification: bool =
     creation, spec = submission.creation, submission.spec
     if payload['run_id'] != run_id:
         raise ValueError('Job evidence must pin the original submitted run ID')
-    if candidate_verification and (submission.input.version != 12 or 'verification' not in submission.input.document):
+    if candidate_verification and (not submission.input.composed or 'verification' not in submission.input.document):
         raise ValueError('Candidate verification requires the original fixed-check admission')
     identity = {'schema_version': 1, 'project': creation.project['id'],
                 'project_revision': creation.project['revision'], 'task_id': creation.task_id,

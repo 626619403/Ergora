@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "preparation-guide",
   "version": "1.1.0",
   "description": "Shared complete materials for explicit inventory and plan DAG groups.",
@@ -48,7 +48,7 @@
         "kind": "workflow",
         "id": "preparation-inventory",
         "version": "1.1.0",
-        "digest": "a874bdd327b7b193ec413f004766a005379b85d7bd774a561677a025c474177f"
+        "digest": "29a8cf09116740d73f23e030e737a024bbcf4cce4d14fea826030bb6eadec05f"
       },
       "depends_on": [],
       "inputs": {
@@ -63,7 +63,7 @@
         "kind": "workflow",
         "id": "preparation-plan",
         "version": "1.1.0",
-        "digest": "a7d79343eaa9c88f1847a90071fede352bfeea77189ab451d7a1ac69e876648a"
+        "digest": "8ebb6c5612000e56003cb88d398a402905675b4360b30280e70c2591772febe9"
       },
       "depends_on": [],
       "inputs": {

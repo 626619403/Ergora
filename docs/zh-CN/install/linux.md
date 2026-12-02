@@ -2,7 +2,7 @@
 
 [English](../../install/linux.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-Ergora（`0.1.0` 首个开源版本，托管于 `https://github.com/inferiorMouse/Ergora`）为 Linux 和 Windows 提供本地 CLI 与图形控制平面，同时保留 v2.2 的完整六阶段 Linux 参考发行。你可以先独立使用控制平面，再按需接入项目工具、工单、服务与实验环境。PowerShell 安装、Agent 与 WSL2 支持见[Windows 安装指南](windows.md)；已实现能力与实际验收范围见[当前计划](../PLAN.md)；三套 GitHub Actions 工作流（`portability.yml`、`quality-gates.yml` 与独立的 `campaign-temporal.yml`）见[测试与 CI 维护](../architecture/testing.md)。
+Ergora `0.2.0` 为 Linux 和 Windows 提供本地 CLI 与图形控制平面，同时保留 v2.2 的完整六阶段 Linux 参考发行。你可以先独立使用控制平面，再按需接入项目工具、工单、服务与实验环境。PowerShell 安装、Agent 与 WSL2 支持见[Windows 安装指南](windows.md)；已实现能力与实际验收范围见[当前计划](../PLAN.md)；三套 GitHub Actions 工作流（`portability.yml`、`quality-gates.yml` 与独立的 `campaign-temporal.yml`）见[测试与 CI 维护](../architecture/testing.md)。
 
 首次选择模板时，可沿[内置开发模板旅程](../development/templates.md)完成专家组合、逐实例后端选择、页面创建、按原 ID 恢复与训练提案，再回到本指南查阅具体命令。
 
@@ -12,12 +12,12 @@ Ergora（`0.1.0` 首个开源版本，托管于 `https://github.com/inferiorMous
 
 基础依赖为 Linux、Git、Python 3.11+ 和 venv / pip。在 Ubuntu 24.04 上可先安装系统基础包：
 
-本指南使用包含当前组合与执行能力的 `main` 分支。在已有克隆中，请先切换到 `main` 或固定所需验收记录的完整提交，再从该源码运行安装器；仅凭相同包版本号（如 `0.1.0`）不能确认源码等价。
+本指南安装 `v0.2.0` 标签。在已有克隆中，请先选择该标签，再运行安装器。如需安装某份验收记录对应的构建，请选择记录中的完整提交。
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl git python3 python3-venv
-git clone --branch main https://github.com/inferiorMouse/Ergora.git
+git clone --branch v0.2.0 https://github.com/inferiorMouse/Ergora.git
 cd Ergora
 bash scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -34,7 +34,7 @@ python3 -m venv .venv
 .venv/bin/ergora ui web
 ```
 
-在已有虚拟环境中切换到同一版本号 `0.1.0` 的新提交，或从预发布旧版 `0.2.0` 切换至 `0.1.0` 时，应先确保依赖已满足，再使用 `--force-reinstall --no-deps` 重新安装主包，以免 pip 因版本号未递增而跳过替换：
+如果已安装的包与目标源码使用同一版本号，例如早期预发布构建也使用 `0.2.0`，请先确认依赖已满足，再用 `--force-reinstall --no-deps` 替换主包。
 
 ```bash
 .venv/bin/pip install --force-reinstall --no-deps .

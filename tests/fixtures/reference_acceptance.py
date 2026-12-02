@@ -129,7 +129,7 @@ async def main():
                                                           "max_changed_files": 200, "max_changed_lines": 20000},
                       "execution": {"installation": str(installation), "config_directory": str(config), "state_directory": str(runtime)}}
         if mode.startswith('design-policy-legacy-v2'):
-            definition.update(schema_version=2, design_policy=read(root / 'design-policy.json'))
+            definition.update(design_policy=read(root / 'design-policy.json'))
         if fixed_mode:
             sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
             from fixtures.registrations_support import fixed_checks

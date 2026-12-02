@@ -655,7 +655,7 @@ raise SystemExit(main(sys.argv[6:]))
 
     def commands(policy, fault, *, mode='serial', recoverable=False):
         limits = {**inventory_definition['limits'], 'concurrency': 2 if mode == 'parallel' else 1}
-        definition = {'schema_version': 2, 'id': 'pilot-a-completion', 'version': '1.0.0',
+        definition = {'schema_version': 1, 'id': 'pilot-a-completion', 'version': '1.0.0',
                       'description': 'Read-only architecture feedback with an optional paired review.',
                       'resources': [], 'permissions': permissions, 'limits': limits, 'inputs': ['task'],
                       'outputs': {'structure': {'node': 'structure', 'output': 'result'},
@@ -1004,7 +1004,7 @@ def test_standalone_graph_resume_retains_the_original_work(prepared, tmp_path, c
         draft = _conditional_draft(definition)
     else:
         leaf = {**definition['nodes'][0], 'review_requirement': 'required'}
-        draft = {**definition, 'schema_version': 2, 'id': 'resume-review', 'inputs': ['task'],
+        draft = {**definition, 'schema_version': 1, 'id': 'resume-review', 'inputs': ['task'],
                  'nodes': [{**leaf, 'id': 'first', 'inputs': {'task': {'input': 'task'}}},
                            {**leaf, 'id': 'second', 'depends_on': ['first'],
                             'inputs': {'task': {'node': 'first', 'output': 'result'}}}],
@@ -1498,24 +1498,129 @@ def test_inspect_graph_joins_original_attempts_after_a_lost_reply(parallel_graph
     assert 'undeclared files' in capsys.readouterr().err
 
 
-def test_standalone_graph_rejects_writable_leaf_before_reserving_any_effect(prepared, tmp_path):
+@pytest.mark.parametrize('mode, permission, reason', [
+    ('text-only', ('write', ['workspace']), 'requires a read-only leaf'),
+    ('readonly-tools', ('network', ['https://example.com']), 'requires a read-only leaf'),
+    ('readonly-tools', ('read', ['workspace/src', 'definitions']), 'workspace'),
+])
+def test_standalone_graph_rejects_disallowed_leaf_before_reserving_any_effect(prepared, tmp_path, mode, permission, reason):
     from ergora.agents.graphs import run_graph
     from ergora.development.route_errors import RouteBlocked
     from ergora.interfaces import composition_preview
 
-    state, _, _ = prepared(permission=('write', ['workspace']))
+    state, _, _ = prepared(binding={'tool': 'antigravity-cli'} if mode == 'readonly-tools' else None,
+                           permission=permission)
     definition = workflows.get(state, 'structure-review', '1.0.0')['definition']
     grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
     manifest, destination = tmp_path/'manifest', tmp_path/'graph-run'
     selected = workflows.prepare_manifest(state.root, definition['id'], definition['version'], grant, manifest)
     inspection = composition_preview.preview(state.root, definition['id'], definition['version'], grant,
-        {'route': 'standalone-graph', 'project': 'demo', 'inputs': {'task': 'test'}, 'max_prompt_bytes': 50000})
-    with pytest.raises(RouteBlocked, match='requires a read-only leaf') as failure:
-        run_graph(state, 'demo', manifest, selected['digest'], {'task': 'test'}, destination, 50_000, 20)
+        {'route': 'standalone-graph', 'project': 'demo', 'inputs': {'task': 'test'},
+         'max_prompt_bytes': 50000, 'mode': mode})
+    with pytest.raises(RouteBlocked, match=reason) as failure:
+        run_graph(state, 'demo', manifest, selected['digest'], {'task': 'test'}, destination, 50_000, 20, mode=mode)
     expected = failure.value
     assert inspection['route_admission']['capability'] == {'route': 'standalone-graph', 'status': 'blocked',
                                                            'instance': expected.instance, 'reason': expected.reason}
     assert not destination.exists() and agent_runs.runs(state, 'demo') == []
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Recoverable readonly-tools graphs require Linux')
+def test_standalone_graph_readonly_tools_recovery_requires_the_original_mode_and_workspace(prepared, tmp_path, monkeypatch):
+    from ergora.agents import graphs
+    from ergora.interfaces import composition_preview
+    from ergora.runtime import landlock
+
+    mode = 'readonly-tools'
+    state, repository, _ = prepared(binding={'tool': 'antigravity-cli', 'model': 'fixture-model'})
+    base = workflows.get(state, 'structure-review', '1.0.0')
+    root = base['definition']
+    draft = {**root, 'id': 'readonly-review', 'nodes': [root['nodes'][0],
+        {**root['nodes'][0], 'id': 'followup', 'depends_on': ['review'],
+         'inputs': {'task': {'node': 'review', 'output': 'result'}}}],
+        'outputs': {'findings': {'node': 'followup', 'output': 'result'}}}
+    workflows.revise(state, root['id'], root['version'], base['digest'], draft, publish=True)
+    grant = {'schema_version': 1, 'permissions': draft['permissions'], 'limits': draft['limits']}
+    manifest, destination = tmp_path / 'readonly-manifest', tmp_path / 'readonly-run'
+    selected = workflows.prepare_manifest(state.root, draft['id'], draft['version'], grant, manifest)
+    inputs = {'task': 'Original review input'}
+    native_result = {'summary': 'Review', 'artifacts': {'response': 'Review fixture'}, 'decision': 'approve'}
+    calls = []
+
+    def invoke(binding, role, prompt, cwd, output, *_args, **options):
+        assert binding == {'tool': 'antigravity-cli', 'model': 'fixture-model'} and role == 'reviewer'
+        assert options['mode'] == mode and cwd == repository.resolve()
+        protocol = output.with_name(output.name + '.protocol')
+        protocol.mkdir()
+        (protocol / 'prompt.txt').write_bytes(prompt.encode('utf-8'))
+        output.mkdir()
+        raw = native_sources.encode(native_result)
+        (output / 'result.json').write_bytes(raw)
+        calls.append(output.name)
+        return {'status': 'succeeded', 'result_sha256': hashlib.sha256(raw).hexdigest(), 'returncode': 0}
+
+    monkeypatch.setattr(agent_backends.AntigravityBackend, 'check_invocation', lambda self: None)
+    monkeypatch.setattr(landlock, 'probe_landlock', lambda: landlock.LandlockProbe(True, 3, 'linux', 'fixture', 0, 'fixture'))
+    monkeypatch.setattr(agents, 'invoke', invoke)
+    preview = composition_preview.preview(state.root, draft['id'], draft['version'], grant,
+        {'route': 'standalone-graph', 'project': 'demo', 'inputs': inputs, 'mode': mode, 'max_prompt_bytes': 50_000})
+    admission = preview['route_admission']
+    assert admission['capability']['status'] == 'admitted'
+    assert [binding['mode'] for binding in admission['bindings']] == [mode, mode]
+    assert not calls and not destination.exists()
+    dispatch = graphs._GraphRun.dispatch_leaf
+
+    def lose_coordinator(run, executor, node, task):
+        if node['path'] == 'root/followup':
+            raise RuntimeError('Controlled graph interruption')
+        dispatch(run, executor, node, task)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(graphs._GraphRun, 'dispatch_leaf', lose_coordinator)
+        with pytest.raises(RuntimeError, match='graph interruption'):
+            graphs.run_graph(state, 'demo', manifest, selected['digest'], inputs, destination, 50_000, 30,
+                             recoverable=True, mode=mode)
+    receipt_path = destination / 'run.json'
+    original_raw = receipt_path.read_bytes()
+    original = json.loads(original_raw)
+    first, = original['leaves']
+    assert original['mode'] == mode and original['workspace'] == admission['workspace']
+    assert first['status'] == 'succeeded' and calls == [first['run_id']]
+    resume = (state.root, 'demo', destination, selected['digest'])
+    changed = {key: value for key, value in original.items() if key not in ('mode', 'workspace')}
+    receipt_path.write_bytes(native_sources.encode(changed))
+    with pytest.raises(ValueError, match='Recovery authorization differs'):
+        graphs.resume_graph(*resume)
+    receipt_path.write_bytes(original_raw)
+
+    retained = repository.rename(tmp_path / 'original-repository')
+    shutil.copytree(retained, repository)
+    with pytest.raises(ValueError, match='Registered workspace differs'):
+        graphs.resume_graph(*resume)
+    repository.rename(tmp_path / 'replacement-repository')
+    retained.rename(repository)
+
+    first_run = native_sources.record(state, 'demo', first['run_id'])
+
+    def store_first_run(document):
+        with state.connect() as database:
+            database.execute('UPDATE agent_runs SET document=? WHERE id=?', (json.dumps(document), first['run_id']))
+
+    store_first_run({**first_run, 'policy': {**first_run['policy'], 'mode': 'text-only'}})
+    observed = graphs.inspect_graph(state, 'demo', destination, selected['digest'])
+    assert observed['agent_attempts'][0]['original_run']['state'] == 'mismatch'
+    with pytest.raises(ValueError, match='matching original Agent input, prompt and result evidence'):
+        graphs.resume_graph(*resume)
+    assert receipt_path.read_bytes() == original_raw and calls == [first['run_id']]
+    store_first_run(first_run)
+
+    completed = graphs.resume_graph(*resume)
+    assert completed['status'] == 'succeeded' and completed['mode'] == mode
+    assert completed['recovery_sha256'] == original['recovery_sha256'] and completed['leaves'][0] == first
+    assert calls == [leaf['run_id'] for leaf in completed['leaves']]
+    observed = graphs.inspect_graph(state, 'demo', destination, selected['digest'])
+    assert observed['graph_receipt']['mode'] == mode and observed['graph_receipt']['workspace'] == admission['workspace']
+    assert all(row['original_run']['graph_outcome_agreement'] == 'matching' for row in observed['agent_attempts'])
 
 
 def test_leaf_route_preview_binds_the_same_prepared_input_and_policy(prepared):
@@ -1602,7 +1707,7 @@ def test_graph_route_preview_and_cli_dispatch_share_the_decoded_tree_bound(prepa
 
 def _conditional_draft(root):
     agent = {**root['nodes'][0], 'review_requirement': 'required'}
-    return {**root, 'schema_version': 2, 'id': 'bounded-route', 'outputs': {
+    return {**root, 'schema_version': 1, 'id': 'bounded-route', 'outputs': {
         'selection': {'node': 'choose', 'output': 'result'}, 'followups': {'node': 'gather', 'output': 'result'}},
         'nodes': [
             {**agent, 'id': 'analyze'},
@@ -1928,7 +2033,7 @@ def test_supervised_packaging_consultation_requires_exact_original_reply(tmp_pat
     source.mkdir()
     policy = {'permissions': {'read': ['definitions'], 'network': [], 'shell': False, 'write': []},
               'limits': {'concurrency': 1, 'depth': 3, 'instances': 8, 'material_bytes': 65_536}}
-    workflow = {'schema_version': 2, 'id': 'packaging-request', 'version': '1.0.0', 'description': 'Packaging review.',
+    workflow = {'schema_version': 1, 'id': 'packaging-request', 'version': '1.0.0', 'description': 'Packaging review.',
                 **policy, 'resources': [], 'inputs': ['task'], 'outputs': {'review': {'node': 'join', 'output': 'result'}},
                 'nodes': [
                     {'id': 'analyze', 'ref': refs[0], 'role': 'reviewer', 'review_requirement': 'required',
@@ -2087,7 +2192,7 @@ def test_pinned_fixed_review_recovers_only_the_original_child(prepared, tmp_path
         return workflows.prepare_manifest(state.root, definition['id'], '1.0.0',
             {'schema_version': 1, **policy}, tmp_path / (definition['id'] + '-manifest'))
 
-    child = freeze({'schema_version': 2, 'id': 'pinned-child', 'version': '1.0.0',
+    child = freeze({'schema_version': 1, 'id': 'pinned-child', 'version': '1.0.0',
         'description': 'Read one original fixed check before review.', 'resources': [], **policy,
         'inputs': ['task', 'check'],
         'nodes': [{'id': 'proof', 'operation': 'verify-fixed-check', 'depends_on': [],
@@ -2593,7 +2698,7 @@ def test_workflow_tool_binds_one_original_campaign(prepared, tmp_path, monkeypat
 
     monkeypatch.setattr(kernel.processes, 'run', native_dispatch)
     original = kernel.create(state, 'demo', 'prepare')
-    draft = {**base['definition'], 'schema_version': 2, 'id': 'kernel-candidate-flow', 'inputs': ['request'],
+    draft = {**base['definition'], 'schema_version': 1, 'id': 'kernel-candidate-flow', 'inputs': ['request'],
              'outputs': {'candidate': {'node': 'collect', 'output': 'result'}},
              'nodes': [{'id': 'generate', 'operation': 'tool', 'capability': 'kernel.generate',
                         'depends_on': [], 'inputs': {'request': {'input': 'request'}}},
@@ -2642,7 +2747,7 @@ def test_workflow_verification_read_binds_an_operator_source_before_analysis(pre
     state, _, _ = prepared()
     base = workflows.get(state, 'structure-review', '1.0.0')
     definition = base['definition']
-    verify = {**definition, 'schema_version': 2, 'id': 'verify-original', 'inputs': ['source'],
+    verify = {**definition, 'schema_version': 1, 'id': 'verify-original', 'inputs': ['source'],
               'outputs': {'evidence': {'node': 'verify', 'output': 'result'}}, 'nodes': [
                   {'id': 'verify', 'operation': 'verify-evidence', 'depends_on': [],
                    'inputs': {'source': {'input': 'source'}}}]}
@@ -2777,7 +2882,7 @@ def test_pending_verification_allows_a_disjoint_branch_and_keeps_its_original_re
     base = workflows.get(state, 'structure-review', '1.0.0')
     definition = base['definition']
     review = {**definition['nodes'][0], 'review_requirement': 'required'}
-    draft = {**definition, 'id': 'overlapping-verification', 'schema_version': 2, 'inputs': ['locator', 'task'],
+    draft = {**definition, 'id': 'overlapping-verification', 'schema_version': 1, 'inputs': ['locator', 'task'],
              'outputs': {'analysis': {'node': 'review', 'output': 'result'}}, 'nodes': [
                  {'id': 'evidence', 'operation': 'verify-evidence', 'depends_on': [],
                   'inputs': {'source': {'input': 'locator'}}},
@@ -3378,7 +3483,12 @@ def test_explicit_minimum_reaches_native_command_without_replacing_provider(prep
     run = agent_runs.run_input(state, "demo", source, codex_config=config, binding_override=actual)
     assert run["status"] == "succeeded" and run["binding"] == actual and run["requested_binding"] == requested
     assert len(calls) == 1
-    assert agent_runs.inspect_run(state, "demo", run['id'])['input']['available']
+    inspection = agent_runs.inspect_run(state, "demo", run['id'])
+    assert inspection['input']['available']
+    assert inspection['run']['inference_routing'] == {
+        'source': 'explicit-codex-config', 'user_config_ignored': True,
+        'ambient_user_config_detected': False, 'basis': 'composition-admission',
+    }
     run['binding'] = {**actual, 'reasoning_effort': 'low'}
     with state.connect() as db:
         db.execute("UPDATE agent_runs SET document=? WHERE id=?", (json.dumps(run), run['id']))
@@ -3908,8 +4018,10 @@ def test_training_proposal_binds_original_stage_evidence_or_blocks_its_dependent
 from pathlib import Path
 import json, sys, time
 
-output, log, stage, case, started, resume, prompt_only_map_bytes = sys.argv[1:]
-task = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])
+proto, target, log, stage, case, started, resume, prompt_only_map_bytes = sys.argv[1:]
+raw_stdin = sys.stdin.read()
+prompt_text = json.loads(raw_stdin)['message']['content'] if proto == 'agy' else raw_stdin
+task = json.loads(prompt_text.split('Workflow task port (JSON value):\\n')[-1])
 with Path(log).open('a') as file:
     file.write(json.dumps({'stage': stage, 'task': task}) + '\\n')
 value = {'summary': stage, 'artifacts': {'response': 'original '+stage+' result'}}
@@ -3943,21 +4055,42 @@ elif stage == 'measurement':
     value['decision'] = 'request-changes'
 elif case == 'oversize-measurement' and stage in ('profile', 'kernel'):
     value['artifacts']['response'] = stage[0] * 255000
-Path(output).write_text(json.dumps(value))
+if proto == 'agy':
+    cid = 'conv-' + stage
+    print(json.dumps({'event': 'init', 'conversation_id': cid, 'init': {'cwd': target}}))
+    for idx, kind in enumerate(('user_input', 'agent_response', 'finish')):
+        print(json.dumps({'event': 'step_update', 'step_update': {'conversation_id': cid, 'step_index': idx, 'step_type': kind, 'state': 'DONE'}}))
+    print(json.dumps({'event': 'result', 'result': {'conversation_id': cid, 'status': 'SUCCESS', 'response': json.dumps(value), 'num_turns': 2, 'structured_output': value}}))
+else:
+    Path(target).write_text(json.dumps(value))
 ''', encoding='utf-8')
-    original_command = agent_backends.CodexBackend.command
+    original_codex_command = agent_backends.CodexBackend.command
+    original_agy_command = agent_backends.AntigravityBackend.command
 
-    def command(adapter, request):
-        argv, prompt = original_command(adapter, request)
+    def codex_command(adapter, request):
+        argv, prompt = original_codex_command(adapter, request)
         assert argv[argv.index('--sandbox') + 1] == 'read-only'
-        stage = {'experiment-planner': 'design', 'kernel-tuner': 'kernel', 'reviewer': 'measurement'}.get(request.role)
+        stage = {'kernel-tuner': 'kernel'}.get(request.role)
         if stage is None:
             stage = 'flow' if 'Map the exact supplied training source before' in prompt else 'profile'
-        return [sys.executable, str(backend), argv[argv.index('--output-last-message') + 1],
+        return [sys.executable, str(backend), 'codex', argv[argv.index('--output-last-message') + 1],
                 str(log), stage, case, str(started), str(resume_design), str(prompt_only_map_bytes)], prompt
 
-    monkeypatch.setattr(agent_backends.CodexBackend, 'command', command)
+    def agy_command(adapter, request):
+        argv, stdin_text = original_agy_command(adapter, request)
+        assert '--sandbox' in argv and '--disable-slash-commands' in argv
+        assert '--model=gemini-4-neon-xhigh' in argv
+        assert argv[argv.index('--effort') + 1] == 'xhigh'
+        stage = {'experiment-planner': 'design', 'reviewer': 'measurement'}[request.role]
+        return [sys.executable, str(backend), 'agy', str(request.cwd.resolve()),
+                str(log), stage, case, str(started), str(resume_design), str(prompt_only_map_bytes)], stdin_text
+
+    monkeypatch.setattr(agent_backends.CodexBackend, 'command', codex_command)
     monkeypatch.setattr(agent_backends.CodexBackend, 'check_invocation', lambda self: None)
+    monkeypatch.setattr(agent_backends.AntigravityBackend, 'command', agy_command)
+    monkeypatch.setattr(agent_backends.AntigravityBackend, 'check_invocation', lambda self: None)
+    if sys.platform != 'linux':
+        monkeypatch.setattr(agent_backends.AntigravityBackend, '_install_text_only_hook', staticmethod(lambda request: None))
     direct = not case.startswith('resume')
     reasons = {**dict.fromkeys(('missing', 'omitted', 'null-response', 'resume-blocked'), 'missing-flow-map'),
                'baseline': 'baseline-mismatch', 'source': 'source-mismatch',
@@ -4240,9 +4373,9 @@ def test_freeze_rejects_unknown_required_flow_map_port(prepared):
 
     state, _, _ = prepared()
     workflows.install_preset(state, 'training-optimization')
-    original = workflows.get(state, 'ergora-training-analysis', '2.2.3')
+    original = workflows.get(state, 'ergora-training-analysis', '2.2.4')
     draft = deepcopy(original['definition'])
-    draft['version'] = '2.2.4'
+    draft['version'] = '2.2.5'
     next(node for node in draft['nodes'] if node['id'] == 'profile')['required_flow_map'] = 'misspelled'
     with pytest.raises(ValueError, match='Unknown required FlowMap input port'):
         workflows.revise(state, draft['id'], original['definition']['version'], original['digest'], draft,

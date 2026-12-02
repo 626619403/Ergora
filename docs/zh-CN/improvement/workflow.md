@@ -52,7 +52,7 @@ ergora project skill adopt my-project --baseline-run BASELINE_RUN --candidate-ru
 
 ## 冻结新任务并在后续恢复
 
-在 Linux / WSL2 上，参照[正式任务材料选择](../development/preparation.md)：当前任务 Definition8 / Input12 会在现有原生六阶段组合配置上显式选择可选的 `context` 字段。下方仅展示该字段，请将其合并进完整的任务定义配置中。
+在 Linux / WSL2 上，参照[正式任务材料选择](../development/preparation.md)：组合任务定义（`schema_version: 1`）会在原生六阶段组合配置上显式追加可选的 `context` 字段。下方仅展示该字段，请将其合并进完整的任务定义配置中。
 
 ```json
 {

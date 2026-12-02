@@ -5,6 +5,7 @@
       "tests/test_composition_runtime.py",
       "tests/test_console_role_matrix.py",
       "tests/test_definition_console.py",
+      "tests/test_autopilot_web.py",
       "tests/test_document_corrections.py",
       "tests/test_memory.py",
       "tests/test_native_six_stage.py",
@@ -29,6 +30,7 @@
       "tests/test_cluster_allocators.py",
       "tests/test_components.py",
       "tests/test_command_completion.py",
+      "tests/test_cli_hygiene.py",
       "tests/test_ci_runner.py",
       "tests/test_composition_tasks.py",
       "tests/test_installation.py",
@@ -108,6 +110,7 @@
     [
       "tests/test_candidate_observations.py",
       "tests/test_handoff.py",
+      "tests/test_autopilot_handoff.py",
       "tests/test_project_issues.py",
       "tests/test_state_backups.py",
       "tests/test_training.py",

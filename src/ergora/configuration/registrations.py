@@ -86,7 +86,7 @@ def _validate_definition(definition: dict, context: str) -> dict | None:
     contracts.validate(definition, _SCHEMA, context)
     if 'trusted_checks' in definition:
         verification.validate_checks(definition['trusted_checks'])
-    if definition['schema_version'] == 2:
+    if 'design_policy' in definition:
         policy = definition['design_policy']
         requirements = _design_requirements(policy)
         if set(policy['applicable_task_types']) - set(definition['templates']):
@@ -169,7 +169,7 @@ def published_project(control_home: str | Path, project_id: str, operation_id: s
                 or record['source']['kind'] not in ('registration', 'reference-import')
                 or type(project['schema_version']) is not int or project['schema_version'] != 1
                 or project['id'] != project_id or type(project['revision']) is not int or project['revision'] < 1
-                or type(registration['schema_version']) is not int or registration['schema_version'] not in (1, 2)
+                or type(registration['schema_version']) is not int or registration['schema_version'] != 1
                 or registration['status'] != 'pending' or registration['operation_id'] != operation_id
                 or registration['sha256'] != digest or _sha(record) != intent_sha256
                 or _sha(result) != _sha({'schema_version': 1, 'status': 'published', 'operation_id': operation_id,
@@ -217,8 +217,8 @@ def _prepare(state: State, definition: dict, before: dict | None) -> dict:
     if before and 'registration' in before and ('trusted_checks' in definition
             or 'trusted_checks' in before['registration']['definition']):
         raise ValueError('Fixed verification requires a first unified registration; resume the original operation')
-    if before and 'registration' in before and (definition['schema_version'] == 2
-                                                or before['registration']['schema_version'] == 2):
+    if before and 'registration' in before and ('design_policy' in definition
+                                                or 'design_policy' in before['registration']['definition']):
         raise ValueError('Design policy requires a first unified registration; existing registrations cannot be '
                          'upgraded, replaced or downgraded. Resume the original operation; migration is not supported')
     fresh = projects.new_document(definition["id"], Path(definition["repo"]))
@@ -262,7 +262,7 @@ def _prepare(state: State, definition: dict, before: dict | None) -> dict:
         raise ValueError("Registration requires an existing committed baseline")
     selected["base_sha"] = result.stdout.strip()
     observed = native_registration.registration_io(execution, project["id"], paths=selected["allowed_paths"], scope=selected["scope_policy"])
-    if (definition['schema_version'] == 2 or 'trusted_checks' in selected) and any(value is not None for value in observed['files'].values()):
+    if ('design_policy' in selected or 'trusted_checks' in selected) and any(value is not None for value in observed['files'].values()):
         raise ValueError('Design policy or fixed verification requires a first unified registration without existing native projections; '
                          'native registration migration is not supported')
     digest = _sha({"id": project["id"], "repo": project["repo"], "definition": selected})
@@ -355,7 +355,7 @@ def _reserve(state: State, record: dict, encoded: bytes) -> None:
 
 
 def _finish(state: State, project: dict) -> dict:
-    if project['registration']['schema_version'] == 2 or 'trusted_checks' in project['registration']['definition']:
+    if 'design_policy' in project['registration']['definition'] or 'trusted_checks' in project['registration']['definition']:
         _validate_saved(project)
     registration = project["registration"]
     journal = _journal(state, project)
@@ -398,7 +398,7 @@ def register(state: State, definition: dict, expected_revision: int) -> dict:
     with _publication_lock(state, registration["definition"]["execution"]):
         if _current(state, project["id"]) != before:
             raise ValueError("Project revision changed; reload before registering")
-        if registration['schema_version'] == 2 or 'trusted_checks' in registration['definition']:
+        if 'design_policy' in registration['definition'] or 'trusted_checks' in registration['definition']:
             existing = native_registration.registration_io(registration['definition']['execution'], project['id'])
             if any(value is not None for value in existing['files'].values()):
                 raise ValueError('Design policy or fixed verification requires a first unified registration without existing native projections')
@@ -516,7 +516,7 @@ def status(state: State, project_id: str) -> dict:
         return {"project": project_id, "revision": project["revision"], "status": "unregistered"}
     registration = project["registration"]
     effective_requirements = None
-    if registration['schema_version'] == 2 or 'trusted_checks' in registration['definition']:
+    if 'design_policy' in registration['definition'] or 'trusted_checks' in registration['definition']:
         effective_requirements = _validate_saved(project)
     observed = native_registration.registration_io(registration["definition"]["execution"], project_id)
     files = {path: "missing" if observed["files"][path] is None else
@@ -535,7 +535,7 @@ def status(state: State, project_id: str) -> dict:
             'required_checks': sorted(registration['definition']['trusted_checks']),
             'snapshot_sha256': fixed_snapshot['sha256'], 'execution_observed': False,
             'protected_human_assurance': False}
-    if registration['schema_version'] == 2:
+    if 'design_policy' in registration['definition']:
         policy = registration['definition']['design_policy']
         result['design'] = {'policy': deepcopy(policy), 'sha256': policy['sha256'],
             'profile_sha256': policy['profile_sha256'], 'effective_requirements': effective_requirements,

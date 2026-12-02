@@ -2,5 +2,5 @@
   "schema_version": 1,
   "protocol_id": "training-executor-admission",
   "reference_version": "2.2",
-  "reference_manifest_sha256": "c7ad608fced80ac1b3bf8dbe4c0c19b26c2049d68254b6b2a635579289bb3e6a"
+  "reference_manifest_sha256": "e2adcc3769fdeb9659d94238100716bf5389275997e089f840952d06b40454d4"
 }

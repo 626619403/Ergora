@@ -7,7 +7,7 @@ import { app } from "./state.js";
 
 const ZONE_TABS = {
   workspace: ["overview", "tools", "memory", "research"],
-  delivery: ["tasks", "issues", "workflow"],
+  delivery: ["tasks", "issues", "workflow", "autopilot"],
   training: ["training", "skills", "retrospectives"],
   definitions: ["definitions"],
 };
@@ -20,6 +20,7 @@ const TAB_LABELS = {
   tasks: ["▷", "正式任务", "delivery"],
   issues: ["▧", "工单来源", "delivery"],
   workflow: ["⌁", "工作流设计", "delivery"],
+  autopilot: ["✦", "Autopilot 自动驾驶", "delivery"],
   training: ["△", "训练实验", "training"],
   skills: ["◇", "Skill 演进", "training"],
   retrospectives: ["↻", "复盘改进", "training"],
@@ -497,6 +498,16 @@ function buildPaletteEntries() {
       meta: "animation",
       keywords: "animation 动画 字符 pet",
       run: cycleCharAnimation,
+    },
+    {
+      icon: "✦",
+      title: "打开 Autopilot 仪表盘与监管者对话",
+      meta: "delivery · autopilot",
+      keywords: "autopilot supervisor checkpoint approve chat 自动驾驶 监管者 检查点 审批 对话",
+      run: () => {
+        app.tab = "autopilot";
+        callbacks.render?.();
+      },
     },
     {
       icon: "⇄",

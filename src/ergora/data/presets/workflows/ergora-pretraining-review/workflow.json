@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "ergora-pretraining-review",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "description": "General three-way engineering plus pretraining specialist review, explicit all-join.",
   "resources": [
     {
@@ -47,8 +47,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-delivery-review",
-        "version": "1.2.8",
-        "digest": "a1d6396c3145df0c531d0d7729ccb0de1b02b2e1ebe84b20761cb65b17400fe7"
+        "version": "1.2.9",
+        "digest": "5aa1aeec686fb8b2dd105248744f72402d862e74f6b32c9389325265ad472be1"
       },
       "depends_on": [],
       "inputs": {
@@ -62,8 +62,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-pretraining-domain-review",
-        "version": "1.0.2",
-        "digest": "f505a764deca83dd6dea2c6a60c6da2f54cd252256e04c0f3fa3363cb8b31ecf"
+        "version": "1.0.3",
+        "digest": "1ae51035203b2ca4e081b7ea704ea034405db2d752103a2dc0c462cec36c94e9"
       },
       "depends_on": [],
       "inputs": {

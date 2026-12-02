@@ -178,7 +178,8 @@ class _Creation:
     def compile(self, temporary: Path) -> dict:
         self.check_registration()
         definition = self.payload['definition']
-        fixed = verification.require_route(self.project, definition['schema_version'])
+        composed = task_envelopes.is_composed_definition(definition)
+        fixed = verification.require_route(self.project, composed=composed)
         with self.bounded_native_readers():
             from agent_platform.projects import check_task_type, create_task
 
@@ -190,11 +191,11 @@ class _Creation:
             files = {name: self.document(temporary / 'tasks' / self.task_id / name)
                      for name in _FILES if name != 'agent-bindings.json'}
             files['agent-bindings.json'] = self.payload['selection']
-            if definition['schema_version'] == 8:
+            if composed:
                 files['task.spec.json'] = task_envelopes.wrap(files['task.spec.json'], self.payload['composition'],
                                                            self.payload.get('issue_source'), budget=self.payload.get('budget'),  # type: ignore[arg-type]
                                                            context=self.payload.get('context'), verification=fixed)
-            record = {'schema_version': definition['schema_version'], 'control_home': self.payload['control_home'],
+            record = {'schema_version': 1, 'control_home': self.payload['control_home'],
                       'project': self.project['id'], 'repo': self.project['repo'],
                       'project_revision': self.project['revision'],
                       'registration_sha256': self.project['registration']['sha256'],
@@ -232,7 +233,12 @@ class _Creation:
         expected = {'schema_version', 'control_home', 'project', 'repo', 'project_revision',
                     'registration_sha256', 'execution', 'definition', 'files'}
         if (set(record) != expected or type(record['schema_version']) is not int
-                or record['schema_version'] not in (1, 8) or record['schema_version'] != record['definition']['schema_version']):
+                or record['schema_version'] != 1 or not isinstance(record['definition'], dict)
+                or type(record['definition'].get('schema_version')) is not int
+                or record['definition']['schema_version'] != 1):
+            raise ValueError('Unsupported creation intent format')
+        composed = task_envelopes.is_composed_definition(record['definition'])
+        if not composed and task_envelopes.has_composed_definition_keys(record['definition']):
             raise ValueError('Unsupported creation intent format')
         if (record['control_home'] != self.payload['control_home'] or record['project'] != self.project['id']
                 or record['repo'] != self.project['repo'] or record['execution'] != self.execution
@@ -248,19 +254,19 @@ class _Creation:
         compiled = self.portable.validate_compiled(files['compiled.json'])
         spec, composition = task_envelopes.unwrap(files['task.spec.json'])
         verification.require_admission(self.project, files['task.spec.json'], revision=record['project_revision'])
-        if spec != compiled['spec'] or (composition is not None) != (record['schema_version'] == 8):
+        if spec != compiled['spec'] or (composition is not None) != composed:
             raise ValueError('Creation intent execution envelope differs from its original spec')
         if ('issue_source' in files['task.spec.json']) != ('source' in record['definition']):
-            raise ValueError('Creation intent source differs from its versioned definition')
-        if (composition is not None and 'preparation' in composition) != (record['schema_version'] == 8):
-            raise ValueError('Creation intent preparation differs from its versioned definition')
-        if ('budget' in files['task.spec.json']) != (record['schema_version'] == 8):
-            raise ValueError('Creation intent budget differs from its versioned definition')
+            raise ValueError('Creation intent source differs from its task definition')
+        if (composition is not None and 'preparation' in composition) != composed:
+            raise ValueError('Creation intent preparation differs from its task definition')
+        if ('budget' in files['task.spec.json']) != composed:
+            raise ValueError('Creation intent budget differs from its task definition')
         if ('context' in files['task.spec.json']) != ('context' in record['definition']):
-            raise ValueError('Creation intent context differs from its versioned definition')
-        if (composition is not None and 'native' in composition) != (record['schema_version'] == 8):
-            raise ValueError('Creation native invocation differs from its versioned definition')
-        if record['schema_version'] == 8:
+            raise ValueError('Creation intent context differs from its task definition')
+        if (composition is not None and 'native' in composition) != composed:
+            raise ValueError('Creation native invocation differs from its task definition')
+        if composed:
             instance = files['task.spec.json']['budget']['instance']
             if (instance['scope'] != reference_budget.scope({**self.project, 'revision': record['project_revision']},
                                                           Path(record['control_home']), record['definition'])
@@ -328,9 +334,11 @@ class _Creation:
                 override = overrides.get(path)
                 binding = override['binding'] if override else member['requested_binding']
                 reason = override['reason'] if override else 'definition-selected backend'
+                allow_switch = bool(override and override.get('allow_provider_switch') is True)
                 mode = (option['mode'] if member['role'] == 'reviewer' else
                         option['execution']['mode'] if member['role'] == 'implementer' else option['preparation']['mode'])
-                if member['mode'] != mode or member['binding'] != binding or member['backend_reason'] != reason:
+                if (member['mode'] != mode or member['binding'] != binding or member['backend_reason'] != reason
+                        or (member.get('provider_switch_authorized') is True) != allow_switch):
                     raise ValueError('Creation intent composition member differs from its saved selection: ' + path)
         if 'source' in definition:
             source = files['task.spec.json']['issue_source']
@@ -339,7 +347,7 @@ class _Creation:
             issue_sources.bind_snapshot(source, record['project'], configuration['layers']['tracker']['binding'], request['tracker'])
         # Initial leaves have no dynamic receipts or approval yet. Check their
         # complete frames here; successors retain their runtime material checks.
-        if record['schema_version'] == 8:
+        if composed:
             task_envelopes.initial_preparation_contexts(files['task.spec.json'], request['repository']['starting_sha'])
 
     def load(self) -> dict | None:
@@ -393,7 +401,7 @@ class _Creation:
                 'agent_bindings': record['files']['agent-bindings.json'],
                 **({'amendment': record['definition']['amendment']} if 'amendment' in record['definition'] else {}),
                 **({'composition': task_envelopes.summary(record['files']['task.spec.json'])}
-                   if record['schema_version'] == 8 else {})}
+                   if task_envelopes.is_composed_admission(record['files']['task.spec.json']) else {})}
 
     def publish(self, record: dict, *, save_intent: bool) -> dict:
         with self.bounded_native_readers():
@@ -536,7 +544,7 @@ class _Creation:
         checked_amendment = linked and self.preparation()['status'] in ('not_recorded', 'authorized')
         if checked_amendment:
             self.inspect_amendment(definition)
-        fixed = verification.require_route(self.project, definition['schema_version'])
+        fixed = verification.require_route(self.project, composed=task_envelopes.is_composed_definition(definition))
         if fixed is not None:
             verification.capacity({'verification': fixed, 'root_task': definition}, verification.ARTIFACT_BYTES,
                 'Fixed task review materials', reserve=verification.RESULT_RESERVE)
@@ -673,7 +681,7 @@ class _Creation:
                 record = self.prepared_record(status)
             else:
                 record = self.load()
-            if record is None or record['schema_version'] != 8:
+            if record is None or not task_envelopes.is_composed_definition(record['definition']):
                 raise ValueError('Budget operation requires the original budgeted preparation')
             instance = record['files']['task.spec.json']['budget']['instance']
             self.active_budget = instance
@@ -724,7 +732,7 @@ class _Creation:
             return self.budget_run()
         if operation == 'preparation':
             return self.preparation()
-        if self.payload.get('definition', {}).get('schema_version') == 8:
+        if task_envelopes.has_composed_definition_keys(self.payload.get('definition')):
             raise ValueError('Budgeted creation requires its original preparation owner')
         if operation in ('create', 'resume') and self.prepare_path.exists():
             raise ValueError('Task ID has an original budget preparation; use its original preparation owner')
@@ -752,7 +760,7 @@ class _Creation:
                 if self.sha(saved) != self.payload['intent_sha256']:
                     raise ValueError('Creation intent digest changed; inspect the original intent before resuming')
                 record = saved
-                if record['schema_version'] == 8:
+                if task_envelopes.is_composed_definition(record['definition']):
                     raise ValueError('Budgeted recovery requires its original preparation owner')
             elif saved is not None:
                 assert record is not None

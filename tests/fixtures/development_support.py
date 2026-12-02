@@ -244,7 +244,7 @@ def make_full_creation(request, tmp_path: Path):
         grant,
         tmp_path / "full-manifest",
     )
-    definition.update(schema_version=8, budget={"wall_seconds": 120, "cleanup_seconds": 5, "model_invocations": 258})
+    definition.update(schema_version=1, budget={"wall_seconds": 120, "cleanup_seconds": 5, "model_invocations": 258})
     option = definition["composition"]
     option.update(
         manifest=manifest["path"],
@@ -340,7 +340,7 @@ def make_budget_creation(work_creation, budget_graph, tmp_path: Path):
     option["backend_overrides"] = {
         "root/development/" + path.removeprefix("root/"): value for path, value in option["backend_overrides"].items()
     }
-    definition.update(schema_version=8, budget={"wall_seconds": 120, "cleanup_seconds": 5, "model_invocations": 258})
+    definition.update(schema_version=1, budget={"wall_seconds": 120, "cleanup_seconds": 5, "model_invocations": 258})
     return state, registered, definition
 
 

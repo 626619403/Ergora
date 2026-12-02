@@ -2014,7 +2014,7 @@ def test_recipient_status_retains_a_proven_blocker_and_separates_partial_publica
     from ergora.campaigns import recipient_gate
 
     recipient = {'session_id': 'session', 'parent_run_id': 'parent', 'intent_id': 'original'}
-    native = runs._continuation_run_id(recipient['session_id'], recipient['intent_id'])
+    native = runs.continuation_run_id(recipient['session_id'], recipient['intent_id'])
     intent = {'wake_id': 'original-wake'}
     saved = {'native_run_id': native, 'intent': intent}
     opening = {'plan': {'tasks': [{'recipient': recipient, 'readback': {}}]}}
@@ -2371,7 +2371,7 @@ def test_assignment_proves_preclaim_revocation_without_native_effects(registrati
         context_path.mkdir()
 
     selected = declarations[result_task]
-    native_id = runs._continuation_run_id(selected['session_id'], selected['intent_id'])
+    native_id = runs.continuation_run_id(selected['session_id'], selected['intent_id'])
     session_lock = state.root / 'runs' / f"{selected['session_id']}.session.lock"
     if case == 'missing-lock':
         session_lock.unlink()
@@ -2443,7 +2443,7 @@ def test_assignment_status_reads_dependent_release_before_native_snapshot(monkey
     from ergora.campaigns.records import ASSIGNMENT_ATTEMPT
 
     selected = {'session_id': 'next-session', 'intent_id': 'next-intent'}
-    native_id = runs._continuation_run_id(selected['session_id'], selected['intent_id'])
+    native_id = runs.continuation_run_id(selected['session_id'], selected['intent_id'])
     opening = {'plan': {'assignment': {'assignee': {'role': 'implementer', 'generation': 1},
                 'waiting_task_id': 'wait', 'next_task': {'task_id': 'next', 'recipient': selected}}}}
     claim = {'native_run_id': native_id}
@@ -2502,7 +2502,7 @@ def test_campaign_status_keeps_wake_conflict_separate_from_stop_and_native_recei
     original_completion = {'task_id': 'result', 'scheduled_event_id': 11,
                            'recovery_history': {'completed_event_id': 21}}
     original_terminal = {'status': 'timed_out', 'terminal_event_id': 13}
-    native_id = runs._continuation_run_id(recipient['session_id'], recipient['intent_id'])
+    native_id = runs.continuation_run_id(recipient['session_id'], recipient['intent_id'])
     native_intent = {'wake_id': 'original-wake'}
     local_attempt = {'native_run_id': native_id, 'intent': native_intent} if local else None
     submitted = {'intent_id': recipient['intent_id']}
@@ -3662,7 +3662,7 @@ def test_worker_arms_original_fixed_wait_and_reconciles_after_replacement(regist
     from temporalio.testing import WorkflowEnvironment
     from temporalio.worker import Replayer
 
-    from ergora.agents.runs import _continuation_run_id
+    from ergora.agents.runs import continuation_run_id
     from ergora.campaigns import readback, recipient
     from ergora.campaigns import workflow as runtime
     from ergora.campaigns.records import (
@@ -3717,7 +3717,7 @@ def test_worker_arms_original_fixed_wait_and_reconciles_after_replacement(regist
     @activity.defn(name=RECIPIENT_ACTIVITY)
     async def controlled_recipient(intent: dict) -> dict:
         wakes.append(intent)
-        return {'status': 'observed', 'native_run_id': _continuation_run_id('session', 'continuation')}
+        return {'status': 'observed', 'native_run_id': continuation_run_id('session', 'continuation')}
 
     monkeypatch.setattr(readback, 'CampaignReadback', lambda *_: SimpleNamespace(
         activity_for=lambda _: unexpected_timer, recovery_activity_for=lambda _: None))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -14,7 +15,7 @@ from typing import Any
 import pytest
 
 import ergora.agents.runs as agent_runs
-from ergora.autopilot import engine, profiles, supervisor
+from ergora.autopilot import _dispatch, _scheduler, engine, profiles, supervisor
 from ergora.configuration import projects
 from ergora.interfaces import cli, tui
 from ergora.storage.assets import canonical_sha256
@@ -61,7 +62,9 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path)
         encoding="utf-8",
     )
     toml_cfg = profiles.load_config_file(toml_path)
-    assert toml_cfg["budget"]["leaf_timeout_seconds"] == 120
+    assert toml_cfg["budget"]["leaf_timeout_seconds"] is None
+    assert toml_cfg["budget"]["inactivity_timeout_seconds"] == 600
+    assert toml_cfg["budget"]["max_concurrency"] == 2
     assert toml_cfg["budget"]["checkpoint_ttl_seconds"] == 300
     assert toml_cfg["checkpoints"]["kernel/assess"] == {"mode": "human", "when": "before"}
 
@@ -999,9 +1002,10 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
         "routing": {
             "backend": "codex",
             "model": "gpt-6.2-sol",
+            "effort": "max",
             "review_backend": "claude-code",
             "review_model": "controlled-reviewer",
-            "review_effort": "high",
+            "review_effort": "xhigh",
             "allow_provider_switch": True,
             "backend_reason": "Controlled independent reviewer",
         },
@@ -1600,3 +1604,1219 @@ print(json.dumps({{"type": "turn.completed"}}))
     monkeypatch.setattr(agent_runs, "run_input", lambda *_args, **_kwargs: {"status": "unknown", "error": "indeterminate"})
     non_term_out, _ = engine._execute_dispatch_unlocked(engine._ExecContext(state, promo_dir), res_ticket)
     assert non_term_out.needs_reconciliation is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX subprocess inactivity and cancellation verification")
+def test_inactivity_vs_hard_timeout_and_live_stop_three_way_proof(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path, "w6-proj")
+    bin_dir = tmp_path / "timeout-bin"
+    bin_dir.mkdir()
+    mode_file = tmp_path / "behavior.txt"
+    started_file = tmp_path / "started.txt"
+    after_sleep_file = tmp_path / "after-sleep.txt"
+
+    _write_stub_cli(
+        bin_dir,
+        "codex",
+        f"""import json, os, pathlib, sys, time
+_ = sys.stdin.read()
+mode = pathlib.Path({str(mode_file)!r}).read_text(encoding="utf-8").strip()
+with pathlib.Path({str(started_file)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\\n")
+out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+if mode == "continuous":
+    # Emit continuous output for 1.8s (> 1s inactivity_timeout_seconds) without exceeding wall_seconds
+    for idx in range(7):
+        print(json.dumps({{"type": "item.progress", "tick": idx}}), flush=True)
+        time.sleep(0.25)
+elif mode == "silent":
+    time.sleep(15)
+    pathlib.Path({str(after_sleep_file)!r}).write_text("reached", encoding="utf-8")
+    raise SystemExit(9)
+elif mode == "stop":
+    time.sleep(20)
+    pathlib.Path({str(after_sleep_file)!r}).write_text("reached", encoding="utf-8")
+    raise SystemExit(9)
+elif mode == "hard_cap":
+    for idx in range(15):
+        print(json.dumps({{"type": "item.progress", "tick": idx}}), flush=True)
+        time.sleep(0.2)
+out_path.write_text(
+    json.dumps({{"summary": "Continuous leaf finished", "artifacts": {{"response": "verified body"}}}}),
+    encoding="utf-8",
+)
+print(json.dumps({{"type": "turn.completed"}}), flush=True)
+""",
+    )
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
+
+    # Pure unit check: wall_seconds > 3600 with unset leaf_timeout_seconds stays timeout=None (never trips 3600s limit)
+    assert _dispatch.compute_leaf_timeouts(
+        {"wall_seconds": 7200, "inactivity_timeout_seconds": 600, "leaf_timeout_seconds": None},
+        7200.0,
+    ) == (None, 7200.0, 600)
+
+    # 1) Continuous output past inactivity_timeout_seconds=1 completes successfully (not killed as hard timeout!)
+    mode_file.write_text("continuous", encoding="utf-8")
+    run_ok = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-flow-map",
+            "goal": "Prove continuous output survives past inactivity_timeout_seconds",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 30, "inactivity_timeout_seconds": 1, "max_rounds": 1},
+            "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
+        },
+    )
+    assert run_ok["status"] == "completed"
+    assert run_ok["config"]["budget"]["leaf_timeout_seconds"] is None
+    assert run_ok["config"]["budget"]["inactivity_timeout_seconds"] == 1
+    leaf_state_ok = run_ok["node_states"]["root/map"]
+    assert leaf_state_ok["status"] == "completed"
+    assert leaf_state_ok["timeout_reason"] is None
+    observed_ok = agent_runs.inspect_run(state, "w6-proj", leaf_state_ok["last_run_id"])
+    assert observed_ok["run"]["status"] == "succeeded"
+    assert observed_ok["run"]["inactivity_timeout"] == 1
+
+    # 2) Silent/hung leaf exceeds inactivity_timeout_seconds=1 and fails cleanly with inactivity timeout receipt
+    mode_file.write_text("silent", encoding="utf-8")
+    t_silent = time.monotonic()
+    run_silent = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-flow-map",
+            "goal": "Prove silent leaf triggers inactivity timeout",
+            "budget": {"wall_seconds": 30, "inactivity_timeout_seconds": 1, "max_rounds": 1},
+            "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
+        },
+    )
+    silent_elapsed = time.monotonic() - t_silent
+    assert silent_elapsed < 6.0
+    assert not after_sleep_file.exists()
+    assert run_silent["status"] == "failed"
+    assert "inactivity" in (run_silent["stop_reason"] or "")
+    leaf_state_silent = run_silent["node_states"]["root/map"]
+    assert leaf_state_silent["status"] == "failed"
+    assert leaf_state_silent["timeout_reason"] == "inactivity"
+    observed_silent = agent_runs.inspect_run(state, "w6-proj", leaf_state_silent["last_run_id"])
+    assert observed_silent["run"]["status"] == "timed_out"
+    assert observed_silent["run"]["timeout_reason"] == "inactivity"
+    silent_events = engine.read_run_events(state, run_silent["run_id"])["events"]
+    assert any(
+        ev["event"] == "leaf_failed"
+        and ev["details"].get("status") == "timed_out"
+        and ev["details"].get("timeout_reason") == "inactivity"
+        for ev in silent_events
+    )
+
+    # 3) Live stop_run cancels an in-flight leaf immediately without waiting for inactivity or wall timeout
+    started_file.unlink()
+    mode_file.write_text("stop", encoding="utf-8")
+    run_stop = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-flow-map",
+            "goal": "Prove live STOP cancels immediately",
+            "budget": {"wall_seconds": 60, "inactivity_timeout_seconds": 30, "max_rounds": 1},
+            "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    t_adv = threading.Thread(target=engine.advance_run, args=(state, run_stop["run_id"]), daemon=True)
+    t_adv.start()
+    wait_deadline = time.monotonic() + 8.0
+    while not started_file.exists() and time.monotonic() < wait_deadline:
+        time.sleep(0.025)
+    assert started_file.exists()
+    t_stop_call = time.monotonic()
+    ack = engine.stop_run(state, run_stop["run_id"], reason="Immediate operator halt")
+    assert time.monotonic() - t_stop_call < 1.5
+    assert ack["status"] == "stopping"
+    t_adv.join(timeout=5.0)
+    assert not t_adv.is_alive()
+    assert not after_sleep_file.exists()
+    final_stop = engine.inspect_run(state, run_stop["run_id"])
+    assert final_stop["status"] == "stopped"
+    assert final_stop["stop_reason"] == "Immediate operator halt"
+
+    # 4) Backward-compatible explicit leaf_timeout_seconds still enforces a per-leaf hard wall cap
+    mode_file.write_text("hard_cap", encoding="utf-8")
+    run_cap = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-flow-map",
+            "goal": "Honor explicit leaf_timeout_seconds hard cap",
+            "budget": {
+                "wall_seconds": 30,
+                "inactivity_timeout_seconds": 10,
+                "leaf_timeout_seconds": 1,
+                "max_rounds": 1,
+            },
+            "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
+        },
+    )
+    assert run_cap["status"] == "failed"
+    assert run_cap["node_states"]["root/map"]["timeout_reason"] == "leaf_timeout"
+
+
+def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "w6-proj")
+
+    # 1) Verify true parallel execution of analysis/design + analysis/profile via threading.Barrier(2)
+    barrier = threading.Barrier(2, timeout=4.0)
+    timestamps: dict[str, tuple[float, float]] = {}
+    ts_lock = threading.Lock()
+    active_count = [0]
+    max_active = [0]
+
+    def parallel_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        start_ts = time.monotonic()
+        with ts_lock:
+            active_count[0] += 1
+            max_active[0] = max(max_active[0], active_count[0])
+        try:
+            if short in ("analysis/design", "analysis/profile"):
+                barrier.wait()
+            time.sleep(0.03)
+            end_ts = time.monotonic()
+            with ts_lock:
+                timestamps[short] = (start_ts, end_ts)
+            return {
+                "status": "succeeded",
+                "result": {"summary": f"done {short}", "verdict": "approve"},
+            }
+        finally:
+            with ts_lock:
+                active_count[0] -= 1
+
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Verify bounded parallel DAG execution",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(leaf_runner=parallel_runner),
+    )
+    assert run["status"] == "completed"
+    assert max_active[0] == 2
+    d_start, d_end = timestamps["analysis/design"]
+    p_start, p_end = timestamps["analysis/profile"]
+    assert d_start < p_end and p_start < d_end
+    assert timestamps["flow/map"][1] <= min(d_start, p_start) + 0.02
+    assert max(d_end, p_end) <= timestamps["kernel/assess"][0] + 0.02
+    assert timestamps["kernel/assess"][1] <= timestamps["measurement/review"][0] + 0.02
+    for leaf in run["leaves"]:
+        nstate = run["node_states"][leaf["path"]]
+        assert nstate["status"] == "completed"
+        assert nstate["last_run_id"]
+        assert nstate["last_input_digest"]
+        assert nstate["output_sha256"]
+
+    # 2) Verify max_concurrency bounds a 3-way parallel workflow (engineering-review) to at most 2 active leaves
+    rev_barrier = threading.Barrier(2, timeout=4.0)
+    rev_lock = threading.Lock()
+    rev_active = [0]
+    rev_max_active = [0]
+    rev_seen: list[str] = []
+
+    def review_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        with rev_lock:
+            rev_active[0] += 1
+            rev_max_active[0] = max(rev_max_active[0], rev_active[0])
+            idx = len(rev_seen)
+            rev_seen.append(short)
+        try:
+            if idx < 2:
+                rev_barrier.wait()
+            time.sleep(0.02)
+            return {"status": "succeeded", "result": {"summary": f"reviewed {short}", "verdict": "approve"}}
+        finally:
+            with rev_lock:
+                rev_active[0] -= 1
+
+    rev_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "engineering-review",
+            "goal": "Bound 3-way review to max_concurrency=2",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(leaf_runner=review_runner),
+    )
+    assert rev_run["status"] == "completed"
+    assert rev_max_active[0] == 2
+    assert len(rev_seen) == 3
+
+    for bad_conc in (0, -1, 9, True):
+        with pytest.raises(ValueError, match="max_concurrency"):
+            profiles.normalize_config({
+                "project": "w6-proj",
+                "workflow": "training-optimization",
+                "budget": {"max_concurrency": bad_conc},
+            })
+
+
+def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "w6-proj")
+
+    # 1) After checkpoint on one parallel sibling settles the other sibling deterministically before pausing
+    design_done = threading.Event()
+    called_after_cp: list[str] = []
+
+    def settling_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        called_after_cp.append(short)
+        if short == "analysis/design":
+            design_done.set()
+            return {"status": "succeeded", "result": {"summary": "design fast", "verdict": "approve"}}
+        if short == "analysis/profile":
+            assert design_done.wait(timeout=4.0)
+            time.sleep(0.05)
+            return {"status": "succeeded", "result": {"summary": "profile settled", "verdict": "approve"}}
+        return {"status": "succeeded", "result": {"summary": f"ok {short}", "verdict": "approve"}}
+
+    cp_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Settle sibling before pausing at after checkpoint",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+            "checkpoints": {"analysis/design": {"mode": "human", "when": "after"}},
+        },
+        options=engine.StartOptions(leaf_runner=settling_runner),
+    )
+    assert cp_run["status"] == "awaiting_decision"
+    assert cp_run["pending_decision"]["short_node"] == "analysis/design"
+    assert cp_run["pending_decision"]["phase"] == "after"
+    assert cp_run["in_flight_leaves"] == []
+    assert cp_run["node_states"]["root/analysis/profile"]["status"] == "completed"
+    assert "kernel/assess" not in called_after_cp
+
+    resumed_cp = engine.decide_run(
+        state,
+        cp_run["run_id"],
+        "approve",
+        engine.DecisionOptions(
+            expected_decision_id=cp_run["pending_decision"]["decision_id"],
+            leaf_runner=settling_runner,
+        ),
+    )
+    assert resumed_cp["status"] == "completed"
+    assert called_after_cp.count("analysis/profile") == 1
+
+    # 2) Live STOP during parallel batch stops BOTH active leaves cleanly without deadlock or lost state
+    both_in_flight = threading.Barrier(2, timeout=4.0)
+    parallel_ready = threading.Event()
+    stopped_leaves: list[str] = []
+    stop_lock = threading.Lock()
+
+    def stoppable_parallel_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "flow/map":
+            return {"status": "succeeded", "result": {"summary": "mapped"}}
+        if short in ("analysis/design", "analysis/profile"):
+            both_in_flight.wait()
+            parallel_ready.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if req["stop_requested"]():
+                    with stop_lock:
+                        stopped_leaves.append(short)
+                    return {"status": "cancelled", "error": f"stopped {short}"}
+                time.sleep(0.015)
+            return {"status": "succeeded", "result": {"summary": "should have stopped"}}
+        raise AssertionError(f"Unexpected downstream leaf after stop: {short}")
+
+    stop_run_init = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Live STOP during parallel batch",
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    t_par = threading.Thread(
+        target=engine.advance_run,
+        args=(state, stop_run_init["run_id"]),
+        kwargs={"leaf_runner": stoppable_parallel_runner},
+        daemon=True,
+    )
+    t_par.start()
+    assert parallel_ready.wait(timeout=4.0)
+    live_state = engine.inspect_run(state, stop_run_init["run_id"])
+    assert len(live_state["in_flight_leaves"]) == 2
+    stop_ack = engine.stop_run(state, stop_run_init["run_id"], reason="Stop parallel batch")
+    assert stop_ack["status"] == "stopping"
+    t_par.join(timeout=5.0)
+    assert not t_par.is_alive()
+    assert sorted(stopped_leaves) == ["analysis/design", "analysis/profile"]
+    final_par = engine.inspect_run(state, stop_run_init["run_id"])
+    assert final_par["status"] == "stopped"
+    assert final_par["stop_reason"] == "Stop parallel batch"
+    assert final_par["in_flight_leaves"] == []
+    assert final_par["in_flight"] is None
+    assert final_par["node_states"]["root/flow/map"]["status"] == "completed"
+    assert final_par["node_states"]["root/kernel/assess"]["status"] == "pending"
+
+
+def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    state, repo = _make_project(tmp_path, "w6-proj")
+    assert set(profiles.VALID_MODES) == {"text-only", "task-mcp", "readonly-tools"}
+
+    expected_workspace = agent_runs.readonly_tools_workspace(state.project("w6-proj"))
+
+    cfg_yaml = tmp_path / "ro-tools.yaml"
+    cfg_yaml.write_text(
+        "project: w6-proj\n"
+        "workflow: training-flow-map\n"
+        "goal: Inspect codebase with read-only tools\n"
+        "mode: readonly-tools\n",
+        encoding="utf-8",
+    )
+    loaded = profiles.load_config_file(cfg_yaml, require_goal=True)
+    assert loaded["mode"] == "readonly-tools"
+    saved = profiles.save_profile(state, "ro-tools-prof", loaded)
+    roundtripped = profiles.parse_config_bytes(profiles.export_profile_yaml(saved).encode("utf-8"), ".yaml")
+    assert roundtripped["mode"] == "readonly-tools"
+
+    # CLI --mode readonly-tools pins project_revision + workspace in state.json
+    base_yaml = tmp_path / "base.yaml"
+    base_yaml.write_text(
+        "project: w6-proj\nworkflow: training-flow-map\ngoal: CLI mode override\n",
+        encoding="utf-8",
+    )
+    assert cli.main([
+        "--home",
+        str(state.root),
+        "workflow",
+        "autopilot",
+        "start",
+        str(base_yaml),
+        "--mode",
+        "readonly-tools",
+        "--max-concurrency",
+        "3",
+        "--inactivity-timeout",
+        "120",
+        "--no-advance",
+    ]) == 0
+    started_cli = json.loads(capsys.readouterr().out)
+    assert started_cli["config"]["mode"] == "readonly-tools"
+    assert started_cli["config"]["budget"]["max_concurrency"] == 3
+    assert started_cli["config"]["budget"]["inactivity_timeout_seconds"] == 120
+    assert started_cli["project_revision"] == state.project("w6-proj")["revision"]
+    assert isinstance(started_cli["workspace"], dict)
+    assert started_cli["workspace"] == expected_workspace
+
+    # Custom leaf_runner receives exact mode, expected_revision, and expected_workspace
+    seen_reqs: list[dict[str, Any]] = []
+
+    def capture_mode_runner(req: dict[str, Any]) -> dict[str, Any]:
+        seen_reqs.append(req)
+        return {"status": "succeeded", "result": {"summary": "read-only ok"}}
+
+    completed = engine.advance_run(state, started_cli["run_id"], leaf_runner=capture_mode_runner)
+    assert completed["status"] == "awaiting_acceptance"
+    assert seen_reqs[0]["mode"] == "readonly-tools"
+    assert seen_reqs[0]["inactivity_timeout"] == 120
+    assert seen_reqs[0]["timeout"] is None
+    assert seen_reqs[0]["expected_revision"] == started_cli["project_revision"]
+    assert seen_reqs[0]["expected_workspace"] == started_cli["workspace"]
+
+    # Backend run_input spy verifies exact mode, expected_revision, expected_workspace, timeout=None, inactivity_timeout=600
+    captured_kwargs: dict[str, Any] = {}
+
+    def spy_run_input(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured_kwargs["args"] = args
+        captured_kwargs["kwargs"] = kwargs
+        return {"status": "failed", "error": "spy stop"}
+
+    monkeypatch.setattr(agent_runs, "run_input", spy_run_input)
+    spy_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-flow-map",
+            "goal": "Verify run_input kwargs for readonly-tools",
+            "mode": "readonly-tools",
+        },
+    )
+    assert spy_run["status"] == "failed"
+    assert captured_kwargs["kwargs"]["mode"] == "readonly-tools"
+    assert captured_kwargs["kwargs"]["timeout"] is None
+    assert captured_kwargs["kwargs"]["inactivity_timeout"] == 600
+    assert captured_kwargs["kwargs"]["expected_revision"] == spy_run["project_revision"]
+    assert captured_kwargs["kwargs"]["expected_workspace"] == spy_run["workspace"]
+
+    # Checkout identity drift between start_run and advance_run fails closed
+    drift_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-flow-map",
+            "goal": "Detect workspace drift on resume",
+            "mode": "readonly-tools",
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    with monkeypatch.context() as staged:
+        staged.setattr(agent_runs, "readonly_tools_workspace",
+                       lambda project: {"path": str(project["repo"]), "identity": [99, 9999]})
+        with pytest.raises(ValueError, match="Registered checkout changed"):
+            engine.advance_run(state, drift_run["run_id"], leaf_runner=capture_mode_runner)
+
+    with pytest.raises(ValueError, match="explicit workspace read grant"):
+        agent_runs.check_restricted_permissions(
+            {"read": ["definitions"], "write": [], "shell": False, "network": []},
+            "readonly-tools",
+        )
+
+    # Inspected result whose policy.workspace mismatches pinned workspace fails closed to needs_reconciliation
+    mismatched_obs = {
+        "run": {
+            "status": "succeeded",
+            "input_digest": "dig1",
+            "result_sha256": "sha1",
+            "policy": {"mode": "readonly-tools", "workspace": {"path": str(repo), "identity": {"dev": 0, "ino": 0}}},
+        },
+        "input": {"available": True},
+        "prompt": {"available": True},
+        "result": {"available": True, "sha256": "sha1", "document": {"summary": "ok"}},
+    }
+    monkeypatch.setattr(agent_runs, "inspect_run", lambda *_a, **_k: mismatched_obs)
+    ws_mismatch_out = _dispatch.inspect_verified_leaf_outcome(
+        state,
+        _dispatch.LeafVerificationTarget(
+            project_id="w6-proj",
+            agent_run_id="run123",
+            expected_input_digest="dig1",
+            role="analyst",
+            policy=_dispatch.RunVerificationPolicy(
+                mode="readonly-tools",
+                expected_workspace=expected_workspace,
+            ),
+        ),
+    )
+    assert ws_mismatch_out.needs_reconciliation is True
+
+    # Read-only workflow invariants still fail closed on write/shell leaves under readonly-tools
+    gov_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "repository-governance",
+            "goal": "Ensure readonly-tools never executes write leaves",
+            "mode": "readonly-tools",
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    non_ro_idx = next(i for i, leaf in enumerate(gov_run["leaves"]) if not leaf["readonly_safe"])
+    gov_dir = state.root / "autopilot" / "runs" / gov_run["run_id"]
+    gov_run["cursor"] = non_ro_idx
+    engine._save_run_state(gov_dir, gov_run)
+    gated = engine.advance_run(state, gov_run["run_id"])
+    assert gated["status"] == "awaiting_decision"
+    assert gated["pending_decision"]["kind"] == "workspace_handoff_required"
+
+    # Gemini (antigravity-cli) reviewer & supervisor default to xhigh even when primary effort is lower or omitted
+    gemini_review_cfg = profiles.normalize_config({
+        "project": "w6-proj",
+        "workflow": "training-optimization",
+        "routing": {
+            "backend": "codex",
+            "effort": "high",
+            "review_backend": "antigravity-cli",
+        },
+    })
+    assert gemini_review_cfg["routing"]["review_effort"] == "xhigh"
+    assert _dispatch.routing_for_leaf(gemini_review_cfg["routing"], "reviewer")["effort"] == "xhigh"
+    assert _dispatch.routing_for_leaf(gemini_review_cfg["routing"], "implementer")["effort"] == "high"
+
+    gemini_primary_cfg = profiles.normalize_config({
+        "project": "w6-proj",
+        "workflow": "training-optimization",
+        "routing": {"backend": "antigravity-cli"},
+    })
+    assert gemini_primary_cfg["routing"]["review_effort"] == "xhigh"
+    assert _dispatch.routing_for_leaf(gemini_primary_cfg["routing"], "reviewer")["effort"] == "xhigh"
+    assert _dispatch.routing_for_leaf(gemini_primary_cfg["routing"], "supervisor")["effort"] == "xhigh"
+
+
+def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    state, _ = _make_project(tmp_path, "w6-proj")
+    live_events: list[dict[str, Any]] = []
+
+    def slow_heartbeat_runner(req: dict[str, Any]) -> dict[str, Any]:
+        if req["leaf"]["short_path"] == "map":
+            time.sleep(0.28)
+        return {"status": "succeeded", "result": {"summary": "mapped with heartbeat"}}
+
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-flow-map",
+            "goal": "Verify progress event journal and heartbeats",
+        },
+        options=engine.StartOptions(
+            leaf_runner=slow_heartbeat_runner,
+            on_event=live_events.append,
+            heartbeat_interval_seconds=0.08,
+        ),
+    )
+    assert run["status"] == "awaiting_acceptance"
+    done = engine.decide_run(
+        state,
+        run["run_id"],
+        "approve",
+        engine.DecisionOptions(
+            note="Ship it",
+            expected_decision_id=run["pending_decision"]["decision_id"],
+            on_event=live_events.append,
+        ),
+    )
+    assert done["status"] == "completed"
+
+    journal = engine.read_run_events(state, run["run_id"], after_seq=0, limit=200)
+    events = journal["events"]
+    seqs = [ev["seq"] for ev in events]
+    assert seqs == list(range(1, len(events) + 1))
+    event_types = [ev["event"] for ev in events]
+    for required in (
+        "run_started",
+        "round_started",
+        "leaf_dispatched",
+        "leaf_heartbeat",
+        "leaf_completed",
+        "checkpoint_waiting",
+        "decision_recorded",
+        "run_completed",
+    ):
+        assert required in event_types
+    hb = next(ev for ev in events if ev["event"] == "leaf_heartbeat")
+    assert hb["details"]["elapsed_seconds"] > 0
+    assert [ev["seq"] for ev in live_events] == seqs
+
+    # Bounded tail (after_seq=0) and incremental paging (after_seq>0)
+    tailed = engine.read_run_events(state, run["run_id"], 0, 3)
+    assert tailed["truncated"] is True
+    assert len(tailed["events"]) == 3
+    assert tailed["events"][-1]["seq"] == seqs[-1]
+
+    paged = engine.read_run_events(state, run["run_id"], after_seq=2, limit=2)
+    assert [ev["seq"] for ev in paged["events"]] == [3, 4]
+    assert paged["has_more"] is True
+    assert paged["last_seq"] == 4
+
+    for bad_args in ((-1, 10), (0, 0), (0, 1001)):
+        with pytest.raises(ValueError):
+            engine.read_run_events(state, run["run_id"], after_seq=bad_args[0], limit=bad_args[1])
+
+    # CLI events (JSON envelope & --ndjson) + status --events + --stream stderr separation
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "events", run["run_id"], "--after", "1", "--limit", "3"]) == 0
+    ev_cli = json.loads(capsys.readouterr().out)
+    assert [ev["seq"] for ev in ev_cli["events"]] == [2, 3, 4]
+
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "events", run["run_id"], "--after", "0", "--limit", "2", "--ndjson"]) == 0
+    ndjson_lines = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert len(ndjson_lines) == 2
+
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "status", run["run_id"], "--events", "--events-limit", "4"]) == 0
+    status_ev = json.loads(capsys.readouterr().out)
+    assert len(status_ev["events"]) == 4
+    assert status_ev["latest_event_seq"] == seqs[-1]
+
+    # CLI start --stream --stream-format ndjson emits NDJSON progress to stderr while keeping stdout clean JSON
+    cfg_file = tmp_path / "stream.yaml"
+    cfg_file.write_text(
+        "project: w6-proj\nworkflow: training-flow-map\ngoal: Stream CLI test\nhuman_gates:\n  - map\n",
+        encoding="utf-8",
+    )
+    assert cli.main([
+        "--home",
+        str(state.root),
+        "workflow",
+        "autopilot",
+        "start",
+        str(cfg_file),
+        "--stream",
+        "--stream-format",
+        "ndjson",
+    ]) == 0
+    captured = capsys.readouterr()
+    streamed_run = json.loads(captured.out)
+    assert streamed_run["status"] == "awaiting_decision"
+    stderr_events = [json.loads(line) for line in captured.err.strip().splitlines()]
+    assert [ev["event"] for ev in stderr_events] == ["run_started", "round_started", "checkpoint_waiting"]
+
+    # CLI advance --stream (human format) also keeps stdout pure JSON and streams progress to stderr
+    assert cli.main([
+        "--home",
+        str(state.root),
+        "workflow",
+        "autopilot",
+        "start",
+        str(cfg_file),
+        "--no-advance",
+    ]) == 0
+    no_adv_id = json.loads(capsys.readouterr().out)["run_id"]
+    assert cli.main([
+        "--home",
+        str(state.root),
+        "workflow",
+        "autopilot",
+        "advance",
+        no_adv_id,
+        "--stream",
+    ]) == 0
+    adv_cap = capsys.readouterr()
+    assert json.loads(adv_cap.out)["status"] == "awaiting_decision"
+    assert "checkpoint_waiting" in adv_cap.err
+
+    # TUI real-time Autopilot progress panel: live parallel leaves + checkpoint badge + /autopilot events + /status
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="w6-proj", resume_session="tui-w6-live"), color=False)
+    assert "autopilot=" not in tui_sess.hud_line()
+    assert "no active run" in tui_sess.handle_line("/autopilot panel").output
+
+    # Bind a live parallel run to this TUI's Supervisor session
+    live_barrier = threading.Barrier(2, timeout=4.0)
+    both_live = threading.Event()
+    release_live = threading.Event()
+
+    def tui_parallel_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "flow/map":
+            return {"status": "succeeded", "result": {"summary": "flow ok"}}
+        if short in ("analysis/design", "analysis/profile"):
+            live_barrier.wait()
+            both_live.set()
+            release_live.wait(timeout=5.0)
+            return {"status": "succeeded", "result": {"summary": f"{short} ok"}}
+        return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
+
+    live_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Surface live TUI progress",
+            "human_gates": ["kernel/assess"],
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    supervisor.open_session(
+        state,
+        supervisor.OpenSessionOptions(session_id="tui-w6-live", run_id=live_run["run_id"]),
+    )
+    monkeypatch.setattr(_dispatch, "DEFAULT_HEARTBEAT_INTERVAL_SECONDS", 0.08)
+    t_tui = threading.Thread(
+        target=engine.advance_run,
+        args=(state, live_run["run_id"]),
+        kwargs={"leaf_runner": tui_parallel_runner},
+        daemon=True,
+    )
+    t_tui.start()
+    assert both_live.wait(timeout=4.0)
+    time.sleep(0.15)
+    snap_live = tui_sess.autopilot_progress_snapshot(events_limit=20)
+    assert snap_live is not None
+    assert snap_live["phase"] == "running"
+    assert len(snap_live["active_leaves"]) == 2
+    assert {item["short_node"] for item in snap_live["active_leaves"]} == {"analysis/design", "analysis/profile"}
+    assert "active=2[" in tui_sess.hud_line()
+    panel_live = tui_sess.handle_line("/autopilot panel")
+    assert "Active (2)" in panel_live.output
+    assert "analysis/design" in panel_live.output and "analysis/profile" in panel_live.output
+
+    release_live.set()
+    t_tui.join(timeout=5.0)
+    assert not t_tui.is_alive()
+
+    # Now paused at kernel/assess human checkpoint -> TUI shows checkpoint badge, /autopilot events, and /status panel
+    snap_paused = tui_sess.autopilot_progress_snapshot(events_limit=20)
+    assert snap_paused is not None
+    assert snap_paused["phase"] == "awaiting_decision"
+    assert snap_paused["pending_checkpoint"] is not None
+    assert snap_paused["pending_checkpoint"]["short_node"] == "kernel/assess"
+    assert "[CHECKPOINT:kernel/assess:before]" in tui_sess.hud_line()
+
+    panel_paused = tui_sess.handle_line("/autopilot panel")
+    assert "[CHECKPOINT WAITING]" in panel_paused.output
+    assert "kernel/assess" in panel_paused.output
+
+    ev_res = tui_sess.handle_line("/autopilot events 10")
+    assert ev_res.status == "ok"
+    assert "checkpoint_waiting" in ev_res.output
+
+    status_res = tui_sess.handle_line("/status")
+    assert "Autopilot Progress Panel" in status_res.output
+    assert "[CHECKPOINT WAITING]" in status_res.output
+
+
+def test_parallel_sibling_failure_cancels_peer_and_preserves_root_cause(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "w6-proj")
+    barrier = threading.Barrier(2, timeout=4.0)
+    peer_cancelled = [False]
+
+    def failing_parallel_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "flow/map":
+            return {"status": "succeeded", "result": {"summary": "flow ok"}}
+        if short == "analysis/design":
+            barrier.wait()
+            return {"status": "timed_out", "timeout_reason": "inactivity", "error": "silent design leaf"}
+        if short == "analysis/profile":
+            barrier.wait()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if req["stop_requested"]():
+                    peer_cancelled[0] = True
+                    return {"status": "cancelled", "error": "cancelled due to sibling failure"}
+                time.sleep(0.015)
+            return {"status": "succeeded", "result": {"summary": "should have cancelled"}}
+        raise AssertionError(f"Unexpected leaf after parallel failure: {short}")
+
+    failed = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Cancel healthy peer when sibling fails",
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(leaf_runner=failing_parallel_runner),
+    )
+    assert peer_cancelled[0] is True
+    assert failed["status"] == "failed"
+    assert "analysis/design" in (failed["stop_reason"] or "")
+    assert "silent design leaf" in (failed["stop_reason"] or "")
+    assert failed["node_states"]["root/analysis/design"]["timeout_reason"] == "inactivity"
+    assert failed["in_flight_leaves"] == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX subprocess stub for parallel lost-parent reconciliation")
+def test_parallel_lost_parent_partial_promotion_and_tui_live_poller(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path, "w6-proj")
+    bin_dir = tmp_path / "rec-bin"
+    bin_dir.mkdir()
+    starts_file = tmp_path / "rec-starts.txt"
+    _write_stub_cli(
+        bin_dir,
+        "codex",
+        f"""import json, pathlib, sys
+with pathlib.Path({str(starts_file)!r}).open("a", encoding="utf-8") as fh:
+    fh.write("1\\n")
+_ = sys.stdin.read()
+out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+out_path.write_text(json.dumps({{"summary": "Promoted parallel leaf", "artifacts": {{"response": "ok"}}}}), encoding="utf-8")
+print(json.dumps({{"type": "turn.completed"}}))
+""",
+    )
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
+
+    # Complete flow/map, then pre-dispatch both analysis/design + analysis/profile under .state.lock
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Parallel lost-parent partial promotion",
+            "human_gates": ["kernel/assess"],
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+            "routing": {
+                "backend": "codex",
+                "model": "gpt-6.2-sol",
+                "effort": "max",
+                "allow_provider_switch": True,
+                "backend_reason": "Use the controlled Codex process for recovery verification",
+            },
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    run_dir = state.root / "autopilot" / "runs" / run["run_id"]
+    ctx = engine._ExecContext(state, run_dir)
+    # Complete flow/map via single batch
+    _, wave1 = _scheduler.next_batch_under_state_lock(ctx, run["run_id"])
+    assert [t.leaf["short_path"] for t in wave1] == ["flow/map"]
+    keep_going, _ = _scheduler._execute_batch_and_commit(ctx, run["run_id"], wave1)
+    assert keep_going is True
+
+    # Pre-dispatch parallel wave 2 without executing analysis/profile (simulating lost parent mid-batch)
+    _, wave2 = _scheduler.next_batch_under_state_lock(ctx, run["run_id"])
+    assert [t.leaf["short_path"] for t in wave2] == ["analysis/design", "analysis/profile"]
+    design_ticket, profile_ticket = wave2
+    res_design = agent_runs.run_input(
+        state,
+        "w6-proj",
+        design_ticket.input_dir,
+        timeout=15,
+        backend=design_ticket.routing["backend"],
+        model=design_ticket.routing["model"],
+        effort=design_ticket.routing["effort"],
+        reason=design_ticket.routing["backend_reason"],
+        allow_provider_switch=design_ticket.routing["allow_provider_switch"],
+        mode=design_ticket.mode,
+        input_digest=design_ticket.input_digest,
+        run_id=design_ticket.agent_run_id,
+    )
+    assert res_design["status"] == "succeeded"
+    assert len(starts_file.read_text(encoding="utf-8").splitlines()) == 2
+
+    # Next advance promotes analysis/design WITHOUT re-spawning, keeps analysis/profile in_flight, holds needs_reconciliation
+    partial = engine.advance_run(state, run["run_id"])
+    assert partial["status"] == "needs_reconciliation"
+    assert partial["node_states"]["root/analysis/design"]["status"] == "completed"
+    assert len(partial["in_flight_leaves"]) == 1
+    assert partial["in_flight_leaves"][0]["short_node"] == "analysis/profile"
+    assert len(starts_file.read_text(encoding="utf-8").splitlines()) == 2
+
+    # Complete the original analysis/profile attempt -> next advance promotes it and pauses before kernel/assess with 0 extra spawns
+    res_profile = agent_runs.run_input(
+        state,
+        "w6-proj",
+        profile_ticket.input_dir,
+        timeout=15,
+        backend="codex",
+        model="gpt-6.2-sol",
+        mode="text-only",
+        input_digest=profile_ticket.input_digest,
+        run_id=profile_ticket.agent_run_id,
+    )
+    assert res_profile["status"] == "succeeded"
+    promoted = engine.advance_run(state, run["run_id"])
+    assert promoted["status"] == "awaiting_decision"
+    assert promoted["pending_decision"]["short_node"] == "kernel/assess"
+    assert promoted["in_flight_leaves"] == []
+    assert len(starts_file.read_text(encoding="utf-8").splitlines()) == 3
+
+    # Exercise TUI incremental live poller directly without requiring prompt_toolkit TTY
+    supervisor.open_session(state, supervisor.OpenSessionOptions(session_id="tui-poll-1", run_id=run["run_id"]))
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="w6-proj", resume_session="tui-poll-1"), color=False)
+    appended: list[str] = []
+    invalidations = [0]
+
+    class _FakeApp:
+        def invalidate(self) -> None:
+            invalidations[0] += 1
+
+    cursor: dict[str, Any] = {"run_id": run["run_id"], "seq": 0}
+    asyncio.run(tui._poll_autopilot_events_once(tui_sess, cursor, appended.append, _FakeApp()))
+    assert len(appended) == 1
+    assert "checkpoint_waiting" in appended[0]
+    assert cursor["seq"] > 0
+    assert invalidations[0] == 1
+    # Second poll with no new events appends nothing
+    asyncio.run(tui._poll_autopilot_events_once(tui_sess, cursor, appended.append, _FakeApp()))
+    assert len(appended) == 1
+
+
+def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path, "w6-proj")
+
+    # P1-2: Pre-Wave-6 schema_version=1 state (no dependency_graph_version, no max_concurrency, empty depends_on)
+    # must resume strictly serially in original leaf order.
+    legacy = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Legacy serial resume",
+            "auto_accept": True,
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    legacy_dir = state.root / "autopilot" / "runs" / legacy["run_id"]
+    legacy_doc = engine.inspect_run(state, legacy["run_id"])
+    legacy_doc.pop("dependency_graph_version", None)
+    legacy_doc["config"]["budget"].pop("max_concurrency", None)
+    for leaf in legacy_doc["leaves"]:
+        leaf["depends_on"] = []
+    engine._save_run_state(legacy_dir, legacy_doc)
+
+    legacy_order: list[str] = []
+    legacy_active = [0]
+    legacy_max_active = [0]
+    legacy_lock = threading.Lock()
+
+    def serial_runner(req: dict[str, Any]) -> dict[str, Any]:
+        with legacy_lock:
+            legacy_active[0] += 1
+            legacy_max_active[0] = max(legacy_max_active[0], legacy_active[0])
+            legacy_order.append(req["leaf"]["short_path"])
+        try:
+            time.sleep(0.01)
+            return {"status": "succeeded", "result": {"summary": "ok", "verdict": "approve"}}
+        finally:
+            with legacy_lock:
+                legacy_active[0] -= 1
+
+    resumed_legacy = engine.advance_run(state, legacy["run_id"], leaf_runner=serial_runner)
+    assert resumed_legacy["status"] == "completed"
+    assert legacy_max_active[0] == 1
+    assert legacy_order == ["flow/map", "analysis/design", "analysis/profile", "kernel/assess", "measurement/review"]
+
+    # P1-3: Sibling cancelled by batch_abort during needs_reconciliation resets to pending so DAG completes on recovery.
+    rec_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Recover after parallel needs_reconciliation",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    rec_dir = state.root / "autopilot" / "runs" / rec_run["run_id"]
+    rec_ctx = engine._ExecContext(state, rec_dir)
+    _, w1 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
+    _scheduler._execute_batch_and_commit(
+        engine._ExecContext(state, rec_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}}),
+        rec_run["run_id"],
+        w1,
+    )
+    _, w2 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
+    design_t, profile_t = w2
+
+    def mixed_batch_run(_state: State, _proj: str, _src: Path, **kwargs: Any) -> dict[str, Any]:
+        if kwargs["run_id"] == design_t.agent_run_id:
+            return {"status": "unknown", "error": "indeterminate design attempt"}
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if kwargs["stop_requested"]():
+                return {"status": "cancelled", "error": "cancelled by sibling abort"}
+            time.sleep(0.01)
+        return {"status": "succeeded"}
+
+    monkeypatch.setattr(agent_runs, "run_input", mixed_batch_run)
+    keep_going, mid_doc = _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], w2)
+    assert keep_going is False
+    assert mid_doc["status"] == "needs_reconciliation"
+    assert mid_doc["node_states"]["root/analysis/profile"]["status"] == "pending"
+
+    # Once design resolves on disk, next advance promotes design, runs profile, and completes the workflow.
+    resolved_design = {
+        "run": {"status": "succeeded", "input_digest": design_t.input_digest, "result_sha256": "sha-design"},
+        "input": {"available": True},
+        "prompt": {"available": True},
+        "result": {"available": True, "sha256": "sha-design", "document": {"summary": "recovered design"}},
+    }
+    monkeypatch.setattr(agent_runs, "inspect_run", lambda *_a, **_k: resolved_design)
+    recovered = engine.advance_run(
+        state,
+        rec_run["run_id"],
+        leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok", "verdict": "approve"}},
+    )
+    assert recovered["status"] == "completed"
+    assert recovered["node_states"]["root/analysis/profile"]["status"] == "completed"
+
+    # C P1-1: Crash after one parallel leaf committed failed (inactivity) and before finalize_batch_locked must fail closed
+    # without dispatching downstream leaves.
+    crash_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "w6-proj",
+            "workflow": "training-optimization",
+            "goal": "Preserve root-cause failure across crash recovery",
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    crash_dir = state.root / "autopilot" / "runs" / crash_run["run_id"]
+    crash_ctx = engine._ExecContext(state, crash_dir)
+    _, cw1 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
+    _scheduler._execute_batch_and_commit(
+        engine._ExecContext(state, crash_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}}),
+        crash_run["run_id"],
+        cw1,
+    )
+    _, cw2 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
+    c_design, c_profile = cw2
+    with engine._state_lock(crash_dir):
+        _, c_state = engine._load_run_state(state, crash_run["run_id"])
+        _scheduler.commit_single_leaf_in_batch_locked(
+            crash_ctx,
+            c_state,
+            c_design,
+            engine._LeafOutcome(
+                status="timed_out",
+                summary="inactivity timeout after 2s without output",
+                verdict=None,
+                output_sha256=None,
+                response_excerpt=None,
+                error="inactivity timeout after 2s without output",
+                timeout_reason="inactivity",
+            ),
+            2.0,
+        )
+    monkeypatch.setattr(
+        agent_runs,
+        "inspect_run",
+        lambda *_a, **_k: {
+            "run": {"status": "succeeded", "input_digest": c_profile.input_digest, "result_sha256": "sha-prof"},
+            "input": {"available": True},
+            "prompt": {"available": True},
+            "result": {"available": True, "sha256": "sha-prof", "document": {"summary": "prof ok"}},
+        },
+    )
+    unexpected_calls: list[str] = []
+    crashed_final = engine.advance_run(
+        state,
+        crash_run["run_id"],
+        leaf_runner=lambda r: unexpected_calls.append(r["leaf"]["short_path"]) or {"status": "succeeded"},
+    )
+    assert crashed_final["status"] == "failed"
+    assert "analysis/design" in (crashed_final["stop_reason"] or "")
+    assert "inactivity timeout" in (crashed_final["stop_reason"] or "")
+    assert unexpected_calls == []
+
+    # P2-1 & P2-2: wall_timeout vs leaf_timeout binding check + checkpoint_scope for completed unsettled sibling
+    assert _dispatch.leaf_cap_is_binding({"leaf_timeout_seconds": 30}, remaining=5.0) is False
+    assert _dispatch.leaf_cap_is_binding({"leaf_timeout_seconds": 10}, remaining=30.0) is True
+    out_wall = _dispatch.outcome_from_custom_runner(
+        {"status": "timed_out"},
+        "analyst",
+        explicit_timeout=5,
+        has_leaf_timeout_cap=False,
+    )
+    assert out_wall.timeout_reason == "wall_timeout"
+
+    scope_run = engine.start_run(
+        state,
+        raw_config={"project": "w6-proj", "workflow": "training-optimization", "goal": "Scope check"},
+        options=engine.StartOptions(auto_advance=False),
+    )
+    scope_dir = state.root / "autopilot" / "runs" / scope_run["run_id"]
+    scope_doc = engine.inspect_run(state, scope_run["run_id"])
+    scope_doc["cursor"] = 1
+    scope_doc["node_states"]["root/analysis/profile"]["status"] = "completed"
+    engine._save_run_state(scope_dir, scope_doc)
+    scoped = engine.set_checkpoint(
+        state,
+        scope_run["run_id"],
+        "analysis/profile",
+        mode="human",
+        options=engine.CheckpointOptions(when="after"),
+    )
+    assert scoped["checkpoint_changes"][-1]["applies_to"] == "current_round"
+
+
+def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "w6-proj")
+    run = engine.start_run(
+        state,
+        raw_config={"project": "w6-proj", "workflow": "training-flow-map", "goal": "Event hardening"},
+        options=engine.StartOptions(auto_advance=False),
+    )
+    run_dir = state.root / "autopilot" / "runs" / run["run_id"]
+
+    # P1-5 & C P1-2: >70 KiB and >300 KiB event payloads stay bounded and never reset seq to 1
+    ev_large = engine._append_event(run_dir, "checkpoint_updated", {"note": "A" * 75_000})
+    ev_huge = engine._append_event(run_dir, "checkpoint_updated", {"note": "B" * 350_000})
+    ev_next = engine._append_event(run_dir, "leaf_heartbeat", {"node": "root/map", "elapsed_seconds": 1.5})
+    assert ev_large["seq"] == 3
+    assert ev_huge["seq"] == 4
+    assert ev_huge["details"].get("_truncated") is True
+    assert ev_next["seq"] == 5
+    raw_lines = (run_dir / "events.jsonl").read_bytes().splitlines()
+    assert all(len(line) <= engine._events.MAX_EVENT_LINE_BYTES for line in raw_lines)
+
+    # Legacy >270 KiB events.jsonl without seq fields continues monotonically without resetting
+    legacy_dir = tmp_path / "legacy-events"
+    legacy_dir.mkdir()
+    with (legacy_dir / "events.jsonl").open("wb") as handle:
+        for idx in range(30):
+            handle.write(
+                json.dumps({"timestamp": "2026-01-01T00:00:00Z", "event": "note", "details": {"blob": f"{idx}-" + "x" * 10_000}}).encode("utf-8")
+                + b"\n"
+            )
+    next_legacy = engine._append_event(legacy_dir, "run_completed", {"round": 1})
+    assert next_legacy["seq"] == 31
+
+    # P2-4: Oversized raw line injected externally into events.jsonl is skipped safely without OOM
+    with (run_dir / "events.jsonl").open("ab") as handle:
+        handle.write(b'{"seq":99,"event":"corrupt","details":{"x":"' + b"Z" * 320_000 + b'"}}\n')
+    after_corrupt = engine._append_event(run_dir, "run_completed", {"round": 1})
+    assert after_corrupt["seq"] >= 6
+    read_back = engine.read_run_events(state, run["run_id"], after_seq=0, limit=200)
+    assert any(ev["event"] == "run_completed" and ev["seq"] == after_corrupt["seq"] for ev in read_back["events"])
+
+    # P1-6: format_event_line strips ANSI CSI/OSC escapes and collapses newlines/control characters
+    dirty = {
+        "seq": 7,
+        "event": "run_stopped\x1b[31m\nINJECTED",
+        "details": {
+            "node": "root/map\x1b]52;c;ZGF0YQ==\x07\r\nline2",
+            "reason": "halted\x1b[2J\r\nfake [#99] run_completed",
+            "verdict": "approve\x1b[32m\n",
+        },
+    }
+    formatted = engine.format_event_line(dirty)
+    assert "\x1b" not in formatted and "\n" not in formatted and "\r" not in formatted
+
+    # P2-3: TUI heartbeat lookup keys by agent_run_id (round 2 never shows round 1's stale elapsed time)
+    fake_run = {
+        "in_flight_leaves": [
+            {"node": "root/map", "short_node": "map", "role": "analyst", "agent_run_id": "run-r2", "dispatched_at": "2099-01-01T00:00:00Z"},
+        ],
+    }
+    stale_events = [
+        {"event": "leaf_heartbeat", "details": {"node": "root/map", "agent_run_id": "run-r1", "elapsed_seconds": 99.9}},
+    ]
+    active_r2 = tui._active_leaves_from_run(fake_run, stale_events)
+    assert active_r2[0]["elapsed_seconds"] == 0.0
+    fresh_events = [
+        *stale_events,
+        {"event": "leaf_heartbeat", "details": {"node": "root/map", "agent_run_id": "run-r2", "elapsed_seconds": 4.2}},
+    ]
+    assert tui._active_leaves_from_run(fake_run, fresh_events)[0]["elapsed_seconds"] == 4.2
+
+    # P1-4: _terminal_status_line reads cached snapshot cleanly without disk I/O
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="w6-proj"), color=False)
+    tui_sess._cached_autopilot_progress = {
+        "phase": "running",
+        "round": 1,
+        "max_rounds": 3,
+        "completed_leaves": 1,
+        "total_leaves": 5,
+        "active_leaves": [{"short_node": "analysis/design", "elapsed_seconds": 3.5}],
+        "elapsed_seconds": 3.5,
+        "pending_checkpoint": None,
+    }
+    status_text = tui._terminal_status_line(tui_sess, "Running")
+    assert "active=1[analysis/design(3.5s)]" in status_text

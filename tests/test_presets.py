@@ -143,9 +143,13 @@ def test_engineering_specialists_use_real_roles_resources_and_review_slots(tmp_p
         assert leaf['ref'] == expected_agent
         assert leaf['role'] == 'reviewer' and leaf['review_requirement'] == 'required'
         assert leaf['permissions'] == root['permissions']
-        floor = 'max' if path == 'root/performance' else 'high'
-        assert leaf['backend_request']['model'] == leaf['invocation_minimum']['model'] == 'gpt-6.2-sol'
-        assert leaf['backend_request']['reasoning_effort'] == leaf['invocation_minimum']['reasoning_effort'] == floor
+        if path == 'root/measurement':
+            expected_gemini = {'tool': 'antigravity-cli', 'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
+            assert leaf['backend_request'] == leaf['invocation_minimum'] == expected_gemini
+        else:
+            floor = 'max' if path == 'root/performance' else 'high'
+            assert leaf['backend_request']['model'] == leaf['invocation_minimum']['model'] == 'gpt-6.2-sol'
+            assert leaf['backend_request']['reasoning_effort'] == leaf['invocation_minimum']['reasoning_effort'] == floor
         prepared = workflows.prepare_input_from_manifest(Path(manifest['path']), path,
             b'Complete exact original requirements, source, callers and original check artifacts.',
             tmp_path / path.replace('/', '-'), 1_000_000)
@@ -225,8 +229,14 @@ def test_direction_roots_select_scoped_experts_and_freeze_their_complete_method(
         assert set(nodes['gather']['depends_on']) == {'specialist', 'design', 'kernel', 'measurement'}
     shutil.rmtree(state.root / 'agent-definitions')
     shutil.rmtree(state.root / 'workflow-definitions')
+    expected_gemini = {'tool': 'antigravity-cli', 'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
     for path, leaf in leaves.items():
         assert leaf['ref'] == specialists[expected[path]]
+        if path in ('root/design', 'root/measurement/review'):
+            assert leaf['backend_request'] == leaf['invocation_minimum'] == expected_gemini
+        else:
+            assert leaf['backend_request']['tool'] == 'codex'
+            assert leaf['backend_request']['model'] == leaf['invocation_minimum']['model'] == 'gpt-6.2-sol'
         assert not leaf['permissions']['write'] and not leaf['permissions']['shell'] and not leaf['permissions']['network']
         prepared = workflows.prepare_input_from_manifest(Path(manifest['path']), path,
             b'Use supplied original experiment evidence; retain missing measurements.',
@@ -309,7 +319,10 @@ def test_selected_moe_revision_freezes_shared_policy_for_every_actual_leaf(
     writable = leaf['role'] == 'implementer'
     assert bool(leaf['permissions']['write']) is writable and leaf['permissions']['shell'] is writable
     assert not leaf['permissions']['network']
-    if leaf['role'] == 'planner':
+    expected_gemini = {'tool': 'antigravity-cli', 'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
+    if leaf['ref']['id'] in ('ergora-experiment-designer', 'ergora-measurement-reviewer'):
+        assert leaf['backend_request'] == leaf['invocation_minimum'] == expected_gemini
+    elif leaf['role'] == 'planner':
         assert leaf['backend_request']['reasoning_effort'] == leaf['invocation_minimum']['reasoning_effort'] == 'max'
 
 
@@ -328,7 +341,7 @@ def test_selected_moe_example_prepares_exact_eighteen_slots_on_original_native_o
     preview = tasks.preview(state, 'demo', definition, 1)
     document = preview['files']['task.spec.json']
     execution_input(document).require_submission()
-    assert document['schema_version'] == 12 and len(document['budget']['slots']) == 18
+    assert document['schema_version'] == 1 and len(document['budget']['slots']) == 18
     assert document['budget']['instance'] == prepared['budget']
     assert document['composition']['native']['instance'] == 'root/development'
     assert document['composition']['preparation']['protocol'] == 'preparation-dag'
@@ -336,6 +349,35 @@ def test_selected_moe_example_prepares_exact_eighteen_slots_on_original_native_o
                            prepare_sha256=prepared['prepare_sha256'])
     assert created['status'] == 'published' and created['execution_started_by_operation'] is False
     assert tasks.show(state, 'demo', definition['task_id'])['admission_envelope'] == document
+    # Removing allow_provider_switch or dropping below the mapped xhigh floor must block preparation.
+    without_switch = deepcopy(definition)
+    without_switch['task_id'] = 'selected-moe-no-switch'
+    without_switch['composition']['backend_overrides']['root/development/preparation/plan/design'].pop('allow_provider_switch')
+    assert tasks.prepare(state, 'demo', without_switch, 1)['status'] == 'failed'
+    lowered_switch = deepcopy(definition)
+    lowered_switch['task_id'] = 'selected-moe-low-effort'
+    lowered_switch['composition']['backend_overrides']['root/development/review/measurement/review']['binding']['reasoning_effort'] = 'high'
+    assert tasks.prepare(state, 'demo', lowered_switch, 1)['status'] == 'failed'
+    # Formal provider switch is restricted to read-only preparation/review leaves and rejects the default sentinel reason.
+    writer_switch = deepcopy(definition)
+    writer_switch['task_id'] = 'selected-moe-writer-switch'
+    writer_switch['composition']['backend_overrides']['root/development/work/contract']['allow_provider_switch'] = True
+    assert tasks.prepare(state, 'demo', writer_switch, 1)['status'] == 'failed'
+    sentinel_reason = deepcopy(definition)
+    sentinel_reason['task_id'] = 'selected-moe-sentinel-reason'
+    sentinel_reason['composition']['backend_overrides']['root/development/preparation/plan/design']['reason'] = 'definition-selected backend'
+    assert tasks.prepare(state, 'demo', sentinel_reason, 1)['status'] == 'failed'
+    # Envelope unwrap independently rejects provider_switch_authorized on writable execution members or with sentinel reason.
+    bad_work_env = deepcopy(document)
+    bad_work_env['composition']['execution']['members']['root/development/work/contract']['provider_switch_authorized'] = True
+    bad_work_env['sha256'] = task_envelopes.identity({k: v for k, v in bad_work_env.items() if k != 'sha256'})
+    with pytest.raises(ValueError, match='Invalid frozen work member'):
+        task_envelopes.unwrap(bad_work_env)
+    bad_reason_env = deepcopy(document)
+    bad_reason_env['composition']['members']['root/development/review/measurement/review']['backend_reason'] = 'definition-selected backend'
+    bad_reason_env['sha256'] = task_envelopes.identity({k: v for k, v in bad_reason_env.items() if k != 'sha256'})
+    with pytest.raises(ValueError, match='Invalid formal composition member'):
+        task_envelopes.unwrap(bad_reason_env)
 
 
 @pytest.mark.parametrize('kind', native_resources.TEMPLATES)
@@ -352,18 +394,30 @@ def test_bundled_recipe_is_restartable_and_freezes_complete_ancestors(tmp_path, 
     leaves = [item for item in before['instances'] if item['kind'] == 'agent']
     planners = {item['id'] for item in installed['agents']
                 if 'planner' in agent_definitions.get(state, item['id'], item['version'])['definition']['roles']}
+    expected_gemini = {'tool': 'antigravity-cli', 'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
+    gemini_agents = {'ergora-experiment-designer', 'ergora-measurement-reviewer'}
     for item in leaves:
-        if item['ref']['id'] in planners:
-            assert item['backend_request']['reasoning_effort'] == item['invocation_minimum']['reasoning_effort'] == 'max'
-        assert item['backend_request']['model'] == item['invocation_minimum']['model'] == 'gpt-6.2-sol'
-        assert item['backend_request']['reasoning_effort'] == item['invocation_minimum']['reasoning_effort']
-        if item['role'] in ('planner', 'experiment-planner', 'kernel-tuner') or item['ref']['id'] == 'ergora-api-contract-author':
-            assert item['invocation_minimum']['reasoning_effort'] == 'max'
+        if item['ref']['id'] in gemini_agents:
+            assert item['backend_request'] == item['invocation_minimum'] == expected_gemini
+        else:
+            if item['ref']['id'] in planners:
+                assert item['backend_request']['reasoning_effort'] == item['invocation_minimum']['reasoning_effort'] == 'max'
+            assert item['backend_request']['tool'] == 'codex'
+            assert item['backend_request']['model'] == item['invocation_minimum']['model'] == 'gpt-6.2-sol'
+            assert item['backend_request']['reasoning_effort'] == item['invocation_minimum']['reasoning_effort']
+            if item['role'] in ('planner', 'experiment-planner', 'kernel-tuner') or item['ref']['id'] == 'ergora-api-contract-author':
+                assert item['invocation_minimum']['reasoning_effort'] == 'max'
         assert all(resource['text'] in item['prompt'] for resource in item['resources'])
         assert any(source['instance'] == 'root' for resource in item['resources'] for source in resource['sources'])
     if kind == 'training-optimization':
         assert {item['role'] for item in leaves} == {'experiment-planner', 'performance-analyst', 'kernel-tuner', 'reviewer'}
         assert all(not item['permissions']['write'] and not item['permissions']['shell'] for item in leaves)
+        by_path = {item['path']: item for item in leaves}
+        assert by_path['root/analysis/design']['backend_request'] == expected_gemini
+        assert by_path['root/measurement/review']['backend_request'] == expected_gemini
+        for codex_path in ('root/flow/map', 'root/analysis/profile', 'root/kernel/assess'):
+            assert by_path[codex_path]['backend_request']['tool'] == 'codex'
+            assert by_path[codex_path]['backend_request']['model'] == 'gpt-6.2-sol'
         selected = 'root/analysis/design'
     else:
         units = native_resources.template_details(kind)['input']['work_units']
@@ -545,7 +599,7 @@ def test_development_preset_creates_original_unit_contract_without_starting(regi
     graph = workflows.inspect_manifest(Path(manifest['path']), material=True)['composition']
     requested = {item['path']: item['backend_request'] for item in graph['instances'] if item['kind'] == 'agent'}
     assignments = {unit['id']: 'root/development/work/' + unit['id'] for unit in original['work_units']}
-    definition = {'schema_version': 8, 'task_id': 'preset-task', 'task_type': kind, 'issue_id': '1', 'input': original,
+    definition = {'schema_version': 1, 'task_id': 'preset-task', 'task_type': kind, 'issue_id': '1', 'input': original,
         'composition': {'manifest': manifest['path'], 'manifest_digest': manifest['digest'],
             'review_protocol': 'dag', 'review_instance': 'root/development/review', 'mode': 'task-mcp',
             'native': {'protocol': 'six-stage', 'instance': 'root/development'},
@@ -575,7 +629,7 @@ def test_development_preset_creates_original_unit_contract_without_starting(regi
     assert prepared['status'] == 'prepared'
     preview = tasks.preview(state, 'demo', definition, 1)
     frozen = preview['files']['task.spec.json']
-    assert frozen['schema_version'] == 12
+    assert frozen['schema_version'] == 1
     selected_composition = frozen['composition']
     bound = {path: member for group in (selected_composition, selected_composition['preparation'], selected_composition['execution'])
              for path, member in group['members'].items()}
@@ -682,7 +736,7 @@ def test_refactoring_preset_prepares_the_original_large_change_native_contract(r
     document = preview['files']['task.spec.json']
     selected = execution_input(document)
     selected.require_submission()
-    assert document['schema_version'] == 12
+    assert document['schema_version'] == 1
     assert document['legacy_spec']['request']['task_type'] == 'large-change'
     assert document['legacy_spec']['request']['input'] == definition['input']
     assert selected.request_root(Path('requests')) == Path('requests-composition')
@@ -890,7 +944,7 @@ def test_cross_end_revision_prepares_exact_member_slots_on_the_original_native_o
         preview = tasks.preview(state, 'demo', definition, 1)
         document = preview['files']['task.spec.json']
         execution_input(document).require_submission()
-        assert document['schema_version'] == 12 and len(document['budget']['slots']) == slots
+        assert document['schema_version'] == 1 and len(document['budget']['slots']) == slots
         assert document['budget']['instance'] == prepared['budget']
         assert document['composition']['preparation']['protocol'] == 'preparation-dag'
         graph = task_envelopes.manifest_graph(document['composition']['manifest'])
@@ -902,10 +956,24 @@ def test_cross_end_revision_prepares_exact_member_slots_on_the_original_native_o
         assert tasks.show(state, 'demo', definition['task_id'])['admission_envelope'] == document
 
 
+def _declared_skill_digests(resources: list[dict]) -> dict[str, str]:
+    return {res['id']: res['digest'] for res in resources if res['kind'] == 'skill'}
+
+
+def _compiled_skill_digests_from_instance(resources: list[dict], expected_instance: str) -> dict[str, str]:
+    matched: dict[str, str] = {}
+    for res in resources:
+        if res['kind'] != 'skill':
+            continue
+        source_instances = {src['instance'] for src in res['sources']}
+        assert source_instances, f"Skill resource {res['id']} missing source instances"
+        if source_instances == {expected_instance}:
+            matched[res['id']] = res['digest']
+    return matched
+
+
 def test_development_and_review_presets_compile_updated_skill_bundles_and_digests(tmp_path):
     """Installed development, refactoring, and review presets compile matching Skill bundles and references within budget."""
-    import ergora.definitions.agents as agents
-
     state = State(tmp_path / 'state')
     expected_agent_files = {
         'ergora-development-preparer': {
@@ -948,15 +1016,13 @@ def test_development_and_review_presets_compile_updated_skill_bundles_and_digest
         root_ref = installed['root']
         root_doc = workflows.get(state, root_ref['id'], root_ref['version'], material=True)
         definition = root_doc['definition']
+        assert type(definition['schema_version']) is int and definition['schema_version'] == 1
         grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
         previewed = workflows.preview(state.root, root_ref['id'], root_ref['version'], grant)
+        assert type(previewed['schema_version']) is int and previewed['schema_version'] == 1
         assert 0 < previewed['usage']['material_bytes'] <= definition['limits']['material_bytes']
 
-        root_skill_digests = {
-            res['id']: res['digest']
-            for res in definition['resources']
-            if res.get('kind') == 'skill'
-        }
+        root_skill_digests = _declared_skill_digests(definition['resources'])
         if preset_id == 'refactoring':
             assert {
                 'skills/ergora-codebase-quality/SKILL.md',
@@ -966,35 +1032,125 @@ def test_development_and_review_presets_compile_updated_skill_bundles_and_digest
             assert 'ergora-codebase-quality-skill' in root_skill_digests
 
         for inst in previewed['instances']:
-            if inst.get('kind') != 'agent':
+            if inst['kind'] != 'agent':
                 continue
             if preset_id == 'refactoring':
-                inherited_root_skills = {
-                    res['id']: res['digest']
-                    for res in inst['resources']
-                    if res.get('kind') == 'skill'
-                    and any(src.get('instance') == 'root' for src in res.get('sources', ()))
-                }
+                inherited_root_skills = _compiled_skill_digests_from_instance(inst['resources'], 'root')
                 assert inherited_root_skills == root_skill_digests
             ref = inst['ref']
             agent_id = ref['id']
             if agent_id not in expected_agent_files:
                 continue
             observed_agents.add(agent_id)
-            agent_doc = agents.get(state, agent_id, ref['version'], material=True)
+            agent_doc = agent_definitions.get(state, agent_id, ref['version'], material=True)
             assert agent_doc['digest'] == ref['digest']
             assert expected_agent_files[agent_id] <= set(agent_doc['files'])
-            expected_skills = {
-                res['id']: res['digest']
-                for res in agent_doc['definition']['resources']
-                if res.get('kind') == 'skill'
-            }
-            own_compiled_skills = {
-                res['id']: res['digest']
-                for res in inst['resources']
-                if res.get('kind') == 'skill'
-                and any(src.get('instance') == inst['path'] for src in res.get('sources', ()))
-            }
+            expected_skills = _declared_skill_digests(agent_doc['definition']['resources'])
+            assert expected_skills
+            own_compiled_skills = _compiled_skill_digests_from_instance(inst['resources'], inst['path'])
             assert own_compiled_skills == expected_skills
 
     assert observed_agents == set(expected_agent_files)
+
+
+def test_single_authoritative_skills_declare_text_only_boundary_and_workflows_use_v1():
+    """Bundled structure/experiment/measurement SKILL.md are self-contained for text-only and all bundled workflows use schema_version 1."""
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    workflow_files = sorted((presets_root / 'workflows').glob('*/workflow.json'))
+    assert len(workflow_files) == 51
+    for wf_path in workflow_files:
+        doc = json.loads(wf_path.read_text(encoding='utf-8'))
+        assert type(doc['schema_version']) is int and doc['schema_version'] == 1, wf_path
+
+    structure_skill = (
+        presets_root / 'agents/ergora-structure-reviewer/skills/ergora-structure-reviewer/SKILL.md'
+    ).read_text(encoding='utf-8')
+    for marker in (
+        'text-only',
+        'references/*.md',
+        'Mysterious Name',
+        'Refused Bequest',
+        'Authoritative write ownership',
+        'Polymorphic `1 -> 2 -> N`',
+    ):
+        assert marker in structure_skill
+
+    for agent_name in ('ergora-experiment-designer', 'ergora-measurement-reviewer'):
+        skill_text = (presets_root / f'agents/{agent_name}/skills/{agent_name}/SKILL.md').read_text(encoding='utf-8')
+        assert 'text-only' in skill_text
+        assert 'references/*.md' in skill_text
+
+
+def test_training_optimization_upgrade_over_previous_version_and_only_two_agents_switched(tmp_path):
+    """Installing updated training-optimization succeeds over a state with the prior version, and only designer/reviewer switched."""
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    gemini_target = {'tool': 'antigravity-cli', 'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
+    switched_agents = {'ergora-experiment-designer', 'ergora-measurement-reviewer'}
+    bundled_agents = sorted((presets_root / 'agents').glob('*/agent.json'))
+    assert len(bundled_agents) >= 47
+    for agent_file in bundled_agents:
+        doc = json.loads(agent_file.read_text(encoding='utf-8'))
+        if doc['id'] in switched_agents:
+            assert doc['backend'] == gemini_target
+            assert doc['invocation_minimum'] == gemini_target
+        else:
+            assert doc['backend']['tool'] == 'codex', doc['id']
+            assert doc['backend']['model'] == 'gpt-6.2-sol', doc['id']
+
+    # Seed a state with the prior Codex-based training-optimization version chain (2.1.1 / 2.0.2 -> 4.2.17).
+    state = State(tmp_path / 'upgrade-state')
+    seed = tmp_path / 'seed'
+    for name in ('ergora-training-flow-analyst', 'ergora-performance-analyst', 'ergora-kernel-designer'):
+        agent_definitions.import_bundle(state, presets_root / 'agents' / name)
+    prev_agents = {}
+    for name, prev_ver, floor in (
+        ('ergora-experiment-designer', '2.1.1', 'max'),
+        ('ergora-measurement-reviewer', '2.0.2', 'high'),
+    ):
+        dst = seed / name
+        shutil.copytree(presets_root / 'agents' / name, dst)
+        doc = json.loads((dst / 'agent.json').read_text(encoding='utf-8'))
+        doc['version'] = prev_ver
+        doc['backend'] = {'tool': 'codex', 'model': 'gpt-6.2-sol', 'reasoning_effort': floor}
+        doc['invocation_minimum'] = {'model': 'gpt-6.2-sol', 'reasoning_effort': floor}
+        (dst / 'agent.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        prev_agents[name] = agent_definitions.import_bundle(state, dst)
+
+    for name in ('ergora-training-flow-map', 'ergora-kernel-assessment'):
+        workflows.import_bundle(state, presets_root / 'workflows' / name)
+
+    def _seed_workflow(name: str, prev_ver: str, ref_updates: dict[str, dict]) -> dict:
+        dst = seed / name
+        shutil.copytree(presets_root / 'workflows' / name, dst)
+        doc = json.loads((dst / 'workflow.json').read_text(encoding='utf-8'))
+        doc['version'] = prev_ver
+        for node in doc['nodes']:
+            if node['id'] in ref_updates:
+                node['ref'] = ref_updates[node['id']]
+        (dst / 'workflow.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        return workflows.import_bundle(state, dst)
+
+    prev_analysis = _seed_workflow('ergora-training-analysis', '2.2.3', {
+        'design': {'kind': 'agent', 'id': 'ergora-experiment-designer', 'version': '2.1.1',
+                   'digest': prev_agents['ergora-experiment-designer']['digest']},
+    })
+    prev_measure = _seed_workflow('ergora-measurement-review', '2.0.2', {
+        'review': {'kind': 'agent', 'id': 'ergora-measurement-reviewer', 'version': '2.0.2',
+                   'digest': prev_agents['ergora-measurement-reviewer']['digest']},
+    })
+    prev_root = _seed_workflow('ergora-training-proposal', '4.2.17', {
+        'analysis': {'kind': 'workflow', 'id': 'ergora-training-analysis', 'version': '2.2.3',
+                     'digest': prev_analysis['digest']},
+        'measurement': {'kind': 'workflow', 'id': 'ergora-measurement-review', 'version': '2.0.2',
+                        'digest': prev_measure['digest']},
+    })
+
+    # Installing the updated training-optimization preset over the seeded state must succeed without conflict.
+    upgraded = workflows.install_preset(state, 'training-optimization')
+    assert upgraded['root']['version'] == '4.2.18'
+    assert workflows.get(state, 'ergora-training-proposal', '4.2.17')['digest'] == prev_root['digest']
+    assert workflows.get(state, 'ergora-training-proposal', '4.2.18')['digest'] == upgraded['root']['digest']
+    assert agent_definitions.get(state, 'ergora-experiment-designer', '2.1.1')['definition']['backend']['tool'] == 'codex'
+    assert agent_definitions.get(state, 'ergora-experiment-designer', '2.1.2')['definition']['backend'] == gemini_target
+    assert agent_definitions.get(state, 'ergora-measurement-reviewer', '2.0.2')['definition']['backend']['tool'] == 'codex'
+    assert agent_definitions.get(state, 'ergora-measurement-reviewer', '2.0.3')['definition']['backend'] == gemini_target

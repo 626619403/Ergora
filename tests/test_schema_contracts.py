@@ -102,10 +102,11 @@ def contract_project(tmp_path):
 
 def test_manifest_versions_and_domain_rules_survive_structural_validation(contract_project):
     state, manifest = contract_project
-    for version in (1, 1.0, True):
-        saved = evaluation.register(state, "schema-demo", {**manifest, "schema_version": version})
-        assert type(saved["manifest"]["schema_version"]) is type(version)
-    for changes, expected_path in [({"schema_version": 2}, "/schema_version"), ({"unexpected": True}, "/"),
+    saved = evaluation.register(state, "schema-demo", {**manifest, "schema_version": 1})
+    assert type(saved["manifest"]["schema_version"]) is int and saved["manifest"]["schema_version"] == 1
+    for changes, expected_path in [({"schema_version": 1.0}, "/schema_version"),
+                                    ({"schema_version": True}, "/schema_version"),
+                                    ({"schema_version": 2}, "/schema_version"), ({"unexpected": True}, "/"),
                                     ({"timeout_seconds": True}, "/timeout_seconds"),
                                     ({"timeout_seconds": 5.0}, "/timeout_seconds"),
                                     ({"timeout_seconds": 10 ** 1000}, "/timeout_seconds"),
@@ -160,7 +161,8 @@ def test_cli_and_web_share_binding_and_evaluation_decisions_with_utf8_bom(contra
             else:
                 assert response.json()["error"] in result.stderr
         manifest_path = tmp_path / "evaluation.json"
-        for changes, accepted in [({}, True), ({"schema_version": True}, True), ({"schema_version": 2}, False),
+        for changes, accepted in [({}, True), ({"schema_version": True}, False), ({"schema_version": 1.0}, False),
+                                   ({"schema_version": 2}, False),
                                    ({"extra": "field"}, False), ({"timeout_seconds": 5.0}, False)]:
             value = {**manifest, **changes}
             manifest_path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8-sig")

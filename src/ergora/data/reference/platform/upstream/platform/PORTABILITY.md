@@ -22,7 +22,7 @@
 在解压后的部署包根目录执行（Python 3.10+；本模块只用标准库）：
 
 ```bash
-PYTHONPATH=platform python -m dev_platform.portable convert-v2 \
+PYTHONPATH=platform python -m dev_platform.portable convert-request \
   --request platform/task-types/repository-governance/examples/request.json \
   --project-id demo-project \
   --out-dir my-task-r1
@@ -59,7 +59,7 @@ PYTHONPATH=platform python -m dev_platform.portable validate my-task.compiled.js
 ### 通过现有 Symphony 入口
 
 ```bash
-PYTHONPATH=platform python -m dev_platform.portable export-v2 \
+PYTHONPATH=platform python -m dev_platform.portable export-request \
   --compiled my-task.compiled.json \
   --out task-request.json
 ```

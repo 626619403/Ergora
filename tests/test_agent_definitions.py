@@ -93,6 +93,50 @@ def test_definition_default_must_satisfy_its_declared_minimum(bundle, model, oth
         definitions.inspect_bundle(bundle)
 
 
+@pytest.mark.parametrize(
+    "tool,model,other_model,floor,higher,lower",
+    [
+        ("antigravity-cli", "gemini-2.5-pro", "gemini-2.5-flash", "xhigh", "max", "high"),
+        ("antigravity-cli", "gemini-4-neon-xhigh", "gemini-2.5-pro", "high", "xhigh", "medium"),
+        ("claude-code", "claude-opus-4-6", "claude-sonnet-4-6", "xhigh", "max", "high"),
+    ],
+)
+def test_definition_default_enforces_multi_backend_invocation_minimum(
+    bundle, tool, model, other_model, floor, higher, lower
+):
+    revise(bundle, lambda item: item.update(
+        backend={"tool": tool, "model": model, "effort": lower},
+        invocation_minimum={"tool": tool, "model": model, "effort": floor},
+    ))
+    with pytest.raises(ValueError, match=f"requires effort at least {floor}"):
+        definitions.inspect_bundle(bundle)
+    revise(bundle, lambda item: item["backend"].update(effort=higher))
+    assert definitions.inspect_bundle(bundle)["definition"]["backend"]["effort"] == higher
+    revise(bundle, lambda item: item["backend"].update(model=other_model))
+    with pytest.raises(ValueError, match=f"requires explicit {tool} model {model}"):
+        definitions.inspect_bundle(bundle)
+    # Schema rejects mismatched effort field for non-Codex tools and rejects non-linear ultracode as a minimum floor
+    revise(bundle, lambda item: item.update(
+        backend={"tool": tool, "model": model, "effort": floor},
+        invocation_minimum={"tool": tool, "model": model, "reasoning_effort": floor},
+    ))
+    with pytest.raises(ValueError):
+        definitions.inspect_bundle(bundle)
+    if tool == "claude-code":
+        revise(bundle, lambda item: item.update(
+            backend={"tool": "claude-code", "model": model, "effort": "ultracode"},
+            invocation_minimum={"tool": "claude-code", "model": model, "effort": "max"},
+        ))
+        with pytest.raises(ValueError, match="requires effort at least max"):
+            definitions.inspect_bundle(bundle)
+        revise(bundle, lambda item: item.update(
+            backend={"tool": "claude-code", "model": model, "effort": "ultracode"},
+            invocation_minimum={"tool": "claude-code", "model": model, "effort": "ultracode"},
+        ))
+        with pytest.raises(ValueError):
+            definitions.inspect_bundle(bundle)
+
+
 def test_revision_preserves_complete_package_and_only_publishes_explicitly(bundle, tmp_path):
     skill = bundle / "skills/kernel-measurement"
     (skill / "references/empty").mkdir(parents=True)

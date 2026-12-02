@@ -58,8 +58,8 @@ def split_overlap(cases: list[dict]) -> str | None:
 def register(state: State, project_id: str, manifest: dict) -> dict:
     project = state.project(project_id)
     contracts.validate(manifest, contracts.EVALUATION_MANIFEST, "Evaluation manifest")
-    if manifest["schema_version"] != 1:
-        raise ValueError("Evaluation manifest at /schema_version: requires version 1")
+    if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
+        raise ValueError("Evaluation manifest at /schema_version: requires integer version 1")
     argv = manifest["evaluator_argv"]
     cases = manifest["cases"]
     ids = set()

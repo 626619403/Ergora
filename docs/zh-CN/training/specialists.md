@@ -10,7 +10,7 @@ Ergora 维护了性能分析、实验设计、算子设计与测量审查的定�
 ergora workflow install-preset optimization-performance-diagnosis
 ```
 
-请使用安装返回的完整 `root` 引用准备清单。根为 `ergora-opt-performance-diagnosis-proposal@1.2.2`；`root/specialist` 绑定 `ergora-performance-analyst@2.3.1`，并配有 `root/design` 和 `root/measurement/review`。诊断专家附带标准 [`ergora-performance-diagnosis`](../../../src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis/SKILL.md)：先固定能够复现同一症状的反馈命令，再按实际格式、版本、阶段与硬件选用现有报告读取工具。缺少可比证据时保留 `unknown`，并向原 runner 请求有界补充测量。
+请使用安装返回的完整 `root` 引用准备清单。根为 `ergora-opt-performance-diagnosis-proposal@1.2.3`；`root/specialist` 绑定 `ergora-performance-analyst@2.3.1`，并配有 `root/design` 和 `root/measurement/review`。诊断专家附带标准 [`ergora-performance-diagnosis`](../../../src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis/SKILL.md)：先固定能够复现同一症状的反馈命令，再按实际格式、版本、阶段与硬件选用现有报告读取工具。缺少可比证据时保留 `unknown`，并向原 runner 请求有界补充测量。
 
 通过[单叶输入与调用](../definitions/workflows/leaf-calls.md#准备完整的单叶输入)为该精确根准备授权文件和清单，分别调用 `root/specialist` 与 `root/design`，再将两份完整原结果一并传给 `root/measurement/review`。独立方向根只做有界专题分析；完整优化通过公共根继承策略与环境记录。权限保持只读，不带 shell 或网络访问。工具安装、可用性与授权需单独核验，真实收益须通过原 runner 与证据门禁验收。
 
@@ -56,8 +56,8 @@ ergora project skill import my-project \
 
 ```bash
 ergora workflow install-preset optimization-memory-tuning
-ergora workflow show ergora-opt-memory-tuning-proposal 1.2.2
-ergora workflow prepare-manifest ergora-opt-memory-tuning-proposal 1.2.2 --grant ./grant.json --directory ./memory-manifest
+ergora workflow show ergora-opt-memory-tuning-proposal 1.2.3
+ergora workflow prepare-manifest ergora-opt-memory-tuning-proposal 1.2.3 --grant ./grant.json --directory ./memory-manifest
 ergora workflow prepare-from-manifest ./memory-manifest root/specialist --task ./memory-task.txt --directory ./memory-specialist --max-prompt-bytes 100000
 ergora workflow check-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "显式指定专家后端"
 ergora workflow run-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "显式指定专家后端" --timeout 600

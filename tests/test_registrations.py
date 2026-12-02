@@ -226,9 +226,9 @@ def test_fixed_registered_values_compare_exactly_and_reject_noninteger_output(re
 
 
 @pytest.mark.parametrize('published_files', range(5))
-def test_first_v2_real_native_publication_resumes_complete_policy(registration, monkeypatch, published_files):
+def test_first_design_policy_real_native_publication_resumes_complete_policy(registration, monkeypatch, published_files):
     state, definition = registration
-    definition.update(schema_version=2, design_policy=design_policy())
+    definition.update(design_policy=design_policy())
     policy = deepcopy(definition['design_policy'])
     original_run, original_record = subprocess.run, registrations._record
 
@@ -259,7 +259,7 @@ _registration_main()
     with pytest.raises((ValueError, OSError), match='real native publication loss'):
         registrations.register(state, definition, 0)
     project = state.project('demo')
-    assert project['registration']['schema_version'] == 2
+    assert project['registration']['schema_version'] == 1
     config = Path(definition['execution']['config_directory'])
     assert sum((config / relative).exists() for relative in native_registration.registration_paths('demo')) == published_files
     journal = state.root / 'registrations/demo' / (project['registration']['operation_id'] + '.json')
@@ -271,7 +271,7 @@ _registration_main()
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     project = json.loads(resumed.stdout)
     status = registrations.status(State(state.root), 'demo')
-    assert status['consistent'] and status['registration_schema_version'] == 2
+    assert status['consistent'] and status['registration_schema_version'] == 1
     assert status['design']['policy'] == policy == project['registration']['definition']['design_policy']
     assert status['design']['effective_requirements']['minimum_questions'] == [
         policy['profile']['minimum_questions'][0], policy['minimum_questions'][1]]
@@ -300,7 +300,7 @@ def test_v1_to_v2_is_refused_before_any_intent_reservation_or_native_write(regis
     journals = _saved_files(state.root / 'registrations')
     config = _saved_files(Path(definition['execution']['config_directory']))
     runtime = _saved_files(Path(definition['execution']['state_directory']))
-    definition.update(schema_version=2, design_policy=design_policy())
+    definition.update(design_policy=design_policy())
     with pytest.raises(ValueError, match='first unified registration'):
         registrations.register(state, definition, 1)
     assert state.project('demo') == before
@@ -311,16 +311,15 @@ def test_v1_to_v2_is_refused_before_any_intent_reservation_or_native_write(regis
         assert tasks.resume_create(State(state.root), 'demo', task['task_id'], 1, created['intent_sha256']) == created
 
 
-def test_v2_first_registration_of_control_project_is_immutable_and_not_native_adoption(registration):
+def test_design_policy_first_registration_of_control_project_is_immutable_and_not_native_adoption(registration):
     state, definition = registration
     control = projects.create(state, 'demo', Path(definition['repo']))
-    definition.update(schema_version=2, design_policy=design_policy())
+    definition.update(design_policy=design_policy())
     project = registrations.register(state, definition, 1)
     assert project['created'] == control['created'] and project['revision'] == 2
     files = _saved_files(state.root / 'registrations')
     for replacement in (definition, {key: value for key, value in definition.items() if key != 'design_policy'}):
         replacement = deepcopy(replacement)
-        replacement['schema_version'] = 2 if 'design_policy' in replacement else 1
         with pytest.raises(ValueError, match='first unified registration'):
             registrations.register(state, replacement, 2)
     assert state.project('demo') == project and _saved_files(state.root / 'registrations') == files
@@ -332,16 +331,16 @@ def test_v2_first_registration_of_control_project_is_immutable_and_not_native_ad
     assert projects.list_projects(other) == [] and not (other.root / 'registrations').exists()
 
 
-@pytest.mark.parametrize('winner_version,late_version', [(1, 2), (2, 1), (2, 2)])
+@pytest.mark.parametrize('winner_has_policy,late_has_policy', [(False, True), (True, False), (True, True)])
 def test_interleaved_first_registration_at_different_roots_rejects_before_intent(
-        registration, monkeypatch, winner_version, late_version):
+        registration, monkeypatch, winner_has_policy, late_has_policy):
     state, winner = registration
     late = deepcopy(winner)
     late['execution']['config_directory'] += '-late'
     late['execution']['state_directory'] += '-late'
-    for definition, version in ((winner, winner_version), (late, late_version)):
-        if version == 2:
-            definition.update(schema_version=2, design_policy=design_policy())
+    for definition, has_policy in ((winner, winner_has_policy), (late, late_has_policy)):
+        if has_policy:
+            definition.update(design_policy=design_policy())
     original_prepare = registrations._prepare
     saved = {}
 
@@ -428,7 +427,7 @@ def test_policy_identity_and_effective_minimum_conflicts_fail_before_registratio
         policy['profile_sha256'] = registrations._sha(policy['profile'])
     if damage not in ('profile-sha', 'policy-sha'):
         policy['sha256'] = registrations._sha({key: value for key, value in policy.items() if key != 'sha256'})
-    definition.update(schema_version=2, design_policy=policy)
+    definition.update(design_policy=policy)
     with pytest.raises(ValueError):
         registrations.register(state, definition, 0)
     assert projects.list_projects(state) == [] and not (state.root / 'registrations').exists()
@@ -436,7 +435,7 @@ def test_policy_identity_and_effective_minimum_conflicts_fail_before_registratio
 
 def test_complete_policy_intent_must_fit_its_recovery_read_bound_before_any_write(registration, monkeypatch):
     state, definition = registration
-    definition.update(schema_version=2, design_policy=design_policy())
+    definition.update(design_policy=design_policy())
     prepared = registrations._prepare(state, definition, None)
     record = {'schema_version': 1, 'source': {'kind': 'registration'}, 'before': None, 'after': prepared}
     # Exercise the existing recovery cap with small complete material; changing
@@ -540,6 +539,8 @@ def test_training_only_registration_keeps_plain_command_bindings(registration):
 
 @pytest.mark.parametrize("mutation,error", [
     (lambda d: d.update(schema_version=True), "schema_version"),
+    (lambda d: d.update(schema_version=2), "schema_version"),
+    (lambda d: d.update(design_policy=design_policy(), trusted_checks={"c": {}}), "should not be valid under"),
     (lambda d: d.update(unknown=True), "Additional properties"),
     (lambda d: d.update(allowed_paths=["src/../escape"]), "Unsafe path"),
     (lambda d: d.update(allowed_paths=[".git"]), "reserved"),

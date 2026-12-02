@@ -121,7 +121,7 @@ def test_native_workflow_compilation_conversion_and_immutable_export(tmp_path):
         return result
 
     converted = tmp_path / 'converted'
-    call('convert-v2', '--request', source, '--out-dir', converted)
+    call('convert-request', '--request', source, '--out-dir', converted)
     compiled = converted / 'compiled.json'
     call('validate', compiled)
     package = native_resources.ROOT / 'platform/upstream/platform/portable/packages/repository-governance/manifest.json'
@@ -129,10 +129,10 @@ def test_native_workflow_compilation_conversion_and_immutable_export(tmp_path):
          '--policy', converted / 'policy.json', '--binding', converted / 'binding.json', '--out', compiled)
     exported = tmp_path / 'export.json'
     for _ in range(2):
-        call('export-v2', '--compiled', compiled, '--out', exported)
+        call('export-request', '--compiled', compiled, '--out', exported)
     assert json.loads(exported.read_text(encoding='utf-8')) == request
     exported.write_text('{}', encoding='utf-8')
-    assert 'Immutable publication conflicts' in call('export-v2', '--compiled', compiled, '--out', exported, ok=False).stderr
+    assert 'Immutable publication conflicts' in call('export-request', '--compiled', compiled, '--out', exported, ok=False).stderr
     linked = tmp_path / 'linked'
     # Junctions need no Developer Mode or administrator rights.
     subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(linked), str(converted)],

@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/architecture/testing.md) · [Documentation](../README.md)
 
-Use Python 3.11+ from the repository root (current initial open-source release `0.1.0`). For routine checks, install `.[dev,web,gepa,temporal,task-mcp]` and run `python -m pytest tests`. Real Temporal checks require an isolated service set through `ERGORA_TEMPORAL_TEST_ADDRESS` or a pinned Temporal CLI binary via `ERGORA_TEST_TEMPORAL_BIN`. Existing tests retain skips when that service or an optional capability is unavailable.
+Run the Ergora `0.2.0` checks from the repository root with Python 3.11 or newer. For routine checks, install `.[dev,web,gepa,temporal,task-mcp]` and run `python -m pytest tests`. Real Temporal checks require an isolated service set through `ERGORA_TEMPORAL_TEST_ADDRESS` or a pinned Temporal CLI binary via `ERGORA_TEST_TEMPORAL_BIN`. Existing tests retain skips when that service or an optional capability is unavailable.
 
 ## GitHub Actions workflows
 

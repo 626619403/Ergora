@@ -4,7 +4,8 @@
   "type": "object",
   "properties": {
     "schema_version": {
-      "$comment": "evaluation.register preserves the legacy equality-to-1 version rule."
+      "type": "integer",
+      "const": 1
     },
     "evaluator_argv": {
       "type": "array",

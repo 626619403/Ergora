@@ -32,6 +32,7 @@ import ergora.operations.tools as tools
 from ergora import __version__
 from ergora._paths import DATA_ROOT
 from ergora.configuration import catalog as components
+from ergora.interfaces.autopilot_http import build_autopilot_router
 from ergora.interfaces.campaign_http import register_campaign_routes
 from ergora.interfaces.definitions_http import build_definitions_router
 from ergora.interfaces.development_http import build_development_router
@@ -384,5 +385,6 @@ def create_app(home: Path | None = None, *, auth_token: str | None = None,
     application.include_router(build_improvement_router(state, allow_private_research=allow_private_research))
     application.include_router(build_routing_router(state))
     application.include_router(build_ui_router(state))
+    application.include_router(build_autopilot_router(state))
 
     return application

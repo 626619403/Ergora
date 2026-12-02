@@ -212,7 +212,7 @@ def test_candidate_verification_requires_original_ci_receipt_and_complete_valida
                    'plan': {'instance': 'root/plan', 'coordinator': 'root/plan/expert'}}
     preparation['members'] = {preparation[stage]['coordinator']: {} for stage in ('inventory', 'plan')}
     document = {'verification': fixed, 'composition': {'preparation': preparation}}
-    data.input = data.submission.input = SimpleNamespace(version=12, document=document, adapter=data.input.adapter,
+    data.input = data.submission.input = SimpleNamespace(version=1, composed=True, document=document, adapter=data.input.adapter,
         submit_activity=envelopes.WORK_SUBMIT, matches_context=lambda context: envelopes.matches_context(data.spec, context, document))
     data.spec['profile'].update(artifacts_by_stage={'verify': ['check-results']}, required_checks=['scope'])
     data.context.update(stage='verify', expected_candidate_sha=data.receipt['candidate_sha'], spec=deepcopy(data.spec),

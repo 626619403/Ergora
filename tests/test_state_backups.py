@@ -74,7 +74,7 @@ def test_full_roundtrip_preserves_canonical_rows_skills_sources_unknown_files_an
 
 def test_v2_control_home_backup_does_not_restore_external_native_roots(registration, tmp_path):
     state, definition = registration
-    definition.update(schema_version=2, design_policy=design_policy())
+    definition.update(design_policy=design_policy())
     project = registrations.register(state, definition, 0)
     config = Path(definition['execution']['config_directory'])
     external = Path(definition['execution']['state_directory']) / 'ergora/task-approvals/original.json'

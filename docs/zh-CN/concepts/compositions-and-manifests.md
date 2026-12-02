@@ -14,10 +14,10 @@
 
 ```mermaid
 flowchart LR
-  Task["输入：task"] --> Flow["flow（ergora-training-flow-map@1.1.1）"]
-  Flow -->|"端口：flow.result"| Analysis["analysis（ergora-training-analysis@2.2.3）"]
-  Analysis -->|"端口：analysis.result"| Kernel["kernel（ergora-kernel-assessment@1.2.1）"]
-  Flow -->|"端口：flow.result"| Measure["measurement（ergora-measurement-review@2.0.2）"]
+  Task["输入：task"] --> Flow["flow（ergora-training-flow-map@1.1.2）"]
+  Flow -->|"端口：flow.result"| Analysis["analysis（ergora-training-analysis@2.2.4）"]
+  Analysis -->|"端口：analysis.result"| Kernel["kernel（ergora-kernel-assessment@1.2.2）"]
+  Flow -->|"端口：flow.result"| Measure["measurement（ergora-measurement-review@2.0.3）"]
   Analysis -->|"端口：analysis.result"| Measure
   Kernel -->|"端口：kernel.result"| Measure
   Measure --> Gather["gather（join: all）"]
@@ -33,11 +33,11 @@ Ergora 不会凭预设名直接执行未经审阅的图。静态组合始终遵�
 
 ## `demo-opt` 实操示例
 
-在[新手入门指南](../getting-started.md)中，`ergora-training-proposal@4.2.17` 会展开出五个专家叶节点（`root/flow/map`、`root/analysis/design`、`root/analysis/profile`、`root/kernel/assess` 与 `root/measurement/review`）：
+在[新手入门指南](../getting-started.md)中，`ergora-training-proposal@4.2.18` 会展开出五个专家叶节点（`root/flow/map`、`root/analysis/design`、`root/analysis/profile`、`root/kernel/assess` 与 `root/measurement/review`）：
 
 ```text
-preview_sha256: 0f4f65f599aafb38ad7dde70f1b6f1d50b2f87ad05dd0e8aaf71be21ec6451e2
-manifest digest: 46f56617bd8143a4e1b3cac83f16f70fd34b8fd953056d5c6f06bba1f87cafb7
+preview_sha256: 421677cc50b00f0990be75328267931b962523ab0fbc041e300a5aa188106459
+manifest digest: 87f6a2f743efac263724c3a3650cca9c0efd54d95075d5e8117e14e7f624ff2f
 execution_authorized: false
 ```
 

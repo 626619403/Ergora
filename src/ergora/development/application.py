@@ -37,8 +37,8 @@ from ergora.storage.assets import inventory_tree
 from ergora.storage.state import State
 
 _DEFINITION_SCHEMA = json.loads((DATA_ROOT / 'schemas/task-definition.json').read_text(encoding='utf-8'))
-_BUDGETED_DEFINITION_SCHEMA = {**_DEFINITION_SCHEMA, 'properties': {
-    **_DEFINITION_SCHEMA['properties'], 'schema_version': {'type': 'integer', 'const': 8}}}
+_BUDGETED_DEFINITION_SCHEMA = {**_DEFINITION_SCHEMA,
+                               'required': [*_DEFINITION_SCHEMA['required'], 'composition', 'budget']}
 
 
 def _project(state: State, project_id: str, *, validate_runtime: bool = True) -> dict:
@@ -66,7 +66,7 @@ def _registered_template(project, task_type):
 def _definition(state: State, project: dict, definition: dict, *, working_directory: Path | None = None) -> dict:
     contracts.validate(definition, _DEFINITION_SCHEMA, 'Task definition')
     task_design.require_execution_support(project)
-    fixed = verification.require_route(project, definition['schema_version'])
+    fixed = verification.require_route(project, composed=task_envelopes.is_composed_definition(definition))
     _registered_template(project, definition['task_type'])
     if len(json.dumps(definition, ensure_ascii=False, allow_nan=False).encode('utf-8')) > 1_048_576:
         raise ValueError('Task definition exceeds 1 MiB')
@@ -109,16 +109,24 @@ def _definition(state: State, project: dict, definition: dict, *, working_direct
 def _member(leaf: dict, mode: str, override: dict | None) -> dict:
     """Freeze the actual backend and policy for one formally selected leaf."""
     binding = dict(override['binding'] if override else leaf['backend_request'])
+    allow_switch = bool(override and override.get('allow_provider_switch') is True)
+    if allow_switch and (mode == 'workspace-task-mcp' or leaf['role'] == 'implementer'):
+        raise RouteBlocked(leaf['path'], 'Provider switch is only supported for read-only preparation and review leaves')
+    if allow_switch and override is not None and override['reason'].strip() == 'definition-selected backend':
+        raise RouteBlocked(leaf['path'], 'Provider switch requires an explicit reason other than the default sentinel')
     try:
         agents.validate_binding(leaf['role'], binding, formal=True)
-        components.validate_agent_minimum(binding, leaf.get('invocation_minimum'))
+        components.validate_agent_minimum(binding, leaf.get('invocation_minimum'), allow_provider_switch=allow_switch)
         backend = agent_backends.for_binding(binding)
         backend.check_mode(mode)
     except ValueError as error:
         raise RouteBlocked(leaf['path'], str(error)) from error
-    return {'role': leaf['role'], 'binding': binding, 'requested_binding': leaf['backend_request'],
-            'backend_reason': override['reason'] if override else 'definition-selected backend',
-            'mode': mode, 'policy': backend.composition_policy(mode)}
+    member = {'role': leaf['role'], 'binding': binding, 'requested_binding': leaf['backend_request'],
+              'backend_reason': override['reason'] if override else 'definition-selected backend',
+              'mode': mode, 'policy': backend.composition_policy(mode)}
+    if allow_switch:
+        member['provider_switch_authorized'] = True
+    return member
 
 
 def _composition_manifest(option: dict, *, include_inventory: bool = False) -> dict:
@@ -268,7 +276,7 @@ def _run_id(value: str) -> None:
 
 def preview(state: State, project_id: str, definition: dict, expected_revision: int) -> dict:
     """Check the selected route or preview the complete frozen task and role bindings."""
-    if isinstance(definition, dict) and type(definition.get('schema_version')) is int and definition['schema_version'] == 8:
+    if task_envelopes.is_composed_definition(definition):
         project = _budget_project(state, project_id, definition, expected_revision)
         snapshot = creation_process.task_creation(project, state.root, 'preview', {'definition': definition, 'budgeted': True})
         return _preview_native_shape(project, definition) if snapshot['status'] == 'not_prepared' else snapshot
@@ -318,7 +326,7 @@ def create(state: State, project_id: str, definition: dict, expected_revision: i
            *, prepare_sha256: str | None = None) -> dict:
     """Publish only an explicitly previewed immutable task, after saving its intent."""
     _digest(preview_sha256, 'Preview')
-    if isinstance(definition, dict) and type(definition.get('schema_version')) is int and definition['schema_version'] == 8:
+    if task_envelopes.is_composed_definition(definition):
         _digest(prepare_sha256, 'Preparation')
         project = _budget_project(state, project_id, definition, expected_revision)
         return task_preparation(project, state.root, 'create', {'definition': definition,
@@ -365,7 +373,7 @@ def _budget_project(state: State, project_id: str, definition: dict, expected_re
     project = _project(state, project_id, validate_runtime=False)
     _revision(project, expected_revision)
     task_design.require_execution_support(project)
-    fixed = verification.require_route(project, definition['schema_version'])
+    fixed = verification.require_route(project, composed=task_envelopes.is_composed_definition(definition))
     if fixed is not None:
         verification.capacity({'verification': fixed, 'root_task': definition}, verification.ARTIFACT_BYTES,
             'Fixed task review materials', reserve=verification.RESULT_RESERVE)

@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "preparation-plan",
   "version": "1.1.0",
   "description": "Shared complete materials for explicit inventory and plan DAG groups.",

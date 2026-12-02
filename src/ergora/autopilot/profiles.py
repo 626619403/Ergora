@@ -29,7 +29,7 @@ FINAL_ACCEPT_GATE = "final_accept"
 MAX_CONFIG_BYTES = 262_144
 MAX_EXTRA_BYTES = 65_536
 MAX_CONTEXT_FILES = 32
-VALID_MODES = frozenset({"text-only", "task-mcp"})
+VALID_MODES = frozenset({"text-only", "task-mcp", "readonly-tools"})
 VALID_GATE_MODES = frozenset({"auto", "human"})
 VALID_CHECKPOINT_WHEN = frozenset({"before", "after", "both"})
 VALID_EFFORTS = frozenset({
@@ -37,9 +37,13 @@ VALID_EFFORTS = frozenset({
 })
 
 DEFAULT_WALL_SECONDS = 1800
-DEFAULT_LEAF_TIMEOUT_SECONDS = 300
+DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 600
+DEFAULT_MAX_CONCURRENCY = 2
+MIN_MAX_CONCURRENCY = 1
+MAX_MAX_CONCURRENCY = 8
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_MAX_PROMPT_BYTES = 131_072
+GEMINI_REVIEW_DEFAULT_EFFORT = "xhigh"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _NODE_TARGET_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
@@ -97,7 +101,9 @@ _TOP_LEVEL_KEYS = frozenset({
 })
 _BUDGET_KEYS = frozenset({
     "wall_seconds",
+    "inactivity_timeout_seconds",
     "leaf_timeout_seconds",
+    "max_concurrency",
     "max_rounds",
     "max_prompt_bytes",
     "checkpoint_ttl_seconds",
@@ -263,11 +269,22 @@ def _require_int_range(value: Any, label: str, minimum: int, maximum: int) -> in
     return value
 
 
+def _normalize_optional_leaf_timeout(raw_value: Any, wall_seconds: int) -> int | None:
+    if raw_value is None:
+        return None
+    leaf = _require_int_range(raw_value, "budget.leaf_timeout_seconds", 1, 3600)
+    if leaf > wall_seconds:
+        raise ValueError("budget.leaf_timeout_seconds must not exceed budget.wall_seconds")
+    return leaf
+
+
 def _normalize_budget(raw: Any) -> dict[str, int | None]:
     if raw is None:
         return {
             "wall_seconds": DEFAULT_WALL_SECONDS,
-            "leaf_timeout_seconds": DEFAULT_LEAF_TIMEOUT_SECONDS,
+            "inactivity_timeout_seconds": DEFAULT_INACTIVITY_TIMEOUT_SECONDS,
+            "leaf_timeout_seconds": None,
+            "max_concurrency": DEFAULT_MAX_CONCURRENCY,
             "max_rounds": DEFAULT_MAX_ROUNDS,
             "max_prompt_bytes": DEFAULT_MAX_PROMPT_BYTES,
             "checkpoint_ttl_seconds": None,
@@ -276,15 +293,19 @@ def _normalize_budget(raw: Any) -> dict[str, int | None]:
         raise ValueError("Autopilot budget must be a mapping")
     _check_allowed_keys(raw, _BUDGET_KEYS, "budget")
     wall = _require_int_range(raw.get("wall_seconds", DEFAULT_WALL_SECONDS), "budget.wall_seconds", 10, 86_400)
-    default_leaf = min(DEFAULT_LEAF_TIMEOUT_SECONDS, wall)
-    leaf = _require_int_range(
-        raw.get("leaf_timeout_seconds", default_leaf),
-        "budget.leaf_timeout_seconds",
+    inactivity = _require_int_range(
+        raw.get("inactivity_timeout_seconds", DEFAULT_INACTIVITY_TIMEOUT_SECONDS),
+        "budget.inactivity_timeout_seconds",
         1,
         3600,
     )
-    if leaf > wall:
-        raise ValueError("budget.leaf_timeout_seconds must not exceed budget.wall_seconds")
+    leaf = _normalize_optional_leaf_timeout(raw.get("leaf_timeout_seconds"), wall)
+    max_concurrency = _require_int_range(
+        raw.get("max_concurrency", DEFAULT_MAX_CONCURRENCY),
+        "budget.max_concurrency",
+        MIN_MAX_CONCURRENCY,
+        MAX_MAX_CONCURRENCY,
+    )
     rounds = _require_int_range(raw.get("max_rounds", DEFAULT_MAX_ROUNDS), "budget.max_rounds", 1, 20)
     max_prompt = _require_int_range(
         raw.get("max_prompt_bytes", DEFAULT_MAX_PROMPT_BYTES),
@@ -300,11 +321,26 @@ def _normalize_budget(raw: Any) -> dict[str, int | None]:
     )
     return {
         "wall_seconds": wall,
+        "inactivity_timeout_seconds": inactivity,
         "leaf_timeout_seconds": leaf,
+        "max_concurrency": max_concurrency,
         "max_rounds": rounds,
         "max_prompt_bytes": max_prompt,
         "checkpoint_ttl_seconds": ttl,
     }
+
+
+def _default_review_effort(
+    backend: str | None,
+    review_backend: str | None,
+    review_effort: str | None,
+) -> str | None:
+    if review_effort is not None:
+        return review_effort
+    effective_review_backend = review_backend or backend
+    if effective_review_backend == "antigravity-cli":
+        return GEMINI_REVIEW_DEFAULT_EFFORT
+    return None
 
 
 def _normalize_routing(raw: Any) -> dict[str, Any]:
@@ -325,18 +361,21 @@ def _normalize_routing(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("Autopilot routing must be a mapping")
     _check_allowed_keys(raw, _ROUTING_KEYS, "routing")
+    backend = _optional_str(raw.get("backend"), "routing.backend", max_len=64)
+    review_backend = _optional_str(raw.get("review_backend"), "routing.review_backend", max_len=64)
     effort = _optional_str(raw.get("effort"), "routing.effort", max_len=32)
     if effort is not None and effort not in VALID_EFFORTS:
         raise ValueError(f"routing.effort must be one of {sorted(VALID_EFFORTS)}")
     review_effort = _optional_str(raw.get("review_effort"), "routing.review_effort", max_len=32)
     if review_effort is not None and review_effort not in VALID_EFFORTS:
         raise ValueError(f"routing.review_effort must be one of {sorted(VALID_EFFORTS)}")
+    review_effort = _default_review_effort(backend, review_backend, review_effort)
     allow_switch = _require_bool(raw.get("allow_provider_switch", False), "routing.allow_provider_switch")
     backend_reason = _optional_str(raw.get("backend_reason"), "routing.backend_reason", max_len=512)
     if allow_switch and backend_reason is None:
         raise ValueError("routing.allow_provider_switch requires a non-empty routing.backend_reason")
     return {
-        "backend": _optional_str(raw.get("backend"), "routing.backend", max_len=64),
+        "backend": backend,
         "model": _optional_str(raw.get("model"), "routing.model", max_len=128),
         "effort": effort,
         "routing_profile": _optional_str(raw.get("routing_profile"), "routing.routing_profile", max_len=64),
@@ -345,7 +384,7 @@ def _normalize_routing(raw: Any) -> dict[str, Any]:
             "routing.use_project_bindings",
         ),
         "codex_config": _optional_str(raw.get("codex_config"), "routing.codex_config", max_len=1024),
-        "review_backend": _optional_str(raw.get("review_backend"), "routing.review_backend", max_len=64),
+        "review_backend": review_backend,
         "review_model": _optional_str(raw.get("review_model"), "routing.review_model", max_len=128),
         "review_effort": review_effort,
         "allow_provider_switch": allow_switch,

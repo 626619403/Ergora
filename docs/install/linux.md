@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/install/linux.md) · [Documentation](../README.md)
 
-Ergora (`0.1.0` initial open-source release, hosted at `https://github.com/inferiorMouse/Ergora`) provides a local CLI and graphical control plane for Linux and Windows, while retaining the complete six-stage Linux reference distribution from v2.2. You can use the control plane on its own first, then connect project tools, issues, services and experiment environments as needed. See the [Windows guide](windows.md) for PowerShell installation, Agents and WSL2 support. See [Plan and progress](../PLAN.md) for implemented capabilities and the scope actually accepted, and [Testing and CI](../architecture/testing.md) for the three GitHub Actions workflows (`portability.yml`, `quality-gates.yml`, and independent `campaign-temporal.yml`).
+Ergora `0.2.0` provides a local CLI and graphical control plane for Linux and Windows, while retaining the complete six-stage Linux reference distribution from v2.2. You can use the control plane on its own first, then connect project tools, issues, services and experiment environments as needed. See the [Windows guide](windows.md) for PowerShell installation, Agents and WSL2 support. See [Plan and progress](../PLAN.md) for implemented capabilities and the scope actually accepted, and [Testing and CI](../architecture/testing.md) for the three GitHub Actions workflows (`portability.yml`, `quality-gates.yml`, and independent `campaign-temporal.yml`).
 
 When choosing a template for the first time, follow the [three-template getting-started journey](../development/templates.md) to assemble specialists, choose a backend for each instance, create through the v6 page, recover with the original ID and prepare training proposals. Then return to this guide for specific commands.
 
@@ -12,12 +12,12 @@ If you already have a local candidate, you can start with an [exact PR/MR review
 
 The basic requirements are Linux, Git, Python 3.11+ and venv / pip. On Ubuntu 24.04, you can install the system prerequisites first:
 
-This guide uses the `main` branch, which includes the current composition and execution features. In an existing clone, select `main`, or pin the full commit from the acceptance record you need, before running the installer from that source. An identical package version alone does not establish source identity.
+This guide installs the `v0.2.0` tag. In an existing clone, select that tag before running the installer. If you need a build from a specific acceptance record, select its full commit.
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl git python3 python3-venv
-git clone --branch main https://github.com/inferiorMouse/Ergora.git
+git clone --branch v0.2.0 https://github.com/inferiorMouse/Ergora.git
 cd Ergora
 bash scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"

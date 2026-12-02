@@ -2,13 +2,13 @@
 
 English · [简体中文](../zh-CN/architecture/current.md) · [Documentation](../README.md)
 
-Ergora (`0.1.0` initial open-source release) connects project contracts, composable specialist Agents, execution and verifiable evidence. CLI and web share application use cases. The standalone graph CLI runs supported read-only compositions. Formal delivery uses the bundled reference implementation's original six stages and Temporal. The [framework tour](framework-tour.md) shows those routes alongside one-leaf calls, native project sessions, local campaign records, training and evaluation.
+Ergora `0.2.0` connects project contracts, composable specialist Agents, execution and verifiable evidence. CLI and web share application use cases. The standalone graph CLI runs supported read-only compositions. Formal delivery uses the bundled reference implementation's original six stages and Temporal. The [framework tour](framework-tour.md) shows those routes alongside one-leaf calls, native project sessions, local campaign records, training and evaluation.
 
 The [source ownership map](module-map.md) locates current modules and their actual consumers. Definition inheritance, control dependencies and named data remain [distinct contracts](../definitions/workflows/contracts.md); added resources do not enlarge [permissions](../definitions/workflows/permissions.md). Original candidate evidence, budgets, unknown reconciliation and process cleanup stay with their execution owners. Before changing a component, read the [component protocol](component-change-protocols.md) and its directory instructions.
 
 ## Release, CI and governance gates
 
-Ergora ships as package version `0.1.0` while managing control-plane SQLite schema (consolidated baseline `1`) and structured format schemas independently; see [state migrations](state-migrations.md). Repository verification runs across three GitHub Actions workflows:
+Ergora ships as package version `0.2.0` while managing control-plane SQLite schema (consolidated baseline `1`) and structured format schemas independently; see [state migrations](state-migrations.md). Repository verification runs across three GitHub Actions workflows:
 
 - **Portability CI** (`.github/workflows/portability.yml`): builds and installs the wheel on Linux (sharded via `scripts/ci/linux-groups.json`) and Windows (`all`, plus PowerShell 5.1 installer/upgrade checks) and verifies bundled reference assets (`ergora ops reference verify`).
 - **Quality Gates** (`.github/workflows/quality-gates.yml`): runs fast static lint, complexity, Pyright, architecture boundary, and repository governance checks.
