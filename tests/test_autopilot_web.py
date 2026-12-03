@@ -1755,3 +1755,96 @@ console.log(JSON.stringify({{
     assert res["blkXss"] == 0
     assert res["legacyBlkNull"] is True
     assert res["emptyBlkNull"] is True
+
+
+def _assert_torn_event_log_recovery(tmp_path: Path) -> None:
+    state = State(tmp_path)
+    run_id = "0123456789abcdef"
+    run_dir = state.root / "autopilot" / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "state.json").write_text("{}", encoding="utf-8")
+    events_path = run_dir / "events.jsonl"
+    first = _events.append_event(run_dir, "first", {})
+    assert first["seq"] == 1
+    torn_line = b'{"seq": 2, "type": "torn'
+    with events_path.open("ab") as stream:
+        stream.write(torn_line)
+    original_bytes = events_path.read_bytes()
+
+    second = _events.append_event(run_dir, "second", {})
+    assert second["seq"] == 2
+    assert _events.read_run_events(state, run_id, after_seq=1)["events"] == [second]
+    assert _events.read_run_events(state, run_id)["events"] == [first, second]
+    assert _events.read_recent_events(run_dir, limit=10) == [first, second]
+    assert events_path.read_bytes() == original_bytes + b"\n" + canonical_json_bytes(second) + b"\n"
+
+    third = _events.append_event(run_dir, "third", {})
+    assert third["seq"] == 3
+    assert _events.read_run_events(state, run_id, after_seq=2)["events"] == [third]
+
+
+def test_event_append_recovers_torn_trailing_line(tmp_path: Path):
+    _assert_torn_event_log_recovery(tmp_path)
+
+
+def test_event_append_recovers_torn_trailing_line_without_pread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import errno
+    import os
+
+    seek = os.lseek
+    tail_fds: list[int] = []
+
+    def track_tail_seek(fd: int, offset: int, whence: int) -> int:
+        if whence == os.SEEK_END and offset == -1:
+            tail_fds.append(fd)
+        return seek(fd, offset, whence)
+
+    def fail_read(_fd: int, _size: int) -> bytes:
+        raise OSError("Tail read failed")
+
+    with monkeypatch.context() as patch:
+        patch.delattr(os, "pread", raising=False)
+        patch.setattr(os, "lseek", track_tail_seek)
+        _assert_torn_event_log_recovery(tmp_path)
+        assert len(tail_fds) == 2
+        for fd in tail_fds:
+            with pytest.raises(OSError) as closed:
+                os.fstat(fd)
+            assert closed.value.errno == errno.EBADF
+
+        events_path = tmp_path / "events.jsonl"
+        events_path.write_bytes(b'{"event":')
+        patch.setattr(os, "read", fail_read)
+        with pytest.raises(OSError, match="Tail read failed"):
+            _events._write_event_line(events_path, b"{}\n")
+        assert len(tail_fds) == 3
+        with pytest.raises(OSError) as closed:
+            os.fstat(tail_fds[-1])
+        assert closed.value.errno == errno.EBADF
+        assert events_path.read_bytes() == b'{"event":'
+
+
+def test_event_append_preserves_clean_boundaries_and_rejects_nonregular_paths(tmp_path: Path):
+    import os
+
+    events_path = tmp_path / "events.jsonl"
+    events_path.touch()
+    first = _events.append_event(tmp_path, "first", {})
+    second = _events.append_event(tmp_path, "second", {})
+    assert events_path.read_bytes() == canonical_json_bytes(first) + b"\n" + canonical_json_bytes(second) + b"\n"
+
+    symlink = tmp_path / "symlink.jsonl"
+    try:
+        symlink.symlink_to(events_path)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+    else:
+        with pytest.raises(ValueError, match="symlink"):
+            _events._write_event_line(symlink, b"{}\n")
+
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "fifo.jsonl"
+        os.mkfifo(fifo)
+        with pytest.raises((ValueError, OSError)):
+            _events._write_event_line(fifo, b"{}\n")

@@ -165,11 +165,18 @@ def _peek_last_seq(path: Path) -> int:
         os.close(fd)
 
 
+def _read_last_event_byte(fd: int, size: int) -> bytes:
+    if hasattr(os, "pread"):
+        return os.pread(fd, 1, size - 1)
+    os.lseek(fd, -1, os.SEEK_END)
+    return os.read(fd, 1)
+
+
 def _write_event_line(path: Path, line: bytes) -> None:
     if (path.exists() or path.is_symlink()) and is_link(path):
         raise ValueError("Refusing symlink Autopilot event log")
     flags = (
-        os.O_WRONLY
+        os.O_RDWR
         | os.O_CREAT
         | os.O_APPEND
         | getattr(os, "O_NOFOLLOW", 0)
@@ -183,9 +190,13 @@ def _write_event_line(path: Path, line: bytes) -> None:
             raise ValueError("Refusing symlink Autopilot event log") from error
         raise
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
             raise ValueError("Autopilot event log must be a regular file")
-        view = memoryview(line)
+        payload = line
+        if opened.st_size > 0 and _read_last_event_byte(fd, opened.st_size) != b"\n":
+            payload = b"\n" + line
+        view = memoryview(payload)
         while view:
             written = os.write(fd, view)
             if written <= 0:
