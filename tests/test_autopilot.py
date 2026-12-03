@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from weakref import WeakValueDictionary
 
 import pytest
 from fixtures.workflow_support import (
@@ -3412,7 +3413,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     assert scoped["checkpoint_changes"][-1]["applies_to"] == "current_round"
 
 
-def test_event_page_preserves_legacy_sequences_and_journal_order(tmp_path: Path):
+def test_event_page_preserves_legacy_sequences_and_journal_order(tmp_path: Path, capsys):
     state = State(tmp_path)
     run_id = "0123456789abcdef"
     run_dir = state.root / "autopilot" / "runs" / run_id
@@ -3423,19 +3424,61 @@ def test_event_page_preserves_legacy_sequences_and_journal_order(tmp_path: Path)
         b'{"seq":8,"event":"third"}\n{"seq":2,"event":"last"}\n'
     )
 
-    tail = engine.read_run_events(state, run_id, limit=3)
-    assert [event["seq"] for event in tail["events"]] == [3, 8, 2]
-    assert tail["latest_seq"] == tail["last_seq"] == 2
-    assert tail["total_events"] == 4
-    assert tail["truncated"] is True and tail["has_more"] is False
+    def read_page(after: int, limit: int) -> dict:
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "events", run_id,
+                         "--after", str(after), "--limit", str(limit)]) == 0
+        return json.loads(capsys.readouterr().out)
 
-    page = engine.read_run_events(state, run_id, after_seq=3, limit=1)
-    assert [event["seq"] for event in page["events"]] == [9]
-    assert page["latest_seq"] == 2 and page["last_seq"] == 9 and page["total_events"] == 4
-    assert page["truncated"] is False and page["has_more"] is True
+    common = {"schema_version": 1, "run_id": run_id, "latest_seq": 2, "total_events": 4}
+    assert read_page(0, 3) == {
+        **common, "after_seq": 0, "limit": 3, "last_seq": 2, "truncated": True, "has_more": False,
+        "events": [{"seq": 3, "event": "legacy"}, {"seq": 8, "event": "third"}, {"seq": 2, "event": "last"}],
+    }
+    assert read_page(3, 1) == {
+        **common, "after_seq": 3, "limit": 1, "last_seq": 9, "truncated": False, "has_more": True,
+        "events": [{"seq": 9, "event": "first"}],
+    }
+    assert read_page(10, 1) == {
+        **common, "after_seq": 10, "limit": 1, "last_seq": 10, "truncated": False, "has_more": False, "events": [],
+    }
 
-    empty = engine.read_run_events(state, run_id, after_seq=10, limit=1)
-    assert empty["events"] == [] and empty["last_seq"] == 10 and empty["latest_seq"] == 2
+
+@pytest.mark.parametrize("after", [0, 10], ids=["recent", "incremental"])
+@pytest.mark.parametrize("limit", [1, 8])
+def test_event_page_discards_unselected_records(tmp_path: Path, monkeypatch, after: int, limit: int):
+    state = State(tmp_path)
+    run_id = "0123456789abcdef"
+    run_dir = state.root / "autopilot" / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "state.json").write_text("{}", encoding="utf-8")
+    count = 200
+    with (run_dir / "events.jsonl").open("w", encoding="utf-8") as journal:
+        for seq in range(1, count + 1):
+            journal.write(json.dumps({"seq": seq, "event": "progress", "details": {"text": "x" * 1024}}) + "\n")
+
+    class TrackedEvent(dict[str, Any]):
+        pass
+
+    parse = engine._events._parse_event_line
+    retained: WeakValueDictionary[int, TrackedEvent] = WeakValueDictionary()
+    peak = 0
+
+    def track(raw: bytes | None, fallback_seq: int | None = None) -> dict[str, Any] | None:
+        nonlocal peak
+        parsed = parse(raw, fallback_seq)
+        if parsed is None:
+            return None
+        event = TrackedEvent(parsed)
+        retained[event["seq"]] = event
+        peak = max(peak, len(retained))
+        return event
+
+    monkeypatch.setattr(engine._events, "_parse_event_line", track)
+    page = engine.read_run_events(state, run_id, after_seq=after, limit=limit)
+    first = after + 1 if after else count - limit + 1
+    assert [event["seq"] for event in page["events"]] == list(range(first, first + limit))
+    assert page["total_events"] == count
+    assert peak <= limit + 2
 
 
 def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):

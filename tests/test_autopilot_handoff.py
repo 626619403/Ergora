@@ -1068,8 +1068,20 @@ def test_historical_specialist_handoff_uses_exact_coverage(tmp_path: Path, monke
     changed_catalog[preset]["coverage"]["min_specialists"] = 2
     monkeypatch.setattr(workflow_definitions, "_preset_catalog", lambda: changed_catalog)
     assert handoff._declared_skipped_leaf_paths(run_for(current), agents, current) == skipped
-    with pytest.raises(ValueError, match="coverage differs from the historical binding"):
-        handoff._declared_skipped_leaf_paths(run_for(original), agents, original)
+    assert handoff._declared_skipped_leaf_paths(run_for(original), agents, original) == skipped
+    assert handoff._declared_skipped_leaf_paths(run_for(original, None), agents, original) == skipped
+
+    single_group_skipped = {*skipped, "root/specialists/parallel-memory"}
+
+    def one_group_run(root: dict) -> dict[str, Any]:
+        run = run_for(root)
+        run["config"]["specialist_groups"] = ["kernels-compile"]
+        run["admission"]["coverage"]["skipped_leaf_paths"] = sorted(single_group_skipped)
+        return run
+
+    assert handoff._declared_skipped_leaf_paths(one_group_run(original), agents, original) == single_group_skipped
+    with pytest.raises(ValueError, match="below authoritative minimum 2"):
+        handoff._declared_skipped_leaf_paths(one_group_run(current), agents, current)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for Wave-7 trust & subset handoff tests")

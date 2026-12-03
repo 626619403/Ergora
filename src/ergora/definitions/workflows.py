@@ -389,6 +389,7 @@ def presets() -> list[dict]:
         if "coverage" in entry:
             item["coverage"] = _validate_preset_coverage(identity, entry["coverage"], known_presets=known)
         items.append(item)
+    _catalog_coverage_history({item["id"]: item for item in items}, catalog)
     return items
 
 
@@ -423,18 +424,59 @@ def _coverage_root_identity(root: object) -> tuple[str, str, str]:
     return identity, version, digest
 
 
-def _matches_coverage_root(preset: dict, identity: tuple[str, str, str], historical: object) -> bool:
+def _historical_coverage_bindings(
+    name: str, current_roots: set[tuple[str, str, str]], historical: object, known_presets: set[str],
+) -> dict[tuple[str, str, str], dict]:
+    if not isinstance(historical, list) or not historical:
+        raise ValueError("Historical preset coverage must be a nonempty list of bindings")
+    bindings = {}
+    for entry in historical:
+        binding = _cov_exact_mapping(entry, frozenset({"root", "coverage", "coverage_sha256"}),
+                                     "Historical preset coverage")
+        root = _cov_exact_mapping(binding["root"], frozenset({"kind", "id", "version", "digest"}),
+                                  "Historical preset workflow root")
+        if root["kind"] != "workflow":
+            raise ValueError("Historical preset coverage requires a workflow root reference")
+        identity = _coverage_root_identity(root)
+        if identity in current_roots:
+            raise ValueError(f"Preset {name!r} declares a current workflow root as historical")
+        if identity in bindings:
+            raise ValueError(f"Preset {name!r} has multiple coverage bindings for the historical root")
+        coverage = _validate_preset_coverage(name, binding["coverage"], known_presets=known_presets)
+        if canonical_sha256(coverage) != binding["coverage_sha256"]:
+            raise ValueError(f"Preset {name!r} coverage differs from the historical binding")
+        bindings[identity] = {"coverage": coverage}
+    return bindings
+
+
+def _catalog_coverage_history(catalog: dict[str, dict], shipped: dict) -> dict[str, dict[tuple[str, str, str], dict]]:
+    historical = {name: entry["historical_coverage"] for name, entry in shipped.items()
+                  if "historical_coverage" in entry}
+    if not historical:
+        return {}
+    current_roots = {_coverage_root_identity(item.get("root")) for item in catalog.values()}
+    current_roots.update(
+        _coverage_root_identity(_reference(inspect_bundle(_PRESETS / "workflows" / entry["root"]), "workflow"))
+        for name, entry in shipped.items() if name not in catalog
+    )
+    known_presets = set(shipped)
+    bound_roots: set[tuple[str, str, str]] = set()
+    by_preset = {}
+    for name, entries in historical.items():
+        bindings = _historical_coverage_bindings(name, current_roots, entries, known_presets)
+        if bound_roots.intersection(bindings):
+            raise ValueError("Multiple presets declare coverage for the same historical workflow root")
+        bound_roots.update(bindings)
+        by_preset[name] = bindings
+    return by_preset
+
+
+def _coverage_binding_for_root(
+    preset: dict, identity: tuple[str, str, str], history: dict[tuple[str, str, str], dict],
+) -> dict | None:
     if _coverage_root_identity(preset.get("root")) == identity:
-        return True
-    if historical is None:
-        return False
-    binding = _cov_exact_mapping(historical, frozenset({"root", "coverage_sha256"}), "Historical preset coverage")
-    if _coverage_root_identity(binding["root"]) != identity:
-        return False
-    coverage = preset.get("coverage")
-    if not isinstance(coverage, dict) or canonical_sha256(coverage) != binding["coverage_sha256"]:
-        raise ValueError(f"Preset {preset.get('id')!r} coverage differs from the historical binding")
-    return True
+        return preset
+    return history.get(identity)
 
 
 def preset_coverage_for_root(
@@ -447,17 +489,23 @@ def preset_coverage_for_root(
     if not isinstance(catalog, dict) or any(not isinstance(item, dict) for item in catalog.values()):
         raise ValueError("Invalid bundled workflow catalog snapshot")
     shipped = _preset_catalog() if include_historical else {}
+    history = _catalog_coverage_history(catalog, shipped)
     if preset_id is not None:
         _cov_id(preset_id, "Preset ID")
         item = catalog.get(preset_id)
-        if item is None or not _matches_coverage_root(item, identity, shipped.get(preset_id, {}).get("historical_coverage")):
-            raise ValueError(f"Preset {preset_id!r} differs from the frozen workflow root")
-        return _copy_root_coverage(item)
-    matches = [
-        item for name, item in catalog.items()
-        if item.get("coverage") is not None
-        and _matches_coverage_root(item, identity, shipped.get(name, {}).get("historical_coverage"))
-    ]
+        if item is not None:
+            binding = _coverage_binding_for_root(item, identity, history.get(preset_id, {}))
+            if binding is not None:
+                return _copy_root_coverage(binding)
+        raise ValueError(f"Preset {preset_id!r} differs from the frozen workflow root")
+    matches = []
+    for name, item in catalog.items():
+        historical = history.get(name, {})
+        if item.get("coverage") is None and not historical:
+            continue
+        binding = _coverage_binding_for_root(item, identity, historical)
+        if binding is not None and binding.get("coverage") is not None:
+            matches.append(binding)
     if len(matches) > 1:
         raise ValueError("Multiple presets declare coverage for the frozen workflow root")
     return _copy_root_coverage(matches[0]) if matches else None

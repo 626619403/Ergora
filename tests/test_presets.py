@@ -22,6 +22,7 @@ from ergora.development import budget as reference_budget
 from ergora.development import envelopes as task_envelopes
 from ergora.development.dags import ReviewDAG, WorkDelivery
 from ergora.development.inputs import execution_input
+from ergora.storage.assets import canonical_sha256
 from ergora.storage.state import State
 
 
@@ -1624,6 +1625,108 @@ def test_preset_root_coverage_rejects_ambiguous_and_invalid_references(monkeypat
     monkeypatch.setattr(workflows, "presets", lambda: [original, original])
     with pytest.raises(ValueError, match="duplicate preset IDs"):
         workflows.presets_by_id()
+
+
+def test_historical_preset_coverage_resolves_each_frozen_root(monkeypatch):
+    name = "training-optimization-specialists"
+    shipped = workflows._preset_catalog()
+    history = shipped[name]["historical_coverage"]
+    first = history[0]
+    catalog = workflows.presets_by_id()
+    current = catalog[name]
+    second_coverage = deepcopy(current["coverage"])
+    second_coverage["min_specialists"] = 2
+    second = {"root": current["root"], "coverage": second_coverage,
+              "coverage_sha256": canonical_sha256(second_coverage)}
+    history.append(second)
+    monkeypatch.setattr(workflows, "_preset_catalog", lambda: shipped)
+    with pytest.raises(ValueError, match="declares a current workflow root as historical"):
+        workflows.presets()
+    with pytest.raises(ValueError, match="declares a current workflow root as historical"):
+        workflows.preset_coverage_for_root(current["root"], preset_id=name, catalog=catalog, include_historical=True)
+    current["root"] = {**current["root"], "version": "1.0.2", "digest": "a" * 64}
+    current["coverage"]["min_specialists"] = 3
+
+    for entry, minimum in ((first, 1), (second, 2)):
+        root = entry["root"]
+        coverage = workflows.preset_coverage_for_root(root, catalog=catalog, include_historical=True)
+        assert coverage is not None and coverage["min_specialists"] == minimum
+        coverage["min_specialists"] = 0
+        assert entry["coverage"]["min_specialists"] == minimum
+        with pytest.raises(ValueError, match="differs from the frozen workflow root"):
+            workflows.preset_coverage_for_root(root, preset_id=name, catalog=catalog)
+
+    assert workflows.preset_coverage_for_root(current["root"], preset_id=name, catalog=catalog) == current["coverage"]
+    first["coverage"]["min_specialists"] = 2
+    with pytest.raises(ValueError, match="coverage differs from the historical binding"):
+        workflows.preset_coverage_for_root(second["root"], preset_id=name, catalog=catalog, include_historical=True)
+    first["coverage"]["min_specialists"] = 1
+    history.append(deepcopy(second))
+    with pytest.raises(ValueError, match="multiple coverage bindings"):
+        workflows.preset_coverage_for_root(second["root"], preset_id=name, catalog=catalog, include_historical=True)
+
+
+def test_presets_reject_current_root_archived_under_another_preset(monkeypatch):
+    current_name = "training-optimization-specialists"
+    archived_name = "training-optimization"
+    shipped = workflows._preset_catalog()
+    catalog = workflows.presets_by_id()
+    current = catalog[current_name]
+    shipped[archived_name]["historical_coverage"] = [{
+        "root": current["root"], "coverage": current["coverage"],
+        "coverage_sha256": canonical_sha256(current["coverage"]),
+    }]
+    monkeypatch.setattr(workflows, "_preset_catalog", lambda: shipped)
+    with pytest.raises(ValueError, match="declares a current workflow root as historical"):
+        workflows.presets()
+    with pytest.raises(ValueError, match="declares a current workflow root as historical"):
+        workflows.preset_coverage_for_root(
+            current["root"], preset_id=archived_name, catalog=catalog, include_historical=True,
+        )
+
+    shipped[archived_name]["historical_coverage"] = deepcopy(shipped[current_name]["historical_coverage"])
+    with pytest.raises(ValueError, match="Multiple presets declare coverage for the same historical workflow root"):
+        workflows.presets()
+
+
+@pytest.mark.parametrize("history", [None, [], "invalid"], ids=["null", "empty", "wrong-type"])
+def test_preset_catalog_rejects_invalid_history_declarations(monkeypatch, history):
+    shipped = workflows._preset_catalog()
+    shipped["training-optimization-specialists"]["historical_coverage"] = history
+    monkeypatch.setattr(workflows, "_preset_catalog", lambda: shipped)
+    with pytest.raises(ValueError, match="nonempty list of bindings"):
+        workflows.presets()
+
+
+def test_preset_catalog_verifies_historical_digest_before_listing_current_roots(monkeypatch):
+    shipped = workflows._preset_catalog()
+    binding = shipped["training-optimization-specialists"]["historical_coverage"][0]
+    binding["coverage"]["min_specialists"] = 2
+    monkeypatch.setattr(workflows, "_preset_catalog", lambda: shipped)
+    with pytest.raises(ValueError, match="coverage differs from the historical binding"):
+        workflows.presets()
+
+
+@pytest.mark.parametrize("scenario", ["bad sibling digest", "current root outside selection"])
+def test_partial_preset_lookup_validates_the_bundled_archive(monkeypatch, scenario):
+    name = "training-optimization-specialists"
+    sibling = "training-optimization"
+    catalog = workflows.presets_by_id()
+    shipped = workflows._preset_catalog()
+    binding = deepcopy(shipped[name]["historical_coverage"][0])
+    if scenario == "bad sibling digest":
+        binding["root"] = {**binding["root"], "version": "0.9.0", "digest": "a" * 64}
+        binding["coverage_sha256"] = "0" * 64
+        expected = "coverage differs from the historical binding"
+    else:
+        binding["root"] = catalog[sibling]["root"]
+        expected = "declares a current workflow root as historical"
+    shipped[sibling]["historical_coverage"] = [binding]
+    monkeypatch.setattr(workflows, "_preset_catalog", lambda: shipped)
+    selection = {name: catalog[name]}
+    historical_root = shipped[name]["historical_coverage"][0]["root"]
+    with pytest.raises(ValueError, match=expected):
+        workflows.preset_coverage_for_root(historical_root, preset_id=name, catalog=selection, include_historical=True)
 
 
 def test_preset_coverage_contract_matches_compiled_graphs_and_returns_defensive_copies(tmp_path):

@@ -7,7 +7,9 @@ import re
 import secrets
 import shutil
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -524,7 +526,27 @@ def test_autopilot_events_hardening_conflicts_and_whitespace_chat_no_orphan(auto
     assert "expired" in expired_decide.json()["error"]
 
 
-def test_autopilot_run_detail_reads_only_the_bounded_event_tail(autopilot_console, monkeypatch):
+@pytest.fixture
+def event_tail_read_sizes(monkeypatch):
+    open_stream = _events._open_event_stream
+    observed = []
+
+    @contextmanager
+    def observe(path):
+        with open_stream(path) as stream:
+            def read(size=-1):
+                offset = stream.tell()
+                data = stream.read(size)
+                observed.append((offset, size, len(data)))
+                return data
+
+            yield SimpleNamespace(fileno=stream.fileno, seek=stream.seek, read=read)
+
+    monkeypatch.setattr(_events, "_open_event_stream", observe)
+    return observed
+
+
+def test_autopilot_run_detail_reads_only_the_bounded_event_tail(autopilot_console, monkeypatch, event_tail_read_sizes):
     client, state, _repo = autopilot_console
     started = client.post("/api/autopilot/runs", json={"config": {
         "project": "demo", "workflow": "training-flow-map", "goal": "Read recent progress",
@@ -550,15 +572,18 @@ def test_autopilot_run_detail_reads_only_the_bounded_event_tail(autopilot_consol
         pytest.fail("Run detail must not scan the full journal")
 
     monkeypatch.setattr(_events, "_iter_events", fail_full_read)
+    event_tail_read_sizes.clear()
     response = client.get(f"/api/autopilot/runs/{run_id}", params={"event_limit": 5})
     assert response.status_code == 200, response.text
     events = response.json()["events"]
     assert [event["event"] for event in events] == ["progress", "progress", "legacy_progress"]
     assert [event["seq"] for event in events[:-1]] == [2, 3]
     assert events[-1] == recent_legacy_event
+    window = _events._RECENT_EVENT_BYTES + 1
+    assert event_tail_read_sizes == [(path.stat().st_size - window, window, window)]
 
 
-def test_autopilot_run_detail_keeps_a_complete_tail_boundary_record(autopilot_console):
+def test_autopilot_run_detail_keeps_a_complete_tail_boundary_record(autopilot_console, event_tail_read_sizes):
     client, state, _repo = autopilot_console
     started = client.post("/api/autopilot/runs", json={"config": {
         "project": "demo", "workflow": "training-flow-map", "goal": "Read a bounded journal",
@@ -577,9 +602,12 @@ def test_autopilot_run_detail_keeps_a_complete_tail_boundary_record(autopilot_co
     assert len(tail) == _events._RECENT_EVENT_BYTES
     path.write_bytes(b'{"seq":1,"event":"start","details":{}}\n' + tail)
 
+    event_tail_read_sizes.clear()
     response = client.get(f"/api/autopilot/runs/{run_id}", params={"event_limit": 5})
     assert response.status_code == 200, response.text
     assert [event["seq"] for event in response.json()["events"]] == [2, 3, 4]
+    window = _events._RECENT_EVENT_BYTES + 1
+    assert event_tail_read_sizes == [(path.stat().st_size - window, window, window)]
 
 
 def test_autopilot_http_security_csrf_origin_and_auth_token(autopilot_console, tmp_path: Path):

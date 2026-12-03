@@ -22,6 +22,7 @@ import ergora.definitions.workflows as workflows
 from ergora._paths import IMPORT_ROOT
 from ergora.interfaces.cli import main
 from ergora.runtime import processes
+from ergora.storage.assets import canonical_json_bytes
 from ergora.storage.state import State
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -4017,6 +4018,29 @@ def test_original_evidence_is_validated_offline_and_refused_by_cycle_analysis(pr
     with pytest.raises(ValueError, match="independent reviewer input"):
         agent_runs.run_cycle_analysis(state, "demo", target, authority, stop_requested=lambda: False)
     assert not (state.root / "runs").exists()
+
+
+def test_existing_input_over_original_evidence_limit_remains_readable(prepared, tmp_path):
+    state, _, source = prepared(permission=("read", ["workspace", "definitions"]))
+    original = workflows.inspect_input(source, material=True)
+    composition = original["composition"]
+    instance = original["request"]["instance"]
+    target = tmp_path / "archived-input"
+    task = b"Review the selected proposal results."
+    references = tuple(workflows.OriginalEvidenceRef(f"run-{i:04d}", "a" * 64, "b" * 64) for i in range(200))
+    request, prompt = workflows.compile_input(composition, instance, task, 30000, original_evidence=references)
+    # Reconstruct the complete input format published by earlier releases.
+    archived = workflows._prepare_bundle(
+        state.root, composition, target,
+        {"request.json": canonical_json_bytes(request), "task.txt": task, "prompt.txt": prompt},
+        workflows.inspect_input,
+    )
+    observed = workflows.inspect_input(target, material=True)
+    # These digests were produced by the previous released preparation path.
+    assert observed["digest"] == archived["digest"] == "c2ab289b63dc38f68a01a45d16e4e1633d7aae9acccf0a9054446b030a2ea260"
+    assert observed["request"] == request
+    assert request["prompt_sha256"] == "f7e1302652af7f9ae90fc92e5051c6ff6f9d78ea3f2d881d84c32242fef0e058"
+    assert (target / "prompt.txt").read_bytes() == prompt
 
 
 @pytest.mark.parametrize("from_manifest", [False, True], ids=["library", "manifest"])
