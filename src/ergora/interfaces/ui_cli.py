@@ -182,7 +182,7 @@ def _latest_session_id(state: State, project_id: str | None) -> str | None:
         return None
     items = payload.get("sessions", []) if isinstance(payload, dict) else []
     if items:
-        return str(items[0].get("session_id") or "") or None
+        return str(items[0].get("id") or "") or None
     return None
 
 
@@ -299,7 +299,7 @@ def handle_resume(args: Any) -> int:
         return 0
     print(f"Recent sessions for {project_id}:")
     for item in sessions_list:
-        print(f"  - {item.get('session_id', '?')} ({item.get('status', '?')})")
+        print(f"  - {item.get('id', '?')} ({item.get('status', '?')})")
     return 0
 
 

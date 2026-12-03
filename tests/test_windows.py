@@ -12,6 +12,7 @@ import pytest
 
 import ergora.agents.invocation as agents
 import ergora.agents.runs as agent_runs
+import ergora.autopilot._events as autopilot_events
 import ergora.configuration.projects as projects
 import ergora.development.native as development_native
 import ergora.improvement.evaluation as evaluation
@@ -43,6 +44,32 @@ def windows_file_api(monkeypatch):
     monkeypatch.setattr(assets, 'sys', platform)
     monkeypatch.setattr(native_files, 'sys', platform)
     return api, convert
+
+
+def test_autopilot_event_journal_uses_binary_descriptors(tmp_path, monkeypatch):
+    journal = tmp_path / 'events.jsonl'
+    original = b'{"seq":4,"event":"original"}\r\n'
+    journal.write_bytes(original)
+    real_flag = getattr(os, 'O_BINARY', 0)
+    binary_flag = real_flag or 0x8000
+    opens: list[int] = []
+
+    def observe_open(path, flags, *args):
+        opens.append(flags)
+        return os.open(path, flags if real_flag else flags & ~binary_flag, *args)
+
+    simulated_os = SimpleNamespace(**{**vars(os), 'O_BINARY': binary_flag, 'open': observe_open})
+    monkeypatch.setattr(autopilot_events, 'os', simulated_os)
+
+    created = autopilot_events.append_event(tmp_path, 'appended', {})
+    observed = autopilot_events._read_all_events(journal)
+
+    assert created['seq'] == 5
+    assert [entry['seq'] for entry in observed] == [4, 5]
+    assert len(opens) == 3 and all(flags & binary_flag for flags in opens)
+    raw = journal.read_bytes()
+    assert raw.startswith(original)
+    assert raw[len(original):].endswith(b'}\n')
 
 
 def test_windows_nofollow_rejects_nul_before_native_path_conversion(tmp_path, windows_file_api):

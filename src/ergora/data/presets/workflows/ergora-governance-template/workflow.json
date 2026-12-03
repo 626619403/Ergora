@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-governance-template",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "description": "Native parent for the governance six-stage delivery.",
   "resources": [
     {
@@ -43,8 +43,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-governance-delivery",
-        "version": "1.2.10",
-        "digest": "3cbf81018ecf3d659e10e3c17fa8ddb835f43a82e679184f5f2d87d92ab40991"
+        "version": "1.2.11",
+        "digest": "d73ae893ebc9e6402b65b61c3c480b46f539f515e52cbdd1a2339acaea7c03ec"
       },
       "depends_on": [],
       "inputs": {

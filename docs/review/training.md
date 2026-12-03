@@ -19,7 +19,7 @@ To add engineering specialties, follow the [PR selection example](../../examples
 
 The default is Codex gpt-6.2-sol high; per-instance overrides must meet the [definition minimums](../definitions/agents.md). Prefer different backends for executor and reviewer; when falling back to the same backend, record the reason, independent sessions, and coverage. Agreement among models cannot replace trusted checks.
 
-Prepare a manifest with the complete `root` reference returned by the corresponding installation. The root's shared [review backend Skill](../../src/ergora/data/presets/workflows/ergora-pretraining-review/skills/ergora-review-backends/SKILL.md) is inherited by all four leaves and distinguishes Ergora structured calls, native Codex / Claude Code commands, public plugins / custom CI, and vendor-hosted review. Selecting a backend or installing a preset does not automatically install CLIs, enable subscription services, or publish PR / MR comments.
+Prepare a manifest with the complete `root` reference returned by the corresponding installation. All four leaves inherit the root workflow's shared reporting and verification-before-completion contract while retaining their own agent Skills. Selecting a backend or installing a preset does not automatically install CLIs, enable subscription services, or publish PR / MR comments.
 
 ## Prepare complete local input
 

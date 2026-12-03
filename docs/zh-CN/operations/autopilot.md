@@ -16,7 +16,7 @@ budget:
   wall_seconds: 1800
 ```
 
-当目标为自由文本探索或需要跨全部十九个规范方向开展并行多领域瓶颈初筛时，请选择 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.0`，`coverage.kind: "specialist-fanout"`，`active_specialist_leaves: 4`）；通用五叶基线 `training-optimization`（`ergora-training-proposal@4.2.19`，`coverage.kind: "generic-base"`，`active_specialist_leaves: 0`）保留原版本并执行其已声明的 `required_flow_map` 门禁，要求提供带候选请求身份的 `inputs.extra.baseline.raw_sha256` 与 `inputs.extra.source.source_sha256`（64 位小写 hex；未提供时在 `run.admission` 报不兼容并引导改用 `training-optimization-specialists`）。可通过 `ergora workflow presets` 离线查看精确根版本与经校验的 `coverage` 声明。
+当目标为自由文本探索或需要跨全部十九个规范方向开展并行多领域瓶颈初筛时，请选择 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.1`，`coverage.kind: "specialist-fanout"`，`active_specialist_leaves: 4`）；通用五叶基线 `training-optimization`（`ergora-training-proposal@4.2.19`，`coverage.kind: "generic-base"`，`active_specialist_leaves: 0`）保留原版本并执行其已声明的 `required_flow_map` 门禁，要求提供带候选请求身份的 `inputs.extra.baseline.raw_sha256` 与 `inputs.extra.source.source_sha256`（64 位小写 hex；未提供时在 `run.admission` 报不兼容并引导改用 `training-optimization-specialists`）。可通过 `ergora workflow presets` 离线查看精确根版本与经校验的 `coverage` 声明。
 
 如需针对已知瓶颈显式筛选领域子集，可配置顶层可选字段 `specialist_groups`（省略时默认运行全部 4 组），并可按需配合 `inputs.source_excerpts` 与 `inputs.carryover_blockers` 使用：
 

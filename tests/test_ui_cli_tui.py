@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ergora.interfaces import animation_importer, animations, brand, cli, keybindings, tui
+from ergora.interfaces import animation_importer, animations, brand, cli, keybindings, tui, ui_cli
 from ergora.storage.state import State
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -453,6 +453,40 @@ def test_cli_theme_pet_and_ergonomic_commands_json_cleanliness(tmp_path: Path, c
     with pytest.raises(SystemExit) as exc_info:
         cli.main([])
     assert exc_info.value.code == 2
+
+
+def test_ui_resume_uses_the_original_native_session_id(
+    native_session_case,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    state, _, config, runs = native_session_case
+    started = runs.run_agent(
+        state, "demo", "implementer", "Save a session to display",
+        timeout=10, session_intent="ui-resume-test", expected_revision=state.project("demo")["revision"],
+        codex_config=config,
+    )
+    assert started["status"] == "succeeded"
+    session_id = started["id"]
+    assert runs.sessions(state, "demo")["sessions"][0]["id"] == session_id
+
+    argv = ["--home", str(state.root), "ui"]
+    assert cli.main([*argv, "resume", "--project", "demo"]) == 0
+    displayed = capsys.readouterr().out
+    session = tui.TuiSession(state, tui.TuiLaunchConfig(project="demo"), color=False)
+    terminal_list = session.handle_line("/resume")
+
+    launches: list[tui.TuiLaunchConfig] = []
+
+    def capture_launch(_state, launch):
+        launches.append(launch)
+        return 0
+
+    monkeypatch.setattr(ui_cli, "run_tui", capture_launch)
+    assert cli.main([*argv, "terminal", "--project", "demo", "--continue"]) == 0
+    assert [launch.resume_session for launch in launches] == [session_id]
+    assert f"  - {session_id} (succeeded)" in displayed
+    assert f"  - {session_id} (succeeded)" in terminal_list.output
 
 
 def test_web_ui_metadata_brand_assets_and_auth_boundaries(tmp_path: Path):

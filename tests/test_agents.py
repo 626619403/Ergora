@@ -473,6 +473,44 @@ def test_mini_invocation_keeps_selected_interpreter_and_request(tmp_path, monkey
     assert result["status"] == "succeeded"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="ForgeKernel requires Linux or WSL2")
+@pytest.mark.parametrize(
+    ("output", "error_text"),
+    [(b"[]", "must be a JSON object"), (b" " * 80, "byte")],
+    ids=["non-object", "over-limit"],
+)
+def test_forge_invalid_native_response_retains_original_operation(tmp_path, monkeypatch, output, error_text):
+    state, _ = project(tmp_path)
+    checkout = tmp_path / "forge"
+    config = checkout / "global_config"
+    config.mkdir(parents=True)
+    for name in ("models.toml", "loop.toml", "backends.toml"):
+        (config / name).write_text("fixture = true", encoding="utf-8")
+    projects.bind(
+        state, "demo", "kernel",
+        {"tool": "forgekernel", "checkout": str(checkout), "python": sys.executable, "task": str(checkout / "task")},
+        state.project("demo")["revision"],
+    )
+    monkeypatch.setattr(kernel, "_source_identity", lambda *_args: (kernel.FORGE_COMMIT, True))
+    monkeypatch.setattr(kernel, "_NATIVE_RESULT_LIMIT", 64, raising=False)
+
+    def run_driver(_argv, _cwd, directory, _timeout, **_options):
+        directory.mkdir()
+        (directory / "stdout.txt").write_bytes(output)
+        (directory / "stderr.txt").write_text("", encoding="utf-8")
+        return {"status": "succeeded", "returncode": 0, "output": str(directory)}
+
+    monkeypatch.setattr(processes, "run", run_driver)
+    result = kernel.create(state, "demo", "prepare")
+    assert result["status"] == "outcome_unknown"
+    assert error_text in result["error"]
+    assert result["requires_reconciliation"] is True
+    operation, = result["operations"]
+    assert operation["operation_id"] == result["last_operation_id"]
+    assert operation["native_status"] == "outcome_unknown"
+    assert kernel.get(State(state.root), "demo", result["id"]) == result
+
+
 def test_forge_native_cpu_campaign_and_scope(tmp_path):
     checkout = os.environ.get("ERGORA_FORGE_TEST_CHECKOUT")
     python = os.environ.get("ERGORA_FORGE_TEST_PYTHON")
@@ -2639,7 +2677,7 @@ def test_native_correction_missing_final_eligibility_is_not_recreated(native_cor
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Persistent native sessions require the Linux/WSL2 process owner')
-@pytest.mark.parametrize('case', ['ack_only', 'matching_item', 'wrong_turn', 'duplicate_items'])
+@pytest.mark.parametrize('case', ['ack_only', 'matching_item', 'unicode_item', 'wrong_turn', 'duplicate_items'])
 def test_active_fixed_check_reconciles_only_one_exact_original_item(tmp_path, case):
     import uuid
     from types import SimpleNamespace
@@ -2662,6 +2700,8 @@ def test_active_fixed_check_reconciles_only_one_exact_original_item(tmp_path, ca
     owner = {'thread_id': identity(), 'turn_id': identity(), 'rollout': path.name,
              'request_sha256': document['request_sha256']}
     client_id, text = identity(), 'Original fixed-check notice'
+    if case == 'unicode_item':
+        text += ' with separators \u2028between\u2029sentences\u0085in one record'
     frame = {'id': 5, 'method': 'turn/steer', 'params': {
         'threadId': owner['thread_id'], 'expectedTurnId': owner['turn_id'],
         'clientUserMessageId': client_id, 'input': [{'type': 'text', 'text': text}],
@@ -2687,12 +2727,13 @@ def test_active_fixed_check_reconciles_only_one_exact_original_item(tmp_path, ca
         entries.append(event)
     if case == 'duplicate_items':
         entries.append({**event, 'payload': {**event['payload'], 'item': {**item, 'id': identity()}}})
-    path.write_bytes(b'\n'.join(map(native_sources.encode, entries)) + b'\n')
+    path.write_bytes(b'\n'.join(json.dumps(entry, ensure_ascii=False).encode("utf-8") for entry in entries) + b'\n')
 
     observed = active.receipt(state, document, request, folder)
     assert observed['rpc_acknowledged'] is True
-    assert observed['status'] == ('delivered' if case == 'matching_item' else 'unresolved')
-    assert observed.get('native_item_id') == (item['id'] if case == 'matching_item' else None)
+    delivered = case in ('matching_item', 'unicode_item')
+    assert observed['status'] == ('delivered' if delivered else 'unresolved')
+    assert observed.get('native_item_id') == (item['id'] if delivered else None)
     assert observed['payload_sha256'] == hashlib.sha256(text.encode()).hexdigest()
 
     different_session = {**document, 'id': 'second-run'}
@@ -3028,3 +3069,296 @@ def test_codex_session_configuration_admits_context_window_and_supports_websocke
     assert isinstance(bad_adapter, agent_backends.CodexBackend)
     with pytest.raises(ValueError, match='positive integer'):
         bad_adapter.session_configuration(tmp_path)
+
+
+def _import_skill_attachment_workflow(
+    state: State,
+    stage: Path,
+    *,
+    workflow_id: str,
+    with_attachments: bool,
+) -> dict:
+    import ergora.definitions.agents as agent_definitions
+    import ergora.definitions.workflows as workflow_definitions
+    from ergora.storage.assets import digest_tree
+
+    agent_dir = stage / f"{workflow_id}-agent"
+    skill_dir = agent_dir / "skills" / "demo-skill"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "instructions.md").write_text("Review strictly.\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: Demo skill.\n---\nFollow the checklist.\n",
+        encoding="utf-8",
+    )
+    if with_attachments:
+        (skill_dir / "references").mkdir(parents=True, exist_ok=True)
+        (skill_dir / "assets").mkdir(parents=True, exist_ok=True)
+        (skill_dir / "references" / "guide.md").write_text("Detailed guide.\n", encoding="utf-8")
+        (skill_dir / "assets" / "template.md").write_text("Template.\n", encoding="utf-8")
+    skill_digest, _ = digest_tree(skill_dir)
+    agent_doc = {
+        "schema_version": 1,
+        "id": f"{workflow_id}-agent",
+        "version": "1.0.0",
+        "description": "Synthetic reviewer with optional skill attachments.",
+        "roles": ["reviewer"],
+        "specialties": ["review"],
+        "backend": {"tool": "codex"},
+        "resources": [
+            {
+                "id": "inst",
+                "kind": "instructions",
+                "path": "instructions.md",
+                "sha256": hashlib.sha256((agent_dir / "instructions.md").read_bytes()).hexdigest(),
+            },
+            {
+                "id": "demo-skill",
+                "kind": "skill",
+                "path": "skills/demo-skill",
+                "digest": skill_digest,
+            },
+        ],
+    }
+    (agent_dir / "agent.json").write_text(json.dumps(agent_doc, indent=2) + "\n", encoding="utf-8")
+    imported_agent = agent_definitions.import_bundle(state, agent_dir)
+
+    wf_dir = stage / workflow_id
+    wf_dir.mkdir(parents=True, exist_ok=True)
+    read_perms = {"read": ["workspace", "definitions"], "write": [], "shell": False, "network": []}
+    limits = {"depth": 8, "instances": 32, "concurrency": 2, "material_bytes": 262144}
+    wf_doc = {
+        "schema_version": 1,
+        "id": workflow_id,
+        "version": "1.0.0",
+        "description": "Synthetic workflow for skill attachment checks.",
+        "resources": [],
+        "permissions": read_perms,
+        "limits": limits,
+        "inputs": ["task"],
+        "outputs": {"result": {"node": "review", "output": "result"}},
+        "nodes": [
+            {
+                "id": "review",
+                "ref": {
+                    "kind": "agent",
+                    "id": imported_agent["definition"]["id"],
+                    "version": imported_agent["definition"]["version"],
+                    "digest": imported_agent["digest"],
+                },
+                "role": "reviewer",
+                "depends_on": [],
+                "inputs": {"task": {"input": "task"}},
+                "permissions": read_perms,
+            }
+        ],
+    }
+    (wf_dir / "workflow.json").write_text(json.dumps(wf_doc, indent=2) + "\n", encoding="utf-8")
+    return workflow_definitions.import_bundle(state, wf_dir)
+
+
+def test_w8_p3_uninlined_skill_attachments_and_remediation_matrix(tmp_path, monkeypatch):
+    import ergora.agents.mcp as task_mcp
+    import ergora.definitions.workflows as workflow_definitions
+
+    state, _ = project(tmp_path)
+    wf_with = _import_skill_attachment_workflow(state, tmp_path / "stage", workflow_id="wf-with-attach", with_attachments=True)
+    _import_skill_attachment_workflow(state, tmp_path / "stage", workflow_id="wf-only-skill", with_attachments=False)
+    grant = {
+        "schema_version": 1,
+        "permissions": wf_with["definition"]["permissions"],
+        "limits": wf_with["definition"]["limits"],
+    }
+    preview_with = workflow_definitions.preview(state.root, "wf-with-attach", "1.0.0", grant)
+    preview_only = workflow_definitions.preview(state.root, "wf-only-skill", "1.0.0", grant)
+    leaf_with = next(item for item in preview_with["instances"] if item["kind"] == "agent")
+    leaf_only = next(item for item in preview_only["instances"] if item["kind"] == "agent")
+
+    # Cross-platform helper MUST NOT invoke Linux-only check_available() even on win32.
+    monkeypatch.setattr(task_mcp, "check_available", lambda: pytest.fail("must not call check_available"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert task_mcp.uninlined_skill_attachments(state.root, leaf_with) == [
+        "skills/demo-skill/assets/template.md",
+        "skills/demo-skill/references/guide.md",
+    ]
+    assert task_mcp.uninlined_skill_attachments(state.root, leaf_only) == []
+
+    # Backend x OS remediation matrix: never suggest task-mcp or readonly-tools where unsupported.
+    for platform_name in ("win32", "darwin"):
+        monkeypatch.setattr(sys, "platform", platform_name)
+        for tool in ("codex", "claude-code", "deepseek-harness"):
+            non_linux_rem = task_mcp.text_only_skill_attachment_remediation(tool)
+            assert "task-mcp" not in non_linux_rem
+            assert "readonly-tools" not in non_linux_rem
+            assert "SKILL.md" in non_linux_rem
+            assert "Linux/WSL2" in non_linux_rem
+        for tool in ("antigravity-cli", "deepseek-cli", "command", "mini-swe-agent"):
+            non_linux_no_mcp = task_mcp.text_only_skill_attachment_remediation(tool)
+            assert "task-mcp" not in non_linux_no_mcp
+            assert "readonly-tools" not in non_linux_no_mcp
+            assert "SKILL.md" in non_linux_no_mcp
+            assert "Linux/WSL2" in non_linux_no_mcp
+            assert "attachment-capable backend" in non_linux_no_mcp
+            assert f"{tool} does not expose fixed Skill attachments" in non_linux_no_mcp
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    for tool in ("codex", "claude-code", "deepseek-harness"):
+        linux_mcp_rem = task_mcp.text_only_skill_attachment_remediation(tool)
+        assert "task-mcp" in linux_mcp_rem
+        assert "readonly-tools" not in linux_mcp_rem
+        assert "SKILL.md" in linux_mcp_rem
+
+    for tool in ("antigravity-cli", "deepseek-cli", "command", "mini-swe-agent"):
+        linux_no_mcp_rem = task_mcp.text_only_skill_attachment_remediation(tool)
+        assert "task-mcp" not in linux_no_mcp_rem
+        assert "readonly-tools" not in linux_no_mcp_rem
+        assert "SKILL.md" in linux_no_mcp_rem
+
+    # Malformed skill metadata MUST fail closed with ValueError (never raw KeyError/TypeError/AttributeError).
+    agent_ref = leaf_with["ref"]
+    for bad_leaf, expected_msg in (
+        ({"resources": [{"kind": "skill"}]}, "valid sources list"),
+        ({"resources": [{"kind": "skill", "sources": "not-a-list"}]}, "valid sources list"),
+        ({"resources": [{"kind": "skill", "sources": []}]}, "valid sources list"),
+        (
+            {"resources": [{"kind": "skill", "path": "skills/demo-skill"}], "files": {"skills/demo-skill/SKILL.md": {}}},
+            "valid sources list",
+        ),
+        ({"resources": [{"kind": "skill", "sources": ["not-a-dict"]}]}, "Invalid Skill attachment source entry"),
+        (
+            {"resources": [{"kind": "skill", "sources": [{"path": "skills/demo-skill"}]}]},
+            "Invalid Skill attachment source metadata",
+        ),
+        (
+            {"resources": [{"kind": "skill", "sources": [{"definition": agent_ref}]}]},
+            "Invalid Skill attachment source metadata",
+        ),
+        (
+            {"resources": [{"kind": "skill", "sources": [{"definition": "bad", "path": "skills/demo-skill"}]}]},
+            "Invalid Skill attachment source metadata",
+        ),
+        (
+            {"resources": [{"kind": "skill", "sources": [{"definition": agent_ref, "path": "skills/nonexistent"}]}]},
+            "missing required SKILL.md",
+        ),
+    ):
+        with pytest.raises(ValueError, match=expected_msg):
+            task_mcp.uninlined_skill_attachments(state.root, bad_leaf)
+
+    # Tampering a stored bundle digest must fail closed instead of returning forged paths.
+    target_guide = (
+        state.root / "agent-definitions" / "objects" / agent_ref["digest"]
+        / "skills" / "demo-skill" / "references" / "guide.md"
+    )
+    target_guide.write_text("tampered\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Skill attachment definition identity changed"):
+        task_mcp.uninlined_skill_attachments(state.root, leaf_with)
+
+
+def test_w8_p3_check_input_text_only_skill_attachment_diagnostic_is_non_blocking_and_portable(tmp_path, monkeypatch):
+    import ergora.agents.mcp as task_mcp
+    import ergora.definitions.workflows as workflow_definitions
+
+    state, _ = project(tmp_path)
+    wf_with = _import_skill_attachment_workflow(state, tmp_path / "stage", workflow_id="wf-ci-attach", with_attachments=True)
+    _import_skill_attachment_workflow(state, tmp_path / "stage", workflow_id="wf-ci-clean", with_attachments=False)
+    grant = {
+        "schema_version": 1,
+        "permissions": wf_with["definition"]["permissions"],
+        "limits": wf_with["definition"]["limits"],
+    }
+    prepared_with = workflow_definitions.prepare_input(
+        state.root, "wf-ci-attach", "1.0.0", "root/review", grant, b"Check carefully.\n", tmp_path / "in-with", 65_536
+    )
+    prepared_only = workflow_definitions.prepare_input(
+        state.root, "wf-ci-clean", "1.0.0", "root/review", grant, b"Check carefully.\n", tmp_path / "in-only", 65_536
+    )
+
+    # Clean skill without attachments keeps check_input schema 100% unchanged (no diagnostics key).
+    clean_doc = agent_runs.check_input(state, "demo", Path(prepared_only["path"]), mode="text-only")
+    assert "diagnostics" not in clean_doc
+
+    # Linux + codex text-only emits non-blocking warning with task-mcp + SKILL.md remediation.
+    monkeypatch.setattr(sys, "platform", "linux")
+    linux_codex = agent_runs.check_input(state, "demo", Path(prepared_with["path"]), mode="text-only", backend="codex")
+    diags = linux_codex.get("diagnostics")
+    assert isinstance(diags, list) and len(diags) == 1
+    diag = diags[0]
+    assert diag["code"] == "text_only_unreadable_skill_attachments"
+    assert diag["severity"] == "warning"
+    assert diag["leaf"] == "root/review"
+    assert diag["attachments"] == ["skills/demo-skill/assets/template.md", "skills/demo-skill/references/guide.md"]
+    assert "root/review" in diag["message"] and "skills/demo-skill/references/guide.md" in diag["message"]
+    assert "task-mcp" in diag["remediation"] and "readonly-tools" not in diag["remediation"]
+
+    # Linux + antigravity-cli text-only never suggests task-mcp or readonly-tools.
+    linux_agy = agent_runs.check_input(
+        state, "demo", Path(prepared_with["path"]), mode="text-only",
+        backend="antigravity-cli", allow_provider_switch=True, reason="test agy remediation",
+    )
+    agy_diag = linux_agy["diagnostics"][0]
+    assert agy_diag["code"] == "text_only_unreadable_skill_attachments"
+    assert "task-mcp" not in agy_diag["remediation"]
+    assert "readonly-tools" not in agy_diag["remediation"]
+    assert "SKILL.md" in agy_diag["remediation"]
+
+    # task-mcp mode exposes fixed Skill attachments, so no text_only_unreadable_skill_attachments warning is emitted.
+    monkeypatch.setattr(task_mcp, "check_available", lambda: None)
+    task_mcp_doc = agent_runs.check_input(state, "demo", Path(prepared_with["path"]), mode="task-mcp", backend="codex")
+    assert "diagnostics" not in task_mcp_doc
+
+    # Windows (win32) + codex text-only succeeds without check_available() and never suggests task-mcp or readonly-tools.
+    monkeypatch.setattr(task_mcp, "check_available", lambda: pytest.fail("text-only must not call check_available"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    win_codex = agent_runs.check_input(state, "demo", Path(prepared_with["path"]), mode="text-only", backend="codex")
+    win_diag = win_codex["diagnostics"][0]
+    assert win_diag["code"] == "text_only_unreadable_skill_attachments"
+    assert "task-mcp" not in win_diag["remediation"]
+    assert "readonly-tools" not in win_diag["remediation"]
+    assert "SKILL.md" in win_diag["remediation"]
+
+    # check_input appends text-only diagnostics non-destructively when earlier admission diagnostics exist.
+    existing = {"code": "prior_notice", "severity": "info", "message": "retained"}
+    orig_admit_readonly = agent_runs._admit_readonly_evidence
+
+    def _inject_prior_diag(st, doc, refs):
+        doc["diagnostics"] = [existing]
+        return orig_admit_readonly(st, doc, refs)
+
+    monkeypatch.setattr(agent_runs, "_admit_readonly_evidence", _inject_prior_diag)
+    preserved = agent_runs.check_input(state, "demo", Path(prepared_with["path"]), mode="text-only", backend="codex")
+    assert len(preserved["diagnostics"]) == 2
+    assert preserved["diagnostics"][0] == existing
+    assert preserved["diagnostics"][1]["code"] == "text_only_unreadable_skill_attachments"
+
+
+def test_w8_p6_readonly_evidence_chunks_never_split_crlf_or_stall(monkeypatch):
+    limit = agent_runs._READONLY_EVIDENCE_CHUNK_BYTES
+
+    # Case 1: ASCII payload with \r at index limit-1 and \n at index limit.
+    raw_ascii = b"a" * (limit - 1) + b"\r\n" + b"tail-line\r\n"
+    chunks = list(agent_runs._readonly_evidence_chunks(raw_ascii))
+    assert b"".join(chunks) == raw_ascii
+    assert len(chunks) == 2
+    assert not (chunks[0].endswith(b"\r") and chunks[1].startswith(b"\n"))
+    assert chunks[0] == b"a" * (limit - 1)
+    assert chunks[1] == b"\r\ntail-line\r\n"
+    assert all(len(chunk) <= limit for chunk in chunks)
+    # Universal-newline readback must not invent an extra blank line across chunk boundary.
+    assert "".join(chunk.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") for chunk in chunks) == (
+        raw_ascii.decode("utf-8").replace("\r\n", "\n")
+    )
+
+    # Case 2: Multi-byte UTF-8 right before \r\n at the exact chunk boundary.
+    prefix_utf8 = "中".encode()  # 3 bytes
+    filler = b"x" * (limit - 1 - len(prefix_utf8))
+    raw_utf8 = filler + prefix_utf8 + b"\r\n" + "尾行\r\n".encode()
+    assert len(filler + prefix_utf8) == limit - 1
+    utf8_chunks = list(agent_runs._readonly_evidence_chunks(raw_utf8))
+    assert b"".join(utf8_chunks) == raw_utf8
+    assert all(chunk.decode("utf-8") for chunk in utf8_chunks)
+    assert not (utf8_chunks[0].endswith(b"\r") and utf8_chunks[1].startswith(b"\n"))
+
+    # Case 3: Minimal chunk size (1 byte) on b"\r\n" must never stall (end > offset invariant).
+    monkeypatch.setattr(agent_runs, "_READONLY_EVIDENCE_CHUNK_BYTES", 1)
+    tiny_chunks = list(agent_runs._readonly_evidence_chunks(b"\r\n"))
+    assert tiny_chunks == [b"\r", b"\n"]

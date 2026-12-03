@@ -996,7 +996,6 @@ def test_development_and_review_presets_compile_updated_skill_bundles_and_digest
         },
         'ergora-architecture-test-author': {
             'skills/ergora-architecture-test-author/SKILL.md',
-            'skills/ergora-architecture-test-author/references/static-fitness-gates.md',
         },
         'ergora-structure-reviewer': {
             'skills/ergora-structure-reviewer/SKILL.md',
@@ -1026,9 +1025,8 @@ def test_development_and_review_presets_compile_updated_skill_bundles_and_digest
         if preset_id == 'refactoring':
             assert {
                 'skills/ergora-codebase-quality/SKILL.md',
-                'skills/ergora-codebase-quality/references/module-design.md',
-                'skills/ergora-codebase-quality/references/test-seams.md',
             } <= set(root_doc['files'])
+            assert not any(path.startswith('skills/ergora-codebase-quality/references/') for path in root_doc['files'])
             assert 'ergora-codebase-quality-skill' in root_skill_digests
 
         for inst in previewed['instances']:
@@ -1057,7 +1055,7 @@ def test_single_authoritative_skills_declare_text_only_boundary_and_workflows_us
     """Bundled structure/experiment/measurement SKILL.md are self-contained for text-only and all bundled workflows use schema_version 1."""
     presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
     workflow_files = sorted((presets_root / 'workflows').glob('*/workflow.json'))
-    assert len(workflow_files) == 56
+    assert len(workflow_files) == 57
     for wf_path in workflow_files:
         doc = json.loads(wf_path.read_text(encoding='utf-8'))
         assert type(doc['schema_version']) is int and doc['schema_version'] == 1, wf_path
@@ -1218,6 +1216,7 @@ def test_training_proposal_and_measurement_reviewer_freeze_two_stage_review_cont
     # Non-proposal review presets must keep their existing contracts untouched without proposal-readiness semantics.
     for non_proposal_workflow in (
         'ergora-delivery-review',
+        'ergora-orthogonal-review',
         'ergora-structure-review',
         'ergora-correctness-review',
         'ergora-test-value-review',
@@ -1466,7 +1465,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
     assert installed == workflows.install_preset(state, 'training-optimization-specialists')
     assert installed['execution_authorized'] is False
     assert installed['root']['id'] == 'ergora-training-specialist-proposal'
-    assert installed['root']['version'] == '1.0.0'
+    assert installed['root']['version'] == '1.0.1'
     assert workflows.install_preset(state, 'training-optimization') == base_installed
 
     # Compact byte-budget checks on new specialist agents and workflow instructions.
@@ -1481,8 +1480,8 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
         instr_size = (presets_root / 'agents' / agent_id / 'instructions.md').stat().st_size
         skill_size = (presets_root / 'agents' / agent_id / 'skills' / agent_id / 'SKILL.md').stat().st_size
         assert 2400 <= instr_size + skill_size <= 3584, (agent_id, instr_size, skill_size)
-    for sub_wf in ('ergora-specialist-design', 'ergora-specialist-measurement-review'):
-        assert (presets_root / 'workflows' / sub_wf / 'instructions.md').stat().st_size <= 1228, sub_wf
+    assert (presets_root / 'workflows/ergora-specialist-design/instructions.md').stat().st_size <= 1228
+    assert (presets_root / 'workflows/ergora-specialist-measurement-review/instructions.md').stat().st_size <= 1600
     assert (presets_root / 'workflows/ergora-training-specialist-proposal/instructions.md').stat().st_size <= 4096
 
     definition = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
@@ -1563,6 +1562,10 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
         'producer leaf/run/round + local ID',
         'R/F/K/C/P/S/D',
         'M1..Mn',
+        'model-verification',
+        'cluster-resiliency',
+        'checkpoint save/resume',
+        'rank-drop/recovery',
     ):
         assert marker in review_prompt, f'Missing specialist review marker: {marker}'
 
@@ -1753,48 +1756,525 @@ def test_validate_preset_coverage_rejects_malformed_declarations():
 
 
 def test_static_skill_attachment_boundary_governance():
-    """Wave-7 specialist presets stay self-contained without unread references/; remediated skills declare text-only boundaries."""
+    """Repo-wide version- & path-locked monotonic ratchet: only the 14 frozen legacy Tier-B presets may keep non-inlined skill files."""
     presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
     concrete_ref_link = re.compile(r'\[[^\]]*\]\((references/[^)#\s]+)\)')
     read_ref_directive = re.compile(r'(?i)\bread\s+(?:\[[^\]]+\]\()?references/[a-z0-9._-]+\.md')
+    local_md_link = re.compile(r'\[[^\]]*\]\(([^)#\s]+)\)')
 
-    # 1. All 5 Wave-7 specialist/probe agents are strictly self-contained with zero references/ files.
-    w7_agents = (
-        'ergora-runtime-probe-analyst',
-        'ergora-domain-kernels-compile-analyst',
-        'ergora-domain-moe-comm-analyst',
-        'ergora-domain-parallel-memory-analyst',
-        'ergora-domain-pipeline-schedule-analyst',
+    # 1. Repo-wide monotonic ratchet matching src/ergora/agents/mcp.py:_is_inlined_in_prompt:
+    # ONLY the exact 14 frozen legacy Tier-B presets at their exact pinned versions and exact relative paths
+    # may contain non-inlined files under skills/ (any file neither <skill_path>/SKILL.md nor a direct non-skill resource).
+    allowed_legacy_non_inlined_skill_files: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
+        ('agents', 'ergora-api-contract-author'): (
+            '2.0.3',
+            frozenset({'skills/ergora-api-contract-author/references/contract-and-glossary.md'}),
+        ),
+        ('agents', 'ergora-compatibility-validator'): (
+            '3.0.3',
+            frozenset({'skills/ergora-compatibility-validator/references/parity-and-pruning.md'}),
+        ),
+        ('agents', 'ergora-correctness-reviewer'): (
+            '1.0.3',
+            frozenset({'skills/ergora-correctness-reviewer/references/spec-and-durability.md'}),
+        ),
+        ('agents', 'ergora-dependency-reviewer'): (
+            '1.0.2',
+            frozenset({'skills/ergora-dependency-reviewer/references/topology-and-cycles.md'}),
+        ),
+        ('agents', 'ergora-development-preparer'): (
+            '1.1.3',
+            frozenset({'skills/ergora-development-preparer/references/design-and-glossary.md'}),
+        ),
+        ('agents', 'ergora-experiment-designer'): (
+            '2.1.3',
+            frozenset({'skills/ergora-experiment-designer/references/evidence-contract.md'}),
+        ),
+        ('agents', 'ergora-kernel-designer'): (
+            '2.2.1',
+            frozenset({'skills/ergora-kernel-designer/references/evidence-contract.md'}),
+        ),
+        ('agents', 'ergora-measurement-reviewer'): (
+            '2.0.4',
+            frozenset({'skills/ergora-measurement-reviewer/references/evidence-contract.md'}),
+        ),
+        ('agents', 'ergora-performance-analyst'): (
+            '2.3.2',
+            frozenset(
+                {
+                    'skills/ergora-performance-analyst/references/evidence-contract.md',
+                    'skills/ergora-performance-diagnosis/references/tool-routes.md',
+                }
+            ),
+        ),
+        ('agents', 'ergora-resource-lifecycle-reviewer'): (
+            '1.0.2',
+            frozenset({'skills/ergora-resource-lifecycle-reviewer/references/locks-and-durability.md'}),
+        ),
+        ('agents', 'ergora-server-implementer'): (
+            '2.0.3',
+            frozenset({'skills/ergora-server-implementer/references/durability-and-seams.md'}),
+        ),
+        ('agents', 'ergora-structure-reviewer'): (
+            '1.0.4',
+            frozenset({'skills/ergora-structure-reviewer/references/fowler-smells-and-gates.md'}),
+        ),
+        ('agents', 'ergora-test-value-reviewer'): (
+            '1.0.3',
+            frozenset({'skills/ergora-test-value-reviewer/references/test-pruning-criteria.md'}),
+        ),
+        ('workflows', 'ergora-training-proposal'): (
+            '4.2.19',
+            frozenset(
+                {
+                    'skills/ergora-bottleneck-optimization/references/direction-catalog.md',
+                    'skills/ergora-bottleneck-optimization/references/stage-quality-and-parity.md',
+                    'skills/ergora-library-environment-optimization/references/native-harness-preflight.md',
+                }
+            ),
+        ),
+    }
+
+    actual_non_inlined: dict[tuple[str, str], tuple[str, frozenset[str]]] = {}
+    direct_inlined_by_preset: dict[tuple[str, str], frozenset[str]] = {}
+    for kind, manifest_name in (('agents', 'agent.json'), ('workflows', 'workflow.json')):
+        for preset_dir in sorted((presets_root / kind).iterdir()):
+            if not preset_dir.is_dir():
+                continue
+            preset_key = (kind, preset_dir.name)
+            manifest = json.loads((preset_dir / manifest_name).read_text(encoding='utf-8'))
+            direct_inlined = frozenset(
+                res['path'] for res in manifest.get('resources', []) if res.get('kind') != 'skill'
+            )
+            skill_entry_files = frozenset(
+                f"{res['path']}/SKILL.md" for res in manifest.get('resources', []) if res.get('kind') == 'skill'
+            )
+            direct_inlined_by_preset[preset_key] = direct_inlined
+            skills_root = preset_dir / 'skills'
+            if not skills_root.is_dir():
+                continue
+            non_inlined_files = frozenset(
+                file_path.relative_to(preset_dir).as_posix()
+                for file_path in sorted(skills_root.rglob('*'))
+                if file_path.is_file()
+                and file_path.relative_to(preset_dir).as_posix() not in skill_entry_files
+                and file_path.relative_to(preset_dir).as_posix() not in direct_inlined
+            )
+            if non_inlined_files:
+                actual_non_inlined[preset_key] = (manifest['version'], non_inlined_files)
+
+    assert set(actual_non_inlined) == set(allowed_legacy_non_inlined_skill_files), (
+        'Unexpected or drifting presets with non-inlined skill files: '
+        f'extra={sorted(set(actual_non_inlined) - set(allowed_legacy_non_inlined_skill_files))}, '
+        f'missing={sorted(set(allowed_legacy_non_inlined_skill_files) - set(actual_non_inlined))}'
     )
-    for agent_id in w7_agents:
-        skill_dir = presets_root / 'agents' / agent_id / 'skills' / agent_id
-        assert not (skill_dir / 'references').exists(), f'Wave-7 agent must not ship external references/: {agent_id}'
-        text = (skill_dir / 'SKILL.md').read_text(encoding='utf-8')
-        assert 'Attachment boundary:' in text and 'text-only' in text, agent_id
-        assert not concrete_ref_link.search(text), f'Unexpected references/ link in {agent_id}'
-        assert not read_ref_directive.search(text), f'Unexpected Read references/ directive in {agent_id}'
+    for preset_key, (expected_version, expected_files) in allowed_legacy_non_inlined_skill_files.items():
+        actual_version, actual_files = actual_non_inlined[preset_key]
+        assert actual_version == expected_version, (
+            f'Legacy preset {preset_key} bumped version {expected_version} -> {actual_version} '
+            'while retaining non-inlined skill files; inline them and remove it from the legacy ratchet.'
+        )
+        assert actual_files == expected_files, (
+            f'Legacy preset {preset_key} non-inlined skill files drifted: '
+            f'extra={sorted(actual_files - expected_files)}, missing={sorted(expected_files - actual_files)}'
+        )
 
-    # 2. All 5 Wave-7 workflows never reference unread external references/*.md files.
-    w7_workflows = (
+    # 2. Across ALL non-allowlisted SKILL.md files repo-wide, forbid references/ links and Read directives.
+    all_skill_mds = sorted(presets_root.glob('*/*/skills/*/SKILL.md'))
+    assert all_skill_mds
+    non_allowlisted_skill_mds = [
+        skill_md
+        for skill_md in all_skill_mds
+        if tuple(skill_md.relative_to(presets_root).parts[:2]) not in allowed_legacy_non_inlined_skill_files
+    ]
+    assert non_allowlisted_skill_mds
+    for skill_md in non_allowlisted_skill_mds:
+        text = skill_md.read_text(encoding='utf-8')
+        assert not concrete_ref_link.search(text), f'Unexpected references/ link in {skill_md}'
+        assert not read_ref_directive.search(text), f'Unexpected Read references/ directive in {skill_md}'
+
+    # 3. Explicit Attachment boundary + text-only declarations for Wave-7 specialists, Wave-8 orthogonal reviewers,
+    #    remediated Tier-A presets, and the 2-adopter ergora-evidence-report pilot.
+    boundary_declared_skills = (
+        presets_root / 'agents/ergora-runtime-probe-analyst/skills/ergora-runtime-probe-analyst',
+        presets_root / 'agents/ergora-domain-kernels-compile-analyst/skills/ergora-domain-kernels-compile-analyst',
+        presets_root / 'agents/ergora-domain-moe-comm-analyst/skills/ergora-domain-moe-comm-analyst',
+        presets_root / 'agents/ergora-domain-parallel-memory-analyst/skills/ergora-domain-parallel-memory-analyst',
+        presets_root / 'agents/ergora-domain-pipeline-schedule-analyst/skills/ergora-domain-pipeline-schedule-analyst',
+        presets_root / 'agents/ergora-architecture-reviewer/skills/ergora-architecture-reviewer',
+        presets_root / 'agents/ergora-code-quality-reviewer/skills/ergora-code-quality-reviewer',
+        presets_root / 'agents/ergora-correctness-quality-reviewer/skills/ergora-correctness-quality-reviewer',
+        presets_root / 'agents/ergora-test-quality-reviewer/skills/ergora-test-quality-reviewer',
+        presets_root / 'agents/ergora-architecture-test-author/skills/ergora-architecture-test-author',
+        presets_root / 'agents/ergora-governance-mapper/skills/ergora-governance-mapper',
+        presets_root / 'agents/ergora-security-reviewer/skills/ergora-security-reviewer',
+        presets_root / 'workflows/ergora-refactoring-template/skills/ergora-codebase-quality',
+        presets_root / 'agents/ergora-evidence-report-author/skills/ergora-evidence-report',
+        presets_root / 'agents/ergora-optimization-report-author/skills/ergora-evidence-report',
+    )
+    for skill_dir in boundary_declared_skills:
+        text = (skill_dir / 'SKILL.md').read_text(encoding='utf-8')
+        assert 'Attachment boundary:' in text and 'text-only' in text, skill_dir
+
+    # 4. All Wave-7 specialist workflows and Wave-8 orthogonal review never reference unread external references/*.md files.
+    for wf_id in (
         'ergora-specialist-probe',
         'ergora-specialist-fanout',
         'ergora-specialist-design',
         'ergora-specialist-measurement-review',
         'ergora-training-specialist-proposal',
-    )
-    for wf_id in w7_workflows:
+        'ergora-orthogonal-review',
+    ):
         text = (presets_root / 'workflows' / wf_id / 'instructions.md').read_text(encoding='utf-8')
         assert not concrete_ref_link.search(text), f'Unexpected references/ link in {wf_id}'
         assert not read_ref_directive.search(text), f'Unexpected Read references/ directive in {wf_id}'
 
-    # 3. Remediated shared review/design skills declare explicit Attachment boundary for text-only.
+    # 5. Remediated shared review/design skills declare explicit Attachment boundary for text-only.
     for agent_id in ('ergora-structure-reviewer', 'ergora-experiment-designer', 'ergora-measurement-reviewer'):
         text = (presets_root / 'agents' / agent_id / 'skills' / agent_id / 'SKILL.md').read_text(encoding='utf-8')
         assert 'Attachment boundary:' in text and 'text-only' in text, agent_id
 
-    # 4. Across all bundled SKILL.md files, every markdown link to references/<file> resolves to a real file.
-    for skill_md in sorted(presets_root.glob('*/*/skills/*/SKILL.md')):
+    # 6. Across all bundled SKILL.md files, every local relative link resolves to a real file (and is inlined for non-allowlisted presets).
+    for skill_md in all_skill_mds:
+        preset_key = tuple(skill_md.relative_to(presets_root).parts[:2])
+        preset_dir = presets_root / preset_key[0] / preset_key[1]
         text = skill_md.read_text(encoding='utf-8')
-        for rel_target in concrete_ref_link.findall(text):
-            resolved = skill_md.parent / rel_target
+        for rel_target in local_md_link.findall(text):
+            if rel_target.startswith(('http://', 'https://')):
+                continue
+            resolved = (skill_md.parent / rel_target).resolve()
             assert resolved.is_file(), f'Broken skill attachment link {rel_target} in {skill_md}'
+            if preset_key not in allowed_legacy_non_inlined_skill_files:
+                rel_from_preset = resolved.relative_to(preset_dir.resolve()).as_posix()
+                assert rel_from_preset in direct_inlined_by_preset[preset_key], (
+                    f'Non-allowlisted SKILL.md {skill_md} links to non-inlined local file {rel_from_preset}'
+                )
+
+
+def test_evidence_report_single_source_pilot_and_tier_a_cleanups():
+    """2-adopter evidence-report SKILL.md stays byte-identical without byte growth; Tier-A cleanups remove stale ML/backend text."""
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    canonical = presets_root / 'agents/ergora-evidence-report-author/skills/ergora-evidence-report/SKILL.md'
+    adopter = presets_root / 'agents/ergora-optimization-report-author/skills/ergora-evidence-report/SKILL.md'
+    control = presets_root / 'agents/ergora-optimization-report-concise-author/skills/ergora-evidence-report/SKILL.md'
+
+    canonical_bytes = canonical.read_bytes()
+    adopter_bytes = adopter.read_bytes()
+    assert canonical_bytes == adopter_bytes
+    canonical_manifest = json.loads(
+        (presets_root / 'agents/ergora-evidence-report-author/agent.json').read_text(encoding='utf-8')
+    )
+    adopter_manifest = json.loads(
+        (presets_root / 'agents/ergora-optimization-report-author/agent.json').read_text(encoding='utf-8')
+    )
+    canonical_skill_digest = next(
+        res['digest']
+        for res in canonical_manifest['resources']
+        if res['kind'] == 'skill' and res['path'] == 'skills/ergora-evidence-report'
+    )
+    adopter_skill_digest = next(
+        res['digest']
+        for res in adopter_manifest['resources']
+        if res['kind'] == 'skill' and res['path'] == 'skills/ergora-evidence-report'
+    )
+    assert canonical_skill_digest == adopter_skill_digest
+    assert len(canonical_bytes) <= 6962
+    canonical_text = canonical_bytes.decode('utf-8')
+    assert 'Attachment boundary:' in canonical_text and 'text-only' in canonical_text
+    assert len(control.read_bytes()) == 6962
+
+    concise_opt = presets_root / 'agents/ergora-optimization-report-concise-author/skills/ergora-optimization-report/SKILL.md'
+    concise_bytes = concise_opt.read_bytes()
+    assert len(concise_bytes) <= 9025
+    concise_text = concise_bytes.decode('utf-8')
+    assert 'occupied device-group time (recording exact device type and group size)' in concise_text
+    assert 'eight-GPU group time' not in concise_text
+
+    for wf_id, max_bytes in (('ergora-refactoring-delivery', 4980), ('ergora-governance-delivery', 5065)):
+        raw = (presets_root / 'workflows' / wf_id / 'instructions.md').read_bytes()
+        assert len(raw) <= max_bytes, (wf_id, len(raw))
+        text = raw.decode('utf-8')
+        assert 'Optimization protects agreed model' not in text, wf_id
+        assert 'Defer style or abstraction work' not in text, wf_id
+
+    for wf_id in ('ergora-pretraining-review', 'ergora-posttraining-review'):
+        wf_dir = presets_root / 'workflows' / wf_id
+        assert not (wf_dir / 'skills/ergora-review-backends').exists(), wf_id
+        doc = json.loads((wf_dir / 'workflow.json').read_text(encoding='utf-8'))
+        assert doc['version'] == '1.1.10'
+        assert all(res['id'] != 'ergora-review-backends-skill' for res in doc['resources'])
+        general = next(node for node in doc['nodes'] if node['id'] == 'general')
+        assert general['ref']['id'] == 'ergora-delivery-review' and general['ref']['version'] == '1.2.9'
+        instr = (wf_dir / 'instructions.md').read_text(encoding='utf-8')
+        assert 'Keep the existing domain Skill.' in instr
+        assert 'Defer style or abstraction polish' not in instr
+
+
+def test_engineering_review_orthogonal_compiles_four_parallel_self_contained_leaves(tmp_path):
+    """Side-by-side engineering-review-orthogonal preset installs beside ergora-delivery-review@1.2.9 with 4 orthogonal leaves."""
+    state = State(tmp_path / 'orthogonal-state')
+    legacy = workflows.install_preset(state, 'engineering-review')
+    assert legacy['root']['id'] == 'ergora-delivery-review' and legacy['root']['version'] == '1.2.9'
+
+    installed = workflows.install_preset(state, 'engineering-review-orthogonal')
+    assert workflows.install_preset(state, 'engineering-review-orthogonal') == installed
+    assert installed['runtime'] == 'review-leaves' and installed['execution_authorized'] is False
+    assert installed['root']['id'] == 'ergora-orthogonal-review' and installed['root']['version'] == '1.0.0'
+    assert workflows.install_preset(state, 'engineering-review') == legacy
+
+    root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
+    assert root['limits']['concurrency'] == 4
+    assert root['permissions'] == {'read': ['workspace', 'definitions'], 'write': [], 'shell': False, 'network': []}
+    grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
+    manifest = workflows.prepare_manifest(state.root, root['id'], root['version'], grant, tmp_path / 'manifest')
+    shutil.rmtree(state.root / 'agent-definitions')
+    shutil.rmtree(state.root / 'workflow-definitions')
+
+    graph = workflows.inspect_manifest(Path(manifest['path']), material=True)['composition']
+    dag = ReviewDAG(graph, 'root')
+    expected_leaves = {
+        'root/architecture': (
+            'ergora-architecture-reviewer',
+            ('1 -> 2 -> N', 'Single write-ownership', 'code-quality'),
+            ('all([])', 'mutable display projections', 'redundant, unreachable, or asymmetric defensive guards'),
+        ),
+        'root/code-quality': (
+            'ergora-code-quality-reviewer',
+            (
+                'Duplication & Guard Proportionality:',
+                'subtraction checklist',
+                'redundant, unreachable, or asymmetric defensive guards',
+            ),
+            ('all([])', 'mutable display projections', 'recompute verdicts from frozen artifacts'),
+        ),
+        'root/correctness': (
+            'ergora-correctness-quality-reviewer',
+            ('O_NOFOLLOW', 'all([])', 'recompute verdicts from frozen artifacts', 'collected 0', 'request-changes'),
+            ('redundant, unreachable, or asymmetric defensive guards', 'negative regression tests proving empty-set'),
+        ),
+        'root/test-quality': (
+            'ergora-test-quality-reviewer',
+            (
+                'git index 120000',
+                'CRLF/LF',
+                'collected 0',
+                'all([])',
+                'negative regression tests proving empty-set',
+                'tampered display projections',
+            ),
+            ('redundant, unreachable, or asymmetric defensive guards', 'recompute verdicts from frozen artifacts'),
+        ),
+    }
+    assert set(dag.members) == set(expected_leaves)
+    for path, (agent_id, markers, forbidden) in expected_leaves.items():
+        leaf = dag.members[path]
+        assert leaf['ref']['id'] == agent_id and leaf['ref']['version'] == '1.0.0'
+        assert leaf['role'] == 'reviewer' and leaf['review_requirement'] == 'required'
+        assert leaf['backend_request'] == {'tool': 'codex', 'model': 'gpt-6.2-sol', 'reasoning_effort': 'high'}
+        assert leaf['invocation_minimum'] == {'model': 'gpt-6.2-sol', 'reasoning_effort': 'high'}
+        assert not leaf['permissions']['write'] and not leaf['permissions']['shell'] and not leaf['permissions']['network']
+        prepared = workflows.prepare_input_from_manifest(
+            Path(manifest['path']),
+            path,
+            b'Review the exact candidate diff, callers, and verification evidence.',
+            tmp_path / path.replace('/', '-'),
+            200_000,
+        )
+        prompt = workflows.inspect_input(Path(prepared['path']), material=True)['prompt']
+        assert 'Attachment boundary:' in prompt and 'text-only' in prompt
+        for marker in markers:
+            assert marker in prompt, (path, marker)
+        for disallowed in forbidden:
+            assert disallowed not in prompt, (path, disallowed)
+
+
+def test_low_precision_proposal_pilot_preserves_conditional_proposal_readiness_vs_measured_adoption(tmp_path):
+    """Low-precision pilot compiles cleanly in both unmeasured proposal-readiness and explicit measured-adoption modes."""
+    project = Path(__file__).resolve().parents[1]
+    hypothesis_bytes = (project / 'examples/training/kernel-hypothesis.md').read_bytes()
+    state = State(tmp_path / 'low-precision-state')
+    installed = workflows.install_preset(state, 'optimization-low-precision')
+    assert installed['root']['id'] == 'ergora-opt-low-precision-proposal'
+    assert installed['root']['version'] == '1.2.4'
+
+    root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
+    grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
+    manifest = workflows.prepare_manifest(state.root, root['id'], root['version'], grant, tmp_path / 'manifest')
+    shutil.rmtree(state.root / 'agent-definitions')
+    shutil.rmtree(state.root / 'workflow-definitions')
+
+    proposal_input = workflows.prepare_input_from_manifest(
+        Path(manifest['path']),
+        'root/measurement/review',
+        hypothesis_bytes,
+        tmp_path / 'proposal-mode',
+        200_000,
+    )
+    measured_task = hypothesis_bytes + (
+        b'\n\nExplicit review stage request: review_stage: measured-adoption\n'
+        b'Attached post-execution measurement receipt: candidate_sha=abc123.\n'
+    )
+    measured_input = workflows.prepare_input_from_manifest(
+        Path(manifest['path']),
+        'root/measurement/review',
+        measured_task,
+        tmp_path / 'measured-mode',
+        200_000,
+    )
+
+    proposal_doc = workflows.inspect_input(Path(proposal_input['path']), material=True)
+    measured_doc = workflows.inspect_input(Path(measured_input['path']), material=True)
+    assert proposal_doc['digest'] != measured_doc['digest']
+    assert proposal_doc['prompt'] != measured_doc['prompt']
+
+    for prompt in (proposal_doc['prompt'], measured_doc['prompt']):
+        assert 'default to `review_stage: proposal-readiness`' in prompt
+        assert 'NEVER downgrade to `proposal-readiness`' in prompt
+        assert 'T1..Tn' in prompt and 'producer leaf/run/round + local ID' in prompt
+        assert 'analysis-results' in prompt
+        assert 'first supply the original task and both complete result envelopes to `kernel`' in prompt
+        assert 'then supply the original task, both analyses, and the complete kernel result to `measurement`' in prompt
+
+    assert 'Explicit review stage request: review_stage: measured-adoption' not in proposal_doc['prompt']
+    assert 'Explicit review stage request: review_stage: measured-adoption' in measured_doc['prompt']
+
+
+def test_counterexample_rules_and_net_byte_budgets_across_pruned_workflows(tmp_path):
+    """Counterexample rules stay within byte caps, stay strictly orthogonal, and compile into pruned workflows without deleted FAQ strings."""
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+
+    rule1 = (
+        'Require fresh command-and-output evidence matching the exact candidate SHA before accepting any pass or green claim. '
+        'A stale SHA, omitted command output, or zero-test collection (`collected 0`) MUST return `request-changes`—'
+        'never infer verification from prose summaries or prior commits.'
+    )
+    rule2_code_quality = (
+        'Flag redundant, unreachable, or asymmetric defensive guards that duplicate an existing authoritative boundary check'
+    )
+    rule2_correctness = (
+        'Security, admission, and export gates MUST recompute verdicts from frozen artifacts—never trust mutable display '
+        'projections or let vacuous `all([])` pass on empty inputs.'
+    )
+    rule2_test_quality = (
+        'Require negative regression tests proving empty-set `all([])` inputs, tampered display projections, and malformed '
+        'inputs fail closed at security, admission, and export boundaries'
+    )
+    rule3 = (
+        'Anti-sprawl gate: Keep one single source of truth per rule, state explicit completion criteria, reject duplicated '
+        "or contradictory rules across sections or files, and stay strictly within the target document's byte budget."
+    )
+    assert len(rule1.encode('utf-8')) <= 400
+    assert len(rule2_code_quality.encode('utf-8')) <= 400
+    assert len(rule2_correctness.encode('utf-8')) <= 400
+    assert len(rule2_test_quality.encode('utf-8')) <= 400
+    assert len(rule3.encode('utf-8')) <= 350
+
+    for rel in (
+        'workflows/ergora-pretraining-review/instructions.md',
+        'workflows/ergora-posttraining-review/instructions.md',
+        'agents/ergora-correctness-quality-reviewer/skills/ergora-correctness-quality-reviewer/SKILL.md',
+        'agents/ergora-test-quality-reviewer/skills/ergora-test-quality-reviewer/SKILL.md',
+    ):
+        assert rule1 in (presets_root / rel).read_text(encoding='utf-8'), rel
+
+    orthogonal_skill_texts = {
+        'architecture': (
+            presets_root / 'agents/ergora-architecture-reviewer/skills/ergora-architecture-reviewer/SKILL.md'
+        ).read_text(encoding='utf-8'),
+        'code-quality': (
+            presets_root / 'agents/ergora-code-quality-reviewer/skills/ergora-code-quality-reviewer/SKILL.md'
+        ).read_text(encoding='utf-8'),
+        'correctness': (
+            presets_root / 'agents/ergora-correctness-quality-reviewer/skills/ergora-correctness-quality-reviewer/SKILL.md'
+        ).read_text(encoding='utf-8'),
+        'test-quality': (
+            presets_root / 'agents/ergora-test-quality-reviewer/skills/ergora-test-quality-reviewer/SKILL.md'
+        ).read_text(encoding='utf-8'),
+    }
+    assert rule2_code_quality in orthogonal_skill_texts['code-quality']
+    assert rule2_correctness in orthogonal_skill_texts['correctness']
+    assert rule2_test_quality in orthogonal_skill_texts['test-quality']
+    for axis, clause in (
+        ('code-quality', rule2_code_quality),
+        ('correctness', rule2_correctness),
+        ('test-quality', rule2_test_quality),
+    ):
+        for other_axis, text in orthogonal_skill_texts.items():
+            if other_axis != axis:
+                assert clause not in text, (axis, other_axis)
+
+    retrospective_baselines = {
+        'workflows/ergora-document-correction/skills/ergora-document-correction/SKILL.md': 2218,
+        'workflows/ergora-skill-retrospective/skills/ergora-retrospective-evidence/SKILL.md': 1959,
+        'workflows/ergora-memory-retrospective/skills/ergora-memory-retrospective/SKILL.md': 1805,
+        'workflows/ergora-workflow-retrospective/skills/ergora-workflow-retrospective/SKILL.md': 2670,
+    }
+    for rel, old_bytes in retrospective_baselines.items():
+        raw = (presets_root / rel).read_bytes()
+        assert len(raw) <= old_bytes, (rel, len(raw), old_bytes)
+        assert rule3 in raw.decode('utf-8'), rel
+
+    deleted_review_backends_markers = (
+        'ergora-review-backends',
+        'Review backend boundaries',
+        'Native alternatives are separate operations',
+        'Anthropic managed Code Review',
+        'Billing is separate from included plan usage',
+        'Codex cloud integrations',
+        'Public Claude plugins or CI',
+    )
+    pruned_compiled_baselines = {
+        'evidence-report': 9127,
+        'optimization-report': 24545,
+        'optimization-report-concise': 25134,
+        'pretraining-review': 77636,
+        'posttraining-review': 78336,
+        'document-correction': 3394,
+        'retrospective': 8824,
+        'memory-retrospective': 7903,
+        'workflow-retrospective': 9701,
+    }
+    state = State(tmp_path / 'byte-budget-state')
+    for preset_id, old_total_bytes in pruned_compiled_baselines.items():
+        installed = workflows.install_preset(state, preset_id)
+        root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
+        grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
+        preview = workflows.preview(state.root, root['id'], root['version'], grant)
+        new_total = preview['usage']['material_bytes']
+        assert new_total <= old_total_bytes, (preset_id, new_total, old_total_bytes)
+        agent_instances = [inst for inst in preview['instances'] if inst['kind'] == 'agent']
+        assert agent_instances, preset_id
+        if preset_id in ('pretraining-review', 'posttraining-review'):
+            assert old_total_bytes - new_total > 4 * 4700, (preset_id, old_total_bytes - new_total)
+            for inst in agent_instances:
+                assert rule1 in inst['prompt'], (preset_id, inst['path'])
+                assert all(res['id'] != 'ergora-review-backends-skill' for res in inst['resources']), (
+                    preset_id,
+                    inst['path'],
+                )
+                for deleted_marker in deleted_review_backends_markers:
+                    assert deleted_marker not in inst['prompt'], (preset_id, inst['path'], deleted_marker)
+        if preset_id in ('document-correction', 'retrospective', 'memory-retrospective', 'workflow-retrospective'):
+            for inst in agent_instances:
+                assert rule3 in inst['prompt'], (preset_id, inst['path'])
+
+    # Compiled preview verification for ergora-orthogonal-review leaves (strict orthogonal rule ownership).
+    ortho_installed = workflows.install_preset(state, 'engineering-review-orthogonal')
+    ortho_root = workflows.get(state, ortho_installed['root']['id'], ortho_installed['root']['version'])['definition']
+    ortho_grant = {'schema_version': 1, 'permissions': ortho_root['permissions'], 'limits': ortho_root['limits']}
+    ortho_preview = workflows.preview(state.root, ortho_root['id'], ortho_root['version'], ortho_grant)
+    ortho_prompts = {inst['path']: inst['prompt'] for inst in ortho_preview['instances'] if inst['kind'] == 'agent'}
+    assert set(ortho_prompts) == {'root/architecture', 'root/code-quality', 'root/correctness', 'root/test-quality'}
+    assert rule2_code_quality in ortho_prompts['root/code-quality']
+    assert rule2_correctness not in ortho_prompts['root/code-quality']
+    assert rule2_test_quality not in ortho_prompts['root/code-quality']
+    assert rule1 in ortho_prompts['root/correctness']
+    assert rule2_correctness in ortho_prompts['root/correctness']
+    assert rule2_code_quality not in ortho_prompts['root/correctness']
+    assert rule2_test_quality not in ortho_prompts['root/correctness']
+    assert rule1 in ortho_prompts['root/test-quality']
+    assert rule2_test_quality in ortho_prompts['root/test-quality']
+    assert rule2_code_quality not in ortho_prompts['root/test-quality']
+    assert rule2_correctness not in ortho_prompts['root/test-quality']
+    for clause in (rule1, rule2_code_quality, rule2_correctness, rule2_test_quality):
+        assert clause not in ortho_prompts['root/architecture']

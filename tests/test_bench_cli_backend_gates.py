@@ -966,6 +966,62 @@ def test_antigravity_readonly_evidence_cleanup_recovers_only_its_original_scratc
     assert not foreign.exists()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity readonly-tools requires Linux or WSL2")
+def test_antigravity_ordinary_readonly_cleanup_preserves_sibling_evidence_scratch(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        landlock, "probe_landlock",
+        lambda: landlock.LandlockProbe(True, 1, "linux", "x86_64", 0x1FFF, "simulated abi v1"),
+    )
+    host_home = tmp_path / "home"
+    host_home.mkdir()
+    monkeypatch.setenv("HOME", str(host_home))
+    cwd = tmp_path / "checkout"
+    cwd.mkdir()
+    evidence_protocol = tmp_path / "evidence-protocol"
+    ordinary_protocol = tmp_path / "ordinary-protocol"
+    evidence_protocol.mkdir()
+    ordinary_protocol.mkdir()
+    binding = {"tool": "antigravity-cli", "executable": sys.executable}
+    evidence_request = Invocation(
+        "reviewer", "Inspect.", cwd, evidence_protocol, 10, None,
+        mode="readonly-tools", readonly_evidence_files=(("manifest.json", b"{}"),),
+    )
+    ordinary_request = Invocation(
+        "reviewer", "Inspect.", cwd, ordinary_protocol, 10, None, mode="readonly-tools",
+    )
+    original = agent_backends.for_binding(binding)
+    recovered = agent_backends.for_binding(binding)
+    original.command(evidence_request)
+    original.command(ordinary_request)
+    evidence_policy = evidence_protocol / "landlock-readonly.json"
+    ordinary_policy = ordinary_protocol / "landlock-readonly.json"
+    evidence_bytes = evidence_policy.read_bytes()
+    ordinary_bytes = ordinary_policy.read_bytes()
+    owned = Path(json.loads(evidence_bytes)["workspace"]).parent
+    ordinary = Path(json.loads(ordinary_bytes)["workspace"])
+    try:
+        for tampered in (
+            evidence_bytes,
+            json.dumps({"workspace": str(owned / "runtime")}).encode("utf-8"),
+            json.dumps({"workspace": str(owned)}).encode("utf-8"),
+            json.dumps({"workspace": str(owned / "evidence")}).encode("utf-8"),
+        ):
+            ordinary_policy.write_bytes(tampered)
+            recovered.cleanup_invocation(ordinary_request)
+            assert (owned / "evidence" / "manifest.json").read_bytes() == b"{}"
+            assert (owned / "runtime").exists()
+            assert owned.exists() and ordinary.exists()
+        ordinary_policy.write_bytes(ordinary_bytes)
+        recovered.cleanup_invocation(ordinary_request)
+        assert not ordinary.exists()
+        assert owned.exists() and (owned / "evidence" / "manifest.json").read_bytes() == b"{}"
+    finally:
+        ordinary_policy.write_bytes(ordinary_bytes)
+        original.cleanup_invocation(ordinary_request)
+        original.cleanup_invocation(evidence_request)
+    assert not owned.exists()
+
+
 @pytest.mark.skipif(
     sys.platform != "linux" or not landlock.probe_landlock().supported,
     reason="Requires Linux kernel with Landlock LSM",

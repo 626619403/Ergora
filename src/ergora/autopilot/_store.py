@@ -168,7 +168,7 @@ class AdmissionSections:
     """Optional frozen admission metadata collected during Autopilot start."""
 
     workspace_requested: bool
-    diagnostics: list[dict[str, str]] = field(default_factory=list)
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
     coverage: dict[str, Any] | None = None
     flow_map_requirements: list[dict[str, Any]] | None = None
     evidence_trust: dict[str, Any] | None = None
@@ -182,21 +182,27 @@ def build_advisory_blocker_item(
     round_num: int,
     payload: dict[str, Any],
     source: str,
-) -> dict[str, Any]:
-    """Build a canonical read-only advisory blocker handoff item with forced authority_effect='none'."""
-    blocker = str(payload["blocker"]).strip()[:512]
-    direction = str(payload["suggested_direction"]).strip()[:256]
+) -> dict[str, Any] | None:
+    """Build an advisory with no authority effect, skipping invalid UTF-8 text."""
+    blocker = str(payload["blocker"]).strip()
+    direction = str(payload["suggested_direction"]).strip()
     raw_needed = payload.get("needed_result")
-    needed = str(raw_needed).strip()[:512] if isinstance(raw_needed, str) and raw_needed.strip() else None
-    evidence_ref = str(payload["evidence_ref"]).strip()[:256]
+    needed = raw_needed.strip() if isinstance(raw_needed, str) else ""
+    evidence_ref = str(payload["evidence_ref"]).strip()
+    # Validate before truncation so an unencodable suffix cannot become a different valid advisory.
+    try:
+        for text in (producer_leaf, blocker, direction, needed, evidence_ref, source):
+            text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
     identity = {
         "producer_leaf": producer_leaf,
         "attempt": attempt,
         "round": round_num,
-        "blocker": blocker,
-        "suggested_direction": direction,
-        "needed_result": needed,
-        "evidence_ref": evidence_ref,
+        "blocker": blocker[:512],
+        "suggested_direction": direction[:256],
+        "needed_result": needed[:512] or None,
+        "evidence_ref": evidence_ref[:256],
     }
     return {
         "id": canonical_sha256(identity)[:12],

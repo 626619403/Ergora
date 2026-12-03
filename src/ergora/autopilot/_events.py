@@ -41,7 +41,12 @@ def _events_lock_path(run_dir: Path) -> Path:
 def _open_event_file_readonly(path: Path) -> int:
     if is_link(path):
         raise ValueError("Refusing symlink Autopilot event log")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError as error:
@@ -158,6 +163,7 @@ def _write_event_line(path: Path, line: bytes) -> None:
         | os.O_APPEND
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
     )
     try:
         fd = os.open(path, flags, 0o600)

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-governance-delivery",
-  "version": "1.2.10",
+  "version": "1.2.11",
   "description": "Govern an existing repository while preserving its accepted behavior and boundary policy.",
   "resources": [
     {
       "id": "ergora-governance-delivery-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "f2f8e08889d97ff4575d8a709330241bc6f685729995d8a2522a19a844fe1135"
+      "sha256": "9314fe22e3d43db5f790c58a12c0e7ecb51e9c90b41a024211dfccb68ff33545"
     }
   ],
   "permissions": {
@@ -58,8 +58,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-governance-work",
-        "version": "1.1.4",
-        "digest": "e904736a97e20db815a96de05ffa702beb09c1b4ae95b26c15df6e66f6d35bea"
+        "version": "1.1.5",
+        "digest": "28581652469e609e13f12a98aae9a5a15310ff5d7dc8b5deafa3bdc477074747"
       },
       "depends_on": [],
       "inputs": {

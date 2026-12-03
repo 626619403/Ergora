@@ -114,7 +114,7 @@ The library path is host-side. The selected Agent receives the exact published M
 
 ```bash
 ergora workflow install-preset refactoring
-ergora workflow prepare-manifest ergora-refactoring-template 1.3.10 \
+ergora workflow prepare-manifest ergora-refactoring-template 1.3.11 \
   --grant examples/composition/refactoring/grant.json \
   --directory ./refactoring-manifest
 ```

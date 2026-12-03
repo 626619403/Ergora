@@ -114,7 +114,7 @@ ergora run development create my-project --definition task-definition.json --rev
 
 ```bash
 ergora workflow install-preset refactoring
-ergora workflow prepare-manifest ergora-refactoring-template 1.3.10 \
+ergora workflow prepare-manifest ergora-refactoring-template 1.3.11 \
   --grant examples/composition/refactoring/grant.json \
   --directory ./refactoring-manifest
 ```

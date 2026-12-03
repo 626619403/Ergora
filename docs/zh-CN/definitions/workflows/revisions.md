@@ -60,7 +60,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 ### 沿完整依赖链发布资源修订
 
-以治理组合的结构审查者为例，依赖发布顺序为：Agent `ergora-structure-reviewer` → `ergora-structure-review` → `ergora-delivery-review` → `ergora-governance-delivery` → 根 `ergora-governance-template@1.1.10`。大型变更使用相同内层定义并经 `ergora-large-change-delivery` → 根 `ergora-large-change-template@1.1.12`；训练提案的测量链为 Agent `ergora-measurement-reviewer` → `ergora-measurement-review` → `ergora-training-proposal`。每一层都必须使用依赖发布回执中的精确版本与摘要更新父引用。
+以治理组合的结构审查者为例，依赖发布顺序为：Agent `ergora-structure-reviewer` → `ergora-structure-review` → `ergora-delivery-review` → `ergora-governance-delivery` → 根 `ergora-governance-template@1.1.11`。大型变更使用相同内层定义并经 `ergora-large-change-delivery` → 根 `ergora-large-change-template@1.1.12`；训练提案的测量链为 Agent `ergora-measurement-reviewer` → `ergora-measurement-review` → `ergora-training-proposal`。每一层都必须使用依赖发布回执中的精确版本与摘要更新父引用。
 
 1. 从旧根先保存完整 manifest 与所需叶输入，保留原版本作为对照。各层添加材料时保留既有 `resources`；Skill 须包含入口文件、全部引用文件及必要空目录，普通未声明附件也可留在包内。
 2. 从 Agent 起步，逐一提高改动包的版本并按上述资源预览、显式接受、检查与发布流程操作。在父级将 `nodes[].ref` 更新为刚发布子级的完整 `kind/id/version/digest`，再发布父级，最后发布根。检查会拒绝未发布依赖或摘要不匹配；切勿编造预测摘要或修改旧索引。

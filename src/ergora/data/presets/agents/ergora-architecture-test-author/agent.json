@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-architecture-test-author",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Inspect validation seams, plan meaningful boundary checks or implement the assigned regression.",
   "roles": [
     "inspector",
@@ -29,7 +29,7 @@
       "id": "ergora-architecture-test-author-skill",
       "kind": "skill",
       "path": "skills/ergora-architecture-test-author",
-      "digest": "e70ad0107f45efa09242c8e56d409686881a4c9b77d2a91a91f50febadf680fe"
+      "digest": "1dcfa8cef20f30fa37dfc6487f55ccaf8b70d61a0a445ee6216c725e2b1277fd"
     }
   ],
   "invocation_minimum": {

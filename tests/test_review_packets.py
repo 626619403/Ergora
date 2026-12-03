@@ -43,6 +43,29 @@ def source(tmp_path):
     return make_packet_source(tmp_path)
 
 
+def test_review_hotspots_cli_reads_the_exact_packet(source, tmp_path, capsys):
+    repository, _, options = source
+    target = repository / "src/train.py"
+    target.write_bytes(b"def choose_step(flag):\n    if flag:\n        return 1\n    return 0\n")
+    git(repository, "add", "src/train.py")
+    candidate = commit(repository, "add one branch")
+    packet = tmp_path / "hotspot-packet"
+    receipt = review_packets.prepare(repository, destination=packet, **{**options, "head": candidate})
+    original = (packet / "packet.json").read_bytes()
+
+    command = ["run", "review", "hotspots", str(packet), "--sha256"]
+    assert cli.main([*command, receipt["packet_sha256"]]) == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+    assert len(output.encode("utf-8")) <= 2048
+    assert report["packet_sha256"] == receipt["packet_sha256"]
+    assert report["authority_effect"] == "none" and report["language_scope"] == "python-only"
+    assert any(item["path"] == "src/train.py" and item["qualname"] == "choose_step"
+               for item in report["hotspots"])
+    assert (packet / "packet.json").read_bytes() == original
+    assert cli.main([*command, "0" * 64]) == 2
+
+
 @pytest.mark.parametrize("domain", ["pretraining", "posttraining"])
 def test_source_bound_domain_input_preserves_complete_material_and_frozen_ancestors(source, review_manifest, tmp_path,
                                                                                   monkeypatch, capsys, domain):

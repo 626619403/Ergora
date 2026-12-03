@@ -600,6 +600,14 @@ def _ref_key(reference: dict) -> tuple[str, ...]:
     return tuple(reference[key] for key in ("kind", "id", "version", "digest"))
 
 
+def bundle_references(composition: dict) -> tuple[dict, ...]:
+    """Return exact definition references in dependency-first publication order."""
+    instances = composition["instances"]
+    ordered = [item["ref"] for item in instances if item["kind"] == "agent"]
+    ordered += [item["ref"] for item in reversed(instances) if item["kind"] == "workflow"]
+    return tuple({_ref_key(ref): ref for ref in ordered}.values())
+
+
 def _materials(inherited: list[dict], document: dict, kind: str, path: str) -> list[dict]:
     """Merge only the structural chain; preserve every origin even on deduplication."""
     result = deepcopy(inherited)
@@ -1198,7 +1206,7 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include
     """One complete-tree verifier for a static graph and its prepared leaf inputs."""
     source = source.expanduser().absolute()
     before = inventory_tree(source, label="Composition bundle", max_directories=1000, max_depth=48)
-    digest, files, _ = before
+    digest, files, directories = before
     filename = "request.json" if leaf_input else "manifest.json"
     required = {filename, "composition.json", *(["task.txt", "prompt.txt"] if leaf_input else [])}
     if not required.issubset(files):
@@ -1240,7 +1248,7 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include
         raise ValueError("Composition bundle changed during verification; retry a stable directory")
     return {"digest": digest, "request" if leaf_input else "manifest": request, "path": str(source),
             **({"composition": composition} if material else {}),
-            **({"inventory": files} if include_inventory else {}),
+            **({"inventory": files, "directories": directories} if include_inventory else {}),
             **({"prompt": prompt.decode("utf-8")} if material and leaf_input and prompt is not None else {})}
 
 
@@ -1250,7 +1258,7 @@ def inspect_input(source: Path, *, material: bool = False) -> dict:
 
 
 def inspect_manifest(source: Path, *, material: bool = False, include_inventory: bool = False) -> dict:
-    """Verify a complete static graph and optionally return its verified file inventory."""
+    """Verify a complete static graph and optionally return its verified files and directories."""
     return _inspect_snapshot(source, leaf_input=False, material=material, include_inventory=include_inventory)
 
 
@@ -1294,15 +1302,7 @@ def _prepare_bundle(root: Path, composition: dict, destination: Path, documents:
         assets.mkdir(parents=True, mode=0o700)
         for name, content in {"composition.json": _encoded(composition), **documents}.items():
             (staged / name).write_bytes(content)
-        # Agents first, then children before parents. Repeated instances keep their own paths in composition.json.
-        instances = [item for item in composition["instances"] if item["kind"] == "agent"]
-        instances += [item for item in reversed(composition["instances"]) if item["kind"] == "workflow"]
-        copied = set()
-        for item in instances:
-            reference = item["ref"]
-            key = (reference["kind"], reference["id"], reference["version"], reference["digest"])
-            if key in copied:
-                continue
+        for reference in bundle_references(composition):
             source = agent_definitions.library(root) if reference["kind"] == "agent" else library(root)
             target = agent_definitions.library(assets) if reference["kind"] == "agent" else library(assets)
             original = source.get(reference["id"], reference["version"])
@@ -1311,7 +1311,6 @@ def _prepare_bundle(root: Path, composition: dict, destination: Path, documents:
             imported = target.import_bundle(Path(original["path"]))
             if imported["digest"] != reference["digest"]:
                 raise ValueError("Composition definition changed while copying its input")
-            copied.add(key)
             # This private staging library has one writer; locks are not published input assets.
             (assets / f".{target.kind}-definitions.lock").unlink()
             inventory_tree(staged, label="Composition bundle", max_directories=1000, max_depth=48)

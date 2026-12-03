@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-security-reviewer",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Review changed trust and permission boundaries through reachable abuse paths.",
   "roles": [
     "reviewer"
@@ -26,7 +26,7 @@
       "id": "ergora-security-reviewer-skill",
       "kind": "skill",
       "path": "skills/ergora-security-reviewer",
-      "digest": "a444031e667c18675e4e0c12756167a0f01f9472ab60746a8e2a4ff023575b8c"
+      "digest": "afab338bef9fbde355c0a2bfd10f5e45bf0717ed3752c47a652beebfbf1d0a19"
     }
   ],
   "invocation_minimum": {

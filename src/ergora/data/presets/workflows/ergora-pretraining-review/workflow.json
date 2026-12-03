@@ -1,20 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-pretraining-review",
-  "version": "1.1.9",
+  "version": "1.1.10",
   "description": "General three-way engineering plus pretraining specialist review, explicit all-join.",
   "resources": [
     {
       "id": "ergora-pretraining-review-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "5729a5e94b82ba9ab1126bf5ef1f9a0cb67f17f6cec0f4fed5fd201573e072f9"
-    },
-    {
-      "id": "ergora-review-backends-skill",
-      "kind": "skill",
-      "path": "skills/ergora-review-backends",
-      "digest": "05cf4cbad8ec9a6971b0695c7c48611566bd17e4581e164a8bce5647092cd6f3"
+      "sha256": "1a3c543acfaa75138fb78788af2749b9017fd642979880c77cecac13a2c6cb86"
     }
   ],
   "permissions": {

@@ -690,16 +690,19 @@ class _GraphRun:
             else:
                 self.publish_route_record(packaging.REQUEST, self.packaging_request)
         limit = self.receipt['max_prompt_bytes']
-        task_bytes = _bounded_json(task, limit)
-        request, _ = workflows.compile_input(self.composition, path, task_bytes, limit, input_origin='workflow-port')
         mode = self.receipt.get('mode', 'text-only')
         options = {}
         _apply_leaf_binding_options(self.receipt, path, options)
-        runs.preflight_graph_leaf(
-            node, self.codex_config, binding=options.get('binding_override'),
-            allow_provider_switch=bool(options.get('allow_provider_switch')), mode=mode,
-            prompt_bytes=request['prompt_bytes'],
-        )
+        try:
+            task_bytes = _bounded_json(task, limit)
+            request, _ = workflows.compile_input(self.composition, path, task_bytes, limit, input_origin='workflow-port')
+            runs.preflight_graph_leaf(
+                node, self.codex_config, binding=options.get('binding_override'),
+                allow_provider_switch=bool(options.get('allow_provider_switch')), mode=mode,
+                prompt_bytes=request['prompt_bytes'],
+            )
+        finally:
+            self.check_active()
         source = self.directory / f"input-{len(self.receipt['leaves']) + 1}"
         if self.unreserved is None:
             prepared = workflows.prepare_input_from_manifest(self.directory/'manifest', path,

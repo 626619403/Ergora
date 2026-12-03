@@ -7,6 +7,7 @@ import selectors
 import time
 import uuid
 from collections import deque
+from io import StringIO
 from itertools import pairwise
 from pathlib import Path
 from threading import Thread
@@ -411,7 +412,9 @@ def receipt(state, document, request, folder):
         if not rollout.is_relative_to(home) or rollout.resolve(strict=True) != rollout:
             raise ValueError('Original native rollout lies outside its selected home')
         raw = native_sources.artifact(rollout.parent, rollout.name, _MAX_WIRE, confirm_durable=True)
-        records = [parse_json(line, 'Original Codex rollout record', finite=True) for line in raw.decode('utf-8').splitlines()]
+        # Native JSONL uses LF framing; Unicode separators can occur inside JSON strings.
+        lines = StringIO(raw.decode('utf-8'), newline='\n')
+        records = [parse_json(line, 'Original Codex rollout record', finite=True) for line in lines]
         threads = [entry['payload'].get('id') for entry in records if entry['type'] == 'session_meta']
         if threads != [owner['thread_id']]:
             raise ValueError('Original App Server rollout thread differs from the send attempt')

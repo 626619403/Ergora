@@ -1,20 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-posttraining-review",
-  "version": "1.1.9",
+  "version": "1.1.10",
   "description": "General three-way engineering plus posttraining specialist review, explicit all-join.",
   "resources": [
     {
       "id": "ergora-posttraining-review-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "162e0ee17f3950e010962308224962e3ffa98c426c7b120163b7e8843d6caa25"
-    },
-    {
-      "id": "ergora-review-backends-skill",
-      "kind": "skill",
-      "path": "skills/ergora-review-backends",
-      "digest": "05cf4cbad8ec9a6971b0695c7c48611566bd17e4581e164a8bce5647092cd6f3"
+      "sha256": "4919c0d5eb6f08d09e4cad7e6a8a85e163a4adcf13b5771e9c2f7daa4b63489c"
     }
   ],
   "permissions": {

@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "id": "ergora-orthogonal-review",
+  "version": "1.0.0",
+  "description": "Gather four orthogonal engineering reviews (macro architecture, micro code quality, behavioral correctness, and test quality) of the same exact candidate.",
+  "resources": [
+    {
+      "id": "ergora-orthogonal-review-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "26039b9c9fd3a5fc73c0bac0956cd3f995dd1ea428e6a99eddd3c8e9591b22e7"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "architecture",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-architecture-reviewer",
+        "version": "1.0.0",
+        "digest": "d09709c056d28e6ff6eee65b0ac6f597edbaa9961880666d629a0dc5226dc18e"
+      },
+      "role": "reviewer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      },
+      "review_requirement": "required"
+    },
+    {
+      "id": "code-quality",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-code-quality-reviewer",
+        "version": "1.0.0",
+        "digest": "6a68d1aeca684d175fc1b92ef6a16fb311aa53475e13302f83a658dfaa024944"
+      },
+      "role": "reviewer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      },
+      "review_requirement": "required"
+    },
+    {
+      "id": "correctness",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-correctness-quality-reviewer",
+        "version": "1.0.0",
+        "digest": "a578075aadd6e3af8ce1f55244311bd552466652edf43f5ac2cadd2f537d962d"
+      },
+      "role": "reviewer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      },
+      "review_requirement": "required"
+    },
+    {
+      "id": "test-quality",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-test-quality-reviewer",
+        "version": "1.0.0",
+        "digest": "02f486f86cf5dd7fc5cf231ec9300658a53534f14f31864d13fed58358c7164a"
+      },
+      "role": "reviewer",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      },
+      "review_requirement": "required"
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "architecture",
+        "code-quality",
+        "correctness",
+        "test-quality"
+      ]
+    }
+  ]
+}

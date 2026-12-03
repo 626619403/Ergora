@@ -8,7 +8,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -35,12 +35,17 @@ from ergora.storage.assets import canonical_sha256, parse_json
 from ergora.storage.state import State, now
 
 _SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
-_ADVISORY_BLOCK_RE = re.compile(
-    r"```(advisory[-_]?blocker[-_]?handoffs|blocker[-_]?handoffs|json)[ \t]*\r?\n(.*?)```",
-    re.IGNORECASE | re.DOTALL,
+_ADVISORY_OPEN_RE = re.compile(
+    r"^```(advisory[-_]?blocker[-_]?handoffs|blocker[-_]?handoffs|json)[ \t]*\r?$",
+    re.IGNORECASE | re.MULTILINE,
 )
+_ADVISORY_CLOSE_RE = re.compile(r"^```[ \t]*\r?$", re.MULTILINE)
 _MAX_ADVISORY_BLOCK_BYTES = 16_384
 _MAX_ADVISORY_ITEMS_PER_LEAF = 16
+_REQUIRED_ADVISORY_KEYS = frozenset({"blocker", "suggested_direction", "evidence_ref"})
+_EVIDENCE_REF_KEYS = frozenset({"producer_leaf", "leaf", "run", "run_id", "round", "local_id", "id"})
+_MAX_EVIDENCE_REF_CHARS = 256
+_MAX_EVIDENCE_REF_PART_CHARS = 128
 _OPERATOR_TASK_LABEL = "Operator supplied task (workflow ports have not been executed):"
 
 
@@ -455,26 +460,107 @@ def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _is_advisory_candidate_dict(item: object) -> bool:
+    return isinstance(item, dict) and _REQUIRED_ADVISORY_KEYS.issubset(item)
+
+
+def _advisory_candidates_from_parsed(parsed: Any, fence_tag: str) -> list[dict[str, Any]]:
+    if isinstance(parsed, list):
+        if fence_tag != "json":
+            return [item for item in parsed if isinstance(item, dict)]
+        if parsed and all(_is_advisory_candidate_dict(item) for item in parsed):
+            return parsed
+        return []
+    if isinstance(parsed, dict):
+        nested = parsed.get("advisory_blocker_handoffs")
+        if not isinstance(nested, list):
+            nested = parsed.get("blocker_handoffs")
+        if isinstance(nested, list):
+            return [item for item in nested if isinstance(item, dict)]
+    return []
+
+
+def _iter_advisory_fence_blocks(text: str) -> Iterator[tuple[str, str]]:
+    pos = 0
+    while True:
+        opened = _ADVISORY_OPEN_RE.search(text, pos)
+        if opened is None or not text.startswith("\n", opened.end()):
+            return
+        body_start = opened.end() + 1
+        closed = _ADVISORY_CLOSE_RE.search(text, body_start)
+        if closed is None:
+            return
+        yield opened.group(1), text[body_start:closed.start()]
+        pos = closed.end()
+
+
 def _extract_advisory_candidates_from_text(text: str | None) -> list[dict[str, Any]]:
     if not isinstance(text, str) or not text.strip():
         return []
     candidates: list[dict[str, Any]] = []
-    for match in _ADVISORY_BLOCK_RE.finditer(text):
-        fence_tag = match.group(1).lower()
-        raw_block = match.group(2).strip()
-        if not raw_block or len(raw_block.encode("utf-8")) > _MAX_ADVISORY_BLOCK_BYTES:
-            continue
+    for raw_tag, raw_body in _iter_advisory_fence_blocks(text):
+        fence_tag = raw_tag.lower()
+        raw_block = raw_body.strip()
         try:
+            if not raw_block or len(raw_block.encode("utf-8")) > _MAX_ADVISORY_BLOCK_BYTES:
+                continue
             parsed = parse_json(raw_block, "Advisory blocker handoffs", finite=True, bounded=True)
         except (ValueError, RecursionError):
             continue
-        if isinstance(parsed, list) and fence_tag != "json":
-            candidates.extend(item for item in parsed if isinstance(item, dict))
-        elif isinstance(parsed, dict):
-            nested = parsed.get("advisory_blocker_handoffs") or parsed.get("blocker_handoffs")
-            if isinstance(nested, list):
-                candidates.extend(item for item in nested if isinstance(item, dict))
+        candidates.extend(_advisory_candidates_from_parsed(parsed, fence_tag))
     return candidates
+
+
+def _has_ascii_control(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def _extract_ref_str_field(raw_ref: dict[str, Any], primary: str, alias: str) -> str | None:
+    has_primary, has_alias = primary in raw_ref, alias in raw_ref
+    if not has_primary and not has_alias:
+        return None
+    if has_primary and has_alias and raw_ref[primary] != raw_ref[alias]:
+        return None
+    val = raw_ref[primary] if has_primary else raw_ref[alias]
+    if not isinstance(val, str) or _has_ascii_control(val):
+        return None
+    cleaned = val.strip()
+    if not cleaned or len(cleaned) > _MAX_EVIDENCE_REF_PART_CHARS:
+        return None
+    return cleaned
+
+
+def _extract_ref_round_field(raw_ref: dict[str, Any]) -> str | None:
+    if "round" not in raw_ref:
+        return None
+    val = raw_ref["round"]
+    if type(val) is int:
+        return str(val) if 1 <= val <= 10_000 else None
+    if isinstance(val, str) and not _has_ascii_control(val):
+        cleaned = val.strip()
+        if cleaned and len(cleaned) <= 32 and cleaned.isascii() and cleaned.isdigit():
+            parsed = int(cleaned)
+            if 1 <= parsed <= 10_000:
+                return str(parsed)
+    return None
+
+
+def _normalize_evidence_ref(raw_ref: object) -> str | None:
+    if isinstance(raw_ref, str):
+        if _has_ascii_control(raw_ref):
+            return None
+        cleaned = raw_ref.strip()
+        return cleaned if cleaned and len(cleaned) <= _MAX_EVIDENCE_REF_CHARS else None
+    if not isinstance(raw_ref, dict) or not raw_ref or not (raw_ref.keys() <= _EVIDENCE_REF_KEYS):
+        return None
+    producer = _extract_ref_str_field(raw_ref, "producer_leaf", "leaf")
+    run_ref = _extract_ref_str_field(raw_ref, "run", "run_id")
+    round_ref = _extract_ref_round_field(raw_ref)
+    local_id = _extract_ref_str_field(raw_ref, "local_id", "id")
+    if producer is None or run_ref is None or round_ref is None or local_id is None:
+        return None
+    canonical = f"{producer}@{run_ref}/{round_ref}:{local_id}"
+    return canonical if len(canonical) <= _MAX_EVIDENCE_REF_CHARS else None
 
 
 def _normalize_extracted_advisory_items(
@@ -488,24 +574,26 @@ def _normalize_extracted_advisory_items(
     for raw in raw_items:
         if len(result) >= _MAX_ADVISORY_ITEMS_PER_LEAF:
             break
-        if not all(
-            isinstance(raw.get(key), str) and raw[key].strip()
-            for key in ("blocker", "suggested_direction", "evidence_ref")
+        blocker = raw.get("blocker")
+        direction = raw.get("suggested_direction")
+        needed = raw.get("needed_result")
+        if (
+            not isinstance(blocker, str) or not blocker.strip() or "\x00" in blocker
+            or not isinstance(direction, str) or not direction.strip() or "\x00" in direction
+            or (needed is not None and (not isinstance(needed, str) or "\x00" in needed))
         ):
             continue
-        if any(
-            isinstance(raw.get(key), str) and "\x00" in raw[key]
-            for key in ("blocker", "suggested_direction", "needed_result", "evidence_ref")
-        ):
+        evidence_ref = _normalize_evidence_ref(raw.get("evidence_ref"))
+        if evidence_ref is None:
             continue
         item = _store.build_advisory_blocker_item(
             producer_leaf=producer_leaf,
             attempt=attempt,
             round_num=round_num,
-            payload=raw,
+            payload={**raw, "evidence_ref": evidence_ref},
             source="current_round",
         )
-        if item["id"] not in seen:
+        if item is not None and item["id"] not in seen:
             seen.add(item["id"])
             result.append(item)
     return result
@@ -1121,7 +1209,13 @@ def _verify_frozen_flow_map_bindings(composition: dict[str, Any], leaves: list[d
     producers = agent_graphs.flow_map_producers(nodes)
     for leaf in leaves:
         path = leaf["path"]
-        frozen_port = nodes[path].get("required_flow_map")
+        frozen_leaf = nodes.get(path)
+        if frozen_leaf is None or frozen_leaf["kind"] != "agent":
+            raise FlowMapBlockError(
+                f"Autopilot leaf {path} is not an Agent leaf in the frozen manifest",
+                reason="unverified-producer",
+            )
+        frozen_port = frozen_leaf.get("required_flow_map")
         frozen_producer = producers.get(path)
         if (leaf.get("required_flow_map"), leaf.get("flow_map_producer")) != (frozen_port, frozen_producer):
             raise FlowMapBlockError(

@@ -4078,6 +4078,7 @@ def test_unsuccessful_calls_are_visible_in_cli_and_durable_record(prepared, monk
 @pytest.mark.parametrize('case', ['success', 'missing', 'omitted', 'null-response', 'baseline', 'source',
                                   'lone-surrogate', 'identity-newline', 'source-newline',
                                   'oversize', 'oversize-prompt', 'oversize-measurement', 'backend-oversize-measurement',
+                                  'backend-oversize-measurement-stop',
                                   'missing-profile-result', 'mismatched-profile-result', 'mismatched-kernel-result',
                                   'stop-profile-result',
                                   pytest.param('resume-success', marks=pytest.mark.skipif(
@@ -4161,7 +4162,7 @@ elif stage == 'measurement':
     value['decision'] = 'request-changes'
 elif case == 'oversize-measurement' and stage in ('profile', 'kernel'):
     value['artifacts']['response'] = stage[0] * 255000
-elif case == 'backend-oversize-measurement' and stage in ('profile', 'kernel'):
+elif case.startswith('backend-oversize-measurement') and stage in ('profile', 'kernel'):
     value['artifacts']['response'] = stage[0] * 100000
 if proto == 'agy':
     cid = 'conv-' + stage
@@ -4208,6 +4209,15 @@ else:
     profile_result = case in ('missing-profile-result', 'mismatched-profile-result', 'resume-profile-result',
                               'stop-profile-result')
     stopped = tmp_path / 'stop-after-original-profile-block'
+    if case == 'backend-oversize-measurement-stop':
+        preflight = agent_runs.preflight_graph_leaf
+
+        def stop_at_backend_admission(leaf, *args, **kwargs):
+            if leaf['path'] == 'root/measurement/review' and (kwargs.get('prompt_bytes') or 0) > 190_000:
+                stopped.touch()
+            return preflight(leaf, *args, **kwargs)
+
+        monkeypatch.setattr(agent_runs, 'preflight_graph_leaf', stop_at_backend_admission)
     agent_task = graphs._GraphRun.agent_task
     record_block = graphs._GraphRun.record_flow_map_block
     blocked_while_design_running = []
@@ -4383,10 +4393,13 @@ else:
                 assert attempt['original_run']['result']['state'] == state_expected
         assert forbidden.isdisjoint(leaves)
         assert len(list(destination.glob('input-*'))) == len(leaves)
-    elif case in ('oversize-measurement', 'backend-oversize-measurement'):
-        assert receipt['status'] == 'failed' and 'outputs' not in receipt
+    elif case in ('oversize-measurement', 'backend-oversize-measurement', 'backend-oversize-measurement-stop'):
+        expected = 'cancelled' if case == 'backend-oversize-measurement-stop' else 'failed'
+        assert receipt['status'] == expected and 'outputs' not in receipt
         if case == 'oversize-measurement':
             assert receipt['error'] == 'Complete workflow data exceeds 500000 bytes'
+        elif case == 'backend-oversize-measurement-stop':
+            assert receipt['error'] == 'Workflow interrupted'
         else:
             assert 'Antigravity text-only compiled prompt' in receipt['error']
             assert '190,000-byte limit' in receipt['error']

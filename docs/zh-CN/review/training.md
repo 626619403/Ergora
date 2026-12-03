@@ -19,7 +19,7 @@
 
 默认使用 Codex gpt-6.2-sol high；逐实例覆盖必须满足[定义最低要求](../definitions/agents.md)。建议执行者与审查者使用不同后端；回退至同一后端时，须记录原因、独立会话与覆盖情况。模型之间的一致意见不能替代可信检查。
 
-使用对应预设安装返回的完整 `root` 引用准备 manifest。根工作流共享的[审查后端 Skill](../../../src/ergora/data/presets/workflows/ergora-pretraining-review/skills/ergora-review-backends/SKILL.md) 会被全部四个叶节点继承，用于区分 Ergora 结构化调用、原生 Codex / Claude Code 命令、公开插件 / 自定义 CI 以及厂商托管审查。选择后端或安装预设不会自动安装 CLI、开通订阅服务或发布 PR / MR 评论。
+使用对应预设安装返回的完整 `root` 引用准备 manifest。全部四个叶节点继承根工作流共享的报告与完成前核验合同，同时保留各自 Agent 的 Skill。选择后端或安装预设不会自动安装 CLI、开通订阅服务或发布 PR / MR 评论。
 
 ## 准备完整的本地输入
 

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "ergora-correctness-quality-reviewer",
+  "version": "1.0.0",
+  "description": "Review behavioral correctness, spec compliance, concurrency, atomic durability, and fail-closed security boundaries.",
+  "roles": [
+    "reviewer"
+  ],
+  "specialties": [
+    "correctness-review",
+    "security-boundaries"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  },
+  "resources": [
+    {
+      "id": "ergora-correctness-quality-reviewer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "fe53a7062131135be59c2127367791c2302e9919d8ad0ebd917ff7e61d12b8eb"
+    },
+    {
+      "id": "ergora-correctness-quality-reviewer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-correctness-quality-reviewer",
+      "digest": "1e900fa2b7a2a7b5234710059d79296a2eaa3672ffe45e025cf3a1cfa1fae3e3"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  }
+}

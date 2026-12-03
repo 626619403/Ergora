@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-specialist-measurement-review",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Independent measurement and proposal-readiness review for the specialist training-optimization proposal graph.",
   "resources": [
     {
       "id": "ergora-specialist-measurement-review-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "a5f05365fa00d6e1a4edcd131dbc9fa329f9b1012454ac7050d7b6e42db189a6"
+      "sha256": "f847019b075bcc9a0704c60c88118f0954aed00716cf425eb6a821e4f2e34636"
     }
   ],
   "permissions": {

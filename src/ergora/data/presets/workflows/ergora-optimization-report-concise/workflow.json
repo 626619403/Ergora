@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-optimization-report-concise",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Readonly explicitly selected concise optimization-report author with six-section evidence-linked template; collection, quality acceptance and adoption remain separately owned.",
   "resources": [
     {
@@ -40,8 +40,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-optimization-report-concise-author",
-        "version": "1.0.0",
-        "digest": "e5beeb0ef36f752d0487fd9d52c9565fad8d751cd969a792dbbf326736798050"
+        "version": "1.0.1",
+        "digest": "0cc614f425684fadeb6223afa31c9dcb4c137ac95e6d18dc244cc86125a3205e"
       },
       "role": "implementer",
       "depends_on": [],

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-opt-low-precision-proposal",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Limited readonly low precision proposal; complete optimization requires a shared training-proposal ancestor.",
   "resources": [
     {
       "id": "ergora-opt-low-precision-proposal-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "5145c7f5d263e95e459d4b569419cb77319f715c8fe06771aebc239507904da0"
+      "sha256": "d54018ad03f432faffd8bbd723731877139e9976935a1652140f0c11448fefe4"
     }
   ],
   "permissions": {

@@ -21,6 +21,7 @@ import ergora.configuration.registrations as registrations
 import ergora.configuration.routing as model_routing
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.bundles as definition_bundles
+import ergora.definitions.packages as workflow_packages
 import ergora.definitions.skills as skill_assets
 import ergora.definitions.workflows as workflow_definitions
 import ergora.development.application as tasks
@@ -160,6 +161,9 @@ def _register_review_parser(commands) -> None:
     source_read = operations.add_parser("read-source", help="Read and verify a complete saved PR/MR source offline")
     source_read.add_argument("directory", type=Path)
     source_read.add_argument("--sha256", help="Independently obtained source.json SHA256")
+    hotspots = operations.add_parser("hotspots", help="List changed Python branch hotspots in a review packet")
+    hotspots.add_argument("directory", type=Path)
+    hotspots.add_argument("--sha256", help="Expected review packet SHA-256")
     _register_review_request_parsers(operations)
 
 
@@ -486,6 +490,16 @@ def _register_composition_parser(commands) -> None:
     operations.add_parser("presets", help="List bundled domain recipes and their actual execution scope")
     preset = operations.add_parser("install-preset", help="Install a bundled workflow recipe")
     preset.add_argument("id", help="Recipe ID from workflow presets")
+    lock = operations.add_parser("lock", help="Write exact workflow dependencies")
+    lock.add_argument("id", nargs="?", help="Installed Workflow ID")
+    lock.add_argument("version", nargs="?", help="Exact Workflow version")
+    lock.add_argument("--grant", type=Path, help="JSON preview grant for an installed Workflow")
+    lock.add_argument("--preset", help="Bundled Workflow preset")
+    lock.add_argument("-o", "--output", type=Path, required=True, help="Dependency lock file")
+    sync = operations.add_parser("sync", help="Install locked workflow dependencies from local packages")
+    sync.add_argument("lockfile", type=Path)
+    sync.add_argument("--source", type=Path, help="Complete local composition manifest directory or ZIP")
+    sync.add_argument("--check", action="store_true", help="Check availability before installation")
     for name in ("check", "import"):
         operation = operations.add_parser(name)
         operation.add_argument("directory", type=Path)
@@ -1643,6 +1657,16 @@ def _handle_review_request(args) -> int:
 def _handle_review(args) -> int:
     import ergora.development.review.packets as review_packets
 
+    if args.operation == "hotspots":
+        from ergora.development.review import hotspots
+
+        material = review_packets.read(args.directory, sha256=args.sha256)
+        identity = {"packet_sha256": material["packet_sha256"]}
+        # Reserve the identity field, its separator and a Windows CRLF from print.
+        budget = hotspots.DEFAULT_MAX_OUTPUT_BYTES - len(hotspots.format_hotspots_json(identity).encode("utf-8")) - 1
+        report = hotspots.analyze_review_packet(material["packet"], max_output_bytes=budget)
+        print(hotspots.format_hotspots_json({**report, **identity}))
+        return 0
     if args.operation in ("prepare-input", "prepare-graph-task", "prepare-finding", "verify-input", "report"):
         return _handle_review_request(args)
     if args.operation in ("collect", "read-source"):
@@ -2237,6 +2261,18 @@ def _composition_check_input(args) -> dict:
     return agent_backends.attach_inference_routing(admission, mode=args.mode, codex_config=args.codex_config)
 
 
+def _composition_lock(args) -> dict:
+    if args.preset is not None:
+        if any(value is not None for value in (args.id, args.version, args.grant)):
+            raise ValueError("Select --preset or a Workflow ID, version and --grant")
+        return workflow_packages.write_preset_lock(args.preset, args.output)
+    if not args.id or not args.version or args.grant is None:
+        raise ValueError("Supply a Workflow ID, version and --grant, or select --preset")
+    return workflow_packages.write_lock(
+        resolve_home(args.home), args.id, args.version, definition_bundles.read_json(args.grant), args.output,
+    )
+
+
 def _composition_inspect_graph(args):
     from ergora.agents.graphs import inspect_graph
 
@@ -2266,6 +2302,10 @@ def _handle_composition(args) -> int:
     operations = {
         "presets": workflow_definitions.presets,
         "install-preset": lambda: workflow_definitions.install_preset(State(args.home), args.id),
+        "lock": lambda: _composition_lock(args),
+        "sync": lambda: workflow_packages.sync(
+            resolve_home(args.home), args.lockfile, source=args.source, check=args.check,
+        ),
         "check": lambda: workflow_definitions.inspect_bundle(args.directory, material=args.material),
         "plan-revisions": lambda: workflow_definitions.plan_revisions(
             resolve_home(args.home), definition_bundles.read_json(args.selection)),
@@ -2298,8 +2338,9 @@ def _handle_composition(args) -> int:
         "export": lambda: workflow_definitions.export(State(args.home), args.id, args.version, args.directory),
     }
     output = operations[args.operation]()
-    code = (0 if output["status"] == "succeeded" else 1) if args.operation == "run-input" else 0
-    return _emit(output, code)
+    failed = ((args.operation == "run-input" and output["status"] != "succeeded")
+              or (args.operation == "sync" and output["status"] == "missing"))
+    return _emit(output, int(failed))
 
 
 def _handle_agent_definition(args):

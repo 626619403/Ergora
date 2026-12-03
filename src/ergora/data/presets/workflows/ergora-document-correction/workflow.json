@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-document-correction",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "One explicit read-only project-document proposal; the original host owns preview, consent and application.",
   "resources": [
     {
       "id": "ergora-document-correction-skill",
       "kind": "skill",
       "path": "skills/ergora-document-correction",
-      "digest": "f91a2524a09f7059d2feef30b048f707a9b90b0732d63125001fbe5d7377ee1e"
+      "digest": "ced6c99f1e452760618d6454492ce21d4305d4503ef5653f09c9f9211c647461"
     }
   ],
   "permissions": {

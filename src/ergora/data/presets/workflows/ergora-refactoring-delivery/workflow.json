@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-refactoring-delivery",
-  "version": "1.2.10",
+  "version": "1.2.11",
   "description": "Use the original large-change six-stage owner with preparation, scoped refactoring and independent review.",
   "resources": [
     {
       "id": "ergora-refactoring-delivery-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "c02e13d5d3813c1a01319070f7de0bf5b2da8966c392f0dd7645f69db9bbbff7"
+      "sha256": "cf3a193fe10838660599ee7f18c470ffca2c60cf2a9f5f12866fee5283a8ef2e"
     }
   ],
   "permissions": {

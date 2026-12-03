@@ -68,7 +68,7 @@ PROPOSALS = {
         KERNEL_DESIGNER, role="kernel-tuner",
     ),
     "low-precision": Proposal(
-        "1.2.3", "5145c7f5d263e95e459d4b569419cb77319f715c8fe06771aebc239507904da0",
+        "1.2.4", "d54018ad03f432faffd8bbd723731877139e9976935a1652140f0c11448fefe4",
         _ref("agent", "ergora-opt-low-precision-expert", "1.1.1",
              "69e995fcb537441ee6cf51012bc2d40e83e44108d8e4eefd01e91d9422251110"),
         kernel_assessment=True,

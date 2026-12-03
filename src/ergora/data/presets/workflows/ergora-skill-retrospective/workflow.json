@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-skill-retrospective",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Source-bound Skill candidate author followed by complementary readonly evidence review; evaluation and adoption remain explicit.",
   "resources": [
     {
@@ -14,7 +14,7 @@
       "id": "ergora-retrospective-evidence-skill",
       "kind": "skill",
       "path": "skills/ergora-retrospective-evidence",
-      "digest": "bf019a00cb7720871dfda1461986500076b8c3dd2b839c9cde758dbf616153f2"
+      "digest": "de56ccccef6e532edc92ab2dc555e31f698755845066dfc22a1736f94f7f7f35"
     }
   ],
   "permissions": {

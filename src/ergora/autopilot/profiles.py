@@ -584,6 +584,17 @@ def _normalize_carryover_blocker(entry: Any) -> dict[str, Any]:
     direction = _require_str(entry.get("suggested_direction"), "inputs.carryover_blockers[].suggested_direction", max_len=256)
     needed = _optional_str(entry.get("needed_result"), "inputs.carryover_blockers[].needed_result", max_len=512, allow_newlines=True)
     evidence_ref = _require_str(entry.get("evidence_ref"), "inputs.carryover_blockers[].evidence_ref", max_len=256)
+    for field, text in (
+        ("blocker", blocker),
+        ("suggested_direction", direction),
+        ("needed_result", needed),
+        ("evidence_ref", evidence_ref),
+    ):
+        if text is not None:
+            try:
+                text.encode("utf-8")
+            except UnicodeEncodeError as error:
+                raise ValueError(f"inputs.carryover_blockers[].{field} must contain valid UTF-8 text") from error
     return {
         "producer_leaf": producer,
         "attempt": attempt,

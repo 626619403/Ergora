@@ -263,8 +263,12 @@ class DefinitionLibrary:
             path.replace(destination)
             fsync_directory(store)
 
-    def import_bundle(self, source: Path, *, expected_directories: list[str] | None = None) -> dict:
+    def import_bundle(
+        self, source: Path, *, expected_directories: list[str] | None = None, expected_digest: str | None = None,
+    ) -> dict:
         original = self.inspect_import(source)
+        if expected_digest is not None and original["digest"] != expected_digest:
+            raise ValueError(f"{self.label} source differs from the expected package digest")
         with tempfile.TemporaryDirectory(prefix=f".{self.kind}-import-", dir=self.root) as temporary:
             copy = Path(temporary) / "bundle"
             shutil.copytree(original["path"], copy, symlinks=True)
@@ -304,12 +308,19 @@ class DefinitionLibrary:
                     self._publish_index(self.store, index)
         return {**staged, "path": str(destination)}
 
-    def get(self, identity: str, version: str, *, material: bool = False) -> dict:
+    def lookup(self, identity: str, version: str, *, material: bool = False) -> dict | None:
+        """Return an exact published definition, distinguishing absence from invalid stored content."""
         self._check_store()
         if self.store.exists():
             digest = self._index()["definitions"].get(identity, {}).get(version)
             if digest is not None:
                 return self._get(identity, version, digest, material=material)
+        return None
+
+    def get(self, identity: str, version: str, *, material: bool = False) -> dict:
+        document = self.lookup(identity, version, material=material)
+        if document is not None:
+            return document
         raise ValueError(f"Unknown {self.label} definition: {identity}@{version}")
 
     def documents(self) -> list[dict]:

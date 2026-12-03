@@ -1238,7 +1238,7 @@ class TuiSession:
             return CommandResult(output=f"No recorded sessions for project {self.project!r}.")
         lines = [f"Recent sessions for {self.project}:"]
         for item in items:
-            lines.append(f"  - {item.get('session_id', '?')} ({item.get('status', '?')})")
+            lines.append(f"  - {item.get('id', '?')} ({item.get('status', '?')})")
         return CommandResult(output="\n".join(lines))
 
     def _cmd_console(self, _args: str) -> CommandResult:

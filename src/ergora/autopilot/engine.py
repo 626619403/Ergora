@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import ergora.agents.mcp as task_mcp
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
 from ergora.autopilot import _checkpoints, _dispatch, _events, _scheduler, _store, profiles
@@ -504,10 +505,38 @@ def _initial_advisory_blockers(config: dict[str, Any]) -> list[dict[str, Any]]:
             payload=entry,
             source="carryover",
         )
-        if item["id"] not in seen:
+        if item is not None and item["id"] not in seen:
             seen.add(item["id"])
             items.append(item)
     return items
+
+
+def _skill_attachment_diagnostics(
+    store_root: Path,
+    mode: str,
+    previewed: dict[str, Any],
+    routes: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    if mode != "text-only":
+        return []
+    by_path = {
+        str(item["path"]): item
+        for item in previewed.get("instances") or ()
+        if isinstance(item, dict) and item.get("kind") == "agent"
+    }
+    bundle_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    diagnostics: list[dict[str, Any]] = []
+    for route in routes:
+        leaf_path = route["path"]
+        compiled_leaf = by_path.get(leaf_path)
+        if compiled_leaf is None:
+            continue
+        attachments = task_mcp.uninlined_skill_attachments(store_root, compiled_leaf, bundle_cache=bundle_cache)
+        if attachments:
+            diagnostics.append(
+                task_mcp.text_only_skill_attachment_diagnostic(leaf_path, attachments, tool=route["tool"])
+            )
+    return diagnostics
 
 
 def _admit_evidence_trust(
@@ -609,11 +638,12 @@ def _prepare_start_admission(
         for leaf in effective_leaves if leaf["readonly_safe"]
         for path in leaf["permissions"]["read"]
     )
-    all_diagnostics = [
+    all_diagnostics: list[dict[str, Any]] = [
         *_dispatch.route_admission_diagnostics(config, routes),
         *coverage_diags,
         *flow_map_diags,
         *trust_diags,
+        *_skill_attachment_diagnostics(state.root, config["mode"], previewed, routes),
     ]
     admission = _store.admission_report(
         config,

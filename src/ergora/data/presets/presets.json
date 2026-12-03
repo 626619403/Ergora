@@ -785,6 +785,20 @@
         "ergora-delivery-review"
       ]
     },
+    "engineering-review-orthogonal": {
+      "description": "Readonly four-leaf orthogonal engineering review separating macro architecture, micro code quality, behavioral correctness, and test quality.",
+      "runtime": "review-leaves",
+      "root": "ergora-orthogonal-review",
+      "agents": [
+        "ergora-architecture-reviewer",
+        "ergora-code-quality-reviewer",
+        "ergora-correctness-quality-reviewer",
+        "ergora-test-quality-reviewer"
+      ],
+      "workflows": [
+        "ergora-orthogonal-review"
+      ]
+    },
     "document-correction": {
       "description": "Explicit source-bound lesson proposal for one existing project Markdown document; preview, consent and application remain separate host operations.",
       "runtime": "proposal-leaves",

@@ -1,0 +1,227 @@
+import errno
+import json
+import socket
+import stat
+import struct
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fixtures.workflow_support import child, definition, grant, write_bundle
+
+from ergora.definitions import packages, workflows
+from ergora.definitions.bundles import DefinitionLibrary
+from ergora.interfaces.cli import main
+from ergora.storage.assets import canonical_json_bytes
+from ergora.storage.state import State
+
+
+@pytest.fixture
+def reports(tmp_path):
+    state = State(tmp_path / "reports")
+    first = workflows.install_preset(state, "evidence-report")["root"]
+    second = workflows.install_preset(state, "optimization-report")["root"]
+    alias = tmp_path / "alias"
+    workflows.export(state, first["id"], first["version"], alias)
+    path = alias / "workflow.json"
+    doc = json.loads(path.read_bytes())
+    doc["id"] = "second-evidence-report"
+    path.write_bytes(canonical_json_bytes(doc))
+    imported = workflows.import_bundle(state, alias)
+    other = {"kind": "workflow", "id": doc["id"], "version": doc["version"], "digest": imported["digest"]}
+    nodes = [child("evidence", first), child("other-evidence", other), child("optimization", second)]
+    root = definition("paired-reports", [
+        *nodes, {"id": "gather", "join": "all", "depends_on": [node["id"] for node in nodes]},
+    ])
+    workflows.import_bundle(state, write_bundle(tmp_path / "paired", root))
+    manifest = tmp_path / "manifest"
+    workflows.prepare_manifest(state.root, root["id"], root["version"], grant(), manifest)
+    lock = tmp_path / "workflow-lock.json"
+    packages.write_lock(state.root, root["id"], root["version"], grant(), lock)
+    return lock, manifest
+
+
+def test_shipped_preset_lock_and_sync_without_a_database(tmp_path, capsys):
+    home = tmp_path / "control"
+    lock = tmp_path / "workflow-lock.json"
+    command = ["--home", str(home), "workflow"]
+    assert main([*command, "lock", "--preset", "evidence-report", "-o", str(lock)]) == 0
+    capsys.readouterr()
+    assert lock.is_file() and not home.exists()
+    assert main([*command, "sync", str(lock), "--check"]) == 0
+    observed = json.loads(capsys.readouterr().out)
+    assert observed["status"] == "ready" and len(observed["missing"]) == 2 and not home.exists()
+    assert main([*command, "sync", str(lock)]) == 0
+    observed = json.loads(capsys.readouterr().out)
+    assert len(observed["installed"]) == 2 and observed["execution_authorized"] is False
+    assert not (home / "ergora.sqlite3").exists()
+    assert main([*command, "sync", str(lock)]) == 0
+    assert json.loads(capsys.readouterr().out)["installed"] == []
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_offline_report_closure_installs_exact_shared_dependencies(tmp_path, reports, archive, monkeypatch):
+    lock, manifest = reports
+    manifest_doc = workflows.inspect_manifest(manifest, material=True)
+    expected = json.loads(lock.read_bytes())
+    packages_by_kind = {
+        kind: [record for record in expected["packages"] if record["ref"]["kind"] == kind]
+        for kind in ("agent", "workflow")
+    }
+    assert len(packages_by_kind["agent"]) == 2 and len(packages_by_kind["workflow"]) == 4
+    skills = [skill for item in packages_by_kind["agent"] for skill in item["skills"]]
+    shared = [skill for skill in skills if skill["name"] == "ergora-evidence-report"]
+    assert len(shared) == 2 and shared[0]["digest"] == shared[1]["digest"]
+    assert any(skill["name"] == "ergora-optimization-report" for skill in skills)
+    assert sum(item["kind"] == "agent" for item in manifest_doc["composition"]["instances"]) == 3
+
+    def blocked_network(*args, **kwargs):
+        pytest.fail("Offline workflow sync attempted a network connection")
+
+    monkeypatch.setattr(socket, "create_connection", blocked_network)
+    home = tmp_path / "cold"
+    assert packages.sync(home, lock, check=True)["status"] == "missing"
+    assert not home.exists()
+    source = manifest
+    if archive:
+        source = tmp_path / "manifest.zip"
+        with zipfile.ZipFile(source, mode="w", compression=zipfile.ZIP_DEFLATED) as packed:
+            for path in manifest.rglob("*"):
+                if path.is_file():
+                    packed.writestr(path.relative_to(manifest).as_posix(), path.read_bytes())
+    assert packages.sync(home, lock, source=source, check=True)["status"] == "ready"
+    assert not home.exists()
+    assert len(packages.sync(home, lock, source=source)["installed"]) == 6
+    assert packages.sync(home, lock)["installed"] == []
+    restored = workflows.preview(home, expected["root"]["id"], expected["root"]["version"], expected["grant"])
+    assert restored["preview_sha256"] == expected["preview_sha256"]
+    assert not (home / "ergora.sqlite3").exists()
+
+
+def test_sync_rejects_changed_closure_and_source_before_publication(tmp_path, reports, monkeypatch):
+    lock, manifest = reports
+    bad_lock = tmp_path / "bad-lock.json"
+    changed = json.loads(lock.read_bytes())
+    changed["packages"][0]["ref"]["digest"] = "0" * 64
+    bad_lock.write_bytes(canonical_json_bytes(changed))
+    home = tmp_path / "untouched"
+    with pytest.raises(ValueError, match="differ from the locked dependency closure"):
+        packages.sync(home, bad_lock, source=manifest)
+    assert not home.exists()
+
+    original_import = DefinitionLibrary.import_bundle
+
+    def change_before_import(library, source, *, expected_digest=None, **options):
+        if expected_digest is not None:
+            document = source / "agent.json"
+            changed_agent = json.loads(document.read_bytes())
+            changed_agent["description"] = "This package changed after the closure was verified."
+            document.write_bytes(canonical_json_bytes(changed_agent))
+        return original_import(library, source, expected_digest=expected_digest, **options)
+
+    monkeypatch.setattr(DefinitionLibrary, "import_bundle", change_before_import)
+    with pytest.raises(ValueError, match="expected package digest"):
+        packages.sync(home, lock, source=manifest)
+    assert not (home / "agent-definitions").exists()
+    assert not (home / "workflow-definitions").exists()
+
+
+@pytest.mark.parametrize("invalid", ["case-collision", "link", "executable", "windows-length"])
+def test_sync_rejects_nonportable_local_archives(tmp_path, reports, invalid, monkeypatch):
+    lock, _ = reports
+    source = tmp_path / "invalid.zip"
+    with zipfile.ZipFile(source, mode="w") as packed:
+        if invalid == "case-collision":
+            packed.writestr("assets/skill/SKILL.md", "one")
+            packed.writestr("assets/Skill/guide.md", "two")
+        elif invalid == "windows-length":
+            monkeypatch.setattr(packages, "os", SimpleNamespace(name="nt"))
+            packed.writestr(("directory-segment-is-long/" * 12) + "asset.txt", "fixture")
+        else:
+            entry = zipfile.ZipInfo("asset.txt")
+            entry.create_system = 3
+            entry.external_attr = ((stat.S_IFLNK | 0o644) if invalid == "link" else (stat.S_IFREG | 0o755)) << 16
+            packed.writestr(entry, "local artifact")
+    home = tmp_path / "untouched"
+    with pytest.raises(ValueError, match="path collision|ordinary portable|platform limit"):
+        packages.sync(home, lock, source=source)
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("compression", [None, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_sync_cli_rejects_malformed_or_empty_zip_without_leaking_scratch(tmp_path, capsys, compression):
+    home = tmp_path / "control"
+    lock = tmp_path / "workflow-lock.json"
+    source = tmp_path / "invalid.zip"
+    packages.write_preset_lock("evidence-report", lock)
+    with zipfile.ZipFile(source, "w") as archive:
+        if compression is not None:
+            archive.writestr("manifest.json", "{}" * 100, compress_type=compression)
+            member = archive.getinfo("manifest.json")
+    if compression is not None:
+        raw = bytearray(source.read_bytes())
+        name_bytes, extra_bytes = struct.unpack_from("<HH", raw, member.header_offset + 26)
+        start = member.header_offset + 30 + name_bytes + extra_bytes
+        end = start + member.compress_size
+        if compression == zipfile.ZIP_LZMA:
+            properties_bytes, = struct.unpack_from("<H", raw, start + 2)
+            start += 4 + properties_bytes
+        raw[start:end] = b"\xff" * (end - start)
+        source.write_bytes(raw)
+
+    assert main(["--home", str(home), "workflow", "sync", str(lock), "--source", str(source)]) == 2
+    observed = capsys.readouterr()
+    assert observed.out == ""
+    assert observed.err.startswith("ERROR: Invalid workflow package ZIP archive")
+    assert "Traceback" not in observed.err and "ergora-workflow-sync-" not in observed.err
+    assert not home.exists()
+
+
+def test_sync_cli_preserves_zip_extraction_write_failure(tmp_path, capsys, monkeypatch):
+    home = tmp_path / "control"
+    lock = tmp_path / "workflow-lock.json"
+    source = tmp_path / "input.zip"
+    packages.write_preset_lock("evidence-report", lock)
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("manifest.json", "{}")
+    open_path = Path.open
+
+    def fail_extract(path, mode="r", *args, **kwargs):
+        if mode == "xb" and path.parent.name == "archive":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_extract)
+    assert main(["--home", str(home), "workflow", "sync", str(lock), "--source", str(source)]) == 2
+    observed = capsys.readouterr()
+    assert observed.out == ""
+    assert "No space left on device" in observed.err
+    assert "Invalid workflow package ZIP archive" not in observed.err
+    assert not home.exists()
+
+
+def test_sync_rejects_empty_case_collisions_in_local_manifest(tmp_path, reports):
+    lock, manifest = reports
+    collision = manifest / "Assets"
+    if collision.exists():
+        pytest.skip("Requires a case-sensitive filesystem")
+    collision.mkdir()
+    home = tmp_path / "untouched"
+    with pytest.raises(ValueError, match="case-insensitive path collision"):
+        packages.sync(home, lock, source=manifest)
+    assert not home.exists()
+
+
+def test_sync_uses_the_preset_only_to_find_a_missing_source(tmp_path, reports):
+    lock, manifest = reports
+    document = json.loads(lock.read_bytes())
+    document["preset"] = "no-longer-shipped"
+    lock.write_bytes(canonical_json_bytes(document))
+
+    home = tmp_path / "control"
+    with pytest.raises(ValueError, match="Unknown bundled composition"):
+        packages.sync(home, lock)
+    assert not home.exists()
+    assert packages.sync(home, lock, source=manifest)["status"] == "installed"
+    assert packages.sync(home, lock, check=True)["status"] == "ready"

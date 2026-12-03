@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from typing import Any
 
 import ergora.definitions.bundles as definition_bundles
 from ergora._paths import DATA_ROOT
@@ -24,6 +25,154 @@ def check_available() -> None:
         raise ValueError("Task MCP scope creation currently requires Linux no-follow file descriptors; use WSL2")
     if importlib.util.find_spec("mcp") is None:
         raise ValueError("Task MCP requires the optional dependency: pip install 'ergora[task-mcp]'")
+
+
+def _verified_bundle_files(
+    store_root: Path,
+    ref: object,
+    cache: dict[tuple[str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    if not isinstance(ref, dict):
+        raise ValueError(f"Unsupported definition reference for Skill attachment lookup: {ref!r}")
+    kind = ref.get("kind")
+    digest_value = ref.get("digest")
+    if kind not in ("agent", "workflow") or not isinstance(digest_value, str):
+        raise ValueError(f"Unsupported definition reference for Skill attachment lookup: {ref!r}")
+    digest_rel = definition_bundles.relative_path(digest_value, "Skill attachment")
+    if len(digest_rel.parts) != 1:
+        raise ValueError(f"Invalid definition digest for Skill attachment lookup: {digest_value!r}")
+    key = (kind, digest_value)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    bundle = store_root / f"{kind}-definitions" / "objects" / digest_value
+    digest, files, _ = inventory_tree(bundle, label="Skill attachment", max_directories=500, max_depth=32)
+    if digest != digest_value:
+        raise ValueError("Skill attachment definition identity changed")
+    cache[key] = files
+    return files
+
+
+def _skill_attachment_paths(files: dict[str, Any], skill_path: str) -> list[str]:
+    prefix = definition_bundles.relative_path(skill_path, "Skill attachment").as_posix() + "/"
+    inlined = prefix + "SKILL.md"
+    if inlined not in files:
+        raise ValueError(f"Skill attachment lookup missing required SKILL.md: {inlined}")
+    return [name for name in files if name.startswith(prefix) and name != inlined]
+
+
+def _skill_resource_sources(resource: object) -> list[Any]:
+    if not isinstance(resource, dict):
+        raise ValueError(f"Invalid resource entry for Skill attachment lookup: {resource!r}")
+    if resource.get("kind") != "skill":
+        return []
+    sources = resource.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError(f"Skill resource is missing a valid sources list: {resource!r}")
+    return sources
+
+
+def _skill_origin_attachments(
+    root: Path,
+    origin: object,
+    cache: dict[tuple[str, str], dict[str, Any]],
+) -> list[str]:
+    if not isinstance(origin, dict):
+        raise ValueError(f"Invalid Skill attachment source entry: {origin!r}")
+    definition_ref = origin.get("definition")
+    skill_path = origin.get("path")
+    if not isinstance(definition_ref, dict) or not isinstance(skill_path, str):
+        raise ValueError(f"Invalid Skill attachment source metadata: {origin!r}")
+    files = _verified_bundle_files(root, definition_ref, cache)
+    return _skill_attachment_paths(files, skill_path)
+
+
+def uninlined_skill_attachments(
+    store_root: Path | str,
+    leaf: dict[str, Any],
+    *,
+    bundle_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> list[str]:
+    """Deterministically list non-inlined Skill attachment paths without Linux-only checks."""
+    if not isinstance(leaf, dict):
+        raise ValueError(f"Invalid leaf metadata for Skill attachment lookup: {leaf!r}")
+    resources = leaf.get("resources")
+    if resources is None:
+        return []
+    if not isinstance(resources, list):
+        raise ValueError(f"Invalid leaf resources for Skill attachment lookup: {resources!r}")
+    root = Path(store_root)
+    cache = bundle_cache if bundle_cache is not None else {}
+    attachments: set[str] = set()
+    for resource in resources:
+        for origin in _skill_resource_sources(resource):
+            attachments.update(_skill_origin_attachments(root, origin, cache))
+    return sorted(attachments)
+
+
+def text_only_skill_attachment_remediation(
+    tool: str,
+    *,
+    supported_modes: tuple[str, ...] | list[str] | None = None,
+    platform: str | None = None,
+) -> str:
+    """Return accurate backend- and OS-aware remediation for unreadable text-only Skill attachments."""
+    current_platform = sys.platform if platform is None else platform
+    label = tool.strip() if isinstance(tool, str) and tool.strip() else "the selected backend"
+    if supported_modes is None:
+        import ergora.agents.backends as agent_backends
+
+        try:
+            modes: tuple[str, ...] = agent_backends.supported_modes(label)
+        except ValueError:
+            modes = ()
+    else:
+        modes = tuple(supported_modes)
+    if current_platform != "linux":
+        if "task-mcp" in modes:
+            return (
+                "Inline required guidance into SKILL.md for portable text-only execution, "
+                "or run on Linux/WSL2 where attachment delivery modes are available."
+            )
+        return (
+            "Inline required guidance into SKILL.md for portable text-only execution, "
+            "or run on Linux/WSL2 with an attachment-capable backend such as codex or claude-code "
+            f"({label} does not expose fixed Skill attachments)."
+        )
+    if "task-mcp" in modes:
+        return (
+            f"Use --mode task-mcp with {label} on Linux to expose fixed Skill attachments, "
+            "or inline required guidance into SKILL.md for portable text-only execution."
+        )
+    return (
+        f"Inline required guidance into SKILL.md for portable text-only execution "
+        f"({label} does not expose fixed Skill attachments; use a Linux attachment-capable backend "
+        "such as codex or claude-code if attachments must remain external)."
+    )
+
+
+def text_only_skill_attachment_diagnostic(
+    leaf_path: str,
+    attachments: list[str],
+    *,
+    tool: str,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    """Build a non-blocking diagnostic entry for Skill attachments unreadable in text-only mode."""
+    shown = ", ".join(attachments[:6])
+    extra = f" (+{len(attachments) - 6} more)" if len(attachments) > 6 else ""
+    return {
+        "code": "text_only_unreadable_skill_attachments",
+        "severity": "warning",
+        "leaf": leaf_path,
+        "tool": tool,
+        "attachments": list(attachments),
+        "message": (
+            f"Leaf {leaf_path} in text-only mode cannot read {len(attachments)} uninlined "
+            f"Skill attachment(s): {shown}{extra}."
+        ),
+        "remediation": text_only_skill_attachment_remediation(tool, platform=platform),
+    }
 
 
 def _fixed_bytes(root: Path, name: str, expected: str, limit: int = 10_000_000) -> bytes:

@@ -12,9 +12,11 @@ from ergora._paths import DATA_ROOT
 from ergora.configuration import bindings as layer_bindings
 from ergora.configuration import catalog as components
 from ergora.runtime import processes
+from ergora.storage.assets import parse_json, read_regular_bytes
 from ergora.storage.state import State, file_lock, now
 
 FORGE_COMMIT = components.COMPONENTS["forgekernel"]["installation"]["commit"]
+_NATIVE_RESULT_LIMIT = 8_388_608
 
 
 def _source_identity(checkout: Path, deadline: float | None = None) -> tuple[str, bool]:
@@ -76,6 +78,14 @@ def get(state: State, project_id: str, run_id: str) -> dict:
     raise ValueError("Unknown kernel campaign in this project")
 
 
+def _read_native_result(output: Path) -> dict:
+    raw = read_regular_bytes(output / "stdout.txt", max_bytes=_NATIVE_RESULT_LIMIT)
+    native = parse_json(raw.decode("utf-8"), "ForgeKernel native result", finite=True, bounded=True)
+    if not isinstance(native, dict):
+        raise ValueError("ForgeKernel native result must be a JSON object")
+    return native
+
+
 def _call(state: State, project_id: str, document: dict, action: str, timeout: float,
           reconcile_reason: str | None = None, *, graph_revision: int | None = None, stop_requested=None,
           operation_id: str | None = None) -> dict:
@@ -119,7 +129,7 @@ def _call(state: State, project_id: str, document: dict, action: str, timeout: f
         request_path.write_text(json.dumps(request), encoding="utf-8", newline="\n")
         document.update(status="running", last_action=action, last_operation_id=operation, updated=now())
         _store(state, project_id, document)
-        evidence = {"action": action, "operation_id": operation}
+        evidence: dict[str, object] = {"action": action, "operation_id": operation}
         try:
             result = processes.run([binding["python"], str(DATA_ROOT / "drivers/forge.py"), str(request_path)],
                                    checkout, folder / operation, timeout, lock_fd=lock.fileno(), stop_requested=stop_requested,
@@ -128,7 +138,7 @@ def _call(state: State, project_id: str, document: dict, action: str, timeout: f
             with (Path(result["output"]) / "stderr.txt").open("rb") as diagnostics:
                 evidence["stderr_preview"] = diagnostics.read(4096).decode("utf-8", errors="replace")
             if result["status"] == "succeeded":
-                native = json.loads((Path(result["output"]) / "stdout.txt").read_text(encoding="utf-8"))
+                native = _read_native_result(Path(result["output"]))
                 document.update(campaign=native.get("campaign"), native=native,
                                 status="prepared" if action == "prepare" else "observed" if action in ("status", "plan") else "native_finished")
                 if native.get("native_returncode", 0) != 0:
@@ -138,7 +148,7 @@ def _call(state: State, project_id: str, document: dict, action: str, timeout: f
                 document["status"] = "outcome_unknown" if action in ("run", "prepare") else result["status"]
                 if document["status"] == "outcome_unknown":
                     document["requires_reconciliation"] = True
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             document.update(status="outcome_unknown" if action in ("run", "prepare") else "failed", error=str(error))
             if document["status"] == "outcome_unknown":
                 document["requires_reconciliation"] = True

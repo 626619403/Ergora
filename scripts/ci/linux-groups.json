@@ -64,7 +64,8 @@
       "tests/test_task_runtime.py",
       "tests/test_template_model_switching.py",
       "tests/test_training_cycle_controller.py",
-      "tests/test_workflow_definitions.py"
+      "tests/test_workflow_definitions.py",
+      "tests/test_workflow_packages.py"
     ],
     [
       "src/ergora/data/reference/platform/upstream/platform/tests/test_contracts.py",
@@ -81,6 +82,7 @@
       "tests/test_stage_timing.py",
       "tests/test_project_configuration.py",
       "tests/test_review_dag_runtime.py",
+      "tests/test_review_hotspots.py",
       "tests/test_review_packets.py",
       "tests/test_task_cancellation.py",
       "tests/test_task_inputs.py",

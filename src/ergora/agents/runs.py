@@ -341,6 +341,8 @@ def _readonly_evidence_chunks(raw: bytes) -> Iterator[bytes]:
             end = newline + 1
         while end < len(raw) and raw[end] & 0xC0 == 0x80:
             end -= 1
+        if end < len(raw) and raw[end - 1:end + 1] == b"\r\n" and end > offset + 1:
+            end -= 1
         yield raw[offset:end]
         offset = end
 
@@ -402,11 +404,23 @@ def check_input(state: State, project_id: str, source: Path, *, backend: str | N
                 allow_provider_switch: bool = False,
                 readonly_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> dict:
     """Current admission only: no model, server, run record or formal authorization."""
-    _, document = _admit_input(state, project_id, source, backend=backend, model=model, effort=effort,
+    prepared, document = _admit_input(state, project_id, source, backend=backend, model=model, effort=effort,
                                reason=reason, mode=mode, codex_config=codex_config, input_digest=input_digest,
                                use_project_bindings=use_project_bindings, routing_profile=routing_profile,
                                allow_provider_switch=allow_provider_switch)
     _admit_readonly_evidence(state, document, readonly_evidence)
+    if mode == "text-only":
+        leaf = next(
+            item for item in prepared["composition"]["instances"]
+            if item["path"] == prepared["request"]["instance"]
+        )
+        attachments = task_mcp.uninlined_skill_attachments(Path(prepared["path"]) / "assets", leaf)
+        if attachments:
+            document.setdefault("diagnostics", []).extend([
+                task_mcp.text_only_skill_attachment_diagnostic(
+                    leaf["path"], attachments, tool=str(document["binding"]["tool"]),
+                )
+            ])
     return document
 
 
