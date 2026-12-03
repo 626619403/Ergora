@@ -30,9 +30,15 @@ class DeepSeekHarnessBackend(AgentBackend):
         super().validate_binding(role, formal=formal)
         from urllib.parse import urlsplit
 
-        url = urlsplit(self.binding["base_url"])
-        if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment:
+        base_url = self.binding["base_url"]
+        if (not isinstance(base_url, str) or not base_url
+                or any(ch.isspace() or ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in base_url)):
+            raise ValueError("DeepSeek base_url requires HTTP(S), without whitespace or control characters")
+        url = urlsplit(base_url)
+        if (url.scheme not in ("http", "https") or not url.hostname
+                or url.username is not None or url.password is not None or url.query or url.fragment):
             raise ValueError("DeepSeek base_url requires HTTP(S), without credentials, query or fragment")
+        _ = url.port
 
     def check_invocation(self) -> None:
         if sys.platform != "linux":

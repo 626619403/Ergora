@@ -32,8 +32,8 @@ def tracker_identity(binding: dict) -> dict:
         if name in binding and (not isinstance(binding[name], str) or not re.fullmatch(pattern, binding[name])):
             raise ValueError('Invalid tracker configuration field: ' + name)
     api = binding.get('api_url', _APIS[provider])
-    if not isinstance(api, str) or not api or re.search(r'\s', api):
-        raise ValueError('Tracker API requires a nonempty URL without whitespace')
+    if not isinstance(api, str) or not api or re.search(r'[\s\x00-\x1f\x7f-\x9f]', api):
+        raise ValueError('Tracker API requires a nonempty URL without whitespace or control characters')
     api = api.rstrip('/')
     url = urlsplit(api)
     if (not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment

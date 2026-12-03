@@ -270,3 +270,51 @@ deepseek.main()
     assert native['finish_reason'] == 'completed' and native['session_id'] == identity['session_id']
     assert json.loads(native['final_response']) == expected
     assert json.loads((protocol / 'native-events.jsonl').read_text())['method'] == 'session.status'
+
+
+@pytest.mark.parametrize(
+    "bad_url,expected_pattern",
+    [
+        ("", r"reviewer binding at /base_url"),
+        (" https://api.example.com/v1", r"whitespace or control characters"),
+        ("https://api.example.com/v1 ", r"whitespace or control characters"),
+        ("https://api.example.com/a b", r"whitespace or control characters"),
+        ("https://api.example.com/v1\t", r"whitespace or control characters"),
+        ("https://api.example.com/v1\r\nX-Hdr: 1", r"whitespace or control characters"),
+        ("https://api.example.com/v1\u00a0", r"whitespace or control characters"),
+        ("https://api.example.com/v1\u2028", r"whitespace or control characters"),
+        ("https://api.example.com/v1\x00", r"reviewer binding at /base_url"),
+        ("https://api.example.com/v1\x01", r"whitespace or control characters"),
+        ("https://api.example.com/v1\x1f", r"whitespace or control characters"),
+        ("https://api.example.com/v1\x7f", r"whitespace or control characters"),
+        ("https://api.example.com/v1\x80", r"whitespace or control characters"),
+        ("https://api.example.com/v1\x85", r"whitespace or control characters"),
+        ("https://api.example.com/v1\x9f", r"whitespace or control characters"),
+        ("https://@api.example.com/v1", r"without credentials, query or fragment"),
+        ("https://:@api.example.com/v1", r"without credentials, query or fragment"),
+        ("https://user:@api.example.com/v1", r"without credentials, query or fragment"),
+        ("https://:pass@api.example.com/v1", r"without credentials, query or fragment"),
+        ("https://api.example.com:99999/v1", r"Port "),
+        ("https://api.example.com:abc/v1", r"Port "),
+        ("ftp://api.example.com/v1", r"without credentials, query or fragment"),
+        ("https://api.example.com/v1?k=v", r"without credentials, query or fragment"),
+        ("https://api.example.com/v1#frag", r"without credentials, query or fragment"),
+    ],
+)
+def test_deepseek_validate_binding_rejects_malformed_base_url(bad_url, expected_pattern):
+    adapter = agent_backends.for_binding({**binding(), "base_url": bad_url})
+    with pytest.raises(ValueError, match=expected_pattern):
+        adapter.validate_binding("reviewer")
+
+
+@pytest.mark.parametrize(
+    "valid_url",
+    [
+        "https://api.example.com/v1",
+        "https://api.example.com:8443/v1",
+        "http://127.0.0.1:8080/v1",
+    ],
+)
+def test_deepseek_validate_binding_accepts_clean_http_and_https_base_urls(valid_url):
+    adapter = agent_backends.for_binding({**binding(), "base_url": valid_url})
+    adapter.validate_binding("reviewer")

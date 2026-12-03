@@ -74,7 +74,7 @@ def check_origin_url(url: str) -> str:
     """Validate and normalize an A2A peer origin URL."""
     if not isinstance(url, str) or not url:
         raise ValueError("A2A peer URL must be a non-empty string")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in url):
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch.isspace() for ch in url):
         raise ValueError("A2A peer URL must not contain whitespace or control characters")
     if "?" in url or "#" in url:
         raise ValueError("A2A peer URL must be an origin without path, query, or fragment")
@@ -95,14 +95,13 @@ def check_origin_url(url: str) -> str:
 
 
 def validate_bearer_token(token: str) -> str:
-    """Validate an A2A bearer secret (32..1024 ASCII non-whitespace characters)."""
+    """Validate an A2A bearer secret (32..1024 printable ASCII non-whitespace characters)."""
     if (
         not isinstance(token, str)
         or not (_TOKEN_MIN_LEN <= len(token) <= _TOKEN_MAX_LEN)
-        or not token.isascii()
-        or any(ch.isspace() for ch in token)
+        or any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in token)
     ):
-        raise ValueError("A2A bearer token must be 32..1024 ASCII non-whitespace characters")
+        raise ValueError("A2A bearer token must be 32..1024 printable ASCII non-whitespace characters")
     return token
 
 

@@ -147,6 +147,60 @@ def test_url_token_strict_json_and_agent_card_security_validation():
     assert fake_task.merge_authorized is False
 
 
+@pytest.mark.parametrize(
+    "bad_origin",
+    [
+        " https://agents.example.com",
+        "https://agents.example.com ",
+        "https://agents.example.com\u00a0",
+        "https://agents.example.com\x00",
+        "https://agents.example.com\x1f",
+        "https://agents.example.com\x7f",
+        "https://agents.example.com\x80",
+        "https://agents.example.com\x85",
+        "https://agents.example.com\x9f",
+    ],
+)
+def test_check_origin_url_rejects_whitespace_and_c0_del_c1_controls(bad_origin: str) -> None:
+    with pytest.raises(ValueError, match="whitespace or control characters"):
+        a2a_client.check_origin_url(bad_origin)
+
+
+@pytest.mark.parametrize(
+    "bad_token",
+    [
+        "a" * 31 + "\x00",
+        "a" * 31 + "\x07",
+        "a" * 31 + "\x1b",
+        "a" * 31 + "\x1f",
+        "a" * 31 + "\x7f",
+        "a" * 31 + "\r",
+        "a" * 31 + "\n",
+        "a" * 31 + "\t",
+        "a" * 31 + " ",
+        "a" * 31 + "\x80",
+        "a" * 31 + "\x9f",
+        "a" * 31 + "é",
+    ],
+)
+def test_validate_bearer_token_rejects_non_printable_control_whitespace_and_non_ascii(bad_token: str) -> None:
+    with pytest.raises(ValueError, match="32..1024"):
+        a2a_client.validate_bearer_token(bad_token)
+
+
+@pytest.mark.parametrize(
+    "valid_token",
+    [
+        "!" * 32,
+        "~" * 32,
+        _TEST_TOKEN,
+        "A0!#$%&'*+-.^_`|~aZ9012345678901",
+    ],
+)
+def test_validate_bearer_token_accepts_printable_ascii_non_whitespace(valid_token: str) -> None:
+    assert a2a_client.validate_bearer_token(valid_token) == valid_token
+
+
 def test_local_peer_rejects_native_windows_before_binding(tmp_path, monkeypatch, capsys):
     config = a2a_codex_peer.CodexPeerConfig(workspace=tmp_path, bearer_token=_TEST_TOKEN)
     ready_file = tmp_path / "ready.json"

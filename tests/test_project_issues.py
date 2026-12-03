@@ -12,6 +12,7 @@ import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.configuration.registrations as registrations
 import ergora.issues.application as issues
+import ergora.issues.identity as issue_identity
 import ergora.operations.tools as tools
 from ergora.configuration import validation as contracts
 
@@ -149,3 +150,45 @@ def test_cli_http_and_descriptors_share_the_actual_read_use_case(source):
     check = next(item for item in tools.doctor(source.state, 'demo')['checks'] if item['layer'] == 'tracker')
     assert check['authentication'] == 'not_required' and check['connectivity'] == 'not_checked'
     assert len(source.calls) == before
+
+
+@pytest.mark.parametrize('provider,project', [('github', 'team/repo'), ('gitlab', 'team/sub/repo')])
+@pytest.mark.parametrize(
+    'bad_api_url',
+    [
+        '',
+        ' https://api.github.com',
+        'https://api.github.com ',
+        'https://api.github.com/a b',
+        'https://api.github.com\r\nX-Hdr: 1',
+        'https://api.github.com\t',
+        'https://api.github.com\u00a0',
+        'https://api.github.com\u2028',
+        'https://api.github.com\x00',
+        'https://api.github.com\x01',
+        'https://api.github.com\x1b',
+        'https://api.github.com\x1f',
+        'https://api.github.com\x7f',
+        'https://api.github.com\x80',
+        'https://api.github.com\x85',
+        'https://api.github.com\x9f',
+    ],
+)
+def test_tracker_identity_rejects_whitespace_and_control_characters(provider, project, bad_api_url):
+    with pytest.raises(ValueError, match='whitespace|control'):
+        issue_identity.tracker_identity({'tool': provider, 'project': project, 'api_url': bad_api_url})
+
+
+@pytest.mark.parametrize(
+    'binding,expected_api_url',
+    [
+        ({'tool': 'github', 'project': 'team/repo', 'api_url': 'https://api.github.com/'}, 'https://api.github.com'),
+        (
+            {'tool': 'gitlab', 'project': 'team/sub/repo', 'api_url': 'http://127.0.0.1:8080/api/v4/'},
+            'http://127.0.0.1:8080/api/v4',
+        ),
+    ],
+)
+def test_tracker_identity_accepts_clean_https_and_loopback_http_urls(binding, expected_api_url):
+    resolved = issue_identity.tracker_identity(binding)
+    assert resolved == {'provider': binding['tool'], 'api_url': expected_api_url, 'project': binding['project']}

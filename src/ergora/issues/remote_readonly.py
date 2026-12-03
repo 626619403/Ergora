@@ -52,12 +52,11 @@ def _validate_token_env(token_env: str | None) -> str | None:
 
 
 def _validate_api_url(api_url: str, *, allow_custom_api_url: bool) -> tuple[str, bool]:
-    if not isinstance(api_url, str) or not api_url.strip():
+    if not isinstance(api_url, str) or not api_url:
         raise ValueError("api_url must be a non-empty URL string")
-    raw_url = api_url.strip()
-    if any(ord(ch) < 32 or ch.isspace() for ch in raw_url):
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch.isspace() for ch in api_url):
         raise ValueError(f"api_url contains forbidden whitespace or control characters: {api_url!r}")
-    parsed = urlsplit(raw_url)
+    parsed = urlsplit(api_url)
     if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
         raise ValueError("api_url must not contain embedded credentials, query strings, or fragments")
     try:
@@ -79,7 +78,7 @@ def _validate_api_url(api_url: str, *, allow_custom_api_url: bool) -> tuple[str,
     elif not is_https and not is_loopback_http:
         raise ValueError("Custom GitHub API URL must use https:// (or http:// strictly on loopback)")
 
-    return raw_url.rstrip("/"), is_https
+    return api_url.rstrip("/"), is_https
 
 
 def build_readonly_binding(

@@ -593,6 +593,57 @@ class TestGitHubReadOnlyTool:
         with pytest.raises(ValueError, match="Invalid Git branch name"):
             tool.inspect_branch_refs("--upload-pack=evil")
 
+    @pytest.mark.parametrize(
+        "bad_api_url",
+        [
+            " https://api.github.com",
+            "https://api.github.com ",
+            "\thttps://api.github.com",
+            "https://api.github.com\t",
+            "\nhttps://api.github.com",
+            "https://api.github.com\r\n",
+            "https://api.github.com\r\nX-Hdr: 1",
+            "https://api.github.com/a b",
+            "https://api.github.com\u00a0",
+            "https://api.github.com\x00",
+            "https://api.github.com\x07",
+            "\x07https://api.github.com",
+            "https://api.github.com\x1f",
+            "https://api.github.com\x7f",
+            "https://api.github.com\x80",
+            "https://api.github.com\x85",
+            "https://api.github.com\x9f",
+            "   ",
+        ],
+    )
+    def test_rejects_raw_whitespace_and_control_characters_in_api_url(self, bad_api_url: str) -> None:
+        with pytest.raises(ValueError, match="forbidden whitespace or control characters"):
+            build_readonly_binding(
+                "inferiorMouse/Ergora",
+                api_url=bad_api_url,
+                token_env=None,
+                allow_custom_api_url=True,
+            )
+        with pytest.raises(ValueError, match="forbidden whitespace or control characters"):
+            GitHubReadOnlyTool(
+                {
+                    "tool": "github",
+                    "project": "inferiorMouse/Ergora",
+                    "api_url": bad_api_url,
+                }
+            )
+
+    def test_rejects_empty_api_url_and_preserves_valid_api_url_normalization(self) -> None:
+        with pytest.raises(ValueError, match="non-empty URL string"):
+            build_readonly_binding("inferiorMouse/Ergora", api_url="", token_env=None)
+        ghe = build_readonly_binding(
+            "org/repo",
+            api_url="https://github.enterprise.example/api/v3/",
+            token_env=None,
+            allow_custom_api_url=True,
+        )
+        assert ghe["api_url"] == "https://github.enterprise.example/api/v3"
+
 
 def test_cluster_and_github_use_their_public_cli_groups(
     capsys: pytest.CaptureFixture[str],
