@@ -1309,6 +1309,8 @@ def _verify_live_run_for_handoff(
     run_dir = _run_dir(state, safe_run_id)
     acceptance = _verify_run_acceptance(run, safe_run_id)
     owner_head = _owner_receipts.confirm_acceptance(run_dir, run)
+    if owner_head is not None and acceptance.acceptance_source != "human_final_accept":
+        raise ValueError("An owner-backed handoff requires human final acceptance")
     acceptance = replace(acceptance, owner_head_sha256=owner_head)
     manifest_agents, manifest_root, omitted = _verify_manifest_on_disk(run_dir, run)
     skipped = omitted if omitted is not None else _declared_skipped_leaf_paths(run, manifest_agents, manifest_root)

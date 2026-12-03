@@ -90,8 +90,10 @@ def artifact(directory: Path, name: str, byte_limit: int, *, confirm_durable: bo
     if is_link(directory) or not directory.is_dir():
         raise ValueError("Run artifacts require an ordinary directory")
     path = directory / name
+    if is_link(path):
+        raise ValueError("Run artifact requires an ordinary file: " + name)
     details = path.stat()
-    if is_link(path) or not stat.S_ISREG(details.st_mode):
+    if not stat.S_ISREG(details.st_mode):
         raise ValueError("Run artifact requires an ordinary file: " + name)
     directory_stamp = directory_identity(directory) if confirm_durable else None
     stream = (os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb')
@@ -127,8 +129,11 @@ def sha(value):
 
 
 def sync_directory_chain(directory):
+    directory_flag = getattr(os, 'O_DIRECTORY', None)
+    if directory_flag is None:
+        raise ValueError('Durable native sources require platform directory descriptors')
     for parent in (directory, *directory.parents):
-        descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        descriptor = os.open(parent, os.O_RDONLY | directory_flag | os.O_NOFOLLOW)
         try:
             sync_descriptor(descriptor)
         finally:

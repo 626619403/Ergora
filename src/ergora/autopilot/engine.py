@@ -764,6 +764,10 @@ def start_run(
             _dispatch.check_initial_prompt_capacity(run, checked["composition"])
             admission["prompt_budgets"] = _dispatch.compute_initial_prompt_budgets(run, checked["composition"])
             _dispatch.verify_run_binding(state, run)
+            if owner_clock is not None:
+                run["owner_clock"] = owner_clock
+            persisted = _save_opening(run_dir, run)
+            state_persisted = True
             _events.append_event(
                 run_dir,
                 "run_started",
@@ -787,10 +791,6 @@ def start_run(
                 },
                 on_event=opts.on_event,
             )
-            if owner_clock is not None:
-                run["owner_clock"] = owner_clock
-            persisted = _save_opening(run_dir, run)
-            state_persisted = True
         staging.close()
         if not opts.auto_advance:
             return persisted
@@ -864,8 +864,9 @@ def set_checkpoint(
         }
         run["checkpoints"][canonical] = spec
         run["checkpoint_changes"].append(change_record)
+        persisted = _store.save_run_state(run_dir, run)
         _events.append_event(run_dir, "checkpoint_updated", change_record)
-        return _store.save_run_state(run_dir, run)
+        return persisted
 
 
 def stop_run(
@@ -922,6 +923,8 @@ def decide_run(
     )
     with _store.state_lock(run_dir):
         _, run = _store.load_run_state(state, run_id)
+        if "owner_clock" in run and opts.clock is not None:
+            raise ValueError("Owner-backed Autopilot decisions require the authoritative clock")
         if _checkpoints.expire_if_past_deadline(run_dir, run, opts.clock, on_event=opts.on_event):
             _store.save_run_state(run_dir, run)
             raise ValueError(f"Autopilot checkpoint expired for run {run_id}: {run['stop_reason']}")
@@ -934,8 +937,10 @@ def decide_run(
             raise ValueError(
                 f"Stale or duplicate decision_id {opts.expected_decision_id!r}; current pending is {pending['decision_id']!r}"
             )
-        _checkpoints.apply_decision(ctx, run, action, opts.note, carryover_blockers=carryover_blockers)
+        journal = _checkpoints.apply_decision(run, action, opts.note, carryover_blockers=carryover_blockers)
         persisted = _store.save_run_state(run_dir, run)
+        for name, details in journal:
+            _events.append_event(run_dir, name, details, on_event=opts.on_event)
     if persisted["status"] == "running" and opts.auto_advance:
         return _drive_run(ctx, run_id)
     return persisted

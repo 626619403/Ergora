@@ -18,7 +18,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
-from ergora.autopilot import _events, engine
+from ergora.autopilot import _events, _store, engine
 from ergora.configuration import projects
 from ergora.interfaces.web import create_app
 from ergora.storage.assets import canonical_json_bytes, canonical_sha256
@@ -1762,7 +1762,7 @@ def _assert_torn_event_log_recovery(tmp_path: Path) -> None:
     run_id = "0123456789abcdef"
     run_dir = state.root / "autopilot" / "runs" / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / "state.json").write_text("{}", encoding="utf-8")
+    _store.save_run_state(run_dir, {"kind": "autopilot-run", "schema_version": 1, "run_id": run_id})
     events_path = run_dir / "events.jsonl"
     first = _events.append_event(run_dir, "first", {})
     assert first["seq"] == 1

@@ -19,7 +19,7 @@ import ergora.agents.graphs as agent_graphs
 import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _events, _owner_receipts, _store, profiles, specialist_selection
+from ergora.autopilot import _checkpoints, _events, _owner_receipts, _store, profiles, specialist_selection
 from ergora.autopilot._types import (
     APPROVE_TOKENS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
@@ -1319,16 +1319,20 @@ def _verify_frozen_flow_map_bindings(composition: dict[str, Any], leaves: list[d
             )
 
 
-def _pending_ticket(
-    ctx: ExecContext, run: dict[str, Any], leaf: dict[str, Any], attempt: dict[str, Any],
-) -> DispatchTicket:
+def _require_unsent_attempt(state: State, attempt: dict[str, Any]) -> None:
     ident = attempt.get("agent_run_id")
     if not isinstance(ident, str) or re.fullmatch(r"[a-f0-9]{32}", ident) is None:
         raise ValueError("Uncommitted Autopilot reservation lacks an original Agent ID")
-    storage = ctx.state.root / "runs"
+    storage = state.root / "runs"
     native_paths = [storage / (ident + suffix) for suffix in ("", ".input", ".protocol", ".scope.json")]
-    if native_sources.run_id_exists(ctx.state, ident) or any(path.exists() or path.is_symlink() for path in native_paths):
+    if native_sources.run_id_exists(state, ident) or any(path.exists() or path.is_symlink() for path in native_paths):
         raise ValueError(f"Uncommitted Autopilot reservation {ident} already has native Agent evidence")
+
+
+def _pending_ticket(
+    ctx: ExecContext, run: dict[str, Any], leaf: dict[str, Any], attempt: dict[str, Any],
+) -> DispatchTicket:
+    _require_unsent_attempt(ctx.state, attempt)
     if attempt.get("owner_clock") != run["owner_clock"]:
         raise ValueError("Cannot recover the original Autopilot deadline outside its recorded clock domain")
     return _pending_input_ticket(ctx, run, leaf, attempt)
@@ -1376,8 +1380,11 @@ def _verify_pending_projection(
     run: dict[str, Any], leaves: list[dict[str, Any]], pending: _owner_receipts.PendingReservation,
 ) -> None:
     expected = {**run, "node_states": {path: dict(node) for path, node in run["node_states"].items()}}
+    _checkpoints.sync_cursor(expected)
     input_seq = run["input_seq"]
     for leaf, attempt in zip(leaves, pending.attempts, strict=True):
+        if run["node_states"][leaf["path"]]["status"] != "pending" or attempt["round"] != run["round"]:
+            raise ValueError("Uncommitted Autopilot reservation does not extend the original pending leaves")
         name = Path(attempt["input_dir"]).name
         sequence = re.match(r"s([0-9]+)-r", name)
         if sequence is None or int(sequence[1]) <= input_seq:
@@ -1385,12 +1392,28 @@ def _verify_pending_projection(
         input_seq = int(sequence[1])
         _mark_reserved_leaf(expected, leaf, attempt, attempt["task_sha256"])
     expected["input_seq"] = input_seq
-    _store.set_in_flight_leaves(expected, pending.attempts)
+    _store.set_in_flight_leaves(expected, _merge_in_flight_entries(run, pending.attempts))
     if any(
         pending.snapshot[key] != expected[key]
         for key in ("cursor", "input_seq", "node_states", "in_flight", "in_flight_leaves")
     ):
         raise ValueError("Uncommitted Autopilot reservation changes state outside its original leaf batch")
+
+
+def discard_uncommitted_backfill_locked(ctx: ExecContext, run: dict[str, Any]) -> None:
+    pending = _owner_receipts.pending_reservation(ctx.run_dir, run)
+    if pending is None:
+        return
+    leaves_by_path = {leaf["path"]: leaf for leaf in run["leaves"]}
+    leaves: list[dict[str, Any]] = []
+    for attempt in pending.attempts:
+        _require_unsent_attempt(ctx.state, attempt)
+        leaf = leaves_by_path.get(attempt["node"])
+        if leaf is None:
+            raise ValueError("Uncommitted Autopilot backfill references an unknown leaf")
+        leaves.append(leaf)
+    _verify_pending_projection(run, leaves, pending)
+    _owner_receipts.discard_backfill(pending)
 
 
 def _recover_reservation_locked(

@@ -23,6 +23,7 @@ import ergora.native.files as native_files
 import ergora.native.resources as native_resources
 import ergora.operations.tools as tools
 import ergora.storage.assets as assets
+from ergora.autopilot import _store
 from ergora.storage.state import State
 
 _NATIVE_WINDOWS = pytest.mark.skipif(os.name != 'nt', reason='Native Windows contracts')
@@ -53,7 +54,7 @@ def test_autopilot_event_journal_uses_binary_descriptors(tmp_path, monkeypatch):
     run_id = '0123456789abcdef'
     run_dir = state.root / 'autopilot' / 'runs' / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / 'state.json').write_text('{}', encoding='utf-8')
+    _store.save_run_state(run_dir, {"kind": "autopilot-run", "schema_version": 1, "run_id": run_id})
     journal = run_dir / 'events.jsonl'
     original = b'{"seq":4,"event":"original"}\r\n'
     journal.write_bytes(original)
@@ -250,6 +251,7 @@ import ergora.improvement.memory as memory
 import ergora.definitions.skills as skill_assets
 import ergora.operations.tools as tools
 import ergora.agents.runs as agent_runs
+from ergora.autopilot import _store
 from ergora.storage.state import State
 root=Path(sys.argv[1]);state=State(root/'data')
 projects.create(state,'demo',root/'repo')

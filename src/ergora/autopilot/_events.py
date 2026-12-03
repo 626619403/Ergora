@@ -13,7 +13,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from ergora.autopilot import _owner_receipts, profiles
+from ergora.autopilot import _store
 from ergora.autopilot._types import (
     DEFAULT_EVENT_READ_LIMIT,
     MAX_EVENT_LINE_BYTES,
@@ -292,15 +292,8 @@ def read_run_events(
     limit: int = DEFAULT_EVENT_READ_LIMIT,
 ) -> dict[str, Any]:
     """Read bounded structured progress events for an Autopilot run."""
-    if not isinstance(run_id, str) or RUN_ID_RE.fullmatch(run_id) is None:
-        raise ValueError(f"Invalid Autopilot run ID: {run_id!r}")
     _validate_read_bounds(after_seq, limit)
-    root = profiles.autopilot_root(state, create=False)
-    runs_dir = profiles.ensure_safe_dir(root / "runs", create=False, label="Autopilot runs")
-    run_dir = profiles.ensure_safe_dir(runs_dir / run_id, create=False, label="Autopilot run")
-    state_path = run_dir / "state.json"
-    if not state_path.exists() and not state_path.is_symlink() and not _owner_receipts.has_committed_head(run_dir):
-        raise ValueError(f"Unknown Autopilot run: {run_id}")
+    run_dir, _ = _store.load_run_state(state, run_id)
     recent = after_seq == 0
     selected: deque[dict[str, Any]] = deque(maxlen=limit)
     total_events = matching = latest_seq = 0

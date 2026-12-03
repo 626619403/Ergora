@@ -224,13 +224,12 @@ def expire_if_past_deadline(
 
 
 def begin_next_round(
-    ctx: ExecContext,
     run: dict[str, Any],
     *,
     source: str,
     note: str,
     carryover_blockers: Sequence[str] | None = None,
-) -> None:
+) -> dict[str, Any]:
     carried = _select_carryover_blockers(run, carryover_blockers)
     history_entry: dict[str, Any] = {
         "round": run["round"],
@@ -248,21 +247,15 @@ def begin_next_round(
     run["feedback_notes"].append({"round": run["round"], "source": source, "note": note})
     for nstate in run["node_states"].values():
         _store.reset_node_outcome(nstate)
-    _events.append_event(
-        ctx.run_dir,
-        "round_started",
-        {
-            "round": run["round"],
-            "max_rounds": run["config"]["budget"]["max_rounds"],
-            "source": source,
-            "note": note,
-        },
-        on_event=ctx.on_event,
-    )
+    return _round_started_details(run, source, note)
 
 
-def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> bool:
-    """Return True if a new auto-revision round started, else finalize/pause for acceptance."""
+def _round_started_details(run: dict[str, Any], source: str, note: str) -> dict[str, Any]:
+    return {"round": run["round"], "max_rounds": run["config"]["budget"]["max_rounds"], "source": source, "note": note}
+
+
+def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> dict[str, Any]:
+    """Persist a new auto-revision round or the final acceptance state."""
     rejected = [
         (leaf, run["node_states"][leaf["path"]])
         for leaf in run["leaves"]
@@ -270,8 +263,10 @@ def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> bool:
     ]
     if rejected and run["round"] < run["config"]["budget"]["max_rounds"]:
         notes = "; ".join(f"{leaf['short_path']}: {nstate.get('summary') or 'request-changes'}" for leaf, nstate in rejected)
-        begin_next_round(ctx, run, source="independent-reviewer", note=notes)
-        return True
+        details = begin_next_round(run, source="independent-reviewer", note=notes)
+        persisted = _store.save_run_state(ctx.run_dir, run)
+        _events.append_event(ctx.run_dir, "round_started", details, on_event=ctx.on_event)
+        return persisted
     final_gate = run["checkpoints"].get(profiles.FINAL_ACCEPT_GATE, {"mode": "human", "when": "after"})
     evidence_trust = _store.evaluate_run_evidence_trust(run)
     report = build_acceptance_report(run, evidence_trust=evidence_trust)
@@ -279,12 +274,13 @@ def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> bool:
     adoption_blocked = evidence_trust is not None and not evidence_trust["measured_adoption_eligible"]
     if final_gate["mode"] == "human" or rejected or not report["all_reviews_approved"] or adoption_blocked:
         _pause_final_acceptance(ctx, run, report, rejected=bool(rejected), evidence_trust=evidence_trust)
-        return False
+        return _store.save_run_state(ctx.run_dir, run)
     run["status"] = "completed"
     run["pending_decision"] = None
     run["finished_at"] = now()
+    persisted = _store.save_run_state(ctx.run_dir, run)
     _events.append_event(ctx.run_dir, "run_completed", {"round": run["round"], "auto_accepted": True}, on_event=ctx.on_event)
-    return False
+    return persisted
 
 
 def _final_acceptance_reason_and_options(
@@ -495,13 +491,12 @@ def release_pending_checkpoint_if_unblocked(run: dict[str, Any], canonical: str,
 
 
 def apply_final_decision(
-    ctx: ExecContext,
     run: dict[str, Any],
     action: str,
     note: str | None,
     *,
     carryover_blockers: Sequence[str] | None = None,
-) -> None:
+) -> tuple[str, dict[str, Any]]:
     if action == "approve":
         evidence_trust = _store.evaluate_run_evidence_trust(run)
         report = build_acceptance_report(run, evidence_trust=evidence_trust)
@@ -520,36 +515,29 @@ def apply_final_decision(
         run["acceptance_note"] = note
         run["pending_decision"] = None
         run["finished_at"] = now()
-        _events.append_event(
-            ctx.run_dir,
-            "run_completed",
-            {"round": run["round"], "auto_accepted": False, "note": note},
-            on_event=ctx.on_event,
-        )
-        return
+        return "run_completed", {"round": run["round"], "auto_accepted": False, "note": note}
     if note is None:
         raise ValueError("Action 'revise' requires a non-empty --note describing what to change")
     if run["round"] >= run["config"]["budget"]["max_rounds"]:
         raise ValueError("Cannot start another revision round: budget.max_rounds reached")
     run["pending_decision"] = None
     run["status"] = "running"
-    begin_next_round(
-        ctx,
+    details = begin_next_round(
         run,
         source="operator-acceptance",
         note=note,
         carryover_blockers=carryover_blockers,
     )
+    return "round_started", details
 
 
 def apply_node_decision(
-    ctx: ExecContext,
     run: dict[str, Any],
     action: str,
     note: str | None,
     *,
     carryover_blockers: Sequence[str] | None = None,
-) -> None:
+) -> tuple[str, dict[str, Any]] | None:
     pending = run["pending_decision"]
     target_path = pending["node"]
     nstate = run["node_states"][target_path]
@@ -563,11 +551,13 @@ def apply_node_decision(
             sync_cursor(run)
         run["pending_decision"] = None
         run["status"] = "running"
-        return
+        return None
     if note is None:
         raise ValueError("Action 'revise' requires a non-empty --note describing what to adjust")
+    source = f"operator-revise:{pending['short_node']}"
+    event = None
     if pending["phase"] == "before":
-        run["feedback_notes"].append({"round": run["round"], "source": f"operator-revise:{pending['short_node']}", "note": note})
+        run["feedback_notes"].append({"round": run["round"], "source": source, "note": note})
         nstate["before_approved_round"] = run["round"]
     else:
         if run["round"] >= run["config"]["budget"]["max_rounds"]:
@@ -586,34 +576,24 @@ def apply_node_decision(
         run["round"] += 1
         run["acceptance_report"] = None
         run["advisory_blocker_handoffs"] = carried
-        run["feedback_notes"].append({"round": run["round"], "source": f"operator-revise:{pending['short_node']}", "note": note})
+        run["feedback_notes"].append({"round": run["round"], "source": source, "note": note})
         _store.reset_node_outcome(nstate)
         nstate["before_approved_round"] = run["round"]
         target_idx = next((idx for idx, item in enumerate(run["leaves"]) if item["path"] == target_path), 0)
         run["cursor"] = min(int(run.get("cursor", 0)), target_idx)
-        _events.append_event(
-            ctx.run_dir,
-            "round_started",
-            {
-                "round": run["round"],
-                "max_rounds": run["config"]["budget"]["max_rounds"],
-                "source": f"operator-revise:{pending['short_node']}",
-                "note": note,
-            },
-            on_event=ctx.on_event,
-        )
+        event = "round_started", _round_started_details(run, source, note)
     run["pending_decision"] = None
     run["status"] = "running"
+    return event
 
 
 def apply_decision(
-    ctx: ExecContext,
     run: dict[str, Any],
     action: str,
     note: str | None,
     *,
     carryover_blockers: Sequence[str] | None = None,
-) -> None:
+) -> list[tuple[str, dict[str, Any]]]:
     if carryover_blockers is not None and action != "revise":
         raise ValueError("carryover_blockers is only supported with action='revise'")
     pending = run["pending_decision"]
@@ -628,25 +608,19 @@ def apply_decision(
         "round": run["round"],
         "note": cleaned_note,
     }
+    recorded = "decision_recorded", history_entry
     if action == "abort":
         run["decision_history"].append(history_entry)
-        _events.append_event(ctx.run_dir, "decision_recorded", history_entry, on_event=ctx.on_event)
         run["status"] = "aborted"
         run["stop_reason"] = cleaned_note or "aborted by operator"
         run["pending_decision"] = None
         run["finished_at"] = now()
-        _events.append_event(
-            ctx.run_dir,
-            "run_aborted",
-            {"reason": run["stop_reason"], "round": run["round"]},
-            on_event=ctx.on_event,
-        )
-        return
+        return [recorded, ("run_aborted", {"reason": run["stop_reason"], "round": run["round"]})]
     if pending["kind"] == "workspace_handoff_required":
         raise ValueError("Leaf requires formal workspace authorization; abort autopilot or execute via ergora run development")
     if pending["kind"] == "final_acceptance":
-        apply_final_decision(ctx, run, action, cleaned_note, carryover_blockers=carryover_blockers)
+        event = apply_final_decision(run, action, cleaned_note, carryover_blockers=carryover_blockers)
     else:
-        apply_node_decision(ctx, run, action, cleaned_note, carryover_blockers=carryover_blockers)
+        event = apply_node_decision(run, action, cleaned_note, carryover_blockers=carryover_blockers)
     run["decision_history"].append(history_entry)
-    _events.append_event(ctx.run_dir, "decision_recorded", history_entry, on_event=ctx.on_event)
+    return [recorded] if event is None else [event, recorded]

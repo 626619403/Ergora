@@ -14,6 +14,7 @@ from typing import Any
 
 from ergora.agents.native_sources import artifact
 from ergora.autopilot._types import MAX_RUN_STATE_BYTES
+from ergora.autopilot.profiles import FINAL_ACCEPT_GATE
 from ergora.definitions.workflows import has_owner_manifest_marker
 from ergora.runtime import budget_clock
 from ergora.storage.assets import (
@@ -29,9 +30,11 @@ from ergora.storage.assets import (
 
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 _PROJECTION_NAME = re.compile(r"projection-[0-9]{8,}-[a-f0-9]{64}\.json")
+_TRANSITION_NAME = re.compile(r"(?:step|projection)-([0-9]+)-.*\.json")
 _MAX_STEP_BYTES = 131_072
 _MAX_HISTORY_STEPS = 4096
 _MAX_HISTORY_BYTES = 16 * 1024 * 1024
+_STOP_STEPS = 2  # One stopping transition and one stopped transition.
 _HEAD = "head.json"
 SPECIALIST_PRESET = "training-optimization-specialists"
 _RESERVATION_FIELDS = frozenset({"updated_at", "state_sha256", "input_seq", "cursor", "node_states", "in_flight", "in_flight_leaves"})
@@ -135,8 +138,13 @@ def _read_bytes(control: Path, name: str, limit: int, *, durable: bool = False) 
 
 
 def _read(control: Path, name: str, limit: int, *, durable: bool = False) -> tuple[bytes, dict[str, Any]]:
-    raw = _read_bytes(control, name, limit, durable=durable)
-    value = parse_json(raw.decode("utf-8"), "Autopilot owner receipt", finite=True, bounded=True)
+    try:
+        raw = _read_bytes(control, name, limit, durable=durable)
+        value = parse_json(raw.decode("utf-8"), "Autopilot owner receipt", finite=True, bounded=True)
+    except FileNotFoundError as error:
+        raise ValueError(f"Missing Autopilot owner receipt: {name}") from error
+    except RecursionError as error:
+        raise ValueError(f"Autopilot owner receipt nesting exceeds its limit: {name}") from error
     if not isinstance(value, dict):
         raise ValueError("Invalid Autopilot owner receipt")
     return raw, value
@@ -148,7 +156,8 @@ def _read_step(
     raw, step = _read(control, _step_name(sequence, digest), min(_MAX_STEP_BYTES, byte_limit), durable=durable)
     fields = {"schema_version", "sequence", "previous_sha256", "change", "run_id", "round", "projection_sha256", "original"}
     if (
-        set(step) != fields or hashlib.sha256(raw).hexdigest() != digest or step["schema_version"] != 2
+        set(step) != fields or hashlib.sha256(raw).hexdigest() != digest
+        or type(step["schema_version"]) is not int or step["schema_version"] != 2
         or type(step["sequence"]) is not int or step["sequence"] != sequence or step["run_id"] != control.parent.name
         or type(step["round"]) is not int or step["round"] < 1 or not isinstance(step["original"], dict)
         or not isinstance(step["change"], str)
@@ -192,6 +201,11 @@ def current(control: Path) -> tuple[int, str, dict[str, Any]]:
 
 
 def history(control: Path) -> tuple[str, list[dict[str, Any]]]:
+    head, receipts, _ = _read_history(control)
+    return head, receipts
+
+
+def _read_history(control: Path) -> tuple[str, list[dict[str, Any]], int]:
     sequence, head = _read_head(control)
     if sequence > _MAX_HISTORY_STEPS:
         raise ValueError("Autopilot owner history exceeds its step limit")
@@ -209,7 +223,7 @@ def history(control: Path) -> tuple[str, list[dict[str, Any]]]:
         raise ValueError("Autopilot owner receipt history has no original opening")
     receipts.reverse()
     _verify_rounds(receipts)
-    return head, receipts
+    return head, receipts, _MAX_HISTORY_BYTES - remaining_bytes
 
 
 def _verify_rounds(receipts: list[dict[str, Any]]) -> None:
@@ -249,7 +263,13 @@ def _opening_scope(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def _acceptance_original(run: dict[str, Any], checkpoint: Any) -> dict[str, Any]:
-    if not isinstance(checkpoint, dict) or checkpoint.get("kind") != "final_acceptance":
+    checkpoints = run.get("checkpoints")
+    if (
+        not isinstance(checkpoint, dict) or checkpoint.get("kind") != "final_acceptance"
+        or checkpoint.get("node") != FINAL_ACCEPT_GATE or checkpoint.get("phase") != "after"
+        or not isinstance(checkpoints, dict) or checkpoints.get(FINAL_ACCEPT_GATE) != {"mode": "human", "when": "after"}
+        or not isinstance(checkpoint.get("decision_id"), str) or not checkpoint["decision_id"].strip()
+    ):
         raise ValueError("An owner-backed handoff requires its original manual acceptance checkpoint")
     decisions = run["decision_history"]
     if not decisions or decisions[-1].get("action") != "approve":
@@ -305,7 +325,7 @@ def _pending_transition(
     if not steps and len(projections) == 1:
         if _PROJECTION_NAME.fullmatch(projections[0].name) is None:
             raise ValueError("Invalid staged Autopilot owner projection")
-        projections[0].unlink()
+        _unlink_staged_projection(projections[0])
         fsync_directory(control)
         return None
     if len(steps) != 1 or len(projections) != 1:
@@ -319,43 +339,69 @@ def _pending_transition(
     if step.get("change") not in ("progress", "revision", "acceptance"):
         raise ValueError("Invalid uncommitted Autopilot owner transition")
     _read_projection(control, sequence, step)
-    steps[0].unlink()
-    projections[0].unlink()
-    fsync_directory(control)
+    _discard_transition(control, steps[0], projections[0])
     return None
+
+
+def _unlink_staged_projection(path: Path) -> None:
+    try:
+        path.unlink()
+    except IsADirectoryError as error:
+        raise ValueError(f"Staged Autopilot owner projection is a directory: {path.name}") from error
+
+
+def _discard_transition(control: Path, step: Path, projection: Path) -> None:
+    # A restart can clear an orphan projection after the step's removal is durable.
+    step.unlink()
+    fsync_directory(control)
+    _unlink_staged_projection(projection)
+    fsync_directory(control)
 
 
 def _retire_projections(control: Path, keep: str | None) -> None:
     retired = False
-    for path in control.iterdir():
-        # Interrupted atomic publication can also leave its staging link behind.
-        if path.name != keep and (_PROJECTION_NAME.fullmatch(path.name) or path.name.startswith(".pending-")):
-            with suppress(FileNotFoundError, IsADirectoryError, PermissionError):
-                path.unlink()
-                retired = True
+    with suppress(OSError):
+        for path in control.iterdir():
+            # Interrupted atomic publication can also leave its staging link behind.
+            if path.name != keep and (_PROJECTION_NAME.fullmatch(path.name) or path.name.startswith(".pending-")):
+                with suppress(OSError):
+                    path.unlink()
+                    retired = True
     if retired:
         # Retirement can be retried. A published head cannot depend on dropping old projections.
         with suppress(OSError):
             fsync_directory(control)
 
 
+def _require_history_room(sequence: int, size: int, *, reserve: int = _STOP_STEPS) -> None:
+    if sequence > _MAX_HISTORY_STEPS - reserve:
+        raise ValueError("Autopilot owner history exceeds its step limit")
+    if size > _MAX_HISTORY_BYTES - reserve * _MAX_STEP_BYTES:
+        raise ValueError("Autopilot owner history exceeds its byte limit")
+
+
 def commit(control: Path, snapshot: dict[str, Any], *, opening: bool = False) -> None:
     """Publish under the coordinator's state lock before projecting or permitting a send."""
+    receipts: list[dict[str, Any]] = []
+    used_bytes = 0
     if opening:
         previous, digest, before, committed_projection = 0, None, None, None
         if (control / _HEAD).exists():
             raise ValueError("The Autopilot owner opening already exists")
     else:
         previous, digest, step = current(control)
+        if step["change"] == "acceptance":
+            raise ValueError("Autopilot owner writes cannot follow committed final acceptance")
         before = step["snapshot"]
         committed_projection = _projection_name(previous, step["projection_sha256"])
+        _, receipts, used_bytes = _read_history(control)
     sequence = previous + 1
     change, original = _change(before, snapshot)
-    if snapshot["status"] not in ("stopped", "stopping"):
-        if sequence > _MAX_HISTORY_STEPS:
-            raise ValueError("Autopilot owner history exceeds its step limit")
-        if digest is not None and _pending_transition(control, sequence, digest) is not None:
-            raise ValueError("An Autopilot owner reservation is uncommitted at the current head")
+    if change == "acceptance":
+        _verify_acceptance_selection(receipts, snapshot, original)
+    stop_steps = {"stopping": 1, "stopped": 0}.get(snapshot["status"], _STOP_STEPS)
+    if stop_steps == _STOP_STEPS and digest is not None and _pending_transition(control, sequence, digest) is not None:
+        raise ValueError("An Autopilot owner reservation is uncommitted at the current head")
     projection = canonical_json_bytes(snapshot) + b"\n"
     if len(projection) > MAX_RUN_STATE_BYTES:
         raise ValueError("Autopilot recovery projection exceeds its byte limit")
@@ -369,6 +415,7 @@ def commit(control: Path, snapshot: dict[str, Any], *, opening: bool = False) ->
     raw = canonical_json_bytes(record) + b"\n"
     if len(raw) > _MAX_STEP_BYTES:
         raise ValueError("Autopilot owner step exceeds its byte limit")
+    _require_history_room(sequence, used_bytes + len(raw), reserve=stop_steps)
     step_sha = hashlib.sha256(raw).hexdigest()
     _retire_projections(control, committed_projection)
     _publish_original(control, projection_name, projection, MAX_RUN_STATE_BYTES)
@@ -419,7 +466,7 @@ def pending_reservation(run_dir: Path, run: dict[str, Any]) -> PendingReservatio
         return None
     step_sha, recorded = transition
     before = committed["snapshot"]
-    if before["in_flight_leaves"] or before["status"] != "running":
+    if before["status"] != "running":
         raise ValueError("Uncommitted Autopilot work cannot be recovered as one original reservation batch")
     step, _ = _read_step(control, next_sequence, step_sha, durable=True)
     if step != recorded:
@@ -430,7 +477,7 @@ def pending_reservation(run_dir: Path, run: dict[str, Any]) -> PendingReservatio
     snapshot = _read_projection(control, next_sequence, step, durable=True)
     _require_reservation_only(before, snapshot)
     attempts = _leaf_records(step["original"].get("attempts"))
-    if not attempts or attempts != snapshot["in_flight_leaves"] or not _never_committed(control, head, attempts):
+    if not attempts or attempts != _new_reservations(before, snapshot) or not _never_committed(control, head, attempts):
         raise ValueError("Cannot prove that the uncommitted Autopilot reservations were never committed for sending")
     _require_dispatched_nodes(snapshot, attempts)
     return PendingReservation(control, (sequence, head), step_sha, projection_name, snapshot, attempts)
@@ -438,10 +485,26 @@ def pending_reservation(run_dir: Path, run: dict[str, Any]) -> PendingReservatio
 
 def recommit_reservation(pending: PendingReservation) -> None:
     """Commit the verified original step while the same coordinator lock is still held."""
+    sequence = _reservation_sequence(pending)
+    name = _step_name(sequence, pending.sha256)
+    _, _, used_bytes = _read_history(pending.control)
+    _require_history_room(sequence, used_bytes + len(_read_bytes(pending.control, name, _MAX_STEP_BYTES)))
+    _publish_head(pending.control, sequence, pending.sha256)
+    _retire_projections(pending.control, pending.projection_name)
+
+
+def _reservation_sequence(pending: PendingReservation) -> int:
     if _read_head(pending.control) != pending.previous_head:
         raise ValueError("Autopilot owner head changed before original reservation recovery")
-    _publish_head(pending.control, pending.previous_head[0] + 1, pending.sha256)
-    _retire_projections(pending.control, pending.projection_name)
+    return pending.previous_head[0] + 1
+
+
+def discard_backfill(pending: PendingReservation) -> None:
+    """Discard a verified unsent backfill under the coordinator's state lock."""
+    sequence = _reservation_sequence(pending)
+    _discard_transition(
+        pending.control, pending.control / _step_name(sequence, pending.sha256), pending.control / pending.projection_name,
+    )
 
 
 def requires_owner_receipts(run_dir: Path) -> bool:
@@ -503,7 +566,7 @@ def _revision_attempts(active: dict[str, dict], original: dict, leaves: dict[str
     if (
         not isinstance(checkpoint, dict) or checkpoint.get("kind") != "node_checkpoint"
         or checkpoint.get("phase") != "after" or not isinstance(checkpoint.get("node"), str)
-        or checkpoint["node"] not in leaves or checkpoint.get("round") != original["from_round"]
+        or checkpoint["node"] not in active or checkpoint.get("round") != original["from_round"]
     ):
         raise ValueError("Autopilot partial revision lacks its original checkpoint")
     target = checkpoint["node"]
@@ -525,9 +588,27 @@ def _original_reservations(receipts: list[dict[str, Any]], leaves: dict[str, dic
                 node, agent_id = item["node"], item["agent_run_id"]
                 if node not in leaves or node in active or agent_id in agent_ids or item["round"] != step["round"]:
                     raise ValueError("Autopilot reservation differs from its original leaf or round")
+                if any(dep not in active for dep in leaves[node]["depends_on"]):
+                    raise ValueError("Autopilot reservation lacks an original dependency reservation")
                 agent_ids.add(agent_id)
                 active[node] = item
     return active
+
+
+def _verify_acceptance_selection(receipts: list[dict[str, Any]], run: dict[str, Any], original: dict[str, Any]) -> None:
+    leaves = {leaf["path"]: leaf for leaf in run["leaves"]}
+    active = _original_reservations(receipts, leaves)
+    if any(attempt.get("used_custom_runner") is True for attempt in active.values()):
+        raise ValueError("Autopilot owner acceptance requires original native leaf reservations")
+    if _retained_attempts(active, original["selected"]).keys() != leaves.keys():
+        raise ValueError("Autopilot acceptance differs from the complete original reservation selection")
+
+
+def _require_terminal_head(control: Path, sequence: int) -> None:
+    for path in control.iterdir():
+        match = _TRANSITION_NAME.fullmatch(path.name)
+        if match is not None and int(match[1]) > sequence:
+            raise ValueError("Uncommitted Autopilot owner work follows final acceptance")
 
 
 def confirm_acceptance(run_dir: Path, run: dict[str, Any]) -> str | None:
@@ -544,11 +625,9 @@ def confirm_acceptance(run_dir: Path, run: dict[str, Any]) -> str | None:
         or receipts[0]["original"] != _opening_scope(run)
     ):
         raise ValueError("Autopilot handoff has no matching committed owner acceptance")
+    _require_terminal_head(control, terminal["sequence"])
     original = terminal["original"]
     if original != _acceptance_original(run, original.get("checkpoint")):
         raise ValueError("Autopilot acceptance differs from its original manual decision or completed leaves")
-    leaves = {leaf["path"]: leaf for leaf in run["leaves"]}
-    active = _original_reservations(receipts, leaves)
-    if _retained_attempts(active, original["selected"]).keys() != leaves.keys():
-        raise ValueError("Autopilot acceptance differs from the complete original reservation selection")
+    _verify_acceptance_selection(receipts, run, original)
     return head

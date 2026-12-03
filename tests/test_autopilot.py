@@ -36,7 +36,7 @@ import ergora.agents.runs as agent_runs
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
 from ergora.agents.backend_adapters import headless
-from ergora.autopilot import _dispatch, _scheduler, engine, profiles, supervisor
+from ergora.autopilot import _dispatch, _scheduler, _store, engine, profiles, supervisor
 from ergora.configuration import projects
 from ergora.interfaces import autopilot_cli, cli, tui
 from ergora.runtime import landlock
@@ -3418,7 +3418,7 @@ def test_event_page_preserves_legacy_sequences_and_journal_order(tmp_path: Path,
     run_id = "0123456789abcdef"
     run_dir = state.root / "autopilot" / "runs" / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / "state.json").write_text("{}", encoding="utf-8")
+    _store.save_run_state(run_dir, {"kind": "autopilot-run", "schema_version": 1, "run_id": run_id})
     (run_dir / "events.jsonl").write_bytes(
         b'{"seq":9,"event":"first"}\n\ninvalid journal record\n{"event":"legacy"}\n'
         b'{"seq":8,"event":"third"}\n{"seq":2,"event":"last"}\n'
@@ -3450,7 +3450,7 @@ def test_event_page_discards_unselected_records(tmp_path: Path, monkeypatch, aft
     run_id = "0123456789abcdef"
     run_dir = state.root / "autopilot" / "runs" / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / "state.json").write_text("{}", encoding="utf-8")
+    _store.save_run_state(run_dir, {"kind": "autopilot-run", "schema_version": 1, "run_id": run_id})
     count = 200
     with (run_dir / "events.jsonl").open("w", encoding="utf-8") as journal:
         for seq in range(1, count + 1):

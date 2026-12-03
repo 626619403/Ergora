@@ -477,6 +477,8 @@ def reconcile_in_flight_locked(ctx: ExecContext, run: dict[str, Any]) -> bool:
     entries = _store.active_in_flight_list(run)
     if not entries:
         return True
+    if "owner_clock" in run:
+        _dispatch.discard_uncommitted_backfill_locked(ctx, run)
     leaves_by_path = {item["path"]: item for item in run["leaves"]}
     remaining_entries: list[dict[str, Any]] = []
     first_unreconciled: tuple[str, LeafOutcome] | None = None
@@ -896,9 +898,8 @@ def _prepare_backfill_tickets_locked(
             window_started=window_started,
         )
     except (ValueError, OSError) as error:
-        if isinstance(error, OSError) and "owner_clock" in run:
-            # A storage failure can occur after the original reservation commits.
-            # Keep that owner state for recovery instead of clearing it at window finalization.
+        if "owner_clock" in run and not isinstance(error, agent_graphs.FlowMapBlocked | PromptCapacityError):
+            # Preserve committed in-flight attempts when owner dispatch cannot proceed.
             raise
         err_text = str(error)
         rejected = _match_rejected_leaf(selected, err_text)
@@ -1024,9 +1025,7 @@ def _advance_running_dag(
     while run["status"] == "running":
         cursor = _checkpoints.sync_cursor(run)
         if cursor >= len(run["leaves"]):
-            if not _checkpoints.finish_round_or_loop(ctx, run):
-                return _store.save_run_state(ctx.run_dir, run), []
-            _store.save_run_state(ctx.run_dir, run)
+            run = _checkpoints.finish_round_or_loop(ctx, run)
             continue
         return _prepare_next_wave(ctx, run, run_id, cap)
     return run, []

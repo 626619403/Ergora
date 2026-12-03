@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable
@@ -155,12 +156,25 @@ class LeafOutcome:
     timeout_reason: str | None = None
 
 
+def _read_clock(clock: ClockFn) -> float:
+    value = clock()
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError("Autopilot clock callback must return a finite number")
+    try:
+        result = float(value)
+    except OverflowError as error:
+        raise ValueError("Autopilot clock callback must return a finite number") from error
+    if not math.isfinite(result):
+        raise ValueError("Autopilot clock callback must return a finite number")
+    return result
+
+
 def current_epoch(clock: ClockFn | None) -> float:
-    return float(clock()) if clock is not None else time.time()
+    return _read_clock(clock) if clock is not None else time.time()
 
 
 def measure_tick(clock: ClockFn | None) -> float:
-    return float(clock()) if clock is not None else time.monotonic()
+    return _read_clock(clock) if clock is not None else time.monotonic()
 
 
 def format_epoch(epoch: float) -> str:
