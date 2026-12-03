@@ -1,6 +1,6 @@
 """Shared strict request models for the local control-plane HTTP routers."""
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Payload(BaseModel):
@@ -8,4 +8,4 @@ class Payload(BaseModel):
 
 
 class RevisionPayload(Payload):
-    revision: int
+    revision: int = Field(strict=True)

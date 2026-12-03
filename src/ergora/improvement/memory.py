@@ -5,7 +5,8 @@ import os
 import uuid
 from datetime import UTC, datetime
 from types import EllipsisType
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from ergora.configuration import catalog as components
 from ergora.storage.state import State, file_lock, now
@@ -127,7 +128,16 @@ def restore(state: State, project_id: str, memory_id: str, revision: int, expect
                 expires_at=selected.get("expires_at"))
 
 
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _job(binding: dict, operation: str, payload: dict) -> dict:
+    from ergora.configuration.bindings import validate_binding
+
+    # Saved mirrors can outlive a project binding and its original validation.
+    validate_binding("memory", binding)
     headers = {"Content-Type": "application/json"}
     if binding.get("token_env"):
         token = os.environ.get(binding["token_env"])
@@ -136,8 +146,14 @@ def _job(binding: dict, operation: str, payload: dict) -> dict:
         headers["Authorization"] = f"Bearer {token}"
     request = Request(binding["endpoint"].rstrip("/") + "/" + operation,
                       data=json.dumps(payload).encode(), headers=headers)
-    with urlopen(request, timeout=15) as response:
-        data = response.read(2_000_001)
+    try:
+        with build_opener(ProxyHandler({}), _NoRedirectHandler()).open(request, timeout=15) as response:
+            data = response.read(2_000_001)
+    except HTTPError as error:
+        if 300 <= error.code < 400:
+            error.close()
+            raise ValueError(f"ReMe {operation} refused HTTP redirect ({error.code})") from None
+        raise
     if len(data) > 2_000_000:
         raise ValueError("ReMe response exceeded 2 MB")
     result = json.loads(data)
@@ -149,13 +165,16 @@ def _job(binding: dict, operation: str, payload: dict) -> dict:
 
 
 def sync(state: State, project_id: str, rebuild: bool = False, *, project: dict | None = None) -> dict:
+    from ergora.configuration.bindings import validate_binding
+
     project = state.project(project_id) if project is None else project
+    binding = components.resolve_binding(project, "memory")["binding"]
+    validate_binding("memory", binding)
     # A per-project file lock spans remote requests, without holding a SQLite write transaction.
     lockdir = state.root / "locks"
     lockdir.mkdir(exist_ok=True)
     with file_lock(lockdir / f"memory-{project_id}.lock"):
         current = {item["record"]["id"]: item for item in catalog(state, project_id)["records"]}
-        binding = components.resolve_binding(project, "memory")["binding"]
         with state.connect() as db:
             if binding["tool"] == "reme":
                 db.execute("BEGIN IMMEDIATE")

@@ -52,6 +52,7 @@ from ergora.interfaces.brand import (
 from ergora.interfaces.command_completion import CommandCompletionError, resolve_command_token
 from ergora.interfaces.keybindings import format_cheat_sheet, load_keybindings
 from ergora.runtime import processes
+from ergora.storage.git import offline_git_command
 from ergora.storage.state import State, now
 
 MODE_ORDER: tuple[str, ...] = ("plan", "guided", "goal_lock")
@@ -1008,10 +1009,11 @@ class TuiSession:
                     repo_path = Path(str(item["repo"]))
                     break
         target = repo_path if repo_path and repo_path.is_dir() else Path.cwd()
+        command, env = offline_git_command(target, "status", "--short", "--branch")
         try:
             proc = subprocess.run(
-                ["git", "status", "--short", "--branch"],
-                cwd=target,
+                command,
+                env=env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,

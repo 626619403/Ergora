@@ -61,7 +61,7 @@ class AgentStopPayload(Payload):
 
 class KernelPayload(Payload):
     action: str = "plan"
-    timeout: int = 30
+    timeout: int = Field(default=30, strict=True)
     reconcile_reason: str | None = None
 
 

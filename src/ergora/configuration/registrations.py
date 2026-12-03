@@ -18,6 +18,7 @@ from ergora.configuration import verification
 from ergora.configuration.bindings import validate_agent_binding, validate_binding
 from ergora.storage import assets
 from ergora.storage.assets import canonical_sha256, is_link, parse_json, read_regular_bytes, write_atomic_bytes
+from ergora.storage.git import offline_git_command
 from ergora.storage.state import State, file_lock
 
 _SCHEMA = json.loads((DATA_ROOT / "schemas/project-registration.json").read_text(encoding="utf-8"))
@@ -255,9 +256,9 @@ def _prepare(state: State, definition: dict, before: dict | None) -> dict:
     native_resources.validate_installation(Path(execution["installation"]))
     if 'trusted_checks' in selected:
         verification.validate_checks(selected['trusted_checks'], installation=Path(execution['installation']), live=True)
-    result = subprocess.run(["git", "-C", project["repo"], "rev-parse", "--verify",
-                             selected.get("base_sha", "HEAD") + "^{commit}"],
-                            capture_output=True, text=True, encoding="utf-8", timeout=30)
+    command, env = offline_git_command(project["repo"], "rev-parse", "--verify",
+                                       selected.get("base_sha", "HEAD") + "^{commit}")
+    result = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
     if result.returncode:
         raise ValueError("Registration requires an existing committed baseline")
     selected["base_sha"] = result.stdout.strip()

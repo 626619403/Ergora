@@ -14,6 +14,7 @@ if __package__ in (None, ""):
 
 from ergora._paths import IMPORT_ROOT, PACKAGE_ROOT
 from ergora.storage.assets import decode_record
+from ergora.storage.git import offline_git_command
 
 PROTOCOL = 'training-configuration-driver'
 GUARDED_LAUNCH_PREFLIGHT = 'training-guarded-launch-preflight'
@@ -52,11 +53,9 @@ def _file(root, relative):
     return path
 
 
-def _git(repo, *arguments):
-    environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT='0')
-    result = subprocess.run(['git', '-c', 'core.hooksPath=' + os.devnull, '-C', str(repo), *arguments],
-                            env=environment, capture_output=True, timeout=120)
+def _git(repo, *arguments, allow_file_transport=False):
+    command, environment = offline_git_command(repo, *arguments, allow_file_transport=allow_file_transport)
+    result = subprocess.run(command, env=environment, capture_output=True, timeout=120)
     if result.returncode:
         raise ValueError('Configuration source Git operation failed: ' + arguments[0])
     return result.stdout
@@ -293,7 +292,7 @@ def stage_request(folder, record, checkouts, manifest, context, active):
     folder = Path(folder)
     trusted = folder / 'configuration-driver'
     if not trusted.exists():
-        _git(folder, 'clone', '--no-checkout', '--no-local', source['repo'], str(trusted))
+        _git(folder, 'clone', '--no-checkout', '--no-local', source['repo'], str(trusted), allow_file_transport=True)
         _git(trusted, 'checkout', '--detach', source['commit'])
     _checkout(trusted, source['commit'])
     if source_reference(trusted, source['commit'], source['entrypoint']) != {**source, 'repo': str(trusted)}:

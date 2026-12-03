@@ -13,6 +13,7 @@ from ergora.configuration import bindings as layer_bindings
 from ergora.configuration import catalog as components
 from ergora.runtime import processes
 from ergora.storage.assets import parse_json, read_regular_bytes
+from ergora.storage.git import offline_git_command
 from ergora.storage.state import State, file_lock, now
 
 FORGE_COMMIT = components.COMPONENTS["forgekernel"]["installation"]["commit"]
@@ -25,9 +26,9 @@ def _source_identity(checkout: Path, deadline: float | None = None) -> tuple[str
         limit = 5 if deadline is None else min(5, deadline - time.monotonic())
         if limit <= 0:
             raise TimeoutError("Kernel tool deadline elapsed during source verification")
+        command, env = offline_git_command(checkout, *args)
         try:
-            return subprocess.check_output(["git", "-C", str(checkout), *args],
-                                           stderr=subprocess.DEVNULL, timeout=limit)
+            return subprocess.check_output(command, env=env, stderr=subprocess.DEVNULL, timeout=limit)
         except subprocess.TimeoutExpired as error:
             raise TimeoutError("Kernel source verification timed out") from error
         except subprocess.CalledProcessError as error:

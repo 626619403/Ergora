@@ -3390,11 +3390,22 @@ def test_candidate_source_task_mcp_closes_its_actual_original_process(cycle_anal
     assert cleanup['state'] == 'closed' and cleanup['process']['pid'] != os.getpid()
 
 
+def _cycle_analysis_readback_args(state, source, authority, observed):
+    ref = {**observed['receipt'], 'bytes': Path(observed['receipt']['path']).stat().st_size}
+    material = workflows.inspect_input(source, material=True)
+    plan = {'analyst': {'definition_digest': authority['slot']['definition_digest'],
+                       'binding': authority['slot']['binding'], 'instance': material['request']['instance'],
+                       'composition': material['composition']}}
+    authorization = {'sha256': authority['slot']['authorization_sha256'], 'project': 'demo', 'control_home': str(state.root)}
+    return ref, plan, authorization, 0, 'screen', authority['slot']['packet_sha256']
+
+
 def test_cycle_analysis_fixed_task_mcp_confirms_both_actual_source_lifecycles_once(cycle_analysis_case, tmp_path, monkeypatch):
     import asyncio
     import importlib.util
 
     import ergora.agents.mcp as task_mcp
+    import ergora.training.execution_protocol as protocol
 
     if sys.platform != 'linux' or importlib.util.find_spec('mcp') is None:
         pytest.skip('Explicit Linux source stdio MCP fixture requires task-mcp extra')
@@ -3427,6 +3438,9 @@ def test_cycle_analysis_fixed_task_mcp_confirms_both_actual_source_lifecycles_on
     assert observed['outcome'] == 'provisional' and observed['cleanup']['MCP']['state'] == 'closed'
     preflight, native_process = (observed['cleanup']['MCP'][key]['process'] for key in ('preflight', 'native'))
     assert preflight != native_process and preflight['pid'] != os.getpid() and native_process['pid'] != os.getpid()
+    arguments = _cycle_analysis_readback_args(state, source, authority, observed)
+    receipt = protocol._analysis_receipt(*arguments, provisional_operation_id=authority['operation']['identity']['operation_id'])
+    assert receipt['cleanup']['MCP'] == observed['cleanup']['MCP']
     assert len(launches) == 2 and calls.count('model') == 1
     assert agent_runs.run_cycle_analysis(state, 'demo', source, authority, stop_requested=lambda: False) == observed
     assert len(launches) == 2 and calls.count('model') == 1
@@ -3437,14 +3451,7 @@ def test_provisional_analysis_cannot_satisfy_default_native_reader_without_origi
     state, source, authority, calls = cycle_analysis_case
     observed = agent_runs.run_cycle_analysis(state, 'demo', source, authority, stop_requested=lambda: False)
     assert observed['outcome'] == 'provisional'
-    raw = Path(observed['receipt']['path']).read_bytes()
-    ref = {**observed['receipt'], 'bytes': len(raw)}
-    material = workflows.inspect_input(source, material=True)
-    plan = {'analyst': {'definition_digest': authority['slot']['definition_digest'],
-                       'binding': authority['slot']['binding'], 'instance': material['request']['instance'],
-                       'composition': material['composition']}}
-    authorization = {'sha256': authority['slot']['authorization_sha256'], 'project': 'demo', 'control_home': str(state.root)}
-    arguments = (ref, plan, authorization, 0, 'screen', authority['slot']['packet_sha256'])
+    arguments = _cycle_analysis_readback_args(state, source, authority, observed)
     own = protocol._analysis_receipt(*arguments, provisional_operation_id=authority['operation']['identity']['operation_id'])
     assert own['outcome'] == 'provisional'
     with pytest.raises(FileNotFoundError, match='completion.json'):
@@ -3958,6 +3965,114 @@ def test_changed_snapshot_fails_before_model_call_and_keeps_durable_failure(prep
     assert run["status"] == "failed" and run["finished"] and "differs" in run["error"]
     assert agent_runs.runs(State(state.root), "demo")[0] == run
     assert not (state.root / "runs" / (run["id"] + ".protocol")).exists()
+
+
+@pytest.mark.parametrize("stage", ["snapshot", "allowance"])
+def test_independent_call_persists_unexpected_preparation_failure(prepared, monkeypatch, stage):
+    state, _, source = prepared()
+    original = workflows.inspect_input(source, material=True)
+    run_id = "original-preparation"
+
+    def fail(*args, **kwargs):
+        saved, = agent_runs.runs(state, "demo")
+        assert saved["status"] == ("preparing" if stage == "snapshot" else "running")
+        raise RecursionError("preparation could not finish")
+
+    if stage == "snapshot":
+        monkeypatch.setattr(shutil, "copytree", fail)
+    monkeypatch.setattr(processes, "run", lambda *a, **k: pytest.fail("Preparation failed before dispatch"))
+    with pytest.raises(RecursionError, match="preparation could not finish"):
+        agent_runs.run_input(state, "demo", source, run_id=run_id, remaining=fail)
+
+    saved, = agent_runs.runs(State(state.root), "demo")
+    assert saved["status"] == "failed" and saved["finished"]
+    assert saved["id"] == run_id and saved["input_digest"] == original["digest"]
+    assert "preparation could not finish" in saved["error"]
+    assert not (state.root / "runs" / (run_id + ".protocol")).exists()
+
+
+@pytest.mark.parametrize("fault", [RuntimeError, KeyboardInterrupt])
+def test_independent_call_persists_unresolved_executor_fault(prepared, monkeypatch, fault):
+    state, _, source = prepared()
+    run_id = "original-dispatch"
+    calls = []
+
+    def fail(argv, cwd, output, *args, **kwargs):
+        calls.append(output.name)
+        output.mkdir()
+        (output / "stdout.txt").write_text("original dispatch evidence", encoding="utf-8")
+        raise fault("executor outcome unavailable")
+
+    monkeypatch.setattr(processes, "run", fail)
+    with pytest.raises(fault, match="executor outcome unavailable"):
+        agent_runs.run_input(state, "demo", source, run_id=run_id)
+
+    reopened = State(state.root)
+    saved, = agent_runs.runs(reopened, "demo")
+    assert saved["status"] == "unknown" and saved["finished"]
+    assert calls == [saved["id"]] == [run_id]
+    assert "executor outcome unavailable" in saved["error"]
+    assert "stage_timing" not in saved
+    observed = agent_runs.inspect_run(reopened, "demo", run_id)
+    assert observed["input"]["available"] and observed["prompt"]["available"]
+    assert observed["result"]["state"] == "not_recorded"
+    assert agent_runs.output(reopened, "demo", run_id)["streams"]["stdout"]["text"] == "original dispatch evidence"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Original supervised cleanup requires Linux")
+@pytest.mark.parametrize(("executor_fault", "cleanup_fault"), [(False, RuntimeError), (True, OSError), (True, RecursionError)])
+def test_independent_call_records_unconfirmed_original_cleanup(prepared, monkeypatch, executor_fault, cleanup_fault):
+    state, _, source = prepared()
+    run_id = "original-cleanup"
+    cleanup_calls = []
+    result = {"summary": "Review", "artifacts": {"response": "Evidence"}, "decision": "approve"}
+
+    def execute(argv, cwd, output, *args, **kwargs):
+        if executor_fault:
+            raise RuntimeError("executor outcome unavailable")
+        output.mkdir()
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(result), encoding="utf-8")
+        return {"status": "succeeded", "returncode": 0, "output": str(output)}
+
+    def cleanup():
+        cleanup_calls.append(run_id)
+        raise cleanup_fault("cleanup outcome unavailable")
+
+    monkeypatch.setattr(processes, "prepare_supervised", lambda: None)
+    monkeypatch.setattr(processes, "run", execute)
+    monkeypatch.setattr(processes, "reap_children", cleanup)
+    with pytest.raises(RuntimeError, match="executor outcome" if executor_fault else "cleanup outcome") as caught:
+        agent_runs.run_input(state, "demo", source, run_id=run_id, supervised=True, record_lifecycle=True)
+
+    reopened = State(state.root)
+    saved, = agent_runs.runs(reopened, "demo")
+    assert saved["status"] == "unknown" and saved["finished"]
+    assert cleanup_calls == [saved["id"]] == [run_id]
+    assert "Original preparation cleanup is unconfirmed" in saved["error"]
+    assert not (state.root / "runs" / (run_id + ".preparation-cleanup")).exists()
+    if executor_fault:
+        assert "executor outcome unavailable" in saved["error"]
+        assert any("cleanup outcome unavailable" in note for note in caught.value.__notes__)
+    else:
+        assert agent_runs.inspect_run(reopened, "demo", run_id)["result"]["document"] == result
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised cleanup requires Linux')
+def test_independent_call_denied_allowance_leaves_only_preparation_cleanup(prepared, monkeypatch):
+    state, _, source = prepared()
+
+    def remaining():
+        raise ValueError('original allowance unavailable')
+
+    monkeypatch.setattr(processes, 'prepare_supervised', lambda: None)
+    monkeypatch.setattr(processes, 'reap_children', lambda: [])
+    monkeypatch.setattr(processes, 'run', lambda *a, **kw: pytest.fail('No allowance for native dispatch'))
+    run = agent_runs.run_input(state, 'demo', source, supervised=True, record_lifecycle=True, remaining=remaining)
+    assert run['status'] == 'failed' and 'original allowance unavailable' in run['error']
+    assert 'invocation_entered' not in run
+    cleanup = state.root / 'runs' / (run['id'] + '.preparation-cleanup') / 'record.json'
+    assert json.loads(cleanup.read_bytes())['kind'] == 'composition-preparation-cleanup'
+    assert agent_runs.runs(State(state.root), 'demo') == [run]
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised cleanup requires Linux')

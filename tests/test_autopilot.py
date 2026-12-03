@@ -727,6 +727,54 @@ def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(
         engine.stop_run(state, paused["run_id"])
 
 
+@pytest.mark.parametrize(("expiry", "expected_status"), [
+    pytest.param({"expires_at_epoch": True}, None, id="true"),
+    pytest.param({"expires_at_epoch": False}, None, id="false"),
+    pytest.param({"expires_at_epoch": "99"}, None, id="numeric-string"),
+    pytest.param({}, "awaiting_decision", id="absent"),
+    pytest.param({"expires_at_epoch": None}, "awaiting_decision", id="null"),
+    pytest.param({"expires_at_epoch": 100}, "awaiting_decision", id="at-deadline"),
+    pytest.param({"expires_at_epoch": 100.25}, "awaiting_decision", id="future-float"),
+    pytest.param({"expires_at_epoch": 99.75}, "expired", id="elapsed-float"),
+])
+def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_path: Path, expiry, expected_status):
+    state = State(tmp_path / "control")
+    run_id = "a" * 16
+    run_dir = state.root / "autopilot" / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    pending = {"decision_id": "fixture-decision", "node": "root/check", "short_node": "check",
+               "phase": "before", "expires_at": "1970-01-01T00:01:39.750000Z", **expiry}
+    saved = engine._save_run_state(run_dir, {"schema_version": 1, "kind": "autopilot-run", "run_id": run_id,
+                                            "status": "awaiting_decision", "round": 1, "decision_history": [],
+                                            "pending_decision": pending})
+    state_path = run_dir / "state.json"
+    original = state_path.read_bytes()
+
+    def clock():
+        return 100.0
+
+    if expected_status is None:
+        with pytest.raises(ValueError, match="expires_at_epoch must be a finite number"):
+            engine.inspect_run(state, run_id, clock=clock)
+        with pytest.raises(ValueError, match="expires_at_epoch must be a finite number"):
+            engine.decide_run(state, run_id, "abort", engine.DecisionOptions(clock=clock))
+        assert state_path.read_bytes() == original and not (run_dir / "events.jsonl").exists()
+        stopped = engine.stop_run(state, run_id, reason="fixture STOP", clock=clock)
+        assert stopped["run_id"] == stopped["stop_request"]["run_id"] == run_id
+        assert stopped["status"] == "stopped" and stopped["stop_reason"] == "fixture STOP"
+        assert [event["event"] for event in engine.read_run_events(state, run_id)["events"]] == ["run_stopped"]
+        return
+
+    observed = engine.inspect_run(state, run_id, clock=clock)
+    assert observed["run_id"] == run_id and observed["status"] == expected_status
+    if expected_status == "expired":
+        assert observed["pending_decision"] is None
+        event, = engine.read_run_events(state, run_id)["events"]
+        assert event["event"] == "run_expired" and event["details"]["decision_id"] == pending["decision_id"]
+    else:
+        assert observed == saved and state_path.read_bytes() == original
+
+
 def test_non_readonly_leaf_never_silently_escalates_permissions(tmp_path: Path):
     state, _ = _make_project(tmp_path)
     # repository-governance contains write/shell leaves; without a formal workspace executor it must fail closed
@@ -2241,7 +2289,8 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
             "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
         },
     )
-    assert run_ok["status"] == "completed"
+    assert run_ok["status"] == "awaiting_acceptance"
+    assert run_ok["acceptance_report"]["all_reviews_approved"] is False
     assert run_ok["config"]["budget"]["leaf_timeout_seconds"] is None
     assert run_ok["config"]["budget"]["inactivity_timeout_seconds"] == 1
     leaf_state_ok = run_ok["node_states"]["root/map"]

@@ -9,6 +9,8 @@ import os
 import random
 import re
 import secrets
+import socket
+import ssl
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,6 +211,83 @@ def test_importer_ssrf_redirects_timeout_bounds_and_symlink_guards(tmp_path: Pat
         sample = dict(animations.catalog()[0])
         with pytest.raises(ValueError, match="symlinked"):
             animation_importer.write_animation_pack(home_with_link, sample)
+
+
+@pytest.mark.parametrize(("response", "error"), [
+    (b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npet\n", None),
+    (b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\npets\n", "Downloaded asset exceeds 4 bytes"),
+    (b"HTTP/1.1 302 Found\r\nLocation: /other.json\r\n\r\n", "redirects are disabled"),
+    (b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", r"Failed to download .*\(HTTP 404\)"),
+    (None, r"Network error downloading .*fixture certificate mismatch"),
+])
+def test_pet_download_pins_approved_addresses_without_changing_tls_host(monkeypatch, response, error):
+    host = "raw.githubusercontent.com"
+    address = ("1.1.1.1", 443)
+    lookups, connections, tls_hosts, timeouts = [], [], [], []
+    request = bytearray()
+
+    def resolve(server, port, *, type):
+        lookups.append((server, port))
+        return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", address)]
+
+    class SocketFixture:
+        def settimeout(self, timeout):
+            timeouts.append(timeout)
+
+        def connect(self, peer):
+            connections.append(peer)
+
+        def sendall(self, data):
+            request.extend(data)
+
+        def makefile(self, *_args):
+            return io.BytesIO(response)
+
+        def close(self):
+            pass
+
+    def wrap_socket(context, stream, *, server_hostname):
+        assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+        tls_hosts.append(server_hostname)
+        if response is None:
+            raise ssl.SSLCertVerificationError("fixture certificate mismatch")
+        return stream
+
+    monkeypatch.setenv("https_proxy", "http://proxy.invalid:8080")
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "socket", lambda *_args: SocketFixture())
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap_socket)
+    url = f"https://{host}/pets/preview/pet.json"
+    if error is None:
+        assert animation_importer._download_https_bytes(url, timeout=7, max_bytes=4) == b"pet\n"
+    else:
+        with pytest.raises(ValueError, match=error):
+            animation_importer._download_https_bytes(url, timeout=7, max_bytes=4)
+
+    assert lookups == [(host, 443)] and connections == [address]
+    assert tls_hosts == [host] and timeouts == [7]
+    if response is None:
+        assert not request
+    else:
+        assert request.startswith(b"GET /pets/preview/pet.json HTTP/")
+        assert f"Host: {host}\r\n".encode() in request
+
+
+def test_pet_download_refuses_mixed_dns_answers_before_connecting(monkeypatch):
+    def resolve(_host, port, *, type):
+        return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", (ip, port))
+                for ip in ("1.1.1.1", "192.0.2.17")]
+
+    def forbid_socket(*_args):
+        pytest.fail("A non-public DNS answer must prevent all network attempts")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "socket", forbid_socket)
+    with pytest.raises(ValueError, match="Refusing non-public IP"):
+        animation_importer._download_https_bytes(
+            "https://raw.githubusercontent.com/pets/preview/pet.json", timeout=7, max_bytes=4,
+        )
 
 
 def test_gif_and_codex_pet_directory_import(tmp_path: Path):

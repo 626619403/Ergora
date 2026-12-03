@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -119,6 +120,10 @@ def _select_carryover_blockers(
     return selected
 
 
+def reviews_approved(review_verdicts: Sequence[dict[str, Any]]) -> bool:
+    return bool(review_verdicts) and all(item["verdict"] == "approve" for item in review_verdicts)
+
+
 def build_acceptance_report(
     run: dict[str, Any],
     *,
@@ -141,8 +146,8 @@ def build_acceptance_report(
         }
         leaf_rows.append(row)
         if leaf["role"] == "reviewer":
-            review_verdicts.append({"node": leaf["short_path"], "verdict": nstate["verdict"]})
-    all_approved = all(item["verdict"] == "approve" for item in review_verdicts)
+            verdict = nstate["verdict"] if nstate["status"] == "completed" else None
+            review_verdicts.append({"node": leaf["short_path"], "verdict": verdict})
     report: dict[str, Any] = {
         "schema_version": 1,
         "run_id": run["run_id"],
@@ -154,7 +159,7 @@ def build_acceptance_report(
         "execution_elapsed_seconds": round(float(run["execution_elapsed_seconds"]), 3),
         "budget_wall_seconds": run["config"]["budget"]["wall_seconds"],
         "manifest_digest": run["manifest_digest"],
-        "all_reviews_approved": all_approved,
+        "all_reviews_approved": reviews_approved(review_verdicts),
         "review_verdicts": review_verdicts,
         "leaf_results": leaf_rows,
     }
@@ -182,6 +187,19 @@ def new_decision_id(run: dict[str, Any], node: str, phase: str) -> str:
     return canonical_sha256(seed)[:16]
 
 
+class InvalidCheckpointExpiry(ValueError):
+    """A saved expiry exists but cannot be interpreted as a deadline."""
+
+
+def checkpoint_is_due(pending: Any, clock: ClockFn | None) -> bool:
+    deadline = pending.get("expires_at_epoch") if isinstance(pending, dict) else None
+    if deadline is None:
+        return False
+    if type(deadline) is not int and (type(deadline) is not float or not math.isfinite(deadline)):
+        raise InvalidCheckpointExpiry("Saved Autopilot checkpoint expires_at_epoch must be a finite number or null")
+    return current_epoch(clock) > deadline
+
+
 def expire_if_past_deadline(
     run_dir: Path,
     run: dict[str, Any],
@@ -190,12 +208,7 @@ def expire_if_past_deadline(
     on_event: EventCallback | None = None,
 ) -> bool:
     pending = run.get("pending_decision")
-    if not isinstance(pending, dict):
-        return False
-    deadline = pending.get("expires_at_epoch")
-    if not isinstance(deadline, int | float):
-        return False
-    if current_epoch(clock) <= float(deadline):
+    if not isinstance(pending, dict) or not checkpoint_is_due(pending, clock):
         return False
     run["status"] = "expired"
     run["stop_reason"] = f"Checkpoint {pending['short_node']} ({pending['phase']}) expired at {pending['expires_at']}"
@@ -287,6 +300,9 @@ def _final_acceptance_reason_and_options(
             f"Measured-adoption review retained evidence_trust_level={evidence_trust['evidence_trust_level']} "
             f"(measured_adoption_eligible=false); {evidence_trust['reason']}"
         )
+        return reason, (["abort"] if at_max else ["revise", "abort"])
+    if evidence_trust is not None and not report["all_reviews_approved"]:
+        reason = "Measured-adoption acceptance requires independent reviewer approval."
         return reason, (["abort"] if at_max else ["revise", "abort"])
     if rejected:
         reason = "Independent review requested changes and max_rounds was reached; operator decision required."
@@ -467,13 +483,11 @@ def release_pending_checkpoint_if_unblocked(run: dict[str, Any], canonical: str,
         run["pending_decision"] = None
         run["status"] = "running"
         return True
-    report = run.get("acceptance_report") or {}
     evidence_trust = _store.evaluate_run_evidence_trust(run)
-    if report.get("measured_adoption_eligible") is False or (
-        evidence_trust is not None and not evidence_trust["measured_adoption_eligible"]
-    ):
+    if evidence_trust is not None and not evidence_trust["measured_adoption_eligible"]:
         return False
-    if report.get("all_reviews_approved"):
+    report = build_acceptance_report(run, evidence_trust=evidence_trust)
+    if report["all_reviews_approved"]:
         run["pending_decision"] = None
         run["status"] = "running"
         return True
@@ -490,6 +504,7 @@ def apply_final_decision(
 ) -> None:
     if action == "approve":
         evidence_trust = _store.evaluate_run_evidence_trust(run)
+        report = build_acceptance_report(run, evidence_trust=evidence_trust)
         if evidence_trust is not None:
             if not evidence_trust["measured_adoption_eligible"]:
                 raise ValueError(
@@ -498,9 +513,9 @@ def apply_final_decision(
                     f"measured_adoption_eligible=false, status={evidence_trust['measured_adoption_status']!r}): "
                     f"{evidence_trust['reason']}"
                 )
-            if not (run.get("acceptance_report") or {}).get("all_reviews_approved"):
+            if not report["all_reviews_approved"]:
                 raise ValueError("Cannot approve measured-adoption acceptance without independent reviewer approval")
-            run["acceptance_report"] = build_acceptance_report(run, evidence_trust=evidence_trust)
+        run["acceptance_report"] = report
         run["status"] = "completed"
         run["acceptance_note"] = note
         run["pending_decision"] = None

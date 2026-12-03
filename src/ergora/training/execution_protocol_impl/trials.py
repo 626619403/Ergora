@@ -197,25 +197,16 @@ def _analysis_receipt(ref, plan, authorization, ordinal, phase, packet_sha256, *
         if mcp != {'state': 'not_requested'}:
             raise ValueError('Text-only analysis has unexpected MCP effects')
     else:
+        from ergora.agents import mcp as task_mcp
+
         scope_raw = resolve('read_raw', read_raw)(storage / (receipt['run_id'] + '.scope.json'), ARTIFACT_LIMIT)
         scope_sha = hashlib.sha256(scope_raw).hexdigest()
-        if mcp['state'] != 'closed' or mcp['scope_sha256'] != scope_sha:
+        if not isinstance(mcp, dict) or mcp.get('state') != 'closed' or mcp.get('scope_sha256') != scope_sha:
             raise ValueError('Analyst original MCP scope changed')
         for phase_name in ('preflight', 'native'):
             raw_audit = resolve('read_raw', read_raw)(storage / (receipt['run_id'] + '.mcp-' + phase_name + '.jsonl'), LIMIT)
-            events = [_decode_record(line) for line in raw_audit.splitlines()]
-            starts = [event for event in events if event.get('event') == 'started']
-            if (len(starts) != 1 or not events or events[-1].get('event') != 'closed' or
-                    any(event.get('scope_sha256') != scope_sha or event.get('pid') != starts[0]['pid'] for event in events)):
-                raise ValueError('Analyst MCP original lifecycle is incomplete')
-            expected_mcp = {'state': 'closed', 'process': starts[0]['identity'], 'audit_sha256': hashlib.sha256(raw_audit).hexdigest()}
-            _match(mcp[phase_name], expected_mcp, 'Analyst actual MCP lifecycle')
-            try:
-                current_mcp = processes.identity(expected_mcp['process']['pid'])
-            except (OSError, ValueError):
-                current_mcp = None
-            if current_mcp == expected_mcp['process']:
-                raise ValueError('Original analyst MCP process is still alive')
+            expected_mcp = task_mcp.verify_cleanup(raw_audit, scope_sha)
+            _match(mcp.get(phase_name), expected_mcp, 'Analyst actual MCP lifecycle')
     operation_id = authority['operation']['identity']['operation_id']
     if provisional_operation_id != operation_id:
         validate_cycle_operation_completion(operation_id, authorization, receipt_ref=ref)

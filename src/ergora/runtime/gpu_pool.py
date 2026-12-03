@@ -536,7 +536,10 @@ def _socket_observation():
 
 def _subreaper_observation():
     enabled = ctypes.c_int()
-    if ctypes.CDLL(None, use_errno=True).prctl(37, ctypes.byref(enabled), 0, 0, 0) != 0:
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    prctl.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    prctl.restype = ctypes.c_int
+    if prctl(37, ctypes.byref(enabled), 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), 'Cannot inspect Linux subreaper capability')
 
 

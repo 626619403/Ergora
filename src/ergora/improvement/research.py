@@ -18,7 +18,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from ergora.configuration import catalog as components
 from ergora.storage.assets import fsync_directory
@@ -59,7 +59,8 @@ def _resolve_target(url: str, allow_private: bool = False) -> list[tuple]:
     return addresses
 
 
-def _pinned_opener(addresses: list[tuple], no_redirect: HTTPRedirectHandler):
+def pinned_opener(addresses: list[tuple], no_redirect: HTTPRedirectHandler, *, proxy_handler: ProxyHandler | None = None):
+    """Connect to the caller's resolved addresses while retaining the request hostname for TLS."""
     class PinnedHTTPConnection(http.client.HTTPConnection):
         def connect(self):
             self.sock = _connect_pinned(addresses, self.timeout, getattr(self, "source_address", None))
@@ -83,7 +84,8 @@ def _pinned_opener(addresses: list[tuple], no_redirect: HTTPRedirectHandler):
         def https_open(self, req):
             return self.do_open(PinnedHTTPSConnection, req, context=getattr(self, "_context", None))
 
-    return build_opener(no_redirect, PinnedHTTPHandler(), PinnedHTTPSHandler())
+    proxy_handlers = [] if proxy_handler is None else [proxy_handler]
+    return build_opener(*proxy_handlers, no_redirect, PinnedHTTPHandler(), PinnedHTTPSHandler())
 
 
 def _fetch_source(url, allow_private, max_bytes, filename, sender, deadline, controller_pid, gate=None):
@@ -116,7 +118,7 @@ def _fetch_source(url, allow_private, max_bytes, filename, sender, deadline, con
         target = url
         for _ in range(6):
             addresses = _resolve_target(target, allow_private)
-            opener = _pinned_opener(addresses, no_redirect)
+            opener = pinned_opener(addresses, no_redirect)
             try:
                 response = opener.open(Request(target, headers={"User-Agent": "Ergora/0.1 source-observer"}), timeout=15)
             except HTTPError as error:

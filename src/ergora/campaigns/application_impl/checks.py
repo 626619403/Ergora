@@ -260,7 +260,7 @@ async def _observe_check(state, project, campaign, task_id, *, owner_scope):
         return await resolve('_submit_fixed_owner_check', _submit_fixed_owner_check)(
             runtime, state, files, opening, attempt, task, waiting_command, command, client,
         )
-    with file_lock(files.lock, blocking=False):
+    while True:
         client, handle, description, successor = await resolve('_check_run', _check_run)(
             runtime, files, opening, attempt, first_run_id, client,
         )
@@ -272,48 +272,79 @@ async def _observe_check(state, project, campaign, task_id, *, owner_scope):
         current_wait = files.load_check(opening, attempt, first_run_id, task, waiting=True) if pending else None
         if waiting_command is not None and current_wait != waiting_command:
             raise ValueError('Campaign original waiting task attempt changed')
+        current_wait_receipt = waiting_receipt
         if current_wait is not None and waiting_command is None:
             wait_target = _command_handle(client, handle, successor, current_wait)
-            waiting_receipt = await resolve('_read_check', _read_check)(runtime, client, wait_target, current_wait)
-        if current_wait is not None and (waiting_receipt is None or waiting):
-            return _check_response(opening, task, current_wait, waiting_receipt)
+            current_wait_receipt = await resolve('_read_check', _read_check)(runtime, client, wait_target, current_wait)
+        if current_wait is not None and (current_wait_receipt is None or waiting):
+            return _check_response(opening, task, current_wait, current_wait_receipt)
         _require_no_pending_rollover(files, opening, attempt, handle, successor)
-        view = await resolve('_require_ready_check', _require_ready_check)(
-            runtime, handle, description, opening, attempt, task_id, successor=successor,
-        )
-        if _readback_admitted(view):
-            return await _readback_check_response(runtime, client, handle, opening, view, current_wait)
-        if current_wait is None and view.get('waiting_receipt') is not None:
-            raise ValueError('Campaign original waiting task attempt is missing')
-        if waiting_receipt is not None:
-            assert job is not None
-            job = {**job, 'waiting_receipt_sha256': identity(waiting_receipt)}
-        intent = check_intent(opening, identity(attempt), handle.run_id, task_id, evidence_sha256, job=job)
-        command = {'intent': intent, 'attempt': update_attempt(intent, FIXED_TASK_UPDATE_PREFIX + str(uuid4()))}
-        with State(state.root).connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            _require_check_window(expires_at)
-            resolve('require_check_project', require_check_project)(state, opening)
-            if stopped():
-                raise ValueError('Campaign no longer admits original task observations')
-            files.write(check_record_name(task_id, waiting=waiting), command,
-                        before_publish=lambda: _require_check_window(expires_at))
-        receipt = None
-        remaining = expires_at - resolve('time', time).time()
-        if remaining > 0:
-            try:
-                async with asyncio.timeout(min(runtime.RPC_SECONDS, remaining)):
-                    scope = {'first_run_id': first_run_id} if successor is not None else {}
-                    receipt = await gateway('_gw_check')(runtime, client, command, expires_at=expires_at, **scope)
-            except (TimeoutError, ConnectionError, runtime.RPCError):
-                pass
-        if receipt is None and not waiting:
-            return await resolve('_check_attempt_response', _check_attempt_response)(
-                runtime, client, handle, files, opening, attempt, task, command,
+        readiness_error = None
+        try:
+            view = await resolve('_require_ready_check', _require_ready_check)(
+                runtime, handle, description, opening, attempt, task_id, successor=successor,
             )
-        if receipt is None:
-            receipt = await resolve('_read_check', _read_check)(runtime, client, handle, command)
-        return _check_response(opening, task, command, receipt)
+        except ValueError as error:
+            # A concurrent observer can complete the original check while readiness is queried.
+            view = {}
+            readiness_error = error
+
+        # Share the local reservation with STOP, while allowing it to proceed during Temporal calls.
+        with file_lock(files.lock, blocking=False):
+            saved_opening, saved_start, saved_result = files.load()
+            if (saved_opening != opening or saved_start != attempt
+                    or (saved_result is not None and saved_result['run_id'] != first_run_id)):
+                raise ValueError('Campaign task observation differs from the saved original Run')
+            saved_command = files.load_check(opening, attempt, handle.run_id, task)
+            if saved_command is not None:
+                break
+            if pending and files.load_check(opening, attempt, first_run_id, task, waiting=True) != current_wait:
+                continue
+            if readiness_error is not None:
+                raise readiness_error
+            if _readback_admitted(view):
+                break
+            if current_wait is None and view.get('waiting_receipt') is not None:
+                raise ValueError('Campaign original waiting task attempt is missing')
+            _require_no_pending_rollover(files, opening, attempt, handle, successor)
+            command_job = job
+            if current_wait_receipt is not None:
+                assert job is not None
+                command_job = {**job, 'waiting_receipt_sha256': identity(current_wait_receipt)}
+            intent = check_intent(opening, identity(attempt), handle.run_id, task_id, evidence_sha256, job=command_job)
+            command = {'intent': intent, 'attempt': update_attempt(intent, FIXED_TASK_UPDATE_PREFIX + str(uuid4()))}
+            with State(state.root).connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                _require_check_window(expires_at)
+                resolve('require_check_project', require_check_project)(state, opening)
+                if stopped():
+                    raise ValueError('Campaign no longer admits original task observations')
+                files.write(check_record_name(task_id, waiting=waiting), command,
+                            before_publish=lambda: _require_check_window(expires_at))
+            break
+    if saved_command is not None:
+        return await resolve('_check_attempt_response', _check_attempt_response)(
+            runtime, client, handle, files, opening, attempt, task, saved_command,
+        )
+    if _readback_admitted(view):
+        return await _readback_check_response(runtime, client, handle, opening, view, current_wait)
+
+    receipt = None
+    remaining = expires_at - resolve('time', time).time()
+    if remaining > 0 and not stopped():
+        try:
+            async with asyncio.timeout(min(runtime.RPC_SECONDS, remaining)):
+                scope = {'first_run_id': first_run_id} if successor is not None else {}
+                receipt = await gateway('_gw_check')(runtime, client, command, expires_at=expires_at, **scope)
+        except (TimeoutError, ConnectionError, runtime.RPCError):
+            pass
+    if receipt is None and not waiting:
+        return await resolve('_check_attempt_response', _check_attempt_response)(
+            runtime, client, handle, files, opening, attempt, task, command,
+        )
+    if receipt is None:
+        receipt = await resolve('_read_check', _read_check)(runtime, client, handle, command)
+    return _check_response(opening, task, command, receipt)
 
 
 def _reserve_owner_notice(reservation, state, authority, files, opening):

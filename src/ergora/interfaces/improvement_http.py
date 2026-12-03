@@ -100,7 +100,7 @@ class DocumentCorrectionWithdrawPayload(Payload):
 
 
 class MemoryPayload(RevisionPayload):
-    revision: int = 0
+    revision: int = Field(default=0, strict=True)
     text: str
     source: dict[str, str]
     id: str | None = None
@@ -108,7 +108,7 @@ class MemoryPayload(RevisionPayload):
 
 
 class RestorePayload(RevisionPayload):
-    from_revision: int
+    from_revision: int = Field(strict=True)
 
 
 class ImportPayload(Payload):
@@ -137,16 +137,16 @@ class OptimizePayload(Payload):
     baseline: str
     suite: str
     objective: str
-    max_evaluations: int = 20
-    max_proposals: int = 5
-    timeout: int = 300
+    max_evaluations: int = Field(default=20, strict=True)
+    max_proposals: int = Field(default=5, strict=True)
+    timeout: int = Field(default=300, strict=True)
 
 
 class ResearchPayload(Payload):
     urls: list[str]
     id: str | None = None
-    max_bytes: int = 1_000_000
-    timeout: int = 30
+    max_bytes: int = Field(default=1_000_000, strict=True)
+    timeout: int = Field(default=30, strict=True)
     allow_private: bool = False
 
 

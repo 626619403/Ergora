@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ import ergora.agents.invocation as agents
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.operations.tools as tools
+from ergora.runtime import processes
 from ergora.storage.state import State
 
 
@@ -39,6 +41,16 @@ def test_project_scope_and_binding_revision_survive_new_process(state_project):
         state.project("other")
     with pytest.raises(ValueError, match="already exists"):
         projects.create(state, "demo", repo)
+
+
+def test_project_root_uses_the_selected_repo_even_with_an_ambient_git_checkout(state_project, tmp_path, monkeypatch):
+    _, repo = state_project
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", str(other)], check=True, capture_output=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+
+    assert projects.new_document("selected", repo)["repo"] == str(repo.resolve())
 
 
 def test_unsupported_bindings_fail_instead_of_falling_back(state_project):
@@ -72,6 +84,60 @@ def test_agent_timeout_is_recorded_and_missing_executable_is_visible(state_proje
     projects.bind(state, "demo", "implementer", {"tool": "command", "argv": ["/missing/tool"]}, 2)
     result = agent_runs.run_agent(state, "demo", "implementer", "test")
     assert result["status"] == "failed" and "error" in result
+
+
+@pytest.mark.parametrize("fault", [RuntimeError, KeyboardInterrupt])
+def test_agent_records_unresolved_executor_fault_on_original_run(state_project, monkeypatch, fault):
+    state, _ = state_project
+    binding = {"tool": "command", "argv": [sys.executable, "-c", "print('fixture')"]}
+    projects.bind(state, "demo", "implementer", binding, 1)
+    attempts = []
+
+    def execute(argv, cwd, output, *args, **kwargs):
+        original, = agent_runs.runs(state, "demo")
+        assert original["status"] == "running" and original["id"] == output.name
+        attempts.append(original)
+        output.mkdir()
+        (output / "stdout.txt").write_text("original executor evidence", encoding="utf-8")
+        raise fault("executor outcome unavailable")
+
+    monkeypatch.setattr(processes, "run", execute)
+    with pytest.raises(fault, match="executor outcome unavailable"):
+        agent_runs.run_agent(state, "demo", "implementer", "Save the original outcome")
+
+    original, = attempts
+    reopened = State(state.root)
+    saved, = agent_runs.runs(reopened, "demo")
+    assert saved["status"] == "unknown" and saved["finished"]
+    assert all(saved[key] == original[key] for key in ("id", "started", "binding", "prompt_sha256"))
+    assert "executor outcome unavailable" in saved["error"]
+    observed = agent_runs.output(reopened, "demo", original["id"])
+    assert observed["streams"]["stdout"]["text"] == "original executor evidence"
+
+
+def test_agent_keeps_executor_error_visible_when_final_store_fails(state_project, monkeypatch):
+    state, _ = state_project
+    projects.bind(state, "demo", "implementer", {"tool": "command", "argv": [sys.executable]}, 1)
+    store = agent_runs._store
+    executor_error = RuntimeError("original executor fault")
+
+    def fail_executor(*args, **kwargs):
+        raise executor_error
+
+    def fail_final(state, document):
+        if "finished" in document:
+            raise sqlite3.OperationalError("fixture final store is locked")
+        return store(state, document)
+
+    monkeypatch.setattr(processes, "run", fail_executor)
+    monkeypatch.setattr(agent_runs, "_store", fail_final)
+    with pytest.raises(RuntimeError, match="original executor fault") as caught:
+        agent_runs.run_agent(state, "demo", "implementer", "Keep the original exception")
+
+    assert caught.value is executor_error
+    assert any("fixture final store is locked" in note for note in caught.value.__notes__)
+    original, = agent_runs.runs(State(state.root), "demo")
+    assert original["status"] == "running" and "finished" not in original
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable / fork / SIGINT fixture; native lifecycle has portable coverage")

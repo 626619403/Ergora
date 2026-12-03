@@ -764,3 +764,42 @@ def test_closed_session_retries_close_completion_until_finished(monkeypatch):
     assert reply == {'status': 'released', 'reason': 'session_closed', 'mode': 'closed'}
     assert len(attempts) == 2
     assert isinstance(time.monotonic(), float)
+
+
+def test_subreaper_observation_sets_ctypes_argtypes_and_restype(monkeypatch):
+    import ctypes
+
+    observed: list[dict] = []
+
+    class FakePrctl:
+        def __init__(self, return_code: int):
+            self.argtypes = None
+            self.restype = None
+            self._return_code = return_code
+
+        def __call__(self, *args):
+            observed.append({'argtypes': self.argtypes, 'restype': self.restype, 'args': args})
+            return self._return_code
+
+    class FakeCDLL:
+        def __init__(self, name, *, use_errno=False):
+            assert name is None and use_errno is True
+            self.prctl = FakePrctl(0)
+
+    monkeypatch.setattr(local_gpu_pool.ctypes, 'CDLL', FakeCDLL)
+    local_gpu_pool._subreaper_observation()
+    assert len(observed) == 1
+    assert observed[0]['argtypes'] == [ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    assert observed[0]['restype'] is ctypes.c_int
+    assert observed[0]['args'][0] == 37 and observed[0]['args'][2:] == (0, 0, 0)
+
+    class FailingCDLL:
+        def __init__(self, name, *, use_errno=False):
+            self.prctl = FakePrctl(-1)
+
+    monkeypatch.setattr(local_gpu_pool.ctypes, 'CDLL', FailingCDLL)
+    with pytest.raises(OSError, match='subreaper'):
+        local_gpu_pool._subreaper_observation()
+    monkeypatch.undo()
+    if sys.platform == 'linux':
+        local_gpu_pool._subreaper_observation()

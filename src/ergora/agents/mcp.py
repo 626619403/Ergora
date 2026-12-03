@@ -431,41 +431,157 @@ async def probe(configuration: dict, stderr: Path, *, stop_requested=None, remai
         raise ValueError(f"Task MCP preflight failed; see {stderr.name}: {error}") from error
 
 
+_MAX_AUDIT_BYTES = 1_000_000
+
+
+def _read_audit_bytes(audit: Path) -> bytes:
+    """Read a native MCP audit file once without following symlinks or blocking on FIFOs."""
+    import errno
+
+    from ergora.storage.assets import read_regular_bytes
+
+    try:
+        return read_regular_bytes(Path(audit), max_bytes=_MAX_AUDIT_BYTES)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise ValueError("Required native task MCP connection receipt is missing or oversized") from error
+    except OSError as error:
+        if error.errno == errno.ENXIO:
+            raise ValueError("Required native task MCP connection receipt is missing or oversized") from error
+        raise
+
+
+def _parse_audit_events(raw: bytes, label: str) -> list[dict]:
+    """Decode bounded LF-framed NDJSON audit records with strict finite/unique-key JSON parsing."""
+    from io import StringIO
+
+    if len(raw) > _MAX_AUDIT_BYTES:
+        raise ValueError(f"{label} exceeds {_MAX_AUDIT_BYTES} byte limit")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{label} is not valid UTF-8") from error
+    events: list[dict] = []
+    # Audit JSONL uses LF framing; Unicode separators can occur inside JSON string values.
+    for raw_line in StringIO(text, newline="\n"):
+        line = raw_line[:-2] if raw_line.endswith("\r\n") else raw_line.removesuffix("\n")
+        if "\r" in line:
+            raise ValueError(f"{label} contains an invalid non-LF record separator")
+        try:
+            event = definition_bundles.parse_json(line, label, finite=True, bounded=True)
+        except RecursionError as error:
+            raise ValueError(f"{label} exceeds maximum JSON nesting depth") from error
+        if not isinstance(event, dict):
+            raise ValueError(f"{label} records must be JSON objects")
+        events.append(event)
+    return events
+
+
 def verify_native(audit: Path, scope_sha256: str) -> dict:
-    if not audit.is_file() or audit.stat().st_size > 1_000_000:
-        raise ValueError("Required native task MCP connection receipt is missing or oversized")
-    events = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
-    ready = next((event for event in events if event.get("method") == "tools/list" and event.get("success")
-                  and event.get("tools") == TOOLS), None)
-    if (not events or any(event.get("scope_sha256") != scope_sha256 for event in events)
-            or ready is None):
+    raw = _read_audit_bytes(audit)
+    events = _parse_audit_events(raw, "Native task MCP receipt")
+    ready = next(
+        (
+            event
+            for event in events
+            if event.get("method") == "tools/list" and event.get("success") is True and event.get("tools") == TOOLS
+        ),
+        None,
+    )
+    if not events or any(event.get("scope_sha256") != scope_sha256 for event in events) or ready is None:
         raise ValueError("Required native task MCP tools/list did not succeed")
     # SDK v2 also accepts protocol-valid stateless requests without initialize.
     # Its successful tools/list response is readiness evidence for both eras.
-    return {"ready": True, "handshake_observed": any(event.get("method") == "initialize" and event.get("success") for event in events),
-            "protocol_version": ready.get("protocol_version"), "tools": TOOLS, "receipt": str(audit),
-            "receipt_sha256": hashlib.sha256(audit.read_bytes()).hexdigest()}
+    return {
+        "ready": True,
+        "handshake_observed": any(
+            event.get("method") == "initialize" and event.get("success") is True for event in events
+        ),
+        "protocol_version": ready.get("protocol_version"),
+        "tools": TOOLS,
+        "receipt": str(audit),
+        "receipt_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def _is_valid_process_identity(expected: object, pid: int) -> bool:
+    """Validate a canonical Linux process identity matching processes.identity()."""
+    import uuid
+
+    if (
+        not isinstance(expected, dict)
+        or expected.keys() != {"pid", "start_ticks", "boot_id"}
+        or type(pid) is not int
+        or pid < 1
+        or type(expected["pid"]) is not int
+        or expected["pid"] != pid
+    ):
+        return False
+    ticks, boot_id = expected["start_ticks"], expected["boot_id"]
+    if (
+        not isinstance(ticks, str)
+        or not (1 <= len(ticks) <= 20 and ticks.isascii() and ticks.isdecimal())
+        or (ticks != "0" and ticks.startswith("0"))
+        or not isinstance(boot_id, str)
+        or len(boot_id) != 36
+    ):
+        return False
+    try:
+        return str(uuid.UUID(boot_id)) == boot_id
+    except ValueError:
+        return False
 
 
 def verify_cleanup(raw: bytes, scope_sha256: str) -> dict:
     """Bind a closed server audit to its actual original Linux process."""
     from ergora.runtime import processes
-    events = [definition_bundles.parse_json(line, 'Task MCP lifecycle', finite=True, bounded=True)
-              for line in raw.decode('utf-8').splitlines()]
+
+    events = _parse_audit_events(raw, 'Task MCP lifecycle')
     starts = [event for event in events if event.get('event') == 'started']
-    if (len(starts) != 1 or not events or events[-1].get('event') != 'closed'
-            or any(event.get('scope_sha256') != scope_sha256 or event.get('pid') != starts[0]['pid'] for event in events)):
+    pid = starts[0].get('pid') if len(starts) == 1 else None
+    if (
+        len(starts) != 1
+        or not events
+        or events[-1].get('event') != 'closed'
+        or type(pid) is not int
+        or pid < 1
+        or any(
+            event.get('scope_sha256') != scope_sha256
+            or type(event.get('pid')) is not int
+            or event.get('pid') != pid
+            for event in events
+        )
+    ):
         raise ValueError('Original task MCP server has no complete closed lifecycle')
-    expected = starts[0]['identity']
-    if expected['pid'] != starts[0]['pid']:
+    expected = starts[0].get('identity')
+    if not _is_valid_process_identity(expected, pid):
         raise ValueError('Task MCP lifecycle differs from its original process')
     try:
-        current = processes.identity(expected['pid'])
+        current = processes.identity(pid)
     except (FileNotFoundError, ProcessLookupError, ValueError):
         current = None
     if current == expected:
         raise ValueError('Original task MCP server is still alive')
     return {'state': 'closed', 'process': expected, 'audit_sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def _validated_read_range(files: dict, event: dict) -> tuple[str, tuple[int, int]] | None:
+    if event.get('method') != 'tools/call' or event.get('success') is not True or event.get('tool') != 'read':
+        return None
+    read = event.get('read')
+    if read is None:  # Earlier audit versions prove readiness only.
+        return None
+    if not isinstance(read, dict):
+        raise ValueError('Native resource read differs from its fixed scope')
+    uri = read.get('uri')
+    if not isinstance(uri, str) or uri not in files:
+        raise ValueError('Native resource read differs from its fixed scope')
+    expected = files[uri]
+    size, offset, count = read.get('size'), read.get('offset'), read.get('bytes')
+    if (read.get('sha256') != expected['sha256'] or type(size) is not int or size != expected['size']
+            or type(offset) is not int or type(count) is not int
+            or not 0 <= offset <= offset + count <= expected['size']):
+        raise ValueError('Native resource read differs from its fixed scope')
+    return uri, (offset, offset + count)
 
 
 def verify_reads(scope: dict, audit: bytes) -> dict:
@@ -478,19 +594,10 @@ def verify_reads(scope: dict, audit: bytes) -> dict:
     files = scope['files']
     required = {uri: details for uri, details in files.items() if not _is_inlined_in_prompt(uri, details)}
     ranges = {uri: [] for uri in required}
-    for event in (json.loads(line) for line in audit.decode('utf-8').splitlines()):
-        if event.get('method') != 'tools/call' or not event.get('success') or event.get('tool') != 'read':
-            continue
-        read = event.get('read')
-        if read is None:  # Earlier audit versions prove readiness only.
-            continue
-        uri = read['uri']
-        if (uri not in files or read['sha256'] != files[uri]['sha256'] or read['size'] != files[uri]['size']
-                or type(read['offset']) is not int or type(read['bytes']) is not int
-                or not 0 <= read['offset'] <= read['offset'] + read['bytes'] <= files[uri]['size']):
-            raise ValueError('Native resource read differs from its fixed scope')
-        if uri in ranges:
-            ranges[uri].append((read['offset'], read['offset'] + read['bytes']))
+    for event in _parse_audit_events(audit, 'Native resource read audit'):
+        delivered = _validated_read_range(files, event)
+        if delivered is not None and delivered[0] in ranges:
+            ranges[delivered[0]].append(delivered[1])
     coverage = {}
     for uri, intervals in ranges.items():
         end = 0

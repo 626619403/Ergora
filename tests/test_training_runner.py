@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
@@ -61,6 +62,49 @@ def test_configuration_driver_source_rejects_a_tracked_entrypoint_symlink(config
     with pytest.raises(ValueError):
         training_configuration.source_reference(item['source'], commit, 'linked.py')
     assert not item['markers'].exists()
+
+
+def test_configuration_driver_hardens_local_checkout_and_source_reads(configuration_project, tmp_path, monkeypatch):
+    from ergora.training import configuration, materials
+
+    runner = configuration_project['runner']
+    source = runner['configuration_readback']['source']
+    folder = tmp_path / 'driver stage'
+    folder.mkdir()
+    original_run = subprocess.run
+    writes = []
+    monkeypatch.setenv('git_fixture_ambient', 'unused')
+
+    def observe_git(command, *, env, capture_output, timeout):
+        operation = command[command.index('-C') + 2]
+        if operation in ('clone', 'checkout'):
+            writes.append(operation)
+        assert '--no-replace-objects' in command and 'core.fsmonitor=false' in command
+        assert 'protocol.allow=never' in command and env['GIT_NO_LAZY_FETCH'] == '1'
+        assert ('protocol.file.allow=always' in command) == (operation == 'clone')
+        assert env['GIT_ALLOW_PROTOCOL'] == ('file' if operation == 'clone' else '')
+        assert 'git_fixture_ambient' not in env
+        assert capture_output and timeout == 120
+        return original_run(command, env=env, capture_output=capture_output, timeout=timeout)
+
+    class VerifiedDriver(Exception):
+        pass
+
+    def stop_after_driver_verification(_manifest, _runner):
+        raise VerifiedDriver
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(subprocess, 'run', observe_git)
+        scoped.setattr(materials, 'require_driver', stop_after_driver_verification)
+        with pytest.raises(VerifiedDriver):
+            configuration.stage_request(folder, {'runner': runner}, {}, {}, {}, lambda: None)
+    assert writes == ['clone', 'checkout']
+    trusted = folder / 'configuration-driver'
+    assert (trusted / '.git/HEAD').read_text(encoding='ascii').strip() == source['commit']
+    assert configuration.source_reference(trusted, source['commit'], source['entrypoint']) == {
+        **source, 'repo': str(trusted),
+    }
+    assert not configuration_project['markers'].exists()
 
 
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)

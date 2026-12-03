@@ -79,6 +79,28 @@ async def connect():
 
 
 connection.connect = connect
+if scenario == 'assert-hardened-git':
+    spawn = asyncio.create_subprocess_exec
+
+    async def checked_git(*args, **kwargs):
+        assert args[0] == '/usr/bin/git'
+        operation = args[args.index('-C') + 2]
+        is_fetch = operation == 'fetch'
+        env = kwargs['env']
+        assert '--no-replace-objects' in args and 'core.fsmonitor=false' in args
+        assert 'protocol.allow=never' in args and ('protocol.file.allow=always' in args) == is_fetch
+        assert env['GIT_ALLOW_PROTOCOL'] == ('file' if is_fetch else '') and env['GIT_NO_LAZY_FETCH'] == '1'
+        assert env.get('git_fixture_ambient') is None
+        for identity in ('AUTHOR', 'COMMITTER'):
+            assert env['GIT_' + identity + '_NAME'] == 'Agent Platform'
+            assert env['GIT_' + identity + '_EMAIL'] == 'agent-platform@localhost'
+        if is_fetch:
+            assert args[-2] == str(root.parent / 'workspaces' / payload['task_id'] / 'repo.git')
+        assert kwargs['start_new_session']
+        assert all(kwargs[stream] == asyncio.subprocess.PIPE for stream in ('stdin', 'stdout', 'stderr'))
+        return await spawn(*args, **kwargs)
+
+    asyncio.create_subprocess_exec = checked_git
 if scenario == 'slow-fetch':
     spawn = asyncio.create_subprocess_exec
     async def slow_tool(*args, **kwargs):

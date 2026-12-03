@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ergora.improvement.research import pinned_opener
 from ergora.interfaces.animations import (
     ANIMATION_SCHEMA_VERSION,
     MAX_STARTUP_DURATION_MS,
@@ -764,8 +765,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise ValueError(f"HTTP redirects are disabled for remote pet downloads (got {code})")
 
 
-def validate_remote_pet_url(url: str) -> urllib.parse.ParseResult:
-    """Validate strict HTTPS allowlist, port, path hygiene, and global IP resolution (anti-SSRF)."""
+def _resolve_remote_pet_url(url: str) -> tuple[urllib.parse.ParseResult, list[tuple]]:
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
     if (
@@ -791,6 +791,12 @@ def validate_remote_pet_url(url: str) -> urllib.parse.ParseResult:
         ip_obj = ipaddress.ip_address(info[4][0])
         if not ip_obj.is_global:
             raise ValueError(f"Refusing non-public IP {ip_obj} resolved for {host!r}")
+    return parsed, infos
+
+
+def validate_remote_pet_url(url: str) -> urllib.parse.ParseResult:
+    """Validate the HTTPS host, port, path and public address resolution."""
+    parsed, _ = _resolve_remote_pet_url(url)
     return parsed
 
 
@@ -803,8 +809,8 @@ def validate_timeout(timeout: int) -> int:
 
 def _download_https_bytes(url: str, *, timeout: int, max_bytes: int) -> bytes:
     validate_timeout(timeout)
-    validate_remote_pet_url(url)
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    _, addresses = _resolve_remote_pet_url(url)
+    opener = pinned_opener(addresses, _NoRedirectHandler(), proxy_handler=urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url, headers={"User-Agent": "Ergora-Pet-Importer/0.1"})
     try:
         with opener.open(request, timeout=timeout) as response:

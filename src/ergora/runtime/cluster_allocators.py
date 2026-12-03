@@ -844,6 +844,7 @@ def _load_plugin_module(path: Path) -> Mapping[str, ClusterAllocator]:
 def _register_checked(
     target: dict[str, ClusterAllocator],
     reserved: frozenset[str],
+    plugin_sources: dict[str, str],
     entries: Mapping[str, Any],
     source: str,
     errors: list[dict[str, str]],
@@ -858,6 +859,11 @@ def _register_checked(
         if not isinstance(adapter, ClusterAllocator):
             errors.append({"source": source, "error": f"Allocator {name!r} is not a ClusterAllocator instance"})
             continue
+        if name in plugin_sources:
+            target.pop(name, None)
+            errors.append({"source": source, "error": f"Duplicate allocator name {name!r}, first registered by {plugin_sources[name]}"})
+            continue
+        plugin_sources[name] = source
         target[name] = adapter
 
 
@@ -904,20 +910,21 @@ def discover_allocators(
     if not include_plugins:
         return allocators, errors
 
+    plugin_sources: dict[str, str] = {}
     if plugin_dir is None:
         for entry_point in importlib.metadata.entry_points(group=PLUGIN_ENTRY_POINT_GROUP):
             try:
                 loaded = entry_point.load()
                 result = loaded() if callable(loaded) else loaded
                 mapping = result if isinstance(result, Mapping) else {entry_point.name: result}
-                _register_checked(allocators, reserved, mapping, f"entry_point:{entry_point.name}", errors)
+                _register_checked(allocators, reserved, plugin_sources, mapping, f"entry_point:{entry_point.name}", errors)
             except Exception as error:
                 errors.append({"source": f"entry_point:{entry_point.name}", "error": str(error)})
 
     for plugin_file in _collect_local_plugin_files(plugin_dir, errors):
         try:
             registered = _load_plugin_module(plugin_file)
-            _register_checked(allocators, reserved, registered, str(plugin_file), errors)
+            _register_checked(allocators, reserved, plugin_sources, registered, str(plugin_file), errors)
         except Exception as error:
             errors.append({"source": str(plugin_file), "error": str(error)})
 

@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -183,7 +183,8 @@ async def create(state: State, project: str, campaign: str, path: Path, revision
         # Reject unsupported or stale authorization before creating the campaign namespace.
         training_wait = (await _check_new_plan(state, files, revision, plan)).get('training_wait')
     files.ensure_directory()
-    with file_lock(files.lock, blocking=False):
+    with ExitStack() as dispatch:
+        dispatch.enter_context(file_lock(files.lock, blocking=False))
         opening, attempt, result = files.load()
         if opening is None:
             with State(state.root).connect() as db:
@@ -240,6 +241,9 @@ async def create(state: State, project: str, campaign: str, path: Path, revision
             except (TimeoutError, ConnectionError, runtime.RPCError):
                 # An interrupted or ambiguous Start may already have been accepted. Never resend it.
                 pass
+        if result is not None:
+            # The original Start result is immutable. Its readback must leave the lock available for STOP.
+            dispatch.close()
         observed = await resolve('_read_original', _read_original)(
             runtime, output, opening, attempt, acknowledged_run, client=client,
         )

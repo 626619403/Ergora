@@ -318,7 +318,7 @@ def test_pinned_https_handler_preserves_default_certificate_and_hostname_checks(
     import ssl
     from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request
 
-    opener = research._pinned_opener([], HTTPRedirectHandler())
+    opener = research.pinned_opener([], HTTPRedirectHandler())
     handler = next(item for item in opener.handlers if isinstance(item, HTTPSHandler))
     observed = []
 

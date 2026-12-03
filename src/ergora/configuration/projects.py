@@ -11,6 +11,7 @@ from pathlib import Path
 from ergora.configuration import catalog as components
 from ergora.configuration.bindings import validate_binding
 from ergora.configuration.catalog import DEFAULT_BINDINGS
+from ergora.storage.git import offline_git_command
 from ergora.storage.state import State, now
 
 
@@ -18,8 +19,11 @@ def new_document(project_id: str, repo: Path) -> dict:
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", project_id):
         raise ValueError("Project ID must use 1–64 letters, digits, underscores or hyphens")
     repo = repo.expanduser().resolve(strict=True)
-    result = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
-                            capture_output=True, text=True, encoding="utf-8")
+    command, env = offline_git_command(repo, "rev-parse", "--show-toplevel")
+    try:
+        result = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Timed out determining the project Git root") from error
     if result.returncode:
         raise ValueError("Project root must be an existing Git repository")
     if Path(result.stdout.strip()).resolve() != repo:
@@ -84,6 +88,8 @@ def _configured_native_roles(project: dict) -> dict:
 
 
 def bind(state: State, project_id: str, layer: str, binding: dict, expected_revision: int) -> dict:
+    if type(expected_revision) is not int or expected_revision < 1:
+        raise ValueError("Expected project revision must be a positive integer")
     validate_binding(layer, binding)
     with state.connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -160,6 +166,8 @@ def set_correction_suggestions(state: State, project_id: str, enabled: bool, exp
     """Change only default project suggestions; original session revisions stay frozen."""
     if type(enabled) is not bool:
         raise ValueError('Correction suggestions require an explicit boolean')
+    if type(expected_revision) is not int or expected_revision < 1:
+        raise ValueError('Expected project revision must be a positive integer')
     with state.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT document FROM projects WHERE id=?', (project_id,)).fetchone()

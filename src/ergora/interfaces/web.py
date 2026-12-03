@@ -36,7 +36,7 @@ from ergora.interfaces.autopilot_http import build_autopilot_router
 from ergora.interfaces.campaign_http import register_campaign_routes
 from ergora.interfaces.definitions_http import build_definitions_router
 from ergora.interfaces.development_http import build_development_router
-from ergora.interfaces.http_models import Payload
+from ergora.interfaces.http_models import Payload, RevisionPayload
 from ergora.interfaces.improvement_http import build_improvement_router
 from ergora.interfaces.routing_http import build_routing_router, enriched_routing_profiles
 from ergora.interfaces.sessions_http import build_sessions_router
@@ -51,9 +51,8 @@ class ProjectPayload(Payload):
     repo: str
 
 
-class BindingPayload(Payload):
+class BindingPayload(RevisionPayload):
     binding: dict
-    revision: int
 
 
 class CorrectionSuggestionsPayload(Payload):

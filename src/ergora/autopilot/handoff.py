@@ -16,7 +16,7 @@ from typing import Any, TypeGuard
 
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _store, engine, profiles
+from ergora.autopilot import _checkpoints, _store, engine, profiles
 from ergora.autopilot._types import MAX_EVIDENCE_FILE_BYTES, MAX_EVIDENCE_FILES
 from ergora.storage.assets import (
     canonical_json_bytes,
@@ -454,6 +454,10 @@ class _VerifiedRunAcceptance:
     report: dict[str, Any]
     acceptance_source: str
     evidence_trust: dict[str, Any] | None
+
+    @property
+    def all_reviews_approved(self) -> bool:
+        return _checkpoints.reviews_approved(self.report["review_verdicts"])
 
 
 @dataclass(frozen=True)
@@ -1138,11 +1142,10 @@ def _verify_reviewer_verdicts(
     if {receipt["node"] for receipt in reviewer_receipts} != manifest_reviewers:
         raise ValueError(f"Autopilot run {run_id} verified reviewer receipts do not match frozen manifest reviewers")
     expected_reviews = [{"node": item["short_node"], "verdict": item["verdict"]} for item in reviewer_receipts]
-    expected_all_approved = all(item["verdict"] == "approve" for item in expected_reviews)
-    if (
-        type(report.get("all_reviews_approved")) is not bool
-        or report["all_reviews_approved"] is not expected_all_approved
-    ):
+    expected_all_approved = _checkpoints.reviews_approved(expected_reviews)
+    recorded_all_approved = report.get("all_reviews_approved")
+    # Historical reports could claim approval even for an empty verified reviewer set.
+    if type(recorded_all_approved) is not bool or (expected_reviews and recorded_all_approved is not expected_all_approved):
         raise ValueError(
             f"Autopilot run {run_id} acceptance_report.all_reviews_approved contradicts verified leaf verdicts"
         )
@@ -1191,6 +1194,9 @@ def _verify_all_leaf_receipts(
                 f"{', '.join(leaked_skipped)}"
             )
     _verify_reviewer_verdicts(str(run["run_id"]), report, manifest_agents, receipts)
+    requires_review = acceptance.acceptance_source == "auto_accept" or acceptance.evidence_trust is not None
+    if requires_review and not acceptance.all_reviews_approved:
+        raise ValueError(f"Autopilot run {run['run_id']} requires independent reviewer approval for execution handoff")
     return receipts
 
 
@@ -1452,8 +1458,7 @@ def export_execution_handoff(
 
     run = engine.inspect_run(state, safe_run_id)
     acceptance, verified_receipts, receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
-    report = acceptance.report
-    acceptance_source = acceptance.acceptance_source
+    report = {**acceptance.report, "all_reviews_approved": acceptance.all_reviews_approved}
 
     if safe_kind == "training-experiment":
         kind_payload = _build_training_experiment_payload(
@@ -1480,12 +1485,12 @@ def export_execution_handoff(
         "run_state_sha256": run["state_sha256"],
         "acceptance": {
             "verdict": "accepted",
-            "source": acceptance_source,
+            "source": acceptance.acceptance_source,
             "all_reviews_approved": bool(report.get("all_reviews_approved")),
             "review_verdicts": list(report.get("review_verdicts", [])),
             "acceptance_note": run.get("acceptance_note"),
             "finished_at": run.get("finished_at"),
-            "report_sha256": canonical_sha256(report),
+            "report_sha256": canonical_sha256(acceptance.report),
         },
         "notes": cleaned_notes,
         "receipts_sha256": receipts_sha256,
@@ -1585,8 +1590,17 @@ def inspect_handoff(state: State, run_id: str, handoff_id: str) -> dict[str, Any
     if not path.exists() and not path.is_symlink():
         raise ValueError(f"Unknown Autopilot handoff: {safe_hid}")
     record = _read_handoff_record(path, safe_run_id, safe_hid)
-    _, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
+    acceptance, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
     _verify_handoff_matches_run(record, run, verified_receipts_sha256)
+    recorded = record.get("acceptance")
+    if (
+        not isinstance(recorded, dict)
+        or recorded.get("source") != acceptance.acceptance_source
+        or recorded.get("all_reviews_approved") is not acceptance.all_reviews_approved
+        or recorded.get("review_verdicts") != acceptance.report["review_verdicts"]
+        or recorded.get("report_sha256") != canonical_sha256(acceptance.report)
+    ):
+        raise ValueError(f"Autopilot handoff {safe_hid} contradicts verified acceptance; export a fresh handoff")
     return record
 
 

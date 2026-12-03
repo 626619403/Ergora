@@ -746,6 +746,20 @@ def test_installation_profiles_match_cli_without_rewriting_projects(console):
     assert state.project("demo") == before
 
 
+@pytest.mark.parametrize("revision", [True, "1", 1.0])
+def test_binding_rejects_coerced_http_revisions(console, revision):
+    client, state, _ = console
+    path = "/api/projects/demo/bindings/implementer"
+    before = state.project("demo")
+    binding = {"tool": "codex"}
+
+    rejected = client.put(path, json={"binding": binding, "revision": revision})
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["detail"][0]["loc"] == ["body", "revision"]
+    assert state.project("demo") == before
+    assert client.put(path, json={"binding": binding, "revision": 1}).status_code == 200
+
+
 def test_binding_revisions_and_cli_web_share_durable_state(console):
     client, state, repo = console
     path = "/api/projects/demo/bindings/implementer"
@@ -1113,6 +1127,39 @@ def test_native_history_http_and_cli_read_the_same_saved_run_without_mutating_it
         assert db.execute("SELECT document FROM agent_runs WHERE id=?", (run_id,)).fetchone()[0] == encoded
 
 
+@pytest.mark.parametrize(("operation", "field", "revision"), [
+    ("create", "revision", False),
+    ("update", "revision", "1"),
+    ("delete", "revision", True),
+    ("restore", "revision", 1.0),
+    ("restore", "from_revision", True),
+])
+def test_memory_rejects_coerced_http_revisions(console, operation, field, revision):
+    client, state, _ = console
+    base = "/api/projects/demo/memories"
+    payload = {"text": "Original observation", "source": {"uri": "manual:fixture", "revision": "v1"}}
+    method = "POST"
+    url = base
+    if operation == "create":
+        body = {**payload, "revision": 0}
+    else:
+        created = client.post(base, json=payload).json()
+        if operation == "update":
+            body = {**payload, "id": created["id"], "revision": 1}
+        elif operation == "delete":
+            method, url = "DELETE", f"{base}/{created['id']}"
+            body = {"revision": 1}
+        else:
+            url = f"{base}/{created['id']}/restore"
+            body = {"revision": 1, "from_revision": 1}
+    before = memory.records(state, "demo")
+    rejected = client.request(method, url, json={**body, field: revision})
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["detail"][0]["loc"] == ["body", field]
+    assert memory.records(state, "demo") == before
+    assert client.request(method, url, json=body).status_code == 200
+
+
 def test_memory_provenance_search_conflict_and_restore(console):
     client, state, _ = console
     base = "/api/projects/demo/memories"
@@ -1329,6 +1376,43 @@ def test_loopback_auth_token_protects_console_and_api(tmp_path):
         assert other.get(f"/?token={other_token}").status_code == 200
         assert other.get("/api/bootstrap").status_code == 200
     assert client.get("/api/bootstrap").status_code == 200
+
+
+@pytest.mark.parametrize(("route", "service", "body", "limits", "budget_offset"), [
+    pytest.param("optimizations", "ergora.improvement.optimization.optimize",
+                 {"baseline": "fixture-baseline", "suite": "fixture-suite", "objective": "Fixture objective"},
+                 {"max_evaluations": (20, 2), "max_proposals": (5, 1), "timeout": (300, 3600)}, 3, id="optimize"),
+    pytest.param("research-runs", "ergora.improvement.research.run", {"urls": ["https://example.invalid/source"]},
+                 {"max_bytes": (1_000_000, 10_000_000), "timeout": (30, 300)}, 1, id="research"),
+    pytest.param("kernel-runs", "ergora.improvement.kernel.create", {}, {"timeout": (30, 1)}, 1, id="kernel-create"),
+    pytest.param("kernel-runs/fixture", "ergora.improvement.kernel.operate", {"action": "run"},
+                 {"timeout": (30, 86400)}, 2, id="kernel-operate"),
+])
+def test_http_execution_budgets_require_json_integers(console, monkeypatch, route, service, body, limits, budget_offset):
+    client, state, _ = console
+    accepted = []
+
+    def observe_call(application_state, project_id, *args):
+        assert application_state.root == state.root and project_id == "demo"
+        accepted.append(args[budget_offset:budget_offset + len(limits)])
+        return {"status": "fixture"}
+
+    monkeypatch.setattr(service, observe_call)
+    path = f"/api/projects/demo/{route}"
+    results = []
+    for field, (_, limit) in limits.items():
+        for invalid in (True, str(limit), float(limit)):
+            response = client.post(path, json={**body, field: invalid})
+            results.append((field, invalid, response.status_code))
+            if response.status_code == 422:
+                assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert all(status == 422 for _, _, status in results), results
+    assert accepted == []
+
+    explicit = {field: limit for field, (_, limit) in limits.items()}
+    assert client.post(path, json=body).status_code == 200
+    assert client.post(path, json={**body, **explicit}).status_code == 200
+    assert accepted == [tuple(default for default, _ in limits.values()), tuple(explicit.values())]
 
 
 def test_http_rejects_oversized_content_length_and_private_research_by_default(console):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import secrets
@@ -617,3 +618,60 @@ def test_b3_watchdog_eof_hang_sigterm_ignoring_grandchild(tmp_path):
     os.chmod(locked_dir, 0)
     a2a_codex_peer._safe_cleanup_scratch_dir(locked_dir, locked_fd)
     assert not locked_dir.exists()
+
+
+@pytest.mark.parametrize(("code", "error_type"), [
+    (True, a2a_client.A2ATransportError),
+    (False, a2a_client.A2ATransportError),
+    ("-32602", a2a_client.A2ATransportError),
+    (-32602.0, a2a_client.A2ATransportError),
+    (-32602, a2a_client.A2ARPCError),
+])
+def test_remote_rpc_error_requires_json_integer_code(monkeypatch, code, error_type):
+    origin = "http://127.0.0.1:9000"
+    client = a2a_client.A2AClient(origin, _TEST_TOKEN)
+    peer_error = {"code": code, "message": "Fixture error", "data": {"request": "original"}}
+
+    def open_response(request, *, timeout):
+        if request.get_method() == "GET":
+            response = {"supportedInterfaces": [{"url": origin + "/a2a", "protocolBinding": "JSONRPC",
+                                                 "protocolVersion": "1.0"}]}
+        else:
+            sent = json.loads(request.data)
+            response = {"jsonrpc": "2.0", "id": sent["id"], "error": peer_error}
+        return io.BytesIO(json.dumps(response).encode("utf-8"))
+
+    monkeypatch.setattr(client._opener, "open", open_response)
+    with pytest.raises(error_type) as raised:
+        client.send_message({"prompt": "Controlled fixture"})
+    if isinstance(raised.value, a2a_client.A2ARPCError):
+        assert (raised.value.code, raised.value.message, raised.value.data) == (code, peer_error["message"], peer_error["data"])
+    else:
+        assert str(raised.value) == "Malformed JSON-RPC error object from A2A peer"
+
+
+def test_strict_json_and_bounded_reader_reject_deeply_nested_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    # Depth 64 (1 root + 63 nested lists around scalar) is within bounds.
+    within_bound = "[" * 63 + "1" + "]" * 63
+    assert a2a_client.strict_json_loads(within_bound) is not None
+    assert a2a_client._read_bounded_json(io.BytesIO(within_bound.encode("utf-8"))) is not None
+
+    # Overflow floats are rejected as non-finite.
+    with pytest.raises(ValueError, match="Non-finite"):
+        a2a_client.strict_json_loads('{"x": 1e400}')
+
+    # Depth 100 exceeds the explicit 64-level bound; depth 5000 triggers RecursionError inside json.loads.
+    for payload in ("[" * 100 + "]" * 100, "[" * 5000 + "]" * 5000):
+        with pytest.raises(ValueError):
+            a2a_client.strict_json_loads(payload)
+        with pytest.raises(a2a_client.A2ATransportError, match="Invalid A2A JSON response"):
+            a2a_client._read_bounded_json(io.BytesIO(payload.encode("utf-8")))
+
+    # Defense in depth: even a direct RecursionError from strict_json_loads converts to A2ATransportError.
+    def explode(_text: str) -> Any:
+        raise RecursionError("simulated recursion exhaustion")
+
+    monkeypatch.setattr(a2a_client, "strict_json_loads", explode)
+    with pytest.raises(a2a_client.A2ATransportError, match="Invalid A2A JSON response"):
+        a2a_client._read_bounded_json(io.BytesIO(b"{}"))

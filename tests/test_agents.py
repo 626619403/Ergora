@@ -1404,20 +1404,65 @@ runs.session_main()
     assert not Path('/proc', str(json.loads(records[0])['process']['pid'])).exists()
 
 
-def test_session_reservation_survives_attempt_publication_failure_without_dispatch(native_session_case, monkeypatch):
+@pytest.mark.parametrize('fault', [OSError, RecursionError])
+def test_session_reservation_survives_attempt_publication_failure_without_dispatch(native_session_case, monkeypatch, fault):
     state, repo, config, runs = native_session_case
     publish = runs._publish_session_packet
     def fail_attempt(path, values):
         if path.name == 'attempt':
-            raise OSError('fixture attempt fsync failure')
+            raise fault('fixture attempt fsync failure')
         return publish(path, values)
     monkeypatch.setattr(runs, '_publish_session_packet', fail_attempt)
-    with pytest.raises(OSError, match='fsync'):
+    with pytest.raises(fault, match='fsync'):
         runs.run_agent(state, 'demo', 'implementer', 'first', timeout=10,
                        session_intent='reserved', expected_revision=state.project('demo')['revision'], codex_config=config)
     again = runs.run_agent(state, 'demo', 'implementer', 'first', timeout=10,
                            session_intent='reserved', expected_revision=state.project('demo')['revision'], codex_config=config)
     assert again['status'] == 'unknown' and not (repo / 'native-calls.jsonl').exists()
+    saved, = runs.runs(State(state.root), 'demo')
+    assert saved['id'] == again['id'] and saved['status'] == 'unknown'
+    assert 'fixture attempt fsync failure' in saved['error'] and 'finished' not in saved
+    folder = runs.native_sources.turn_folder(state, saved['id'])
+    assert not (folder / 'attempt').exists() and not (folder / 'final').exists()
+
+
+def test_native_session_child_exception_publishes_original_unknown_without_replay(native_session_case, monkeypatch):
+    state, repo, config, runs = native_session_case
+    marker = repo.parent / 'worker-error.txt'
+    worker = f'''from pathlib import Path
+from ergora.agents import runs
+invoke = runs.agents.invoke
+def lose_outcome(*args, **kwargs):
+    invoke(*args, **kwargs)
+    raise RuntimeError('fixture lost native outcome')
+runs.agents.invoke = lose_outcome
+try:
+    runs.session_main()
+except RuntimeError as error:
+    Path({str(marker)!r}).write_text(str(error), encoding='utf-8')
+    raise
+'''
+    original_popen = subprocess.Popen
+
+    def launch_worker(argv, *args, **kwargs):
+        if len(argv) > 2 and argv[1] == '-c' and 'session_main' in argv[2]:
+            argv = [*argv[:2], worker, *argv[3:]]
+        return original_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'Popen', launch_worker)
+    options = {'session_intent': 'lost-child', 'expected_revision': state.project('demo')['revision'],
+               'codex_config': config, 'timeout': 10}
+    attempted = runs.run_agent(state, 'demo', 'implementer', 'one original effect', **options)
+    assert marker.read_text(encoding='utf-8') == 'fixture lost native outcome'
+    saved, = runs.runs(State(state.root), 'demo')
+    assert saved['id'] == attempted['id'] and saved['status'] == 'unknown' and saved['finished']
+    assert 'fixture lost native outcome' in saved['error'] and saved['execution_stopped'] is False
+    folder = runs.native_sources.turn_folder(state, saved['id'])
+    assert runs.native_sources.packet(folder / 'final') == saved
+    assert runs.native_sources.packet(folder / 'attempt')['request_sha256'] == saved['request_sha256']
+    assert runs.run_agent(state, 'demo', 'implementer', 'one original effect', **options)['id'] == saved['id']
+    assert runs.inspect_session(state, 'demo', saved['id'])['can_continue'] is False
+    assert len((repo / 'native-calls.jsonl').read_text(encoding='utf-8').splitlines()) == 1
 
 
 @pytest.mark.parametrize('end', ['deadline', 'stop'])

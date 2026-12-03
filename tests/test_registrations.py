@@ -29,6 +29,29 @@ def _saved_files(root):
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob('*') if path.is_file()}
 
 
+@pytest.mark.parametrize(('stderr', 'message'), [
+    ('', 'Native registration failed (exit 17)'),
+    (' \r\n\t', 'Native registration failed (exit 17)'),
+    ('traceback line\nBLOCKED: original registration error\n\n', 'BLOCKED: original registration error'),
+], ids=['empty', 'whitespace', 'diagnostic'])
+def test_registration_reports_native_child_failure_before_reserving(registration, monkeypatch, stderr, message):
+    state, definition = registration
+    original_run = subprocess.run
+
+    def fail_registration(argv, **kwargs):
+        if 'from ergora.native.registration import _registration_main;_registration_main()' in argv:
+            return subprocess.CompletedProcess(argv, 17, stdout='{}', stderr=stderr)
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', fail_registration)
+    with pytest.raises(ValueError) as error:
+        registrations.register(state, definition, 0)
+
+    assert str(error.value) == message
+    assert projects.list_projects(state) == [] and not (state.root / 'registrations').exists()
+    assert not Path(definition['execution']['config_directory']).exists()
+
+
 @pytest.mark.parametrize('published_files', [1, 3, 4])
 @pytest.mark.skipif(sys.platform != 'linux', reason='Live fixed runtime requires Linux/WSL2')
 def test_fixed_registration_recovers_original_source_cases_and_projection(registration, monkeypatch, published_files):

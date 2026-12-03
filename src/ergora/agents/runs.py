@@ -106,6 +106,16 @@ def _store(state: State, document: dict) -> None:
             raise ValueError('Agent run ID belongs to another project')
 
 
+@contextmanager
+def _preserve_escaping_error(escaping: BaseException | None, operation: str) -> Iterator[None]:
+    try:
+        yield
+    except BaseException as error:
+        if escaping is None:
+            raise
+        escaping.add_note(f'{operation}: {type(error).__name__}: {error}')
+
+
 def _prepare_role(state, project_id, role, prompt, timeout, skill_names, recall, template, freeze=None):
     if role not in agents.ROLE_CAPABILITIES:
         raise ValueError(f"Unknown agent role: {role}")
@@ -176,18 +186,29 @@ def run_agent(state: State, project_id: str, role: str, prompt: str, timeout: in
     document.pop('suffix')
     document.pop('schema')
     run_id = uuid.uuid4().hex
+    output = state.root / 'runs' / run_id
+    invocation_entered = False
+    escaping = None
     document.update(id=run_id, started=now(), status='running',
                     configuration=configuration,
                     prompt_sha256=hashlib.sha256(prepared.encode()).hexdigest())
     _store(state, document)
     try:
-        document.update(agents.invoke(document['binding'], role, prepared, Path(state.project(project_id)['repo']),
-                                      state.root / 'runs' / run_id, timeout, schema, codex_config=codex_config))
+        cwd = Path(state.project(project_id)['repo'])
+        invocation_entered = True
+        document.update(agents.invoke(document['binding'], role, prepared, cwd, output, timeout, schema,
+                                      codex_config=codex_config))
     except (OSError, ValueError) as error:
         document.update(status='failed', error=str(error))
-        _record_pre_launch_stage_timing(document, state.root / 'runs' / run_id, 'native', error_kind=type(error).__name__)
-    document['finished'] = now()
-    _store(state, document)
+        _record_pre_launch_stage_timing(document, output, 'native', error_kind=type(error).__name__)
+    except BaseException as error:
+        escaping = error
+        document.update(status='unknown' if invocation_entered else 'failed', error=f'{type(error).__name__}: {error}')
+        raise
+    finally:
+        with _preserve_escaping_error(escaping, 'Could not store original Agent outcome'):
+            document['finished'] = now()
+            _store(state, document)
     return document
 
 
@@ -516,7 +537,8 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
     document.update(kind="composition-agent-run", id=run_id, started=now(), status="preparing", template=None)
     if inactivity_timeout is not None:
         document["inactivity_timeout"] = inactivity_timeout
-    _store(state, document)
+    invocation_entered = False
+    escaping = None
 
     def active():
         if stop_requested is not None and stop_requested():
@@ -530,6 +552,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         active()
         return result
 
+    _store(state, document)
     try:
         if record_lifecycle:
             processes.prepare_supervised()
@@ -590,6 +613,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         if remaining is not None:
             parent_budget = remaining()
             timeout = parent_budget if timeout is None else min(timeout, parent_budget)
+        invocation_entered = True
         invoked = agents.invoke(document["binding"], document["role"], saved["prompt"], working, output,
             timeout, schema, codex_config=codex_config, mode=mode, task_mcp=native_mcp, env=env, codex_bin=codex_bin,
             supervised=supervised, **invoke_kwargs)
@@ -603,25 +627,41 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
             document["task_mcp"]["native"] = task_mcp.verify_native(native_audit, scope["sha256"])
         if document['status'] != 'cancelled' or (deadline is None and document['returncode'] is None):
             active()
-    except KeyboardInterrupt:
-        # SDK preflight runs before the native process owner handles Ctrl+C.
-        document.update(status="cancelled", error="Agent preparation or invocation interrupted")
-        _record_pre_launch_stage_timing(document, output, mode)
     except (OSError, ValueError) as error:
         document.update(status="failed", error=str(error))
         _record_pre_launch_stage_timing(document, output, mode, error_kind=type(error).__name__)
+    except BaseException as error:
+        # The native owner reports a confirmed cancellation. An interruption escaping its call leaves the effect unknown.
+        if isinstance(error, KeyboardInterrupt) and (not invocation_entered or document['status'] != 'running'):
+            document.update(status="cancelled", error="Agent preparation or invocation interrupted")
+            _record_pre_launch_stage_timing(document, output, mode)
+        else:
+            escaping = error
+            document.update(status='unknown' if invocation_entered else 'failed', error=f'{type(error).__name__}: {error}')
+            raise
     finally:
-        if record_lifecycle and not (output / 'process-cleanup.json').exists():
-            try:
+        if not invocation_entered:
+            document.pop('invocation_entered', None)
+        try:
+            if record_lifecycle and not (output / 'process-cleanup.json').exists():
                 descendants = processes.reap_children()
                 cleanup = {'schema_version': 1, 'kind': 'composition-preparation-cleanup',
                            'owner': processes.identity(os.getpid()), 'descendants': descendants,
                            'remaining_children': Path(f'/proc/{os.getpid()}/task/{os.getpid()}/children').read_text().split()}
                 _publish_session_packet(output.with_name(run_id + '.preparation-cleanup'), {'record.json': native_sources.encode(cleanup)})
-            except (OSError, ValueError) as error:
-                document.update(status='unknown', error='Original preparation cleanup is unconfirmed: ' + str(error))
-    document["finished"] = now()
-    _store(state, document)
+        except BaseException as error:
+            cleanup_error = f'Original preparation cleanup is unconfirmed: {type(error).__name__}: {error}'
+            previous_error = document.get('error')
+            document.update(status='unknown', error=f'{previous_error}\n{cleanup_error}' if previous_error else cleanup_error)
+            if escaping is not None:
+                escaping.add_note(cleanup_error)
+            elif not isinstance(error, OSError | ValueError):
+                escaping = error
+                raise
+        finally:
+            with _preserve_escaping_error(escaping, 'Could not store original Agent outcome'):
+                document["finished"] = now()
+                _store(state, document)
     return document
 
 
@@ -1252,6 +1292,13 @@ def _session_request(folder, document):
             or any(request.get(key) != document.get(key) for key in ('project', 'session', 'submitted'))):
         raise ValueError('Session run differs from its original immutable request')
     return request
+
+
+def _store_session_final(state, folder, document, escaping=None):
+    with _preserve_escaping_error(escaping, 'Could not persist original session outcome'):
+        document['finished'] = now()
+        _publish_session_packet(folder / 'final', {'record.json': native_sources.encode(document)})
+        _store(state, document)
 
 
 def _observe_session_run(state, document, *, full_preview=False):
@@ -2067,11 +2114,18 @@ def _reserve_session_turn(state, project, root, parent, ident, ordinal, prompt, 
                     'prompt_sha256': hashlib.sha256(full_prompt.encode()).hexdigest(),
                     'started': now(), 'status': 'reserved', 'formal_execution_authorized': False}
         _store(state, document)
-    if task is not None:
-        document_corrections.bind_native(state, project, task['proposal_id'], ident)
-    if budget_clock.remaining(clock, timeout) <= 0:
-        return _observe_session_run(state, document)
-    _publish_session_packet(folder / 'attempt', {'record.json': native_sources.encode({'request_sha256': document['request_sha256']})})
+    try:
+        if task is not None:
+            document_corrections.bind_native(state, project, task['proposal_id'], ident)
+        if budget_clock.remaining(clock, timeout) <= 0:
+            return _observe_session_run(state, document)
+        _publish_session_packet(folder / 'attempt', {'record.json': native_sources.encode({'request_sha256': document['request_sha256']})})
+    except BaseException as error:
+        # The attempt packet may be absent or unconfirmed. A final requires its original attempt.
+        document.update(status='unknown', error=f'{type(error).__name__}: {error}')
+        with _preserve_escaping_error(error, 'Could not store original session reservation fault'):
+            _store(state, document)
+        raise
     environment = dict(os.environ)
     source = str(IMPORT_ROOT)
     environment['PYTHONPATH'] = source + (os.pathsep + environment['PYTHONPATH'] if environment.get('PYTHONPATH') else '')
@@ -2081,9 +2135,8 @@ def _reserve_session_turn(state, project, root, parent, ident, ordinal, prompt, 
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  env=environment, pass_fds=(lock.fileno(),), start_new_session=True)
     except OSError as error:
-        failed = dict(document, status='failed', error=str(error), execution_stopped=True, finished=now())
-        _publish_session_packet(folder / 'final', {'record.json': native_sources.encode(failed)})
-        _store(state, failed)
+        failed = dict(document, status='failed', error=str(error), execution_stopped=True)
+        _store_session_final(state, folder, failed)
         return failed
     notified = False
     while True:
@@ -2157,8 +2210,6 @@ def session_main():
             or native_sources.packet(folder / 'attempt')['request_sha256'] != document['request_sha256']):
         raise ValueError('Session effect differs from its consumed attempt')
     owner = processes.identity(os.getpid())
-    _publish_session_packet(folder / 'owner', {'record.json': native_sources.encode({
-        'identity': owner, 'request_sha256': document['request_sha256']})})
     stopping = False
     expired = False
     gate = None
@@ -2171,9 +2222,6 @@ def session_main():
         nonlocal stopping
         stopping = True
         processes.cancel_supervised()
-
-    signal.signal(signal.SIGTERM, cancel)
-    signal.signal(signal.SIGINT, cancel)
 
     def should_stop():
         nonlocal expired
@@ -2222,8 +2270,13 @@ def session_main():
             start_error = str(error)
 
     invocation_entered = False
+    escaping = None
     document['execution_stopped'] = False
     try:
+        _publish_session_packet(folder / 'owner', {'record.json': native_sources.encode({
+            'identity': owner, 'request_sha256': document['request_sha256']})})
+        signal.signal(signal.SIGTERM, cancel)
+        signal.signal(signal.SIGINT, cancel)
         context = _read_session_context(state, document)
         _validate_session_authority(state, context)
         recipient = request['submitted'].get('campaign_recipient')
@@ -2261,42 +2314,53 @@ def session_main():
     except (OSError, ValueError, TypeError, KeyError) as error:
         document.update(status='unknown' if invocation_entered else 'failed', error=str(error),
                         execution_stopped=not invocation_entered)
-    if start_writer is not None:
-        while start_writer.is_alive() and not should_stop():
-            start_writer.join(timeout=.2)
-        if start_writer.is_alive():
-            start_error = 'Original native start receipt publication remained pending at stop or deadline'
-    if start_error is None and document.get('payload_exec', {}).get('status') == 'unverified':
-        start_error = 'Selected native payload exec was not verified'
-    if campaign_blocker is not None:
-        document['campaign_recipient_blocker'] = campaign_blocker
-    if start_error is not None:
-        document['native_start_error'] = start_error
-    if document['execution_stopped']:
-        try:
-            # The native owner has returned from its only reaper. Persist only our
-            # own closed artifacts; this is not a claim about provider-internal DBs.
-            for output in (state.root / 'runs' / ident, state.root / 'runs' / (ident + '.protocol')):
-                if not output.exists():
-                    continue
-                for path in output.iterdir():
-                    if is_link(path) or not path.is_file():
-                        raise ValueError('Native output archive contains a non-ordinary file')
-                    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-                    try:
-                        native_sources.sync_descriptor(descriptor)
-                    finally:
-                        os.close(descriptor)
-                native_sources.sync_directory_chain(output)
-            if document.get('result_sha256') is not None:
-                name = 'result.json' if request['schema'] is not None else 'result.txt'
-                if hashlib.sha256(native_sources.artifact(state.root / 'runs' / ident, name, 8_388_608)).hexdigest() != document['result_sha256']:
-                    raise ValueError('Durable result readback differs from the original result')
-        except (OSError, ValueError) as error:
-            document.update(status='unknown', error='Native artifacts lack durable confirmation: ' + str(error))
-    document['finished'] = now()
-    _publish_session_packet(folder / 'final', {'record.json': native_sources.encode(document)})
-    _store(state, document)
+    except BaseException as error:
+        escaping = error
+        document.update(status='unknown' if invocation_entered else 'failed', error=f'{type(error).__name__}: {error}',
+                        execution_stopped=not invocation_entered)
+    try:
+        if start_writer is not None:
+            while start_writer.is_alive() and not should_stop():
+                start_writer.join(timeout=.2)
+            if start_writer.is_alive():
+                start_error = 'Original native start receipt publication remained pending at stop or deadline'
+        if start_error is None and document.get('payload_exec', {}).get('status') == 'unverified':
+            start_error = 'Selected native payload exec was not verified'
+        if campaign_blocker is not None:
+            document['campaign_recipient_blocker'] = campaign_blocker
+        if start_error is not None:
+            document['native_start_error'] = start_error
+        if document['execution_stopped']:
+            try:
+                # The native owner has returned from its only reaper. Persist only our
+                # own closed artifacts; this is not a claim about provider-internal DBs.
+                for output in (state.root / 'runs' / ident, state.root / 'runs' / (ident + '.protocol')):
+                    if not output.exists():
+                        continue
+                    for path in output.iterdir():
+                        if is_link(path) or not path.is_file():
+                            raise ValueError('Native output archive contains a non-ordinary file')
+                        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                        try:
+                            native_sources.sync_descriptor(descriptor)
+                        finally:
+                            os.close(descriptor)
+                    native_sources.sync_directory_chain(output)
+                if document.get('result_sha256') is not None:
+                    name = 'result.json' if request['schema'] is not None else 'result.txt'
+                    if hashlib.sha256(native_sources.artifact(state.root / 'runs' / ident, name, 8_388_608)).hexdigest() != document['result_sha256']:
+                        raise ValueError('Durable result readback differs from the original result')
+            except (OSError, ValueError) as error:
+                document.update(status='unknown', error='Native artifacts lack durable confirmation: ' + str(error))
+    except BaseException as error:
+        if escaping is None:
+            escaping = error
+            document.update(status='unknown', error=f'{type(error).__name__}: {error}')
+        else:
+            escaping.add_note(f'Could not confirm original session evidence: {type(error).__name__}: {error}')
+    _store_session_final(state, folder, document, escaping)
+    if escaping is not None:
+        raise escaping
     correction = request.get('correction_suggestion', {})
     if (correction.get('available') and correction.get('proposal_id')
             and document['status'] == 'succeeded' and document['execution_stopped'] is True):

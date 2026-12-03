@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -89,7 +90,7 @@ def test_reme_revalidates_inflight_results_and_cleans_expired_mirrors(memories, 
     state = memories
     clock = {"now": "2030-04-01T02:00:00+00:00"}
     monkeypatch.setattr(memory, "now", lambda: clock["now"])
-    projects.bind(state, "alpha", "memory", {"tool": "reme", "endpoint": "http://reme.invalid"}, 1)
+    projects.bind(state, "alpha", "memory", {"tool": "reme", "endpoint": "https://reme.invalid"}, 1)
     source = {"uri": "manual:measurement", "revision": "fixed-source"}
     bounded = memory.save(state, "alpha", "expiring observation", source, expires_at="2030-04-01T02:30:00Z")
     deleted = memory.save(state, "alpha", "deleted observation", source)
@@ -121,9 +122,38 @@ def test_reme_revalidates_inflight_results_and_cleans_expired_mirrors(memories, 
     assert memory.sync(state, "alpha")["changes_acknowledged"] == 0
 
 
+def test_reme_rejects_cleartext_project_and_saved_mirror(memories, monkeypatch):
+    binding = {"tool": "reme", "endpoint": "http://reme.invalid", "token_env": "SAVED_REME_FIXTURE"}
+    monkeypatch.setenv("SAVED_REME_FIXTURE", "saved-fixture-token")
+    with pytest.raises(ValueError, match="HTTP only on loopback"):
+        projects.bind(memories, "alpha", "memory", binding, 1)
+
+    def reject_connection(_connection):
+        pytest.fail("A non-loopback HTTP endpoint reached the socket")
+
+    monkeypatch.setattr(HTTPConnection, "connect", reject_connection)
+    doc = memory.save(memories, "alpha", "canonical source", {"uri": "manual:note", "revision": "r1"})
+    previous_project = memories.project("alpha")
+    previous_project["bindings"]["memory"] = binding
+    with pytest.raises(ValueError, match="HTTP only on loopback"):
+        memory.sync(memories, "alpha", project=previous_project)
+    with memories.connect() as db:
+        assert db.execute("SELECT 1 FROM memory_mirrors").fetchone() is None
+        db.execute("INSERT INTO memory_mirrors VALUES (?, ?, ?, ?, ?)",
+                   ("alpha", binding["endpoint"], doc["id"], 1, json.dumps(binding)))
+    memory.delete(memories, "alpha", doc["id"], 1)
+
+    with pytest.raises(ValueError, match="HTTP only on loopback"):
+        memory.sync(memories, "alpha")
+    with memories.connect() as db:
+        row = db.execute("SELECT revision FROM memory_mirrors WHERE project=? AND endpoint=? AND id=?",
+                         ("alpha", binding["endpoint"], doc["id"])).fetchone()
+    assert row["revision"] == 1
+
+
 def test_reme_protocol_sync_filters_scope_and_propagates_deletion(memories, monkeypatch):
     calls, files = [], {}
-    fail = {"search": False}
+    fail = {"search": False, "redirect": True}
     auth = {"expected": "Bearer old-fixture-token"}
     monkeypatch.setenv("OLD_REME_FIXTURE", "old-fixture-token")
     monkeypatch.setenv("NEW_REME_FIXTURE", "new-fixture-token")
@@ -132,12 +162,21 @@ def test_reme_protocol_sync_filters_scope_and_propagates_deletion(memories, monk
         def log_message(self, *args):
             pass
 
+        def do_GET(self):
+            calls.append((self.path, None))
+            self.send_error(405)
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append((self.path, body))
             result = {"success": True, "answer": "", "metadata": {}}
             if self.headers.get("Authorization") != auth["expected"]:
                 result["success"] = False
+            elif self.path == "/write" and fail["redirect"]:
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/write")
+                self.end_headers()
+                return
             elif self.path == "/write":
                 files[body["path"]] = body["content"]
             elif self.path == "/delete":
@@ -161,11 +200,18 @@ def test_reme_protocol_sync_filters_scope_and_propagates_deletion(memories, monk
     try:
         state = memories
         endpoint = f"http://127.0.0.1:{server.server_port}"
+        # A proxied request would use an absolute request target at this fixture.
+        monkeypatch.setenv("http_proxy", endpoint)
+        monkeypatch.setenv("no_proxy", "")
         projects.bind(state, "alpha", "memory", {"tool": "reme", "endpoint": endpoint, "token_env": "OLD_REME_FIXTURE"}, 1)
         doc = memory.save(state, "alpha", "canonical source", {"uri": "manual:note", "revision": "r1"})
+        with pytest.raises(ValueError, match=r"ReMe write refused HTTP redirect \(302\)"):
+            memory.sync(state, "alpha")
+        assert [path for path, _ in calls] == ["/write"] and not files
+        fail["redirect"] = False
+        assert memory.sync(state, "alpha")["changes_acknowledged"] == 1
         result = memory.search(state, "alpha", "source", limit=1)
         assert result["backend"] == "reme" and result["results"] == [doc]
-        assert calls[0][0] == "/write"
         files.clear()
         assert memory.sync(state, "alpha")["changes_acknowledged"] == 0
         assert memory.sync(state, "alpha", rebuild=True)["changes_acknowledged"] == 1

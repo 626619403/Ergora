@@ -48,7 +48,9 @@ def resume(creation, revision=1, **kwargs):
 
 
 @pytest.mark.parametrize('export_task', ['repository-governance', 'large-change'], indirect=True)
-def test_exact_candidate_is_exported_once_with_original_native_receipt_and_lease(export_task, export_client):
+def test_exact_candidate_is_exported_once_with_original_native_receipt_and_lease(export_task, export_client, monkeypatch):
+    monkeypatch.setenv('ERGORA_TEST_EXPORT_SCENARIO', 'assert-hardened-git')
+    monkeypatch.setenv('git_fixture_ambient', 'unused')
     repo = Path(export_task[1]['repo'])
     (repo / 'untracked.txt').write_text('User work\n')
     git(repo, 'symbolic-ref', 'HEAD')

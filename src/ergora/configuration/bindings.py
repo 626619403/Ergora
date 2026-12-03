@@ -119,7 +119,8 @@ def validate_binding(layer: str, binding: dict) -> None:
     if tool == "reme":
         _check_http_url(
             binding.get("endpoint", ""),
-            error_message="ReMe endpoint requires HTTP(S), without credentials, query or fragment",
+            error_message="ReMe endpoint requires HTTPS (HTTP only on loopback), without credentials, query or fragment",
+            loopback_http_only=True,
         )
         if "token_env" in binding and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", binding["token_env"]):
             raise ValueError("token_env must name an environment variable")

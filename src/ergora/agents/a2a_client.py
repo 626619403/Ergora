@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from ergora.storage.assets import parse_json as _parse_json
+
 A2A_PROTOCOL_VERSION = "1.0"
 MAX_RESPONSE_BYTES = 262_144
 DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 300.0
@@ -104,28 +106,14 @@ def validate_bearer_token(token: str) -> str:
     return token
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError(f"Duplicate JSON object key: {key!r}")
-        obj[key] = value
-    return obj
-
-
-def _reject_non_finite(token: str) -> Any:
-    raise ValueError(f"Non-finite JSON constant is not allowed: {token!r}")
-
-
 def strict_json_loads(text: str) -> Any:
-    """Parse JSON while rejecting duplicate keys, non-finite numbers, and lone UTF-16 surrogates."""
+    """Parse bounded JSON while rejecting duplicate keys, non-finite numbers, and lone UTF-16 surrogates."""
     if not isinstance(text, str):
         raise ValueError("JSON payload must be text")
-    parsed = json.loads(
-        text,
-        object_pairs_hook=_reject_duplicate_keys,
-        parse_constant=_reject_non_finite,
-    )
+    try:
+        parsed = _parse_json(text, "A2A JSON payload", finite=True, bounded=True)
+    except RecursionError as error:
+        raise ValueError("A2A JSON payload exceeds maximum nesting depth") from error
     try:
         json.dumps(parsed, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except UnicodeEncodeError as error:
@@ -251,7 +239,7 @@ def _read_bounded_json(stream: Any) -> Any:
         raise A2ATransportError(f"A2A response exceeded {MAX_RESPONSE_BYTES} bytes")
     try:
         return strict_json_loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError) as error:
+    except (UnicodeError, ValueError, RecursionError) as error:
         raise A2ATransportError(f"Invalid A2A JSON response: {error}") from error
 
 
@@ -332,7 +320,7 @@ class A2AClient:
             raise A2ATransportError("Peer did not return a JSON-RPC 2.0 object")
         if "error" in response and response["error"] is not None:
             err = response["error"]
-            if not isinstance(err, dict) or not isinstance(err.get("code"), int):
+            if not isinstance(err, dict) or type(err.get("code")) is not int:
                 raise A2ATransportError("Malformed JSON-RPC error object from A2A peer")
             raise A2ARPCError(err["code"], str(err.get("message", "Unknown error")), err.get("data"))
         if response.get("id") != request_id:

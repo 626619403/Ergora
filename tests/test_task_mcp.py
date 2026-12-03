@@ -555,3 +555,434 @@ def test_check_input_cli_and_http_distinguish_omitted_vs_explicit_codex_config(s
         assert http_with.json()["inference_routing"] == with_cfg["inference_routing"]
         assert "secret-val-do-not-print" not in http_with.text
     assert state.project("demo")["revision"] == revision
+
+
+def _synthetic_read_scope() -> tuple[dict, str, str, int]:
+    uri = "definitions/agent/demo/1.0.0/skills/demo-skill/references/note.txt"
+    payload = b"Attachment payload.\n"
+    digest = hashlib.sha256(payload).hexdigest()
+    scope = {
+        "files": {
+            uri: {
+                "sha256": digest,
+                "size": len(payload),
+                "sources": [{"uri": "definitions/agent/demo/1.0.0/skills/demo-skill"}],
+            },
+        },
+    }
+    return scope, uri, digest, len(payload)
+
+
+def _valid_native_events(scope_sha: str, *, note: str = "ok") -> list[dict]:
+    return [
+        {"scope_sha256": scope_sha, "method": "initialize", "success": True, "note": note},
+        {
+            "scope_sha256": scope_sha,
+            "method": "tools/list",
+            "success": True,
+            "tools": ["list", "read"],
+            "protocol_version": "2025-03-26",
+            "note": note,
+        },
+    ]
+
+
+def _valid_cleanup_events(scope_sha: str, *, note: str = "ok") -> list[dict]:
+    identity = {
+        "pid": 999_999_999,
+        "start_ticks": "0",
+        "boot_id": "00000000-0000-0000-0000-000000000000",
+    }
+    return [
+        {
+            "event": "started",
+            "scope_sha256": scope_sha,
+            "pid": identity["pid"],
+            "identity": identity,
+            "note": note,
+        },
+        {"event": "closed", "scope_sha256": scope_sha, "pid": identity["pid"], "note": note},
+    ]
+
+
+def _valid_read_events(uri: str, digest: str, size: int, *, note: str = "ok") -> list[dict]:
+    return [
+        {
+            "method": "tools/call",
+            "success": True,
+            "tool": "read",
+            "note": note,
+            "read": {"uri": uri, "sha256": digest, "size": size, "offset": 0, "bytes": size},
+        },
+    ]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_w8_d19_mcp_audit_verifiers_accept_unescaped_unicode_separators_in_strings(tmp_path: Path, newline: str):
+    scope_sha = "a" * 64
+    unicode_note = "line\u2028paragraph\u2029nel\u0085escaped\x0b\x0cend"
+
+    native_raw = (
+        newline.join(json.dumps(event, ensure_ascii=False) for event in _valid_native_events(scope_sha, note=unicode_note))
+        + newline
+    ).encode("utf-8")
+    assert b"\xe2\x80\xa8" in native_raw and b"\xe2\x80\xa9" in native_raw and b"\xc2\x85" in native_raw
+    audit_path = tmp_path / "native-unicode.jsonl"
+    audit_path.write_bytes(native_raw)
+    native = task_mcp.verify_native(audit_path, scope_sha)
+    assert native["ready"] is True
+    assert native["handshake_observed"] is True
+    assert native["protocol_version"] == "2025-03-26"
+    assert native["tools"] == ["list", "read"]
+    assert native["receipt"] == str(audit_path)
+    assert native["receipt_sha256"] == hashlib.sha256(native_raw).hexdigest()
+
+    cleanup_raw = (
+        newline.join(json.dumps(event, ensure_ascii=False) for event in _valid_cleanup_events(scope_sha, note=unicode_note))
+        + newline
+    ).encode("utf-8")
+    cleanup = task_mcp.verify_cleanup(cleanup_raw, scope_sha)
+    assert cleanup["state"] == "closed"
+    assert cleanup["audit_sha256"] == hashlib.sha256(cleanup_raw).hexdigest()
+
+    scope_doc, uri, digest, size = _synthetic_read_scope()
+    reads_raw = (
+        newline.join(
+            json.dumps(event, ensure_ascii=False) for event in _valid_read_events(uri, digest, size, note=unicode_note)
+        )
+        + newline
+    ).encode("utf-8")
+    reads = task_mcp.verify_reads(scope_doc, reads_raw)
+    assert reads["attachments"][uri] == {"sha256": digest, "size": size, "covered_bytes": size}
+
+
+@pytest.mark.parametrize("separator", ["\r", "\x0b", "\x0c", "\u0085", "\u2028", "\u2029"])
+def test_w8_d19_mcp_audit_verifiers_reject_non_lf_record_separators(tmp_path: Path, separator: str):
+    scope_sha = "b" * 64
+    scope_doc, uri, digest, size = _synthetic_read_scope()
+
+    native_raw = (
+        separator.join(json.dumps(event, ensure_ascii=False) for event in _valid_native_events(scope_sha)) + "\n"
+    ).encode("utf-8")
+    audit_path = tmp_path / "bad-sep-native.jsonl"
+    audit_path.write_bytes(native_raw)
+    with pytest.raises(ValueError):
+        task_mcp.verify_native(audit_path, scope_sha)
+
+    cleanup_raw = (
+        separator.join(json.dumps(event, ensure_ascii=False) for event in _valid_cleanup_events(scope_sha)) + "\n"
+    ).encode("utf-8")
+    with pytest.raises(ValueError):
+        task_mcp.verify_cleanup(cleanup_raw, scope_sha)
+
+    read_pair = [
+        {"method": "initialize", "success": True},
+        *_valid_read_events(uri, digest, size),
+    ]
+    reads_raw = (separator.join(json.dumps(event, ensure_ascii=False) for event in read_pair) + "\n").encode("utf-8")
+    with pytest.raises(ValueError):
+        task_mcp.verify_reads(scope_doc, reads_raw)
+
+
+def test_w8_d18_verify_native_reads_once_without_toctou_and_rejects_fs_hazards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    import ergora.storage.assets as storage_assets
+
+    scope_sha = "c" * 64
+    original_raw = (
+        "\n".join(json.dumps(event) for event in _valid_native_events(scope_sha)) + "\n"
+    ).encode("utf-8")
+    audit_path = tmp_path / "native.jsonl"
+    audit_path.write_bytes(original_raw)
+
+    # Single-read TOCTOU check: mutate the file immediately after the single read and forbid Path.read_bytes/read_text.
+    real_reader = storage_assets.read_regular_bytes
+    read_calls = 0
+
+    def spy_reader(path: Path, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        data = real_reader(path, **kwargs)
+        audit_path.write_bytes(b'{"tampered": true}\n')
+        return data
+
+    monkeypatch.setattr(storage_assets, "read_regular_bytes", spy_reader)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("verify_native must not call Path.read_bytes"))
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: pytest.fail("verify_native must not call Path.read_text"))
+
+    receipt = task_mcp.verify_native(audit_path, scope_sha)
+    assert read_calls == 1
+    assert receipt["receipt_sha256"] == hashlib.sha256(original_raw).hexdigest()
+    assert receipt["receipt_sha256"] != hashlib.sha256(b'{"tampered": true}\n').hexdigest()
+
+    monkeypatch.undo()
+
+    # Missing file preserves the expected missing-receipt error.
+    with pytest.raises(ValueError, match="receipt is missing"):
+        task_mcp.verify_native(tmp_path / "missing.jsonl", scope_sha)
+
+    # Directory is rejected with ValueError.
+    directory = tmp_path / "audit-dir"
+    directory.mkdir()
+    with pytest.raises(ValueError):
+        task_mcp.verify_native(directory, scope_sha)
+
+    # Oversized (> 1_000_000 bytes) audit is rejected across verify_native, verify_cleanup, and verify_reads.
+    oversized_bytes = b'{"scope_sha256":"' + scope_sha.encode("ascii") + b'","pad":"' + (b"x" * 1_000_001) + b'"}\n'
+    oversized_path = tmp_path / "oversized.jsonl"
+    oversized_path.write_bytes(oversized_bytes)
+    with pytest.raises(ValueError):
+        task_mcp.verify_native(oversized_path, scope_sha)
+    with pytest.raises(ValueError):
+        task_mcp.verify_cleanup(oversized_bytes, scope_sha)
+    scope_doc, _, _, _ = _synthetic_read_scope()
+    with pytest.raises(ValueError):
+        task_mcp.verify_reads(scope_doc, oversized_bytes)
+
+    if os.name == "posix":
+        # Symlink to valid audit file is refused without following.
+        real_target = tmp_path / "real-audit.jsonl"
+        real_target.write_bytes(original_raw)
+        link_path = tmp_path / "symlink-audit.jsonl"
+        link_path.symlink_to(real_target)
+        with pytest.raises(ValueError):
+            task_mcp.verify_native(link_path, scope_sha)
+
+        # Dangling symlink is refused without following.
+        dangling = tmp_path / "dangling-audit.jsonl"
+        dangling.symlink_to(tmp_path / "nonexistent-target.jsonl")
+        with pytest.raises(ValueError):
+            task_mcp.verify_native(dangling, scope_sha)
+
+        # FIFO is refused immediately without blocking.
+        fifo_path = tmp_path / "fifo-audit.jsonl"
+        os.mkfifo(fifo_path)
+        with pytest.raises(ValueError):
+            task_mcp.verify_native(fifo_path, scope_sha)
+
+        # Unix domain socket (ENXIO on Linux open) translates to ValueError, matching pre-patch is_file().
+        import socket
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="erg-mcp-sock-") as sock_dir:
+            sock_path = Path(sock_dir) / "audit.sock"
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.bind(str(sock_path))
+                with pytest.raises(ValueError, match="receipt is missing or oversized"):
+                    task_mcp.verify_native(sock_path, scope_sha)
+            finally:
+                sock.close()
+
+    # Non-ENXIO OSError (e.g. EACCES) still propagates as OSError rather than being masked as missing.
+    import errno
+
+    def deny_read(path: Path, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(storage_assets, "read_regular_bytes", deny_read)
+    with pytest.raises(PermissionError):
+        task_mcp.verify_native(audit_path, scope_sha)
+
+
+@pytest.mark.parametrize(
+    "case,inject",
+    [
+        ("duplicate-key", lambda base: base[:-1] + ',"extra":1,"extra":2}\n'),
+        ("nan", lambda base: base[:-1] + ',"metric":NaN}\n'),
+        ("infinity", lambda base: base[:-1] + ',"metric":Infinity}\n'),
+        ("neg-infinity", lambda base: base[:-1] + ',"metric":-Infinity}\n'),
+        ("depth-bound-70", lambda base: base[:-1] + ',"nested":' + '{"a":' * 70 + "1" + "}" * 70 + "}\n"),
+        ("recursion-depth-2000", lambda base: base[:-1] + ',"nested":' + '{"a":' * 2000 + "1" + "}" * 2000 + "}\n"),
+    ],
+)
+def test_w8_d18_mcp_audit_verifiers_reject_strict_json_violations_on_otherwise_valid_audits(
+    tmp_path: Path, case: str, inject,
+):
+    scope_sha = "d" * 64
+    scope_doc, uri, digest, size = _synthetic_read_scope()
+
+    native_lines = [json.dumps(event) for event in _valid_native_events(scope_sha)]
+    bad_native_bytes = (native_lines[0] + "\n" + inject(native_lines[1])).encode("utf-8")
+    audit_path = tmp_path / f"strict-native-{case}.jsonl"
+    audit_path.write_bytes(bad_native_bytes)
+    with pytest.raises(ValueError):
+        task_mcp.verify_native(audit_path, scope_sha)
+
+    cleanup_lines = [json.dumps(event) for event in _valid_cleanup_events(scope_sha)]
+    bad_cleanup_bytes = (cleanup_lines[0] + "\n" + inject(cleanup_lines[1])).encode("utf-8")
+    with pytest.raises(ValueError):
+        task_mcp.verify_cleanup(bad_cleanup_bytes, scope_sha)
+
+    read_line = json.dumps(_valid_read_events(uri, digest, size)[0])
+    bad_read_bytes = inject(read_line).encode("utf-8")
+    with pytest.raises(ValueError):
+        task_mcp.verify_reads(scope_doc, bad_read_bytes)
+
+
+@pytest.mark.parametrize(
+    "case,mutate,expected_match",
+    [
+        ("blank-line", lambda raw: raw + b"\n", None),
+        ("whitespace-only-line", lambda raw: raw + b"   \n", None),
+        ("utf8-bom", lambda raw: b"\xef\xbb\xbf" + raw, None),
+        ("bare-cr-at-eof", lambda raw: raw.removesuffix(b"\n") + b"\r", "non-LF record separator"),
+        ("trailing-bare-cr-line", lambda raw: raw + b"\r", "non-LF record separator"),
+        ("bare-cr-inside-json", lambda raw: raw.replace(b":", b":\r", 1), "non-LF record separator"),
+        ("double-cr-before-lf", lambda raw: raw.removesuffix(b"\n") + b"\r\r\n", "non-LF record separator"),
+        ("non-dict-list", lambda raw: b"[1, 2, 3]\n" + raw, "JSON objects"),
+        ("non-dict-null", lambda raw: b"null\n" + raw, "JSON objects"),
+        ("non-dict-string", lambda raw: b'"just-a-string"\n' + raw, "JSON objects"),
+        ("invalid-utf8", lambda raw: raw + b"\xff\xfe\n", "valid UTF-8"),
+    ],
+)
+def test_w8_d18_mcp_audit_verifiers_fail_closed_on_malformed_records(
+    tmp_path: Path, case: str, mutate, expected_match: str | None,
+):
+    scope_sha = "d" * 64
+    scope_doc, uri, digest, size = _synthetic_read_scope()
+
+    valid_native = ("\n".join(json.dumps(event) for event in _valid_native_events(scope_sha)) + "\n").encode("utf-8")
+    valid_cleanup = ("\n".join(json.dumps(event) for event in _valid_cleanup_events(scope_sha)) + "\n").encode("utf-8")
+    valid_reads = ("\n".join(json.dumps(event) for event in _valid_read_events(uri, digest, size)) + "\n").encode(
+        "utf-8",
+    )
+
+    baseline_path = tmp_path / f"valid-{case}.jsonl"
+    baseline_path.write_bytes(valid_native)
+    assert task_mcp.verify_native(baseline_path, scope_sha)["ready"] is True
+    assert task_mcp.verify_cleanup(valid_cleanup, scope_sha)["state"] == "closed"
+    assert uri in task_mcp.verify_reads(scope_doc, valid_reads)["attachments"]
+
+    audit_path = tmp_path / f"bad-{case}.jsonl"
+    audit_path.write_bytes(mutate(valid_native))
+    with pytest.raises(ValueError, match=expected_match):
+        task_mcp.verify_native(audit_path, scope_sha)
+    with pytest.raises(ValueError, match=expected_match):
+        task_mcp.verify_cleanup(mutate(valid_cleanup), scope_sha)
+    with pytest.raises(ValueError, match=expected_match):
+        task_mcp.verify_reads(scope_doc, mutate(valid_reads))
+
+
+def test_w8_d18_mcp_audit_verifiers_reject_malformed_field_types(tmp_path: Path):
+    scope_sha = "e" * 64
+    one_byte_uri = "definitions/agent/demo/1.0.0/skills/demo-skill/references/one.txt"
+    one_byte_digest = hashlib.sha256(b"x").hexdigest()
+    scope_doc = {
+        "files": {
+            one_byte_uri: {
+                "sha256": one_byte_digest,
+                "size": 1,
+                "sources": [{"uri": "definitions/agent/demo/1.0.0/skills/demo-skill"}],
+            },
+        },
+    }
+
+    # String "false" must not be treated as truthy success in verify_native.
+    bad_native = tmp_path / "truthy-str.jsonl"
+    bad_native.write_text(
+        json.dumps({"scope_sha256": scope_sha, "method": "tools/list", "success": "false", "tools": ["list", "read"]})
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="tools/list did not succeed"):
+        task_mcp.verify_native(bad_native, scope_sha)
+
+    # Missing pid / non-dict identity must fail closed with ValueError (never KeyError/TypeError).
+    for bad_cleanup in (
+        [{"event": "started", "scope_sha256": scope_sha}, {"event": "closed", "scope_sha256": scope_sha}],
+        [
+            {"event": "started", "scope_sha256": scope_sha, "pid": True, "identity": {"pid": True}},
+            {"event": "closed", "scope_sha256": scope_sha, "pid": True},
+        ],
+        [
+            {"event": "started", "scope_sha256": scope_sha, "pid": 42, "identity": "not-a-dict"},
+            {"event": "closed", "scope_sha256": scope_sha, "pid": 42},
+        ],
+    ):
+        raw = ("\n".join(json.dumps(event) for event in bad_cleanup) + "\n").encode("utf-8")
+        with pytest.raises(ValueError):
+            task_mcp.verify_cleanup(raw, scope_sha)
+
+    # Non-dict read payload, bool size (True == 1), or truthy string success must fail closed with ValueError.
+    for bad_read in (
+        {"method": "tools/call", "success": True, "tool": "read", "read": "not-a-dict"},
+        {
+            "method": "tools/call",
+            "success": True,
+            "tool": "read",
+            "read": {"uri": one_byte_uri, "sha256": one_byte_digest, "size": True, "offset": 0, "bytes": 1},
+        },
+        {
+            "method": "tools/call",
+            "success": "false",
+            "tool": "read",
+            "read": {"uri": one_byte_uri, "sha256": one_byte_digest, "size": 1, "offset": 0, "bytes": 1},
+        },
+    ):
+        raw = (json.dumps(bad_read) + "\n").encode("utf-8")
+        with pytest.raises(ValueError):
+            task_mcp.verify_reads(scope_doc, raw)
+
+
+def test_w8_d18_verify_cleanup_rejects_forged_pid_and_identity_before_liveness_check(monkeypatch: pytest.MonkeyPatch):
+    scope_sha = "f" * 64
+    live_pid = os.getpid()
+    live_identity = (
+        processes.identity(live_pid)
+        if sys.platform == "linux"
+        else {"pid": live_pid, "start_ticks": "42", "boot_id": "00000000-0000-0000-0000-000000000000"}
+    )
+    boot_id = live_identity["boot_id"]
+
+    def _encode(started_pid, identity, closed_pid) -> bytes:
+        events = [
+            {"event": "started", "scope_sha256": scope_sha, "pid": started_pid, "identity": identity},
+            {"event": "closed", "scope_sha256": scope_sha, "pid": closed_pid},
+        ]
+        return ("\n".join(json.dumps(event) for event in events) + "\n").encode("utf-8")
+
+    # Baseline on Linux proves the unmutated live identity really triggers the live-process refusal.
+    if sys.platform == "linux":
+        with pytest.raises(ValueError, match="still alive"):
+            task_mcp.verify_cleanup(_encode(live_pid, live_identity, live_pid), scope_sha)
+
+    forged_cases = [
+        # Float pid variants on a live process must not bypass liveness check via int/float equality.
+        ("float-identity-pid", live_pid, {**live_identity, "pid": float(live_pid)}, live_pid),
+        ("float-closed-pid", live_pid, live_identity, float(live_pid)),
+        ("float-started-pid", float(live_pid), live_identity, live_pid),
+        ("float-all-pids", float(live_pid), {**live_identity, "pid": float(live_pid)}, float(live_pid)),
+        # Bool pid variants for pid=1 (True == 1 in Python) must be rejected strictly.
+        ("bool-identity-pid", 1, {"pid": True, "start_ticks": "0", "boot_id": boot_id}, 1),
+        ("bool-closed-pid", 1, {"pid": 1, "start_ticks": "0", "boot_id": boot_id}, True),
+        ("bool-started-pid", True, {"pid": 1, "start_ticks": "0", "boot_id": boot_id}, 1),
+        # Non-positive pids must fail closed rather than falling through processes.identity() ValueError.
+        ("zero-pid", 0, {"pid": 0, "start_ticks": "0", "boot_id": boot_id}, 0),
+        ("negative-pid", -1, {"pid": -1, "start_ticks": "0", "boot_id": boot_id}, -1),
+        # Truncated or malformed identities for a live PID must fail closed before liveness comparison.
+        ("missing-start-ticks", live_pid, {"pid": live_pid, "boot_id": boot_id}, live_pid),
+        ("missing-boot-id", live_pid, {"pid": live_pid, "start_ticks": live_identity["start_ticks"]}, live_pid),
+        ("pid-only-identity", live_pid, {"pid": live_pid}, live_pid),
+        ("non-numeric-start-ticks", live_pid, {**live_identity, "start_ticks": "abc"}, live_pid),
+        ("empty-start-ticks", live_pid, {**live_identity, "start_ticks": ""}, live_pid),
+        ("int-start-ticks", live_pid, {**live_identity, "start_ticks": int(live_identity["start_ticks"])}, live_pid),
+        ("non-ascii-start-ticks", live_pid, {**live_identity, "start_ticks": "١٢٣"}, live_pid),
+        ("leading-zero-start-ticks", live_pid, {**live_identity, "start_ticks": "0" + live_identity["start_ticks"]}, live_pid),
+        ("empty-boot-id", live_pid, {**live_identity, "boot_id": ""}, live_pid),
+        ("non-uuid-boot-id", live_pid, {**live_identity, "boot_id": "not-a-uuid"}, live_pid),
+        ("uppercase-boot-id", live_pid, {**live_identity, "boot_id": "00000000-0000-0000-0000-00000000000A"}, live_pid),
+        ("extra-identity-key", live_pid, {**live_identity, "extra": 1}, live_pid),
+    ]
+
+    # Prove every forged payload fails BEFORE processes.identity() is even probed.
+    monkeypatch.setattr(
+        processes,
+        "identity",
+        lambda pid: pytest.fail(f"verify_cleanup must reject forged pid/identity before probing /proc for {pid!r}"),
+    )
+    for case, started_pid, identity, closed_pid in forged_cases:
+        with pytest.raises(ValueError) as exc_info:
+            task_mcp.verify_cleanup(_encode(started_pid, identity, closed_pid), scope_sha)
+        assert "still alive" not in str(exc_info.value), f"{case} unexpectedly reached liveness check"

@@ -11,6 +11,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -417,6 +418,43 @@ def register_allocators():
                 assert any("world-writable non-sticky ancestor" in e["error"] for e in err3)
             finally:
                 os.chmod(ww_parent, 0o700)
+
+
+def test_cluster_cli_rejects_duplicate_plugin_ids_without_observing_an_allocator(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ergora.interfaces import cli
+
+    probes = []
+
+    class FixtureAllocator(cluster_allocators.SlurmAllocator):
+        def __init__(self, description: str) -> None:
+            super().__init__(runner=lambda *_: pytest.fail("No external allocator command is expected"))
+            self.description = description
+
+        def probe(self) -> dict[str, Any]:
+            probes.append(self.description)
+            return {"available": True, "description": self.description}
+
+    sources = {name: {"shared-site": FixtureAllocator(name)} for name in ("first", "second", "third")}
+    sources["third"]["unique-site"] = FixtureAllocator("unique")
+    entries = [SimpleNamespace(name=name, load=lambda mapping=mapping: mapping) for name, mapping in sources.items()]
+    monkeypatch.setattr(cluster_allocators.importlib.metadata, "entry_points", lambda **_: entries)
+    monkeypatch.delenv(cluster_allocators.PLUGIN_FILES_ENV, raising=False)
+    monkeypatch.setenv(cluster_allocators.PLUGIN_DIR_ENV, str(tmp_path / "no-plugins"))
+
+    command = ["--home", str(tmp_path / "state"), "ops", "cluster"]
+    code = cli.main([*command, "probe", "shared-site", "--enable-plugins"])
+    rejected = capsys.readouterr()
+    assert code == 2, rejected.out
+    assert "shared-site" in rejected.err and probes == []
+
+    assert cli.main([*command, "list", "--enable-plugins"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [item["name"] for item in listed["allocators"]] == ["k8s", "slurm", "unique-site"]
+    errors = listed["plugin_errors"]
+    assert {error["source"] for error in errors} == {"entry_point:second", "entry_point:third"}
+    assert all("Duplicate allocator name 'shared-site'" in error["error"] for error in errors)
 
 
 class TestGitHubReadOnlyTool:

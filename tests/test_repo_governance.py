@@ -29,17 +29,31 @@ TESTS_DIR = ROOT / "tests"
 # Monotonic debt ratchets — lower these numbers as cleanup lands; never raise them.
 CROSS_TEST_IMPORT_RATCHET = 0
 
-# Frozen baseline of legacy mutual top-level package cycles (ADR 0008).
+# Frozen baseline of directed edges within legacy top-level package cycles (ADR 0008).
 # Neither runtime/ nor storage/ may depend on any other ergora package, and interfaces/
 # and native/ may never enter a 2-cycle or 3+-cycle SCC.
-ALLOWED_LEGACY_PACKAGE_CYCLE_PAIRS = frozenset(
+ALLOWED_LEGACY_PACKAGE_CYCLE_EDGES = frozenset(
     {
         ("agents", "campaigns"),
         ("agents", "development"),
         ("agents", "improvement"),
         ("agents", "training"),
+        ("campaigns", "agents"),
+        ("campaigns", "development"),
+        ("campaigns", "operations"),
+        ("campaigns", "training"),
+        ("development", "agents"),
         ("development", "improvement"),
         ("development", "issues"),
+        ("improvement", "agents"),
+        ("improvement", "development"),
+        ("issues", "development"),
+        ("operations", "agents"),
+        ("operations", "development"),
+        ("operations", "improvement"),
+        ("operations", "issues"),
+        ("training", "agents"),
+        ("training", "development"),
     }
 )
 ALLOWED_LEGACY_SCC_PACKAGES = frozenset(
@@ -795,18 +809,19 @@ def test_top_level_package_dependency_cycles_do_not_grow():
     all_pkgs = sorted(
         p.name for p in SRC_DIR.iterdir() if p.is_dir() and p.name != "data" and not p.name.startswith("__")
     )
-    scc_members = {pkg for comp in _nontrivial_sccs(all_pkgs, edges) for pkg in comp}
+    components = [set(component) for component in _nontrivial_sccs(all_pkgs, edges)]
+    scc_members = set().union(*components)
     unexpected_scc = sorted(scc_members - ALLOWED_LEGACY_SCC_PACKAGES)
     assert not unexpected_scc, f"Package(s) entered a top-level dependency cycle (2-cycle or 3+-cycle): {unexpected_scc}"
 
-    mutual_pairs = {
-        (min(a, b), max(a, b))
-        for a, targets in edges.items()
-        for b in targets
-        if a in edges.get(b, set())
+    cycle_edges = {
+        (source, target)
+        for component in components
+        for source in component
+        for target in edges.get(source, set()) & component
     }
-    unexpected_pairs = sorted(mutual_pairs - ALLOWED_LEGACY_PACKAGE_CYCLE_PAIRS)
-    assert not unexpected_pairs, f"New top-level mutual package cycle pair(s) introduced: {unexpected_pairs}"
+    unexpected_edges = sorted(cycle_edges - ALLOWED_LEGACY_PACKAGE_CYCLE_EDGES)
+    assert not unexpected_edges, f"New top-level package cycle edge(s) introduced: {unexpected_edges}"
 
 
 def test_cross_test_import_ratchet_does_not_increase():

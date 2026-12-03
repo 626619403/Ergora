@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import uuid
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,6 @@ from ergora.autopilot._types import (
     LeafOutcome,
     LeafRunner,
     StartOptions,
-    current_epoch,
 )
 from ergora.storage.assets import is_link
 from ergora.storage.state import State, now
@@ -836,9 +836,11 @@ def stop_run(
     run_dir, _ = _store.load_run_state(state, run_id)
     with _store.state_lock(run_dir):
         _, run = _store.load_run_state(state, run_id)
-        if _checkpoints.expire_if_past_deadline(run_dir, run, clock):
-            _store.save_run_state(run_dir, run)
-            raise ValueError(f"Autopilot run {run_id} already expired: {run['stop_reason']}")
+        # An invalid saved expiry cannot prevent an explicit STOP.
+        with suppress(_checkpoints.InvalidCheckpointExpiry):
+            if _checkpoints.expire_if_past_deadline(run_dir, run, clock):
+                _store.save_run_state(run_dir, run)
+                raise ValueError(f"Autopilot run {run_id} already expired: {run['stop_reason']}")
         if run["status"] in TERMINAL_STATUSES:
             raise ValueError(f"Autopilot run {run_id} is already terminal (status={run['status']})")
         cleaned = reason.strip() if isinstance(reason, str) and reason.strip() else "stopped by operator"
@@ -897,9 +899,7 @@ def decide_run(
 def inspect_run(state: State, run_id: str, *, clock: ClockFn | None = None) -> dict[str, Any]:
     """Return full verified state for one Autopilot run, enforcing checkpoint expiry if elapsed."""
     run_dir, run = _store.load_run_state(state, run_id)
-    pending = run.get("pending_decision")
-    deadline = pending.get("expires_at_epoch") if isinstance(pending, dict) else None
-    if isinstance(deadline, int | float) and current_epoch(clock) > float(deadline):
+    if _checkpoints.checkpoint_is_due(run.get("pending_decision"), clock):
         with _store.state_lock(run_dir):
             _, locked = _store.load_run_state(state, run_id)
             if _checkpoints.expire_if_past_deadline(run_dir, locked, clock):

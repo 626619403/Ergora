@@ -10,6 +10,21 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
+def offline_git_command(
+    repository: Path | str, *arguments: str, git: str = "git", allow_file_transport: bool = False,
+) -> tuple[list[str], dict[str, str]]:
+    """Prepare a hardened local Git command with optional file transport."""
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
+               GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_ALLOW_PROTOCOL="file" if allow_file_transport else "")
+    command = [git, "--no-replace-objects", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+               "-c", f"core.hooksPath={os.devnull}", "-c", "protocol.allow=never"]
+    if allow_file_transport:
+        command.extend(("-c", "protocol.file.allow=always"))
+    command.extend(("-C", str(repository), *arguments))
+    return command, env
+
+
 def text_blob(content: bytes) -> dict:
     if b"\0" in content:
         raise ValueError("Complete review source contains binary content")
@@ -32,11 +47,7 @@ class GitMaterials:
 
     def _run(self, arguments: tuple[str, ...], limit: int, input_data: bytes | None,
              *, reject_stderr: bool = False) -> bytes:
-        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
-                   GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
-        command = [self.git, "--no-replace-objects", "--literal-pathspecs", "-c", f"core.hooksPath={os.devnull}",
-                   "-c", "protocol.allow=never", "-C", str(self.repository), *arguments]
+        command, env = offline_git_command(self.repository, *arguments, git=self.git)
         # File stdin avoids a batch read/write pipe deadlock. Two drainers work
         # on Windows pipes too; neither output nor diagnostic capture is unbounded.
         with tempfile.TemporaryFile(dir=self.scratch) as source:

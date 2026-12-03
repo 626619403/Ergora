@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+import ergora.definitions.workflows as workflow_definitions
 from ergora.autopilot import _store, engine, handoff, profiles
 from ergora.configuration import projects
 from ergora.interfaces import cli
@@ -193,6 +194,125 @@ def _build_nested_dict(levels: int) -> dict[str, Any]:
         node = {f"k{idx}": node}
     assert isinstance(node, dict)
     return node
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+def test_zero_review_specialist_requires_human_acceptance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow_definitions.install_preset(state, "training-optimization-specialists")
+    run = engine.start_run(
+        state, raw_config=_training_run_config(auto_accept=True, workflow="ergora-specialist-design"),
+    )
+    assert run["status"] == "awaiting_acceptance"
+    assert run["acceptance_report"]["review_verdicts"] == []
+    assert run["acceptance_report"]["all_reviews_approved"] is False
+    assert "approve" in run["pending_decision"]["options"]
+    run_id = run["run_id"]
+    _resign_run_state(state, run_id, lambda doc: doc["acceptance_report"].update(all_reviews_approved=True))
+    paused = engine.set_checkpoint(state, run_id, "final_accept", mode="auto")
+    assert paused["status"] == "awaiting_acceptance"
+    assert paused["checkpoint_changes"][-1]["released_paused_checkpoint"] is False
+    decision_id = run["pending_decision"]["decision_id"]
+    accepted = engine.decide_run(
+        state, run_id, "approve", engine.DecisionOptions(expected_decision_id=decision_id),
+    )
+    assert accepted["acceptance_report"]["all_reviews_approved"] is False
+    assert accepted["manifest_digest"] == run["manifest_digest"]
+    assert accepted["preview_sha256"] == run["preview_sha256"]
+    assert accepted["decision_history"][-1]["decision_id"] == decision_id
+    exported = handoff.export_execution_handoff(state, run_id, kind="development-work")
+    assert exported["acceptance"]["source"] == "human_final_accept"
+    assert exported["acceptance"]["all_reviews_approved"] is False
+    assert exported["payload"]["scope"]["all_reviews_approved"] is False
+    assert exported["execution_authorized"] is False
+    assert handoff.inspect_handoff(state, run_id, exported["handoff_id"]) == exported
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+def test_historical_zero_review_acceptance_keeps_original_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow_definitions.install_preset(state, "training-optimization-specialists")
+    run = _run_accepted_proposal(state, workflow="ergora-specialist-design")
+    run_id = run["run_id"]
+    state_path = state.root / "autopilot" / "runs" / run_id / "state.json"
+    old_human = _resign_run_state(
+        state, run_id, lambda doc: doc["acceptance_report"].update(all_reviews_approved=True),
+    )
+    old_human_bytes = state_path.read_bytes()
+    exported = handoff.export_execution_handoff(state, run_id, kind="training-experiment")
+    assert exported["run_state_sha256"] == old_human["state_sha256"]
+    assert exported["acceptance"]["report_sha256"] == canonical_sha256(old_human["acceptance_report"])
+    assert exported["acceptance"]["source"] == "human_final_accept"
+    assert exported["acceptance"]["all_reviews_approved"] is False
+    assert exported["payload"]["proposed_candidate_summary"]["all_reviews_approved"] is False
+    assert exported["execution_authorized"] is False
+    assert handoff.inspect_handoff(state, run_id, exported["handoff_id"]) == exported
+
+    def old_handoff_review(doc: dict[str, Any]) -> None:
+        doc["acceptance"]["all_reviews_approved"] = True
+        doc["payload"]["proposed_candidate_summary"]["all_reviews_approved"] = True
+
+    def incorrect_verdicts(doc: dict[str, Any]) -> None:
+        doc["acceptance"]["review_verdicts"] = [{"node": "synthesize", "verdict": "approve"}]
+
+    handoff_path = Path(exported["path"])
+    original_handoff = json.loads(handoff_path.read_bytes())
+    for historical_projection in (old_handoff_review, incorrect_verdicts):
+        _resign_handoff(handoff_path, original_handoff, historical_projection)
+        old_handoff_bytes = handoff_path.read_bytes()
+        assert [item["handoff_id"] for item in handoff.list_handoffs(state, run_id)] == [exported["handoff_id"]]
+        with pytest.raises(ValueError, match="verified acceptance"):
+            handoff.inspect_handoff(state, run_id, exported["handoff_id"])
+        assert handoff_path.read_bytes() == old_handoff_bytes
+    assert state_path.read_bytes() == old_human_bytes
+
+    def old_auto_review(doc: dict[str, Any]) -> None:
+        doc["decision_history"] = []
+        doc["checkpoints"]["final_accept"] = {"mode": "auto", "when": "after"}
+
+    _resign_run_state(state, run_id, old_auto_review)
+    old_auto_bytes = state_path.read_bytes()
+    with pytest.raises(ValueError, match="independent reviewer approval"):
+        handoff.export_execution_handoff(state, run_id, kind="training-experiment")
+    assert state_path.read_bytes() == old_auto_bytes
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+def test_measured_zero_review_cannot_use_cached_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    state, repo = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow_definitions.install_preset(state, "training-optimization-specialists")
+    evidence = repo / "measured.txt"
+    evidence.write_text("Original operator-attested timing.\n", encoding="utf-8")
+    run = engine.start_run(
+        state,
+        raw_config=_training_run_config(
+            workflow="ergora-specialist-design", extra={"review_stage": "measured-adoption"},
+        ),
+        options=engine.StartOptions(evidence_files=(evidence,)),
+    )
+    assert run["acceptance_report"]["measured_adoption_eligible"] is False
+    assert "approve" not in run["pending_decision"]["options"]
+    run_id = run["run_id"]
+    decision = engine.DecisionOptions(expected_decision_id=run["pending_decision"]["decision_id"])
+    with pytest.raises(ValueError, match="measured-adoption"):
+        engine.decide_run(state, run_id, "approve", decision)
+
+    # Substitute only the independent measured-evidence gate to exercise the review gate as well.
+    trusted = {
+        **run["acceptance_report"]["evidence_trust"],
+        "measured_adoption_eligible": True,
+        "verified_by_training_readback": True,
+        "evidence_trust_level": "verified_training_readback",
+        "measured_adoption_status": "verified",
+    }
+    monkeypatch.setattr(_store, "evaluate_evidence_trust", lambda _: trusted)
+    _resign_run_state(state, run_id, lambda doc: doc["acceptance_report"].update(all_reviews_approved=True))
+    with pytest.raises(ValueError, match="without independent reviewer approval"):
+        engine.decide_run(state, run_id, "approve", decision)
+    assert engine.inspect_run(state, run_id)["status"] == "awaiting_acceptance"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")

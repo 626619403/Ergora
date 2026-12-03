@@ -38,7 +38,8 @@ def registration_io(execution: dict, project_id: str, *, files: dict | None = No
                                               "paths": paths, "scope": scope, "source_sha256": source_sha256}, allow_nan=False),
                             capture_output=True, text=True, encoding="utf-8", env=environment, timeout=30)
     if result.returncode:
-        raise ValueError(result.stderr.strip().splitlines()[-1])
+        lines = result.stderr.strip().splitlines()
+        raise ValueError(lines[-1] if lines else f"Native registration failed (exit {result.returncode})")
     return json.loads(result.stdout)
 
 

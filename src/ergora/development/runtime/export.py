@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ergora.development.runtime.creation import bounded_native_readers
 from ergora.development.runtime.submission import _Submission
+from ergora.storage.git import offline_git_command
 from ergora.storage.state import file_lock, now
 
 
@@ -107,18 +108,16 @@ class _Export:
                 'lease_released': receipt['lease_released'] if receipt is not None else None}
 
     @asynccontextmanager
-    async def git_process(self, *args: str):
+    async def git_process(self, *args: str, allow_file_transport: bool = False):
         # Frozen core.git has a synchronous 120s wait. This owner needs cancellable
         # Git and an interactive ref transaction inside the export budget.
-        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_TERMINAL_PROMPT='0',
-                   GIT_AUTHOR_NAME='Agent Platform', GIT_AUTHOR_EMAIL='agent-platform@localhost',
+        command, env = offline_git_command(
+            self.repo, *args, git='/usr/bin/git', allow_file_transport=allow_file_transport,
+        )
+        env.update(GIT_AUTHOR_NAME='Agent Platform', GIT_AUTHOR_EMAIL='agent-platform@localhost',
                    GIT_COMMITTER_NAME='Agent Platform', GIT_COMMITTER_EMAIL='agent-platform@localhost')
-        if self.payload['operation'] == 'inspect':
-            env.update(GIT_NO_LAZY_FETCH='1', GIT_NO_REPLACE_OBJECTS='1')
         process = await asyncio.create_subprocess_exec(
-            '/usr/bin/git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=always',
-            '-C', str(self.repo), *args, env=env, start_new_session=True,
+            *command, env=env, start_new_session=True,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             yield process
@@ -135,8 +134,8 @@ class _Export:
                     os.killpg(process.pid, signal.SIGKILL)
                 await process.communicate()
 
-    async def git(self, *args: str, check: bool = True):
-        async with self.git_process(*args) as process:
+    async def git(self, *args: str, check: bool = True, allow_file_transport: bool = False):
+        async with self.git_process(*args, allow_file_transport=allow_file_transport) as process:
             stdout, stderr = await process.communicate()
             assert process.returncode is not None
             result = subprocess.CompletedProcess(args, process.returncode, stdout.decode('utf-8'), stderr.decode('utf-8'))
@@ -251,7 +250,8 @@ class _Export:
         self.core.write(self.attempt_path, attempt)
         if current is None:
             source = self.creation.path('workspaces/' + self.creation.task_id + '/repo.git')
-            await self.git('fetch', '--no-tags', '--no-write-fetch-head', str(source), intent['candidate_sha'])
+            await self.git('fetch', '--no-tags', '--no-write-fetch-head', str(source), intent['candidate_sha'],
+                           allow_file_transport=True)
             if (await self.git('cat-file', '-t', intent['candidate_sha'])).stdout.strip() != 'commit':
                 raise ValueError('Export candidate must name an actual Git commit')
             await self.create_branch(intent)

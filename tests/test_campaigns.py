@@ -402,6 +402,281 @@ def test_campaign_stop_sends_one_pinned_native_update_without_retry(valid_ack):
     asyncio.run(exercise())
 
 
+def test_campaign_create_readback_does_not_block_the_original_local_stop(registration, tmp_path, monkeypatch):
+    pytest.importorskip('temporalio')
+    from temporalio.api.enums.v1 import EventType
+    from temporalio.api.history.v1 import HistoryEvent, WorkflowExecutionStartedEventAttributes
+    from temporalio.api.workflowservice.v1 import StartWorkflowExecutionResponse
+    from temporalio.converter import DataConverter
+
+    from ergora.campaigns import records
+    from ergora.campaigns import workflow as runtime
+
+    state, definition = registration
+    registrations.register(state, definition, 0)
+    scheduler = {'tool': 'temporal', 'address': '127.0.0.1:1', 'namespace': 'original', 'task_queue': 'original'}
+    revision = projects.bind(state, 'demo', 'scheduler', scheduler, 1)['revision']
+    saved = records.CampaignFiles(state.root, 'demo', 'repeat-create')
+    original_run_id = '51432d2b-a061-4e30-bd39-20c4e13f2905'
+    now = int(time.time())
+    source = {'operation_id': 'original', 'request_file_sha256': 'b' * 64, 'job_sha256': 'c' * 64,
+              'candidate_sha': 'd' * 40, 'project_revision': revision, 'job_id': 'check-' + 'd' * 40 + '-' + 'e' * 24,
+              'authorization_sha256': 'f' * 64, 'verification_sha256': '1' * 64, 'pending': True}
+    task = {'task_id': 'fixed', 'depends_on': [], 'source': source,
+            'readback': {'due_at': now + 60, 'deadline_at': now + 100},
+            'recipient': {'session_id': 'session', 'parent_run_id': 'parent', 'intent_id': 'intent',
+                          'prompt': 'Read the original fixed check.', 'timeout_seconds': 5}}
+    path = tmp_path / 'plan.json'
+    digest = plan_file(path, now + 120, tasks=[task])
+    binding = {'context_digest': '2' * 64, 'role': 'performance-analyst',
+               'native_id': 'f5793490-32e4-4b6a-a8ef-37a273cd9443', 'payload_sha256': '3' * 64,
+               'source_executable': '/original', 'payload_executable': '/payload', 'device': 1, 'inode': 2, 'size': 3}
+    monkeypatch.setattr(application, '_freeze_recipients', lambda *_: {'recipient_binding': binding})
+
+    async def exercise():
+        held_describe = asyncio.Event()
+        release_describe = asyncio.Event()
+        stop_operator = asyncio.current_task()
+        starts = []
+        describes = 0
+        converter = DataConverter.default
+
+        async def start_rpc(request, **options):
+            opening, attempt, result = saved.load()
+            assert result is None and attempt['attempt_id'] == request.request_id
+            assert opening['plan']['limits']['expires_at'] == now + 120
+            assert options == {'retry': False, 'timeout': runtime.RPC_TIMEOUT}
+            starts.append(request)
+            return StartWorkflowExecutionResponse(started=True, run_id=original_run_id, first_execution_run_id=original_run_id)
+
+        async def memo():
+            return {key: (await converter.decode([value], [str]))[0] for key, value in starts[0].memo.fields.items()}
+
+        async def describe(*, rpc_timeout):
+            nonlocal describes
+            assert rpc_timeout == runtime.RPC_TIMEOUT
+            describes += 1
+            if describes == 2:
+                held_describe.set()
+                await release_describe.wait()
+            return SimpleNamespace(
+                id=starts[0].workflow_id, run_id=original_run_id, status=runtime.WorkflowExecutionStatus.RUNNING, memo=memo,
+                raw_description=SimpleNamespace(workflow_execution_info=SimpleNamespace(first_run_id=original_run_id)),
+            )
+
+        async def history(*, page_size, rpc_timeout):
+            assert page_size == 1 and rpc_timeout == runtime.RPC_TIMEOUT
+            request = starts[0]
+            yield HistoryEvent(
+                event_id=1, event_type=EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+                workflow_execution_started_event_attributes=WorkflowExecutionStartedEventAttributes(
+                    workflow_type=request.workflow_type, task_queue=request.task_queue, input=request.input,
+                    memo=request.memo, first_execution_run_id=original_run_id, original_execution_run_id=original_run_id, attempt=1,
+                ),
+            )
+
+        def handle(workflow_id, *, run_id):
+            assert workflow_id == starts[0].workflow_id and run_id == original_run_id
+            return SimpleNamespace(describe=describe, fetch_history_events=history)
+
+        async def connect(opening):
+            assert opening['scheduler'] == scheduler
+            if held_describe.is_set() and asyncio.current_task() is stop_operator:
+                raise ConnectionError('Controlled unavailable STOP scheduler')
+            return SimpleNamespace(namespace='original', identity='controlled', data_converter=converter,
+                workflow_service=SimpleNamespace(start_workflow_execution=start_rpc), get_workflow_handle=handle)
+
+        def create():
+            return application.create(state, 'demo', saved.campaign, path, revision, digest, confirm=True)
+
+        monkeypatch.setattr(runtime, 'connect', connect)
+        async with asyncio.timeout(5):
+            first = await create()
+        assert first['status'] == 'created' and first['run_id'] == original_run_id
+        opening, attempt, result = saved.load()
+        assert result == records.result_document(opening, attempt, original_run_id)
+        original_bytes = {item.name: item.read_bytes() for item in saved.directory.glob('start-*.json')}
+        expected_stop = records.stop_intent(opening, records.identity(attempt), original_run_id)
+        repeated = asyncio.create_task(create())
+        try:
+            async with asyncio.timeout(5):
+                await held_describe.wait()
+                assert not repeated.done()
+                stopped = await application.stop(state, 'demo', saved.campaign, confirm=True)
+                assert stopped['remote_status'] == 'unavailable'
+                assert stopped['stop']['status'] == 'prepared' and stopped['stop']['local_fence_saved']
+                assert saved.load_stop(opening, attempt, result) == (expected_stop, None, None)
+                assert not repeated.done()
+        finally:
+            release_describe.set()
+            async with asyncio.timeout(5):
+                observed = await repeated
+        assert observed['status'] == 'observed' and observed['result_saved']
+        assert observed['run_id'] == original_run_id and observed['attempt_sha256'] == first['attempt_sha256']
+        assert len(starts) == 1 and describes == 2
+        assert {item.name: item.read_bytes() for item in saved.directory.glob('start-*.json')} == original_bytes
+        assert saved.load_stop(opening, attempt, result) == (expected_stop, None, None)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('held_rpc', ('lookup', 'readiness', 'send'))
+def test_campaign_manual_check_does_not_block_the_original_local_stop(
+        registration, tmp_path, monkeypatch, held_rpc):
+    from uuid import UUID
+
+    from ergora.campaigns import records
+    from ergora.campaigns.application_impl import checks
+
+    pytest.importorskip('temporalio')
+    from ergora.campaigns import workflow as runtime
+
+    state, definition = registration
+    registrations.register(state, definition, 0)
+    project = projects.bind(state, 'demo', 'scheduler',
+        {'tool': 'temporal', 'address': '127.0.0.1:1', 'namespace': 'default', 'task_queue': 'original'}, 1)
+    revision = project['revision']
+    campaign = 'fixed-check-stop'
+    files = records.CampaignFiles(state.root, 'demo', campaign)
+    files.ensure_directory()
+    now = int(time.time())
+    expires_at = now + 120
+    locator = {'operation_id': 'original', 'request_file_sha256': 'b' * 64, 'job_sha256': 'c' * 64,
+               'candidate_sha': 'd' * 40, 'project_revision': revision, 'job_id': 'check-' + 'd' * 40 + '-' + 'e' * 24,
+               'authorization_sha256': 'f' * 64, 'verification_sha256': '1' * 64, 'pending': True}
+    task = {'task_id': 'fixed', 'depends_on': [], 'source': locator, 'wake_on_observe': True,
+            'readback': {'due_at': now + 60, 'deadline_at': now + 100},
+            'recipient': {'session_id': 'session', 'parent_run_id': 'parent', 'intent_id': 'intent',
+                          'prompt': 'Read the original fixed check.', 'timeout_seconds': 5}}
+    binding = {'context_digest': '2' * 64, 'role': 'performance-analyst',
+               'native_id': 'f5793490-32e4-4b6a-a8ef-37a273cd9443', 'payload_sha256': '3' * 64,
+               'source_executable': '/original', 'payload_executable': '/payload', 'device': 1, 'inode': 2, 'size': 3}
+    path = tmp_path / 'plan.json'
+    digest = plan_file(path, expires_at, tasks=[task])
+    plan = records.read_plan(path, digest)
+    selection = records.project_selection(state, project, revision, plan=plan)
+    opening = application._opening(files, revision, plan, digest, selection, {'recipient_binding': binding})
+    start = records.attempt_document(opening, 'cb38dad2-1800-4de9-b959-613dc9499897')
+    run_id = '51432d2b-a061-4e30-bd39-20c4e13f2905'
+    result = records.result_document(opening, start, run_id)
+    for label, record in (('intent', opening), ('attempt', start), ('result', result)):
+        files.write('start-' + label, record)
+    expected_stop = records.stop_intent(opening, records.identity(start), run_id)
+    check_uuid = UUID('6901a130-5d2b-4114-9819-7ee4d0805034')
+    check_id = records.FIXED_TASK_UPDATE_PREFIX + str(check_uuid)
+    monkeypatch.setattr(checks, 'uuid4', lambda: check_uuid)
+
+    async def exercise():
+        rpc_entered = asyncio.Event()
+        release_rpc = asyncio.Event()
+        stop_operator = asyncio.current_task()
+        lookups = 0
+        readiness_reads = 0
+        sends = []
+        history_reads = []
+        client = object()
+        handle = SimpleNamespace(run_id=run_id)
+        description = SimpleNamespace(run_id=run_id, status=runtime.WorkflowExecutionStatus.RUNNING)
+
+        async def connect(saved_opening):
+            assert saved_opening == opening
+            if asyncio.current_task() is stop_operator:
+                raise ConnectionError('Controlled unavailable STOP scheduler')
+            return client
+
+        async def current(actual_client, _, saved_opening, saved_start, first_run_id):
+            nonlocal lookups
+            assert (actual_client, saved_opening, saved_start, first_run_id) == (client, opening, start, run_id)
+            lookups += 1
+            if held_rpc == 'lookup' and lookups == 2:
+                rpc_entered.set()
+                await release_rpc.wait()
+            return handle, description, None
+
+        async def runtime_status(*args, **kwargs):
+            nonlocal readiness_reads
+            if held_rpc == 'readiness' and asyncio.current_task() is observer:
+                readiness_reads += 1
+                if readiness_reads == 2:
+                    rpc_entered.set()
+                    await release_rpc.wait()
+                    return {'tasks': {'fixed': {'status': 'observed', 'eligible': False}}}
+            return {'tasks': {'fixed': {'status': 'ready', 'eligible': True}}}
+
+        async def original_check(selected, project_id, source, cutoff, stopped):
+            assert (selected.root, project_id, source, cutoff) == (state.root, 'demo', locator, expires_at)
+            assert not stopped()
+            return {**locator, 'project': 'demo', 'status': 'succeeded', 'cleanup_confirmed': True,
+                    'stop_requested': False, 'receipt_sha256': '4' * 64, 'fixed_results_sha256': '5' * 64}
+
+        async def send_check(actual_client, command, *, expires_at):
+            assert actual_client is client and expires_at == plan['limits']['expires_at']
+            assert command['attempt']['update_id'] == check_id
+            sends.append(command)
+            if held_rpc == 'send':
+                rpc_entered.set()
+                await release_rpc.wait()
+            raise runtime.RPCError('Controlled lost check acknowledgement', runtime.RPCStatusCode.UNAVAILABLE, b'')
+
+        async def read_check(actual_client, selected_handle, command):
+            assert actual_client is client and selected_handle is handle
+            assert command == sends[0]
+            history_reads.append(command['attempt']['update_id'])
+            return records.check_receipt(command)
+
+        monkeypatch.setattr(runtime, 'connect', connect)
+        monkeypatch.setattr(runtime, 'current', current)
+        monkeypatch.setattr(runtime, 'runtime_status', runtime_status)
+        monkeypatch.setattr(runtime, 'send_check', send_check)
+        monkeypatch.setattr(runtime, 'read_check', read_check)
+        monkeypatch.setattr(application, '_read_original_check', original_check)
+
+        def observe():
+            return application.observe_check(state, 'demo', campaign, 'fixed', confirm=True)
+
+        observer = asyncio.create_task(observe())
+        try:
+            async with asyncio.timeout(3):
+                await rpc_entered.wait()
+                assert not observer.done()
+                before = files.load_check(opening, start, run_id, task)
+                if held_rpc == 'send':
+                    assert before == sends[0]
+                    duplicate = await asyncio.create_task(observe())
+                    assert duplicate['update_id'] == check_id
+                    assert sends == [before]
+                else:
+                    assert before is None and sends == []
+                assert files.load_stop(opening, start, result) == (None, None, None)
+                if held_rpc == 'readiness':
+                    winner = await asyncio.create_task(observe())
+                    assert winner['update_id'] == check_id
+                    before = files.load_check(opening, start, run_id, task)
+                    assert sends == [before]
+                stopped = await application.stop(state, 'demo', campaign, confirm=True)
+                assert stopped['remote_status'] == 'unavailable'
+                assert stopped['stop']['status'] == 'prepared' and stopped['stop']['local_fence_saved']
+                assert files.load_stop(opening, start, result) == (expected_stop, None, None)
+                assert files.load_check(opening, start, run_id, task) == before
+                assert not observer.done()
+        finally:
+            release_rpc.set()
+            async with asyncio.timeout(3):
+                observed, = await asyncio.gather(observer, return_exceptions=True)
+
+        assert files.load() == (opening, start, result)
+        if held_rpc == 'lookup':
+            assert isinstance(observed, ValueError) and 'no longer admits original task observations' in str(observed)
+            assert files.load_check(opening, start, run_id, task) is None
+            assert sends == history_reads == []
+        else:
+            assert observed['status'] == 'observed' and observed['update_id'] == check_id
+            assert await asyncio.create_task(observe()) == observed
+            assert sends == [before] and history_reads == [check_id, check_id, check_id]
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.skipif(not os.environ.get('ERGORA_TEST_TEMPORAL_BIN'), reason='Requires the optional local Temporal CLI')
 def test_stop_reconciles_one_exact_update_and_keeps_original_closure(registration, tmp_path, monkeypatch):
     pytest.importorskip('temporalio')
