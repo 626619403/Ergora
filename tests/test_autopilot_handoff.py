@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,10 +16,11 @@ from typing import Any
 import pytest
 
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _store, engine, handoff, profiles
+from ergora.autopilot import _store, engine, handoff, profiles, specialist_selection
 from ergora.configuration import projects
+from ergora.definitions import packages
 from ergora.interfaces import cli
-from ergora.storage.assets import canonical_sha256
+from ergora.storage.assets import canonical_json_bytes, canonical_sha256
 from ergora.storage.state import State
 
 
@@ -1190,7 +1193,7 @@ def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
     with pytest.raises(ValueError, match="measured-adoption|trusted"):
         handoff.export_execution_handoff(state, tier2["run_id"], kind="training-experiment")
 
-    # A configured subset retains its original manifest and only the selected leaves have receipts.
+    # A configured subset freezes exactly the selected leaves and receives matching receipts.
     subset_run = engine.start_run(
         state,
         raw_config={**_training_run_config(auto_accept=True, workflow="training-optimization-specialists"),
@@ -1353,7 +1356,7 @@ def test_w7_handoff_security_probes_4a_4b_4c_and_non_vacuous_reviewer(
     with pytest.raises(ValueError, match="specialist_groups|minimum"):
         handoff.export_execution_handoff(state, full_rid, kind="training-experiment")
 
-    # Subset specialist run attempting to smuggle root/measurement/review or all 4 specialists into skipped_leaf_paths
+    # Derived subset attempting to reintroduce skips into its frozen leaf set.
     subset_spec = engine.start_run(
         state,
         raw_config={
@@ -1384,7 +1387,7 @@ def test_w7_handoff_security_probes_4a_4b_4c_and_non_vacuous_reviewer(
         doc["admission"]["coverage"]["skipped_leaf_paths"] = list(all_specialists)
 
     _resign_run_state(state, sub_rid, _skip_all_specialists_on_subset)
-    with pytest.raises(ValueError, match="authoritative minimum"):
+    with pytest.raises(ValueError, match="invalid skipped specialist leaf"):
         handoff.export_execution_handoff(state, sub_rid, kind="training-experiment")
 
     # Probe 4C: 5-leaf general training-optimization run forging specialist-fanout + skipping root/measurement/review
@@ -1633,3 +1636,123 @@ def test_handoff_cross_checks_frozen_task_trust_and_skipped_upstream_evidence(
         "  End Verified Response\n"
     )
     assert handoff._extract_upstream_evidence_producers(prose_task) == {"root/design/synthesize"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends")
+def test_selected_specialists_freeze_and_handoff_without_operator_definitions(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    preset = "training-optimization-specialists"
+    groups = ["kernels-compile", "parallel-memory"]
+    config = {**_training_run_config(workflow=preset), "specialist_groups": groups}
+    source_root = workflow_definitions.presets_by_id()[preset]["root"]
+    config_file = tmp_path / "specialists.json"
+
+    def start(groups):
+        config_file.write_text(json.dumps({**config, "specialist_groups": groups}), encoding="utf-8")
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start",
+                         str(config_file), "--no-advance"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    run = start(groups)
+    permuted = start(list(reversed(groups)))
+    assert run["manifest_digest"] == permuted["manifest_digest"]
+    assert run["config"]["specialist_groups"] == groups
+    run_dir = state.root / "autopilot" / "runs" / run["run_id"]
+    manifest = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
+    root = manifest["manifest"]["root"]
+    assert root != source_root and manifest["digest"] == run["manifest_digest"]
+    assert workflow_definitions.library(state.root).lookup(root["id"], root["version"]) is None
+    agents = [item for item in manifest["composition"]["instances"] if item["kind"] == "agent"]
+    assert [item["path"] for item in agents] == [
+        "root/probe/inventory", "root/specialists/kernels-compile", "root/specialists/parallel-memory",
+        "root/design/synthesize", "root/measurement/review",
+    ]
+    assert agents[-1]["review_requirement"] == "required"
+
+    def replace_groups(doc):
+        doc["config"]["specialist_groups"] = ["kernels-compile", "moe-comm"]
+
+    permuted_dir = state.root / "autopilot" / "runs" / permuted["run_id"]
+    permuted_state = (permuted_dir / "state.json").read_bytes()
+    _resign_run_state(state, permuted["run_id"], replace_groups)
+    with pytest.raises(ValueError, match="does not match the original preset coverage or specialist_groups"):
+        engine.advance_run(state, permuted["run_id"])
+    (permuted_dir / "state.json").write_bytes(permuted_state)
+    _resign_run_state(state, permuted["run_id"], lambda doc: doc["admission"]["coverage"].update(
+        selection_sha256="1" * 64,
+    ))
+    with pytest.raises(ValueError, match="provenance differs from the admitted digest"):
+        engine.advance_run(state, permuted["run_id"])
+
+    # A self-consistent v1 bundle and matching Run projection cannot replace the authenticated source bytes.
+    (permuted_dir / "state.json").write_bytes(permuted_state)
+    assets = run_dir / "manifest" / "assets"
+    grant = manifest["manifest"]["grant"]
+    lock = tmp_path / "forgery.lock.json"
+    packages.write_lock(assets, root["id"], root["version"], grant, lock)
+    author = State(tmp_path / "forgery-author")
+    packages.sync(author.root, lock, source=run_dir / "manifest")
+    member = specialist_selection._SELECTION_FILE
+    stored = workflow_definitions.library(author.root).read_file(root["id"], root["version"], root["digest"], member)
+    proof = json.loads(base64.b64decode(stored["content_base64"]))
+    proof["source_root_definition"] = base64.b64encode(b"{}").decode("ascii")
+    changed_proof = canonical_json_bytes(proof)
+    changes = {"schema_version": 1, "operations": [{
+        "op": "write", "path": member, "content_base64": base64.b64encode(changed_proof).decode("ascii"),
+    }]}
+    definition = workflow_definitions.get(author, root["id"], root["version"])["definition"]
+    definition["id"] = "forged-specialist-selection"
+    args = author, root["id"], root["version"], root["digest"], definition
+    draft = workflow_definitions.revise(*args, resource_changes=changes, preview_resources=True)
+    forged = workflow_definitions.revise(
+        *args, resource_changes=changes, accepted_candidate=draft["candidate"], publish=True,
+    )
+    shutil.rmtree(permuted_dir / "manifest")
+    forged_manifest = workflow_definitions.prepare_manifest(
+        author.root, definition["id"], definition["version"], grant, permuted_dir / "manifest",
+    )
+
+    def replace_selection(doc):
+        doc["workflow"]["id"] = definition["id"]
+        doc["manifest_digest"] = forged_manifest["digest"]
+        doc["preview_sha256"] = forged_manifest["manifest"]["preview_sha256"]
+        doc["admission"]["coverage"].update(root_digest=forged["digest"],
+                                            selection_sha256=hashlib.sha256(changed_proof).hexdigest())
+
+    _resign_run_state(state, permuted["run_id"], replace_selection)
+    with pytest.raises(ValueError, match="source definition differs from its exact original bundle"):
+        engine.advance_run(state, permuted["run_id"])
+    assert not prompt_log.exists()
+
+    awaiting = engine.advance_run(state, run["run_id"])
+    assert awaiting["status"] == "awaiting_acceptance"
+    with pytest.raises(ValueError, match="requires completed and accepted run"):
+        handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
+    approved = engine.decide_run(state, run["run_id"], "approve",
+                                 engine.DecisionOptions(expected_decision_id=awaiting["pending_decision"]["decision_id"]))
+    assert approved["status"] == "completed"
+    exported = handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
+    assert exported["execution_authorized"] is False
+    assert [item["node"] for item in exported["leaf_receipts"]] == [item["path"] for item in agents]
+    assert exported["manifest_digest"] == run["manifest_digest"]
+    logged = prompt_log.read_bytes()
+    assert len(logged.splitlines()) == len(agents)
+
+    cold_home = tmp_path / "cold-home"
+    cold_home.mkdir()
+    shutil.copy2(state.root / "ergora.sqlite3", cold_home)
+    shutil.copytree(state.root / "runs", cold_home / "runs")
+    cold_run = cold_home / "autopilot" / "runs" / run["run_id"]
+    shutil.copytree(run_dir, cold_run)
+    cold = State(cold_home, read_only=True)
+    catalog = workflow_definitions._preset_catalog()
+    rules = catalog[preset]["coverage"]
+    rules["optional_domain_groups"] = dict(reversed(rules["optional_domain_groups"].items()))
+    with monkeypatch.context() as reordered:
+        reordered.setattr(workflow_definitions, "_preset_catalog", lambda: catalog)
+        observed = handoff.inspect_handoff(cold, run["run_id"], exported["handoff_id"])
+    cold_record = cold_home / Path(exported["path"]).relative_to(state.root)
+    assert observed == {**exported, "path": str(cold_record)}
+    assert engine.advance_run(state, run["run_id"])["status"] == "completed"
+    assert prompt_log.read_bytes() == logged

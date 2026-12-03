@@ -4970,7 +4970,8 @@ def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, m
     assert sub_cov["active_specialist_leaves"] == 2
     assert sub_cov["selected_groups"] == ["kernels-compile", "moe-comm"]
     assert sub_cov["skipped_groups"] == ["parallel-memory", "pipeline-schedule"]
-    assert sub_cov["skipped_leaf_paths"] == ["root/specialists/parallel-memory", "root/specialists/pipeline-schedule"]
+    assert sub_cov["skipped_leaf_paths"] == []
+    assert sub_cov["root_digest"] != spec_preset["root"]["digest"]
     assert "root/specialists/parallel-memory" not in sub_run["admission"]["prompt_budgets"]
     design_leaf = next(item for item in sub_run["leaves"] if item["path"] == "root/design/synthesize")
     assert "root/specialists/parallel-memory" not in design_leaf["depends_on"]

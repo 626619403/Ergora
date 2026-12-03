@@ -5,14 +5,15 @@ from __future__ import annotations
 import shutil
 import uuid
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import ergora.agents.mcp as task_mcp
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _dispatch, _events, _scheduler, _store, profiles
+from ergora.autopilot import _checkpoints, _dispatch, _events, _scheduler, _store, profiles, specialist_selection
 from ergora.autopilot._types import (
     DEFAULT_EVENT_READ_LIMIT,
     MAX_CONTEXT_FILE_BYTES,
@@ -612,6 +613,7 @@ def _prepare_start_admission(
     config: dict[str, Any],
     project: dict[str, Any],
     opts: StartOptions,
+    staging: ExitStack,
 ) -> dict[str, Any]:
     preset_map = workflow_definitions.presets_by_id()
     root_id, root_version, preset_id = _resolve_workflow(
@@ -628,6 +630,19 @@ def _prepare_start_admission(
     effective_leaves, coverage_doc, coverage_diags = _admit_preset_coverage(
         previewed, raw_leaves, raw_coverage, config.get("specialist_groups")
     )
+    definitions_root = state.root
+    if coverage_doc["skipped_leaf_paths"]:
+        assert raw_coverage is not None
+        definitions_root = Path(staging.enter_context(TemporaryDirectory(prefix="ergora-specialists-")))
+        previewed, selection_sha = specialist_selection.stage_selected_workflow(
+            state.root, definitions_root, previewed, raw_coverage, coverage_doc["selected_groups"],
+        )
+        selected_leaves = _scheduler.extract_leaves(previewed)
+        if selected_leaves != effective_leaves:
+            raise ValueError("Frozen specialist selection differs from the admitted leaf schedule")
+        effective_leaves = selected_leaves
+        root_id, root_version = previewed["root"]["id"], previewed["root"]["version"]
+        coverage_doc.update(root_digest=previewed["root"]["digest"], skipped_leaf_paths=[], selection_sha256=selection_sha)
     routes = _dispatch.preflight_readonly_leaves(project, previewed, effective_leaves, config)
     base_resolved_checkpoints = _checkpoints.resolve_checkpoint_map(config["checkpoints"], effective_leaves)
     effective_checkpoints = _apply_runtime_checkpoint_overrides(base_resolved_checkpoints, config, effective_leaves, opts)
@@ -644,7 +659,7 @@ def _prepare_start_admission(
         *coverage_diags,
         *flow_map_diags,
         *trust_diags,
-        *_skill_attachment_diagnostics(state.root, config["mode"], previewed, routes),
+        *_skill_attachment_diagnostics(definitions_root, config["mode"], previewed, routes),
     ]
     admission = _store.admission_report(
         config,
@@ -659,6 +674,7 @@ def _prepare_start_admission(
         ),
     )
     return {
+        "definitions_root": definitions_root,
         "root_id": root_id,
         "root_version": root_version,
         "preset_id": preset_id,
@@ -690,18 +706,23 @@ def start_run(
     pinned_workspace = (
         agent_runs.readonly_tools_workspace(project) if config["mode"] == "readonly-tools" else None
     )
-    admitted = _prepare_start_admission(state, config, project, opts)
-    root_id, root_version, preset_id = admitted["root_id"], admitted["root_version"], admitted["preset_id"]
-    grant, previewed = admitted["grant"], admitted["previewed"]
-    admission = admitted["admission"]
-
-    run_id = uuid.uuid4().hex[:16]
-    run_dir = _store.run_dir(state, run_id, create=True)
+    staging = ExitStack()
+    run_dir = None
     state_persisted = False
     try:
+        admitted = _prepare_start_admission(state, config, project, opts, staging)
+        root_id, root_version, preset_id = admitted["root_id"], admitted["root_version"], admitted["preset_id"]
+        grant, previewed = admitted["grant"], admitted["previewed"]
+        admission = admitted["admission"]
+
+        run_id = uuid.uuid4().hex[:16]
+        run_dir = _store.run_dir(state, run_id, create=True)
         with _store.state_lock(run_dir):
-            manifest = workflow_definitions.prepare_manifest(state.root, root_id, root_version, grant, run_dir / "manifest")
-            checked = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
+            manifest_dir = run_dir / "manifest"
+            manifest = workflow_definitions.prepare_manifest(
+                admitted["definitions_root"], root_id, root_version, grant, manifest_dir,
+            )
+            checked = workflow_definitions.inspect_manifest(manifest_dir, material=True)
             if (
                 checked["manifest"]["preview_sha256"] != previewed["preview_sha256"]
                 or checked["digest"] != manifest["digest"]
@@ -726,6 +747,7 @@ def start_run(
                     "advisory_blocker_handoffs": admitted["advisory_blocker_handoffs"],
                 },
             )
+            specialist_selection.verify_frozen_selection(manifest_dir, checked["manifest"], run)
             _dispatch.check_initial_prompt_capacity(run, checked["composition"])
             admission["prompt_budgets"] = _dispatch.compute_initial_prompt_budgets(run, checked["composition"])
             _dispatch.verify_run_binding(state, run)
@@ -754,6 +776,7 @@ def start_run(
             )
             persisted = _store.save_run_state(run_dir, run)
             state_persisted = True
+        staging.close()
         if not opts.auto_advance:
             return persisted
         ctx = ExecContext(
@@ -766,9 +789,11 @@ def start_run(
         )
         return _drive_run(ctx, run_id)
     except Exception:
-        if not state_persisted:
+        if run_dir is not None and not state_persisted:
             shutil.rmtree(run_dir, ignore_errors=True)
         raise
+    finally:
+        staging.close()
 
 
 def advance_run(

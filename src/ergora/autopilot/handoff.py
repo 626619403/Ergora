@@ -16,7 +16,7 @@ from typing import Any, TypeGuard
 
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _store, engine, profiles
+from ergora.autopilot import _checkpoints, _store, engine, profiles, specialist_selection
 from ergora.autopilot._types import MAX_EVIDENCE_FILE_BYTES, MAX_EVIDENCE_FILES
 from ergora.storage.assets import (
     canonical_json_bytes,
@@ -632,7 +632,9 @@ def _extract_verified_manifest_root(checked: dict[str, Any], run: dict[str, Any]
     return dict(manifest_root)
 
 
-def _verify_manifest_on_disk(run_dir: Path, run: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+def _verify_manifest_on_disk(
+    run_dir: Path, run: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any], set[str] | None]:
     manifest_dir = profiles.ensure_safe_dir(run_dir / "manifest", create=False, label="Autopilot manifest")
     _reject_symlink_chain(manifest_dir, "Autopilot manifest", include_self=True)
     if not manifest_dir.exists():
@@ -651,7 +653,8 @@ def _verify_manifest_on_disk(run_dir: Path, run: dict[str, Any]) -> tuple[dict[s
             manifest_agents[inst_path] = inst
     if not manifest_agents:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest contains no agent leaves")
-    return manifest_agents, manifest_root
+    omitted = specialist_selection.verify_frozen_selection(manifest_dir, checked["manifest"], run)
+    return manifest_agents, manifest_root, omitted
 
 
 def _classify_verdict_token(raw_value: Any) -> str | None:
@@ -1155,14 +1158,13 @@ def _verify_all_leaf_receipts(
     run: dict[str, Any],
     acceptance: _VerifiedRunAcceptance,
     manifest_agents: dict[str, dict[str, Any]],
-    manifest_root: dict[str, Any],
+    skipped_paths: set[str],
 ) -> list[dict[str, Any]]:
     report = acceptance.report
     leaves = run.get("leaves")
     report_rows = report.get("leaf_results")
     if not isinstance(leaves, list) or not leaves or not isinstance(report_rows, list):
         raise ValueError(f"Autopilot run {run['run_id']} has missing leaf receipts")
-    skipped_paths = _declared_skipped_leaf_paths(run, manifest_agents, manifest_root)
     expected_nodes = _verify_manifest_leaf_binding(
         leaves, manifest_agents, str(run["run_id"]), skipped_paths=skipped_paths
     )
@@ -1202,8 +1204,9 @@ def _verify_live_run_for_handoff(
 ) -> tuple[_VerifiedRunAcceptance, list[dict[str, Any]], str]:
     run_dir = _run_dir(state, safe_run_id)
     acceptance = _verify_run_acceptance(run, safe_run_id)
-    manifest_agents, manifest_root = _verify_manifest_on_disk(run_dir, run)
-    verified_receipts = _verify_all_leaf_receipts(state, run, acceptance, manifest_agents, manifest_root)
+    manifest_agents, manifest_root, omitted = _verify_manifest_on_disk(run_dir, run)
+    skipped = omitted if omitted is not None else _declared_skipped_leaf_paths(run, manifest_agents, manifest_root)
+    verified_receipts = _verify_all_leaf_receipts(state, run, acceptance, manifest_agents, skipped)
     return acceptance, verified_receipts, canonical_sha256(verified_receipts)
 
 

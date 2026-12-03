@@ -17,7 +17,7 @@ import ergora.agents.backends as agent_backends
 import ergora.agents.graphs as agent_graphs
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _events, _store, profiles
+from ergora.autopilot import _events, _store, profiles, specialist_selection
 from ergora.autopilot._types import (
     APPROVE_TOKENS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
@@ -1228,6 +1228,7 @@ def prepare_tickets_locked(
     manifest = workflow_definitions.inspect_manifest(manifest_dir, material=True)
     if manifest["digest"] != run["manifest_digest"]:
         raise ValueError("Frozen Autopilot manifest differs from the original admission")
+    specialist_selection.verify_frozen_selection(manifest_dir, manifest["manifest"], run)
     composition = manifest["composition"]
     _verify_frozen_flow_map_bindings(composition, leaves)
     limit = int(run["config"]["budget"]["max_prompt_bytes"])
