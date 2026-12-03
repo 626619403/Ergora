@@ -34,6 +34,7 @@ import ergora.definitions.workflows as workflows
 import ergora.development.review.packets as review_packets
 import ergora.development.review.requests as review_requests
 import ergora.interfaces.cli as cli
+from ergora.agents import workflow_tools
 from ergora.runtime import processes
 from ergora.storage.state import State
 
@@ -182,6 +183,12 @@ def test_hotspot_readback_checks_saved_attempt_and_result_shapes(tmp_path):
     identity = {"project": "review", "project_revision": 1, "intent": request, "operation_id": operation}
     with pytest.raises(ValueError, match="Invalid saved hotspot intent"):
         hotspot_tool.observe(state, identity, request)
+
+
+def test_workflow_tool_registry_rejects_duplicate_capabilities():
+    tool = workflow_tools.resolve("review.hotspots")
+    with pytest.raises(ValueError, match=r"Duplicate workflow tool capability: review\.hotspots"):
+        workflow_tools._build_tool_registry((tool, tool))
 
 
 @pytest.fixture

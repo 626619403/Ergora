@@ -65,8 +65,6 @@ def _check_http_url(url_text: str, *, error_message: str, loopback_http_only: bo
         or url.password is not None
         or port == 0
         or not _valid_http_host(url)
-        or url.query
-        or url.fragment
     ):
         raise ValueError(error_message)
 

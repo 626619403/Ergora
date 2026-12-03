@@ -1,4 +1,6 @@
-Gather four independent, strictly orthogonal engineering reviews of the same exact candidate in read-only mode (`write: []`, `shell: false`, `network: []`):
+As a reviewer leaf, review and issue a verdict only for your assigned axis without spawning siblings or waiting for their replies, because the workflow runs all four leaves independently and joins them at `gather`.
+
+The workflow gathers four independent, strictly orthogonal engineering reviews of the same exact candidate in read-only mode (`write: []`, `shell: false`, `network: []`):
 
 - `architecture` (`ergora-architecture-reviewer`): macro package topology, acyclicity, single write-ownership, `1 -> 2 -> N` extensibility, zero-legacy cutover, and module depth.
 - `code-quality` (`ergora-code-quality-reviewer`): micro code quality, intra-function duplication, guard proportionality, fragile cold-path tricks, and P0/P1-cleared subtraction.

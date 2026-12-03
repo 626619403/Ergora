@@ -1,6 +1,6 @@
 """Installed tool operations shared by standalone graph execution and its catalog."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -26,9 +26,18 @@ def operation_identity(project: str, revision: int, intent: dict, operation_id: 
     return {"project": project, "project_revision": revision, "intent": intent, "operation_id": operation_id}
 
 
-_TOOLS = {
-    tool.node["capability"]: tool
-    for tool in (
+def _build_tool_registry(tools: Iterable[WorkflowTool]) -> dict[str, WorkflowTool]:
+    registry: dict[str, WorkflowTool] = {}
+    for tool in tools:
+        capability = tool.node["capability"]
+        if capability in registry:
+            raise ValueError(f"Duplicate workflow tool capability: {capability}")
+        registry[capability] = tool
+    return registry
+
+
+_TOOLS = _build_tool_registry(
+    (
         WorkflowTool("forgekernel", catalog.COMPONENTS["forgekernel"]["workflow_nodes"][0],
                      kernel.candidate_request, kernel.run_candidate, kernel.candidate_output,
                      kernel.observe_candidate, terminal_statuses=("native_finished", "native_failed", "outcome_unknown"),
@@ -37,7 +46,7 @@ _TOOLS = {
                      hotspot_tool.run, hotspot_tool.result, hotspot_tool.observe,
                      terminal_statuses=hotspot_tool.TERMINAL_STATUSES, result_status="succeeded"),
     )
-}
+)
 
 
 def resolve(capability: str) -> WorkflowTool:

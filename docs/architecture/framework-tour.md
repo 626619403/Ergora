@@ -55,7 +55,7 @@ flowchart TB
 
 ## End-to-end example: from CLI to protocol
 
-This walkthrough traces one small review preset from CLI commands to on-disk protocol files. It uses the bundled `engineering-review-orthogonal` preset (`ergora-orthogonal-review@1.0.0`, four read-only review leaves plus `root/gather`) against a local Git project `demo-app`. Every command runs locally with `execution_authorized: false` until you explicitly call `run-input` or `workflow run`.
+This walkthrough traces one small review preset from CLI commands to on-disk protocol files. It uses the bundled `engineering-review-orthogonal` preset (`ergora-orthogonal-review@1.0.1`, four read-only review leaves plus `root/gather`) against a local Git project `demo-app`. Every command runs locally with `execution_authorized: false` until you explicitly call `run-input` or `workflow run`.
 
 ```mermaid
 sequenceDiagram
@@ -94,13 +94,13 @@ ergora workflow lock --preset engineering-review-orthogonal -o ./workflow.lock.j
 ergora workflow install-preset engineering-review-orthogonal
 ```
 
-`workflow lock` writes `workflow.lock.json` (`kind: "workflow-requirements"`, `schema_version: 1`). It records `root` (`ergora-orthogonal-review@1.0.0`), the root `grant`, `preview_sha256`, and all five exact package digests (four reviewer Agents plus the root workflow) with their embedded Skill digests.
+`workflow lock` writes `workflow.lock.json` (`kind: "workflow-requirements"`, `schema_version: 1`). It records `root` (`ergora-orthogonal-review@1.0.1`), the root `grant`, `preview_sha256`, and all five exact package digests (four reviewer Agents plus the root workflow) with their embedded Skill digests.
 
 2. Preview the composition under `grant.json`, freeze the immutable manifest, and test offline sync into a fresh home.
 
 ```bash
-ergora workflow preview ergora-orthogonal-review 1.0.0 --grant ./grant.json
-ergora workflow freeze-manifest ergora-orthogonal-review 1.0.0 \
+ergora workflow preview ergora-orthogonal-review 1.0.1 --grant ./grant.json
+ergora workflow freeze-manifest ergora-orthogonal-review 1.0.1 \
   --grant ./grant.json --preview-sha256 PREVIEW_SHA256
 ergora workflow verify-manifest "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256"
 ERGORA_HOME=./cold-home ergora workflow sync --check \

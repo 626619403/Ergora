@@ -317,7 +317,7 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 |optimization-report|`ergora-optimization-report`|同一只读作者接口，附专用优化 Skill 与完整模板上下文：源码流程/冗余 → 可比结果 → 诊断/决定；仅使用明确提供的证据|
 |pretraining-review|`ergora-pretraining-review` 1.1.10|原通用三路审查并列预训练专家，required/all-join；四叶共同继承共享报告与完成前核验合同；领域叶可独立调用|
 |posttraining-review|`ergora-posttraining-review` 1.1.10|原通用三路审查并列后训练专家，required/all-join；四叶共同继承共享报告与完成前核验合同；领域叶可独立调用|
-|engineering-review-orthogonal|`ergora-orthogonal-review@1.0.0`|只读四叶正交工程审查（`architecture`、`code-quality`、`correctness`、`test-quality`），required/all-join，内置自包含 `text-only` 审查 Skill|
+|engineering-review-orthogonal|`ergora-orthogonal-review@1.0.1`|只读四叶正交工程审查（`architecture`、`code-quality`、`correctness`、`test-quality`），required/all-join，内置自包含 `text-only` 审查 Skill|
 
 `engineering-review` 目录导入 `ergora-delivery-review@1.2.9` 以及可选的性能、资源生命周期、依赖、安全与测量审查者，默认仍保留三支核心分支。[五成员修订示例](../../../../examples/composition/pr-review-selected/README.md)在冻结前选入性能与资源生命周期审查者，将全部所选成员保持为 required，并记录完整源码输入、只读权限、模型下限与监督者后续交接。独立源码调用每次运行单个叶；源码报告要求包含全部已声明叶。正式开发继续使用既有 ReviewDAG、候选、固定调用槽位、原时钟与清理所有者。训练根的所有领域与通用叶均继承各自外层根的报告合同；回复合规性与 schema/决定覆盖率分别核对。
 

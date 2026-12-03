@@ -2138,7 +2138,7 @@ def test_engineering_review_orthogonal_compiles_four_parallel_self_contained_lea
     installed = workflows.install_preset(state, 'engineering-review-orthogonal')
     assert workflows.install_preset(state, 'engineering-review-orthogonal') == installed
     assert installed['runtime'] == 'review-leaves' and installed['execution_authorized'] is False
-    assert installed['root']['id'] == 'ergora-orthogonal-review' and installed['root']['version'] == '1.0.0'
+    assert installed['root']['id'] == 'ergora-orthogonal-review' and installed['root']['version'] == '1.0.1'
     assert workflows.install_preset(state, 'engineering-review') == legacy
 
     root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']

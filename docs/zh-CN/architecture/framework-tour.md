@@ -55,7 +55,7 @@ flowchart TB
 
 ## 端到端示例：从 CLI 到协议
 
-本示例沿一条小型审查预设，从 CLI 命令追踪到落盘协议文件。示例在本地 Git 项目 `demo-app` 上使用随包预设 `engineering-review-orthogonal`（`ergora-orthogonal-review@1.0.0`，包含四个只读审查叶节点与 `root/gather` 汇聚节点）。在显式调用 `run-input` 或 `workflow run` 之前，所有命令都在本地运行，且 `execution_authorized: false`。
+本示例沿一条小型审查预设，从 CLI 命令追踪到落盘协议文件。示例在本地 Git 项目 `demo-app` 上使用随包预设 `engineering-review-orthogonal`（`ergora-orthogonal-review@1.0.1`，包含四个只读审查叶节点与 `root/gather` 汇聚节点）。在显式调用 `run-input` 或 `workflow run` 之前，所有命令都在本地运行，且 `execution_authorized: false`。
 
 ```mermaid
 sequenceDiagram
@@ -94,13 +94,13 @@ ergora workflow lock --preset engineering-review-orthogonal -o ./workflow.lock.j
 ergora workflow install-preset engineering-review-orthogonal
 ```
 
-`workflow lock` 写出 `workflow.lock.json`（`kind: "workflow-requirements"`，`schema_version: 1`）。文件记录 `root`（`ergora-orthogonal-review@1.0.0`）、根授权 `grant`、`preview_sha256`，以及全部五个精确包摘要（四个审查 Agent 与一个根工作流）及其内嵌 Skill 摘要。
+`workflow lock` 写出 `workflow.lock.json`（`kind: "workflow-requirements"`，`schema_version: 1`）。文件记录 `root`（`ergora-orthogonal-review@1.0.1`）、根授权 `grant`、`preview_sha256`，以及全部五个精确包摘要（四个审查 Agent 与一个根工作流）及其内嵌 Skill 摘要。
 
 2. 在 `grant.json` 约束下预览组合，冻结不可变清单，并在空白主目录中测试离线同步。
 
 ```bash
-ergora workflow preview ergora-orthogonal-review 1.0.0 --grant ./grant.json
-ergora workflow freeze-manifest ergora-orthogonal-review 1.0.0 \
+ergora workflow preview ergora-orthogonal-review 1.0.1 --grant ./grant.json
+ergora workflow freeze-manifest ergora-orthogonal-review 1.0.1 \
   --grant ./grant.json --preview-sha256 PREVIEW_SHA256
 ergora workflow verify-manifest "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256"
 ERGORA_HOME=./cold-home ergora workflow sync --check \

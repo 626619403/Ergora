@@ -286,6 +286,42 @@ def test_final_acceptance_rejects_conflicting_review_requirement(
     assert engine.inspect_run(state, run_id)["state_sha256"] == historical["state_sha256"]
 
 
+def test_advance_rejects_missing_frozen_reviewer(tmp_path: Path) -> None:
+    state, _ = _make_project(tmp_path)
+    omitted = "root/architecture"
+
+    def review(request: dict[str, Any]) -> dict[str, Any]:
+        verdict = "request-changes" if request["leaf"]["path"] == omitted else "approve"
+        return {"status": "succeeded", "result": {"verdict": verdict}}
+
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "engineering-review-orthogonal",
+            "goal": "Review the candidate",
+            "auto_accept": True,
+            "budget": {"max_rounds": 1},
+        },
+        options=engine.StartOptions(leaf_runner=review),
+    )
+    assert run["status"] == "awaiting_acceptance"
+    assert run["node_states"][omitted]["verdict"] == "request-changes"
+
+    def omit_reviewer(doc: dict[str, Any]) -> None:
+        doc["leaves"] = [leaf for leaf in doc["leaves"] if leaf["path"] != omitted]
+        doc.update(status="running", pending_decision=None, acceptance_report=None)
+
+    saved = _resign_run_state(state, run["run_id"], omit_reviewer)
+    assert saved["leaves"] and all(
+        leaf["review_requirement"] == "required" and saved["node_states"][leaf["path"]]["verdict"] == "approve"
+        for leaf in saved["leaves"]
+    )
+    with pytest.raises(ValueError, match="reviewer leaves differ from frozen manifest reviewers"):
+        engine.advance_run(state, run["run_id"], leaf_runner=review)
+    assert engine.inspect_run(state, run["run_id"])["state_sha256"] == saved["state_sha256"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
 def test_final_checkpoint_verifies_frozen_manifest_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state, _ = _make_project(tmp_path)
@@ -1858,7 +1894,7 @@ def test_selected_specialists_freeze_and_handoff_without_operator_definitions(tm
     assert not prompt_log.exists()
 
     (permuted_dir / "state.json").write_bytes(permuted_state)
-    _resign_run_state(state, permuted["run_id"], lambda doc: doc["leaves"].pop())
+    _resign_run_state(state, permuted["run_id"], lambda doc: doc["leaves"].pop(1))
     with pytest.raises(ValueError, match="admitted leaves differ from their frozen selection"):
         engine.advance_run(state, permuted["run_id"])
 
@@ -2337,6 +2373,38 @@ def test_owner_run_reservation_publication_cut_retains_original_and_stop(tmp_pat
     assert witness.read_bytes() == original_bytes
     assert len(list(control.glob("projection-*.json"))) == 1
     assert not prompt_log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Original reservation recovery uses the Linux boot clock")
+def test_recommit_reservation_reads_committed_history_once(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    run_id = _start_owner_run(state, tmp_path, capsys, auto_advance=False)["run_id"]
+
+    def fail_head(*_args):
+        raise OSError("reservation recorded before head")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(_owner_receipts, "_publish_head", fail_head)
+        with pytest.raises(OSError, match="reservation recorded before head"):
+            engine.advance_run(state, run_id)
+
+    run_dir, run = _store.load_run_state(state, run_id)
+    read_history = _owner_receipts._read_history
+    history_reads = []
+
+    def count_history_reads(control):
+        history_reads.append(control)
+        return read_history(control)
+
+    monkeypatch.setattr(_owner_receipts, "_read_history", count_history_reads)
+    with file_lock(run_dir / ".state.lock"):
+        pending = _owner_receipts.pending_reservation(run_dir, run)
+        assert pending is not None
+        assert history_reads == [pending.control]
+        _owner_receipts.recommit_reservation(pending)
+        assert _owner_receipts.current(pending.control)[1] == pending.sha256
+    assert history_reads == [pending.control]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Original reservation recovery uses the Linux boot clock")

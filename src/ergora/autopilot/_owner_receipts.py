@@ -48,6 +48,7 @@ class PendingReservation:
     projection_name: str
     snapshot: dict[str, Any]
     attempts: list[dict[str, Any]]
+    history_bytes: int
 
 
 def directory(run_dir: Path) -> Path | None:
@@ -424,14 +425,16 @@ def commit(control: Path, snapshot: dict[str, Any], *, opening: bool = False) ->
     _retire_projections(control, projection_name)
 
 
-def _never_committed(control: Path, head: str, attempts: list[dict[str, Any]]) -> bool:
-    original_head, receipts = history(control)
+def _never_committed(control: Path, head: str, attempts: list[dict[str, Any]]) -> int | None:
+    original_head, receipts, used_bytes = _read_history(control)
     ids = {item["agent_run_id"] for item in attempts}
-    return original_head == head and len(ids) == len(attempts) and not any(
+    if original_head != head or len(ids) != len(attempts) or any(
         item["agent_run_id"] in ids
         for step in receipts if step["change"] == "reservation"
         for item in _leaf_records(step["original"].get("attempts"))
-    )
+    ):
+        return None
+    return used_bytes
 
 
 def _require_reservation_only(before: dict[str, Any], pending: dict[str, Any]) -> None:
@@ -479,18 +482,22 @@ def pending_reservation(run_dir: Path, run: dict[str, Any]) -> PendingReservatio
     snapshot = _read_projection(control, next_sequence, step, durable=True)
     _require_reservation_only(before, snapshot)
     attempts = _leaf_records(step["original"].get("attempts"))
-    if not attempts or attempts != _new_reservations(before, snapshot) or not _never_committed(control, head, attempts):
+    history_bytes = (
+        _never_committed(control, head, attempts)
+        if attempts and attempts == _new_reservations(before, snapshot)
+        else None
+    )
+    if history_bytes is None:
         raise ValueError("Cannot prove that the uncommitted Autopilot reservations were never committed for sending")
     _require_dispatched_nodes(snapshot, attempts)
-    return PendingReservation(control, (sequence, head), step_sha, projection_name, snapshot, attempts)
+    return PendingReservation(control, (sequence, head), step_sha, projection_name, snapshot, attempts, history_bytes)
 
 
 def recommit_reservation(pending: PendingReservation) -> None:
     """Commit the verified original step while the same coordinator lock is still held."""
     sequence = _reservation_sequence(pending)
     name = _step_name(sequence, pending.sha256)
-    _, _, used_bytes = _read_history(pending.control)
-    _require_history_room(sequence, used_bytes + len(_read_bytes(pending.control, name, _MAX_STEP_BYTES)))
+    _require_history_room(sequence, pending.history_bytes + len(_read_bytes(pending.control, name, _MAX_STEP_BYTES)))
     _publish_head(pending.control, sequence, pending.sha256)
     _retire_projections(pending.control, pending.projection_name)
 

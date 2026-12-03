@@ -613,6 +613,10 @@ def bind_frozen_review_requirements(run_dir: Path, run: dict[str, Any]) -> list[
             requirement = frozen_review_requirement(leaf, instance, run["run_id"])
             leaf = {**leaf, "review_requirement": requirement}
         bound_leaves.append(leaf)
+    manifest_reviewers = {path for path, instance in agents.items() if instance["role"] == "reviewer"}
+    bound_reviewers = {leaf["path"] for leaf in bound_leaves if leaf["role"] == "reviewer"}
+    if bound_reviewers != manifest_reviewers:
+        raise ValueError(f"Autopilot run {run['run_id']} reviewer leaves differ from frozen manifest reviewers")
     return bound_leaves
 
 
