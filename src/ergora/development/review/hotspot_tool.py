@@ -51,7 +51,11 @@ def _selection(request):
         raise ValueError("Select an absolute review packet directory without traversal segments")
     if sys.platform == "linux" and directory.anchor == "//":
         directory = Path("/", *directory.parts[1:])
-    return {"directory": str(directory), "packet_sha256": request["packet_sha256"]}
+    spelling = str(directory)
+    drive = directory.drive
+    if re.fullmatch(r"(?:\\\\[?.]\\)?[A-Za-z]:", drive):
+        spelling = drive[:-2] + drive[-2:].upper() + spelling[len(drive):]
+    return {"directory": spelling, "packet_sha256": request["packet_sha256"]}
 
 
 def prepare(state, project, revision, request):

@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from fixtures.review_support import (
@@ -110,6 +110,20 @@ def test_review_packet_reader_rejects_regular_file_replaced_by_fifo(tmp_path, mo
         patch.setattr(os, "open", replace_on_open)
         with pytest.raises(ValueError, match="regular file"):
             review_packets.read(tmp_path)
+
+
+def test_hotspots_normalizes_windows_drive_letter_only(monkeypatch):
+    from ergora.development.review import hotspot_tool
+
+    monkeypatch.setattr(hotspot_tool, "Path", PureWindowsPath)
+    for original, canonical in (
+        ("c:/MixedCase/Packet/.", r"C:\MixedCase\Packet"),
+        (r"\\?\c:\MixedCase\Packet", r"\\?\C:\MixedCase\Packet"),
+        (r"\\Host\Share\MixedCase\Packet", r"\\Host\Share\MixedCase\Packet"),
+    ):
+        request = {"directory": original, "packet_sha256": "a" * 64}
+        expected = {**request, "directory": canonical}
+        assert hotspot_tool._selection(request) == hotspot_tool._selection(expected) == expected
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Observe the real local process-group STOP on Linux")
