@@ -34,7 +34,9 @@ def _verified_bundle_files(
     store_root: Path,
     ref: object,
     cache: dict[tuple[str, str], dict[str, Any]],
-    label: str = "Skill attachment",
+    label: str,
+    *,
+    reject_symlink_ancestors: bool,
 ) -> tuple[Path, dict[str, Any]]:
     if not isinstance(ref, dict):
         raise ValueError(f"Unsupported definition reference for {label} lookup: {ref!r}")
@@ -50,7 +52,10 @@ def _verified_bundle_files(
     cached = cache.get(key)
     if cached is not None:
         return bundle, cached
-    digest, files, _ = inventory_tree(bundle, label=label, max_directories=500, max_depth=32)
+    digest, files, _ = inventory_tree(
+        bundle, label=label, max_directories=500, max_depth=32,
+        reject_symlink_ancestors=reject_symlink_ancestors,
+    )
     if digest != digest_value:
         raise ValueError(f"{label} definition identity changed")
     cache[key] = files
@@ -58,16 +63,16 @@ def _verified_bundle_files(
 
 
 def _resolve_origin(
-    root: Path, origin: object, cache: dict[tuple[str, str], dict[str, Any]], label: str, require_uri: bool,
+    root: Path, origin: object, cache: dict[tuple[str, str], dict[str, Any]], label: str, for_scope: bool,
 ) -> tuple[Path, dict[str, Any], str, str, dict[str, Any]]:
     if not isinstance(origin, dict):
         raise ValueError(f"Invalid {label} source entry: {origin!r}")
     definition_ref, raw_path = origin.get("definition"), origin.get("path")
     if not isinstance(definition_ref, dict) or not isinstance(raw_path, str):
         raise ValueError(f"Invalid {label} source metadata: {origin!r}")
-    bundle, files = _verified_bundle_files(root, definition_ref, cache, label)
+    bundle, files = _verified_bundle_files(root, definition_ref, cache, label, reject_symlink_ancestors=for_scope)
     origin_path = definition_bundles.relative_path(raw_path, label).as_posix()
-    if "uri" not in origin and not require_uri:
+    if "uri" not in origin and not for_scope:
         base_uri = f"definitions/{definition_ref['kind']}/{definition_ref['digest']}/{origin_path}"
         return bundle, files, origin_path, base_uri, {**origin, "uri": base_uri}
     raw_uri = origin.get("uri")
@@ -89,7 +94,7 @@ def _origin_names(files: dict[str, Any], kind: str, origin_path: str, label: str
 
 def _projected_resources(
     store_root: Path, leaf: object, cache: dict[tuple[str, str], dict[str, Any]],
-    label: str = "Skill attachment", require_uri: bool = False,
+    label: str = "Skill attachment", *, for_scope: bool = False,
 ) -> dict[str, dict[str, Any]]:
     if not isinstance(leaf, dict):
         raise ValueError(f"Invalid leaf metadata for {label} lookup: {leaf!r}")
@@ -106,7 +111,7 @@ def _projected_resources(
         if not isinstance(sources, list) or not sources:
             raise ValueError(f"{'Skill resource' if kind == 'skill' else 'Resource'} is missing a valid sources list: {resource!r}")
         for origin in sources:
-            bundle, files, origin_path, base_uri, source_entry = _resolve_origin(store_root, origin, cache, label, require_uri)
+            bundle, files, origin_path, base_uri, source_entry = _resolve_origin(store_root, origin, cache, label, for_scope)
             for name in _origin_names(files, kind, origin_path, label):
                 uri = base_uri + name[len(origin_path):]
                 definition_bundles.relative_path(uri, label)
@@ -225,18 +230,41 @@ def text_only_skill_attachment_diagnostic(
     }
 
 
+def _open_fixed_dir(root: Path) -> int:
+    if (sys.platform != "linux" or not hasattr(os, "O_PATH")
+            or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW")):
+        raise ValueError("Task MCP snapshot reads require Linux no-follow directory descriptors")
+    prefix = root.as_posix()[:2]
+    drive_prefix = prefix.endswith(":") and prefix[0].isascii() and prefix[0].isalpha()
+    if ".." in root.parts or drive_prefix or (root.anchor and not root.is_absolute()):
+        raise ValueError("Task MCP requires a complete directory path without traversal segments")
+    absolute = root.absolute()
+    directory_flags = os.O_PATH | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(absolute.anchor, directory_flags)
+    try:
+        for part in absolute.parts[1:]:
+            parent = descriptor
+            descriptor = os.open(part, directory_flags | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
 @contextmanager
 def _fixed_file(root: Path, name: str):
     """Open one ordinary file without following replaced or linked components."""
-    parts = definition_bundles.relative_path(name, "Task MCP").parts
-    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    relative = definition_bundles.relative_path(name, "Task MCP")
+    descriptor = _open_fixed_dir(root / relative.parent)
     try:
-        for part in parts[:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = child
-        file = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
-        with os.fdopen(file, "rb") as stream:
+        file = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+        try:
+            stream = os.fdopen(file, "rb")
+        except BaseException:
+            os.close(file)
+            raise
+        with stream:
             details = os.fstat(stream.fileno())
             if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
                 raise ValueError("Task MCP resources must be ordinary files without hard links")
@@ -266,9 +294,12 @@ def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: b
     check_available()
     leaf = next(item for item in prepared["composition"]["instances"] if item["path"] == prepared["request"]["instance"])
     assets = Path(prepared["path"]) / "assets"
-    if reference_input and assets.absolute() != _snapshot_assets(destination, run_id).absolute():
-        raise ValueError("Task MCP file-backed scope requires the original run input snapshot")
-    projected = _projected_resources(assets, leaf, {}, "Task MCP", require_uri=True)
+    if reference_input:
+        if assets.absolute() != _snapshot_assets(destination, run_id).absolute():
+            raise ValueError("Task MCP file-backed scope requires the original run input snapshot")
+        os.close(_open_fixed_dir(destination.parent))
+        os.close(_open_fixed_dir(assets))
+    projected = _projected_resources(assets, leaf, {}, "Task MCP", for_scope=True)
     entries = {}
     for uri, item in projected.items():
         if reference_input:
@@ -321,11 +352,16 @@ class _SnapshotResource:
             yield stream
 
     def _block(self, stream, offset: int) -> bytes:
-        length = min(_PAGE_BYTES, self.size - offset)
-        block = os.pread(stream.fileno(), length, offset)
-        if len(block) != length:
-            raise ValueError("Task MCP snapshot resource size changed")
-        return block
+        remaining = min(_PAGE_BYTES, self.size - offset)
+        chunks = []
+        while remaining:
+            chunk = os.pread(stream.fileno(), remaining, offset)
+            if not chunk:
+                raise ValueError("Task MCP snapshot resource size changed")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+            offset += len(chunk)
+        return b"".join(chunks)
 
     def read(self, start: int, end: int) -> bytes:
         with self._open() as stream:
@@ -556,7 +592,7 @@ def _read_audit_bytes(audit: Path) -> bytes:
     from ergora.storage.assets import read_regular_bytes
 
     try:
-        return read_regular_bytes(Path(audit), max_bytes=_MAX_AUDIT_BYTES)
+        return read_regular_bytes(Path(audit), max_bytes=_MAX_AUDIT_BYTES, reject_symlink_ancestors=True)
     except (FileNotFoundError, NotADirectoryError) as error:
         raise ValueError("Required native task MCP connection receipt is missing or oversized") from error
     except OSError as error:

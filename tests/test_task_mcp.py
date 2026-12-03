@@ -1080,3 +1080,212 @@ def test_w8_d18_verify_cleanup_rejects_forged_pid_and_identity_before_liveness_c
         with pytest.raises(ValueError) as exc_info:
             task_mcp.verify_cleanup(_encode(started_pid, identity, closed_pid), scope_sha)
         assert "still alive" not in str(exc_info.value), f"{case} unexpectedly reached liveness check"
+
+
+@pytest.fixture
+def snapshot_scope(scoped, tmp_path: Path):
+    _, prepared, _ = scoped
+    run_id = "a" * 32
+    runs = tmp_path / "sym_case" / "runs"
+    runs.mkdir(parents=True)
+    snapshot = runs / f"{run_id}.input"
+    shutil.copytree(prepared["path"], snapshot)
+    prepared = {**prepared, "path": str(snapshot)}
+    path = runs / f"{run_id}.scope.json"
+    scope = task_mcp.freeze(prepared, run_id, path, reference_input=True)
+    return prepared, run_id, path, scope["sha256"]
+
+
+@pytest.mark.parametrize("operation", ["load", "read", "freeze"])
+def test_snapshot_rejects_symlink_above_runs(scoped, snapshot_scope, operation: str):
+    import errno
+
+    prepared, run_id, path, digest = snapshot_scope
+    view = task_mcp.ResourceView.load(path, digest)
+    if operation == "load":
+        # An inline scope has no asset reads that could mask an unsafe scope-file open.
+        _, _, inline = scoped
+        path.write_bytes(Path(inline["path"]).read_bytes())
+        digest = inline["sha256"]
+    elif operation == "freeze":
+        path.unlink()
+
+    case = path.parent.parent
+    original = case.with_name("original_case")
+    case.rename(original)
+    case.symlink_to(original, target_is_directory=True)
+    with pytest.raises(OSError) as exc_info:
+        if operation == "load":
+            task_mcp.ResourceView.load(path, digest)
+        elif operation == "read":
+            view.read(next(iter(view.contents)))
+        else:
+            task_mcp.freeze(prepared, run_id, path, reference_input=True)
+    assert exc_info.value.errno in {errno.ELOOP, errno.ENOTDIR}
+
+
+def test_snapshot_accepts_traverse_only_ancestor_above_runs(snapshot_scope):
+    prepared, run_id, path, digest = snapshot_scope
+    original = task_mcp.ResourceView.load(path, digest)
+    uri = next(name for name in original.contents if name.endswith("/leaf.bin"))
+    expected = original.read(uri)
+    ancestor = path.parent.parent
+    ancestor.chmod(0o111)
+    try:
+        view = task_mcp.ResourceView.load(path, digest)
+        assert view.read(uri) == expected
+        path.unlink()
+        frozen = task_mcp.freeze(prepared, run_id, path, reference_input=True)
+        assert frozen["sha256"] == digest
+    finally:
+        ancestor.chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux snapshot reads")
+def test_snapshot_rejects_non_directory_ancestor(tmp_path: Path):
+    ancestor = tmp_path / "not-a-directory"
+    ancestor.touch()
+    with pytest.raises(NotADirectoryError) as exc_info:
+        task_mcp.ResourceView.load(ancestor / "runs" / "scope.json", "0" * 64)
+    assert exc_info.value.filename == ancestor.name
+
+
+@pytest.mark.parametrize("reference_input", [False, True])
+def test_freeze_rejects_symlinked_assets(snapshot_scope, reference_input: bool):
+    prepared, run_id, path, _ = snapshot_scope
+    path.unlink()
+    assets = Path(prepared["path"]) / "assets"
+    original = assets.rename(assets.with_name("original-assets"))
+    assets.symlink_to(original, target_is_directory=True)
+    if reference_input:
+        leaf = {"path": prepared["request"]["instance"], "resources": []}
+        prepared = {**prepared, "composition": {"instances": [leaf]}}
+        with pytest.raises(NotADirectoryError) as exc_info:
+            task_mcp.freeze(prepared, run_id, path, reference_input=True)
+        assert exc_info.value.filename == assets.name
+    else:
+        with pytest.raises(ValueError, match="real directory without symlinks"):
+            task_mcp.freeze(prepared, run_id, path)
+    assert not path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux pinned audit reads")
+def test_verify_native_rejects_symlinked_receipt_parent(tmp_path: Path):
+    scope_sha = "c" * 64
+    real_parent = tmp_path / "receipts"
+    real_parent.mkdir()
+    receipt = real_parent / "native.jsonl"
+    receipt.write_text("".join(json.dumps(event) + "\n" for event in _valid_native_events(scope_sha)), encoding="utf-8")
+    assert task_mcp.verify_native(receipt, scope_sha)["ready"]
+    link = tmp_path / "linked-receipts"
+    link.symlink_to(real_parent, target_is_directory=True)
+    with pytest.raises(ValueError, match="Refusing symlink or non-directory ancestor"):
+        task_mcp.verify_native(link / receipt.name, scope_sha)
+
+
+def test_snapshot_scope_rejects_parent_traversal(snapshot_scope):
+    _, _, path, digest = snapshot_scope
+    with pytest.raises(ValueError, match="without traversal segments"):
+        task_mcp.ResourceView.load(path.parent / ".." / "runs" / path.name, digest)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux snapshot reads")
+def test_snapshot_scope_rejects_drive_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    path = Path("C:relative") / "scope.json"
+    path.parent.mkdir()
+    data = b"{}"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="without traversal segments"):
+        task_mcp.ResourceView.load(path, hashlib.sha256(data).hexdigest())
+
+
+@pytest.mark.parametrize("kind", ["hardlink", "fifo", "symlink"])
+def test_snapshot_rejects_replaced_asset_leaf(snapshot_scope, monkeypatch: pytest.MonkeyPatch, kind: str):
+    import errno
+
+    _, run_id, path, digest = snapshot_scope
+    view = task_mcp.ResourceView.load(path, digest)
+    uri = next(name for name in view.contents if name.endswith("/leaf.bin"))
+    asset = path.with_name(f"{run_id}.input") / "assets" / view.document["files"][uri]["asset_path"]
+    original = asset.rename(asset.with_name("original.bin"))
+    if kind == "hardlink":
+        os.link(original, asset)
+    elif kind == "symlink":
+        asset.symlink_to(original)
+    else:
+        os.mkfifo(asset)
+        open_file = os.open
+
+        def check_nonblocking(name: str, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+            if Path(name).name == asset.name:
+                assert flags & os.O_NONBLOCK
+            return open_file(name, flags, mode, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "open", check_nonblocking)
+
+    if kind == "symlink":
+        with pytest.raises(OSError) as read_error:
+            view.read(uri)
+        assert read_error.value.errno == errno.ELOOP
+        with pytest.raises(OSError) as load_error:
+            task_mcp.ResourceView.load(path, digest)
+        assert load_error.value.errno == errno.ELOOP
+    else:
+        with pytest.raises(ValueError):
+            view.read(uri)
+        with pytest.raises(ValueError):
+            task_mcp.ResourceView.load(path, digest)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux snapshot reads and descriptor inspection")
+def test_snapshot_scope_closes_descriptors_when_fdopen_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import errno
+
+    path = tmp_path / "scope.json"
+    path.write_bytes(b"{}")
+    opened: list[int] = []
+
+    def fail_fdopen(fd: int, mode: str) -> None:
+        opened.append(fd)
+        raise RuntimeError("injected fdopen failure")
+
+    before = len(os.listdir("/proc/self/fd"))
+    monkeypatch.setattr(os, "fdopen", fail_fdopen)
+    for _ in range(5):
+        with pytest.raises(RuntimeError, match="injected fdopen failure"):
+            task_mcp.ResourceView.load(path, "0" * 64)
+        with pytest.raises(OSError) as closed:
+            os.fstat(opened[-1])
+        assert closed.value.errno == errno.EBADF
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
+@pytest.mark.parametrize("missing_flag", [None, "O_PATH", "O_DIRECTORY", "O_NOFOLLOW"])
+def test_snapshot_scope_requires_linux_descriptors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  missing_flag: str | None):
+    with monkeypatch.context() as platform:
+        if missing_flag is not None:
+            platform.setattr(sys, "platform", "linux")
+            platform.delattr(os, missing_flag, raising=False)
+        else:
+            platform.setattr(sys, "platform", "win32")
+        with pytest.raises(ValueError, match="require Linux no-follow directory descriptors"):
+            task_mcp.ResourceView.load(tmp_path / "scope.json", "0" * 64)
+
+
+def test_snapshot_block_reassembles_short_reads_and_rejects_eof(snapshot_scope, monkeypatch: pytest.MonkeyPatch):
+    _, _, path, digest = snapshot_scope
+    view = task_mcp.ResourceView.load(path, digest)
+    uri = next(name for name in view.contents if name.endswith("/leaf.bin"))
+    expected = view.read(uri)
+    pread = os.pread
+
+    def short_read(fd: int, count: int, offset: int) -> bytes:
+        return pread(fd, min(count, 3), offset)
+
+    monkeypatch.setattr(os, "pread", short_read)
+    assert view.read(uri) == expected
+    monkeypatch.setattr(os, "pread", lambda fd, count, offset: b"")
+    with pytest.raises(ValueError, match="snapshot resource size changed"):
+        view.read(uri)
