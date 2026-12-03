@@ -295,6 +295,7 @@ async def _observe_check(state, project, campaign, task_id, *, owner_scope):
             if (saved_opening != opening or saved_start != attempt
                     or (saved_result is not None and saved_result['run_id'] != first_run_id)):
                 raise ValueError('Campaign task observation differs from the saved original Run')
+            _require_no_pending_rollover(files, opening, attempt, handle, successor)
             saved_command = files.load_check(opening, attempt, handle.run_id, task)
             if saved_command is not None:
                 break
@@ -306,7 +307,6 @@ async def _observe_check(state, project, campaign, task_id, *, owner_scope):
                 break
             if current_wait is None and view.get('waiting_receipt') is not None:
                 raise ValueError('Campaign original waiting task attempt is missing')
-            _require_no_pending_rollover(files, opening, attempt, handle, successor)
             command_job = job
             if current_wait_receipt is not None:
                 assert job is not None

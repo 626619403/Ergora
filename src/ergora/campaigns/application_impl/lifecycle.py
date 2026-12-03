@@ -255,6 +255,91 @@ async def create(state: State, project: str, campaign: str, path: Path, revision
                 'result_saved': True}
 
 
+def _check_rollover_fences(
+    files: CampaignFiles,
+    origin: tuple[dict[str, Any], dict[str, Any], dict[str, Any]],
+    task: dict[str, Any],
+    waiting: dict[str, Any] | None = None,
+) -> bool:
+    """Return True if a rollover command is already saved; raise if fenced by STOP or check resolution."""
+    opening, attempt, result = origin
+    first_run = result['run_id']
+    if files.load_rollover(opening, attempt, first_run) is not None:
+        return True
+    if any(files.load_stop(opening, attempt, result)):
+        raise ValueError('Campaign rollover is fenced by its original STOP')
+    if waiting is not None and (
+        files.load_check(opening, attempt, first_run, task, waiting=True) != waiting
+        or files.load_check(opening, attempt, first_run, task) is not None
+    ):
+        raise ValueError('Campaign rollover requires one unresolved original Job wait')
+    return False
+
+
+async def _probe_rollover(
+    runtime: Any,
+    files: CampaignFiles,
+    origin: tuple[dict[str, Any], dict[str, Any], dict[str, Any]],
+    task: dict[str, Any],
+) -> tuple[Any, dict[str, Any], dict[str, Any]] | None:
+    opening, attempt, result = origin
+    first_run = result['run_id']
+    client, handle, description, successor = await resolve('_check_run', _check_run)(
+        runtime, files, opening, attempt, first_run,
+    )
+    if _check_rollover_fences(files, origin, task):
+        return None
+    waiting = files.load_check(opening, attempt, first_run, task, waiting=True)
+    if (successor is not None or waiting is None or files.load_check(opening, attempt, first_run, task) is not None
+            or description.status != runtime.WorkflowExecutionStatus.RUNNING):
+        raise ValueError('Campaign rollover requires one unresolved original Job wait')
+    try:
+        receipt = await resolve('_read_check', _read_check)(runtime, client, handle, waiting)
+        if receipt is None:
+            raise ValueError('Campaign rollover requires its verified original waiting decision')
+        selected = await resolve('_require_ready_check', _require_ready_check)(
+            runtime, handle, description, opening, attempt, task['task_id'],
+        )
+        if selected['status'] != 'waiting_job' or selected['waiting_receipt'] != receipt:
+            raise ValueError('Campaign rollover requires its exact original waiting receipt')
+        if not await runtime.rollover_supported(handle, opening):
+            raise ValueError('The current Campaign Worker does not support rollover')
+    except ValueError:
+        if _check_rollover_fences(files, origin, task, waiting):
+            return None
+        raise
+    return client, waiting, receipt
+
+
+def _reserve_rollover(
+    state: State,
+    files: CampaignFiles,
+    origin: tuple[dict[str, Any], dict[str, Any], dict[str, Any]],
+    task: dict[str, Any],
+    probe: tuple[dict[str, Any], dict[str, Any]],
+) -> dict[str, Any] | None:
+    opening, attempt, result = origin
+    first_run = result['run_id']
+    waiting, receipt = probe
+    expires_at = opening['plan']['limits']['expires_at']
+    # Share the local reservation with STOP, while allowing it to proceed during Temporal calls.
+    with file_lock(files.lock, blocking=False):
+        saved_opening, saved_attempt, saved_result = files.load()
+        if (saved_opening != opening or saved_attempt != attempt
+                or saved_result is None or saved_result['run_id'] != first_run):
+            raise ValueError('Campaign rollover differs from the saved original Run')
+        if _check_rollover_fences(files, (opening, attempt, saved_result), task, waiting):
+            return None
+        intent = rollover_intent(opening, identity(attempt), first_run, identity(receipt))
+        command = {'intent': intent, 'attempt': update_attempt(intent, ROLLOVER_UPDATE_PREFIX + str(uuid4()))}
+        with State(state.root).connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            resolve('require_check_project', require_check_project)(state, opening)
+            _require_check_window(expires_at)
+            files.write('rollover-command', command, before_publish=lambda: _require_check_window(expires_at))
+        return command
+
+
 async def rollover(state: State, project: str, campaign: str, *, confirm: bool) -> dict:
     if confirm is not True:
         raise ValueError('Campaign rollover requires explicit --confirm')
@@ -268,40 +353,20 @@ async def rollover(state: State, project: str, campaign: str, *, confirm: bool) 
     runtime = resolve_temporal()
     first_run = result['run_id']
     assert opening is not None and attempt is not None
-    with file_lock(files.lock, blocking=False):
-        command = files.load_rollover(opening, attempt, first_run)
-        if command is None:
-            resolve('require_check_project', require_check_project)(state, opening)
-            if any(files.load_stop(opening, attempt, result)):
-                raise ValueError('Campaign rollover is fenced by its original STOP')
-            expires_at = opening['plan']['limits']['expires_at']
-            _require_check_window(expires_at)
-            client, handle, description, _ = await resolve('_check_run', _check_run)(
-                runtime, files, opening, attempt, first_run,
-            )
-            waiting = files.load_check(opening, attempt, first_run, task, waiting=True)
-            if (waiting is None or files.load_check(opening, attempt, first_run, task) is not None
-                    or description.status != runtime.WorkflowExecutionStatus.RUNNING):
-                raise ValueError('Campaign rollover requires one unresolved original Job wait')
-            receipt = await resolve('_read_check', _read_check)(runtime, client, handle, waiting)
-            if receipt is None:
-                raise ValueError('Campaign rollover requires its verified original waiting decision')
-            selected = await resolve('_require_ready_check', _require_ready_check)(
-                runtime, handle, description, opening, attempt, task['task_id'],
-            )
-            if selected['status'] != 'waiting_job' or selected['waiting_receipt'] != receipt:
-                raise ValueError('Campaign rollover requires its exact original waiting receipt')
-            if not await runtime.rollover_supported(handle, opening):
-                raise ValueError('The current Campaign Worker does not support rollover')
-            intent = rollover_intent(opening, identity(attempt), first_run, identity(receipt))
-            command = {'intent': intent, 'attempt': update_attempt(intent, ROLLOVER_UPDATE_PREFIX + str(uuid4()))}
-            with State(state.root).connect() as db:
-                db.execute('BEGIN IMMEDIATE')
-                resolve('require_check_project', require_check_project)(state, opening)
-                _require_check_window(expires_at)
-                files.write('rollover-command', command, before_publish=lambda: _require_check_window(expires_at))
-            with suppress(TimeoutError, ConnectionError, runtime.RPCError):
-                await gateway('_gw_rollover')(runtime, client, command, expires_at=expires_at)
+    if files.load_rollover(opening, attempt, first_run) is None:
+        resolve('require_check_project', require_check_project)(state, opening)
+        if any(files.load_stop(opening, attempt, result)):
+            raise ValueError('Campaign rollover is fenced by its original STOP')
+        expires_at = opening['plan']['limits']['expires_at']
+        _require_check_window(expires_at)
+        origin = (opening, attempt, result)
+        probed = await _probe_rollover(runtime, files, origin, task)
+        if probed is not None:
+            client, waiting, receipt = probed
+            reserved = _reserve_rollover(state, files, origin, task, (waiting, receipt))
+            if reserved is not None:
+                with suppress(TimeoutError, ConnectionError, runtime.RPCError):
+                    await gateway('_gw_rollover')(runtime, client, reserved, expires_at=expires_at)
     return await resolve('status', status)(state, project, campaign, online=True)
 
 

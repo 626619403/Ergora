@@ -677,6 +677,689 @@ def test_campaign_manual_check_does_not_block_the_original_local_stop(
     asyncio.run(exercise())
 
 
+def _seed_rollover_campaign(registration, tmp_path, campaign='rollover-race'):
+    from ergora.campaigns import records
+
+    state, definition = registration
+    registrations.register(state, definition, 0)
+    project = projects.bind(
+        state,
+        'demo',
+        'scheduler',
+        {'tool': 'temporal', 'address': '127.0.0.1:1', 'namespace': 'default', 'task_queue': 'original'},
+        1,
+    )
+    revision = project['revision']
+    files = records.CampaignFiles(state.root, 'demo', campaign)
+    files.ensure_directory()
+    expires_at = int(time.time()) + 120
+    locator = {
+        'operation_id': 'original',
+        'request_file_sha256': 'b' * 64,
+        'job_sha256': 'c' * 64,
+        'candidate_sha': 'd' * 40,
+        'project_revision': revision,
+        'job_id': 'check-' + 'd' * 40 + '-' + 'e' * 24,
+        'authorization_sha256': 'f' * 64,
+        'verification_sha256': '1' * 64,
+        'pending': True,
+    }
+    task = {'task_id': 'wait', 'depends_on': [], 'source': locator}
+    path = tmp_path / f'{campaign}-plan.json'
+    digest = plan_file(path, expires_at, tasks=[task], rollover=True)
+    plan = records.read_plan(path, digest)
+    selection = records.project_selection(state, project, revision, plan=plan)
+    opening = application._opening(files, revision, plan, digest, selection)
+    start = records.attempt_document(opening, 'cb38dad2-1800-4de9-b959-613dc9499897')
+    first_run = '51432d2b-a061-4e30-bd39-20c4e13f2905'
+    result = records.result_document(opening, start, first_run)
+    for label, record in (('intent', opening), ('attempt', start), ('result', result)):
+        files.write('start-' + label, record)
+    waiting_status = {
+        **locator,
+        'project': 'demo',
+        'status': 'queued',
+        'stop_requested': False,
+        'cleanup_confirmed': None,
+        'receipt_sha256': None,
+        'fixed_results_sha256': None,
+    }
+    wait_evidence, wait_job = records.original_check_evidence(opening, task, waiting_status)
+    wait_intent = records.check_intent(opening, records.identity(start), first_run, 'wait', wait_evidence, job=wait_job)
+    waiting_command = {
+        'intent': wait_intent,
+        'attempt': records.update_attempt(wait_intent, records.FIXED_TASK_UPDATE_PREFIX + '22222222-2222-4222-8222-222222222222'),
+    }
+    files.write(records.check_record_name('wait', waiting=True), waiting_command)
+    waiting_receipt = records.check_receipt(waiting_command)
+    return state, files, opening, start, result, task, waiting_command, waiting_receipt
+
+
+def _stub_temporal_runtime(opening, first_run, *, connect, current, read_check, runtime_status,
+                           rollover_supported, send_rollover, stop_supported=None, send_stop=None,
+                           read_stop=None, send_check=None):
+    codes = SimpleNamespace(
+        UNAVAILABLE=SimpleNamespace(name='UNAVAILABLE'),
+        DEADLINE_EXCEEDED=SimpleNamespace(name='DEADLINE_EXCEEDED'),
+        NOT_FOUND=SimpleNamespace(name='NOT_FOUND'),
+    )
+    statuses = SimpleNamespace(
+        RUNNING=SimpleNamespace(name='RUNNING'),
+        CONTINUED_AS_NEW=SimpleNamespace(name='CONTINUED_AS_NEW'),
+    )
+
+    class StubRPCError(Exception):
+        def __init__(self, message, status):
+            super().__init__(message)
+            self.status = status
+
+    async def default_stop_supported(handle, saved_opening):
+        assert saved_opening == opening
+        return True
+
+    async def default_send_stop(client, command, **scope):
+        raise StubRPCError('Controlled lost stop acknowledgement', codes.UNAVAILABLE)
+
+    async def default_read_stop(client, handle, command):
+        return None
+
+    async def default_send_check(client, command, *, expires_at, **scope):
+        raise AssertionError('Unexpected send_check call')
+
+    return SimpleNamespace(
+        RPC_SECONDS=2,
+        RPCError=StubRPCError,
+        RPCStatusCode=codes,
+        WorkflowExecutionStatus=statuses,
+        connect=connect,
+        current=current,
+        read_check=read_check,
+        runtime_status=runtime_status,
+        rollover_supported=rollover_supported,
+        send_rollover=send_rollover,
+        stop_supported=stop_supported or default_stop_supported,
+        send_stop=send_stop or default_send_stop,
+        read_stop=read_stop or default_read_stop,
+        send_check=send_check or default_send_check,
+    )
+
+
+@pytest.mark.parametrize(
+    'held_rpc',
+    ('lookup', 'read_check', 'readiness', 'readiness_rejected', 'supported', 'supported_false'),
+)
+def test_campaign_rollover_releases_lock_during_probe_rpcs_for_concurrent_stop(
+        registration, tmp_path, monkeypatch, held_rpc):
+    from ergora.campaigns import records
+
+    state, files, opening, start, result, task, waiting_command, waiting_receipt = _seed_rollover_campaign(
+        registration, tmp_path, campaign=f'rollover-stop-{held_rpc.replace("_", "-")}',
+    )
+    first_run = result['run_id']
+    expected_stop = records.stop_intent(opening, records.identity(start), first_run)
+
+    async def exercise():
+        rpc_entered = asyncio.Event()
+        release_rpc = asyncio.Event()
+        rollover_sends = []
+        stop_sends = []
+        client = SimpleNamespace(
+            get_workflow_handle=lambda wf_id, *, run_id: SimpleNamespace(id=wf_id, run_id=run_id),
+        )
+        handle = SimpleNamespace(id=opening['workflow_id'], run_id=first_run)
+
+        async def connect(saved_opening):
+            assert saved_opening == opening
+            return client
+
+        async def current(actual_client, _, saved_opening, saved_start, run_id):
+            assert (actual_client, saved_opening, saved_start, run_id) == (client, opening, start, first_run)
+            if held_rpc == 'lookup' and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+            return handle, SimpleNamespace(run_id=first_run, status=runtime.WorkflowExecutionStatus.RUNNING), None
+
+        async def read_check(actual_client, selected_handle, command):
+            assert actual_client is client and selected_handle is handle and command == waiting_command
+            if held_rpc == 'read_check' and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+            return waiting_receipt
+
+        async def runtime_status(selected_handle, description, saved_opening, *args, **kwargs):
+            eligible = True
+            if held_rpc in ('readiness', 'readiness_rejected') and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+                if held_rpc == 'readiness_rejected':
+                    eligible = False
+            return {
+                'workflow_state_status': 'observed',
+                'tasks': {
+                    'wait': {
+                        **task,
+                        'status': 'waiting_job',
+                        'eligible': eligible,
+                        'receipt': None,
+                        'waiting_receipt': waiting_receipt,
+                    },
+                },
+            }
+
+        async def rollover_supported(selected_handle, saved_opening):
+            assert selected_handle is handle and saved_opening == opening
+            if held_rpc in ('supported', 'supported_false') and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+                return held_rpc != 'supported_false'
+            return True
+
+        async def send_rollover(actual_client, command, *, expires_at):
+            rollover_sends.append(command)
+            raise AssertionError('Fenced rollover must never submit its Update')
+
+        async def send_stop(actual_client, command, **scope):
+            stop_sends.append(command)
+            raise runtime.RPCError('Controlled lost stop acknowledgement', runtime.RPCStatusCode.UNAVAILABLE)
+
+        runtime = _stub_temporal_runtime(
+            opening, first_run,
+            connect=connect, current=current, read_check=read_check, runtime_status=runtime_status,
+            rollover_supported=rollover_supported, send_rollover=send_rollover, send_stop=send_stop,
+        )
+        monkeypatch.setattr(application, '_temporal', lambda: runtime)
+
+        roller = asyncio.create_task(application.rollover(state, 'demo', files.campaign, confirm=True))
+        try:
+            async with asyncio.timeout(3):
+                await rpc_entered.wait()
+                assert not roller.done()
+                assert files.load_rollover(opening, start, first_run) is None
+                stopped = await application.stop(state, 'demo', files.campaign, confirm=True)
+                assert stopped['stop']['status'] == 'unknown'
+                saved_stop_intent, saved_stop_attempt, saved_stop_result = files.load_stop(opening, start, result)
+                assert saved_stop_intent == expected_stop
+                assert saved_stop_attempt is not None and saved_stop_result is None
+                assert len(stop_sends) == 1
+                assert not roller.done()
+        finally:
+            release_rpc.set()
+            async with asyncio.timeout(3):
+                outcome, = await asyncio.gather(roller, return_exceptions=True)
+
+        assert isinstance(outcome, ValueError) and 'fenced by its original STOP' in str(outcome)
+        assert files.load_rollover(opening, start, first_run) is None
+        assert not (files.directory / 'rollover-command.json').exists()
+        assert rollover_sends == []
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('outcome', ('unresolved', 'verified_successor'))
+def test_campaign_rollover_releases_lock_during_send_for_concurrent_stop(
+        registration, tmp_path, monkeypatch, outcome):
+    from ergora.campaigns import records
+
+    state, files, opening, start, result, task, waiting_command, waiting_receipt = _seed_rollover_campaign(
+        registration, tmp_path, campaign=f'rollover-send-{outcome.replace("_", "-")}',
+    )
+    first_run = result['run_id']
+    successor_run = '77777777-7777-4777-8777-777777777777'
+
+    async def exercise():
+        send_entered = asyncio.Event()
+        release_send = asyncio.Event()
+        rollover_sends = []
+        stop_sends = []
+        stop_receipts = {}
+        client = SimpleNamespace(
+            get_workflow_handle=lambda wf_id, *, run_id: SimpleNamespace(id=wf_id, run_id=run_id),
+        )
+        first_handle = SimpleNamespace(id=opening['workflow_id'], run_id=first_run)
+        successor_handle = SimpleNamespace(id=opening['workflow_id'], run_id=successor_run)
+
+        async def connect(saved_opening):
+            assert saved_opening == opening
+            return client
+
+        async def current(actual_client, _, saved_opening, saved_start, run_id):
+            assert (actual_client, saved_opening, saved_start, run_id) == (client, opening, start, first_run)
+            saved_rollover = files.load_rollover(opening, start, first_run)
+            if outcome == 'verified_successor' and saved_rollover is not None:
+                checkpoint = records.rollover_checkpoint(
+                    opening, records.identity(start), first_run, waiting_receipt, saved_rollover,
+                )
+                return (
+                    successor_handle,
+                    SimpleNamespace(run_id=successor_run, status=runtime.WorkflowExecutionStatus.RUNNING),
+                    checkpoint,
+                )
+            return first_handle, SimpleNamespace(run_id=first_run, status=runtime.WorkflowExecutionStatus.RUNNING), None
+
+        async def read_check(actual_client, selected_handle, command):
+            assert command == waiting_command
+            return waiting_receipt
+
+        async def runtime_status(selected_handle, description, saved_opening, *args, **kwargs):
+            return {
+                'workflow_state_status': 'observed',
+                'tasks': {
+                    'wait': {
+                        **task,
+                        'status': 'waiting_job',
+                        'eligible': True,
+                        'receipt': None,
+                        'waiting_receipt': waiting_receipt,
+                    },
+                },
+            }
+
+        async def rollover_supported(selected_handle, saved_opening):
+            return True
+
+        async def send_rollover(actual_client, command, *, expires_at):
+            rollover_sends.append(command)
+            send_entered.set()
+            await release_send.wait()
+            raise runtime.RPCError('Controlled lost rollover acknowledgement', runtime.RPCStatusCode.UNAVAILABLE)
+
+        async def send_stop(actual_client, command, **scope):
+            stop_sends.append((command, scope))
+            receipt = records.update_receipt(command['intent'], command['attempt'], 'accepted')
+            stop_receipts[command['attempt']['update_id']] = receipt
+            return receipt
+
+        async def read_stop(actual_client, selected_handle, command):
+            return stop_receipts.get(command['attempt']['update_id'])
+
+        runtime = _stub_temporal_runtime(
+            opening, first_run,
+            connect=connect, current=current, read_check=read_check, runtime_status=runtime_status,
+            rollover_supported=rollover_supported, send_rollover=send_rollover,
+            send_stop=send_stop, read_stop=read_stop,
+        )
+        monkeypatch.setattr(application, '_temporal', lambda: runtime)
+
+        roller = asyncio.create_task(application.rollover(state, 'demo', files.campaign, confirm=True))
+        try:
+            async with asyncio.timeout(3):
+                await send_entered.wait()
+                assert not roller.done()
+                saved_rollover = files.load_rollover(opening, start, first_run)
+                assert saved_rollover is not None and rollover_sends == [saved_rollover]
+
+                duplicate = await application.rollover(state, 'demo', files.campaign, confirm=True)
+                assert duplicate['rollover']['update_id'] == saved_rollover['attempt']['update_id']
+                assert rollover_sends == [saved_rollover]
+
+                if outcome == 'unresolved':
+                    with pytest.raises(ValueError, match='Campaign original rollover attempt is unresolved'):
+                        await application.stop(state, 'demo', files.campaign, confirm=True)
+                    assert files.load_stop(opening, start, result) == (None, None, None)
+                    assert stop_sends == []
+                else:
+                    stopped = await application.stop(state, 'demo', files.campaign, confirm=True)
+                    assert stopped['current_run_id'] == successor_run
+                    assert stopped['stop']['receipt']['decision'] == 'accepted'
+                    assert stopped['stop']['receipt']['run_id'] == successor_run
+                    assert len(stop_sends) == 1 and stop_sends[0][1] == {'first_run_id': first_run}
+                assert not roller.done()
+        finally:
+            release_send.set()
+            async with asyncio.timeout(3):
+                observed = await roller
+
+        assert rollover_sends == [saved_rollover]
+        assert observed['rollover']['update_id'] == saved_rollover['attempt']['update_id']
+        expected_rollover_status = 'verified' if outcome == 'verified_successor' else 'unresolved'
+        assert observed['rollover']['status'] == expected_rollover_status
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('readiness_outcome', ('stale_ready', 'value_error', 'unavailable', 'successor_observed'))
+def test_campaign_check_fails_closed_when_rollover_commits_during_readiness_query(
+        registration, tmp_path, monkeypatch, readiness_outcome):
+    from ergora.campaigns import records
+
+    state, files, opening, start, result, task, waiting_command, waiting_receipt = _seed_rollover_campaign(
+        registration, tmp_path, campaign=f'check-rollover-{readiness_outcome.replace("_", "-")}',
+    )
+    first_run = result['run_id']
+    successor_run = '88888888-8888-4888-8888-888888888888'
+    locator = task['source']
+
+    async def exercise():
+        readiness_entered = asyncio.Event()
+        release_readiness = asyncio.Event()
+        observer_reads = 0
+        check_sends = []
+        rollover_sends = []
+        rollover_committed = False
+        client = SimpleNamespace(
+            get_workflow_handle=lambda wf_id, *, run_id: SimpleNamespace(id=wf_id, run_id=run_id),
+        )
+        first_handle = SimpleNamespace(id=opening['workflow_id'], run_id=first_run)
+        successor_handle = SimpleNamespace(id=opening['workflow_id'], run_id=successor_run)
+
+        async def connect(saved_opening):
+            assert saved_opening == opening
+            return client
+
+        async def current(actual_client, _, saved_opening, saved_start, run_id):
+            assert (actual_client, saved_opening, saved_start, run_id) == (client, opening, start, first_run)
+            saved_rollover = files.load_rollover(opening, start, first_run)
+            if readiness_outcome == 'successor_observed' and rollover_committed and saved_rollover is not None:
+                checkpoint = records.rollover_checkpoint(
+                    opening, records.identity(start), first_run, waiting_receipt, saved_rollover,
+                )
+                return (
+                    successor_handle,
+                    SimpleNamespace(run_id=successor_run, status=runtime.WorkflowExecutionStatus.RUNNING),
+                    checkpoint,
+                )
+            return first_handle, SimpleNamespace(run_id=first_run, status=runtime.WorkflowExecutionStatus.RUNNING), None
+
+        async def read_check(actual_client, selected_handle, command):
+            if command == waiting_command:
+                return waiting_receipt
+            return records.check_receipt(command)
+
+        async def runtime_status(selected_handle, description, saved_opening, *args, **kwargs):
+            nonlocal observer_reads
+            if asyncio.current_task() is observer:
+                observer_reads += 1
+                if observer_reads == 2:
+                    readiness_entered.set()
+                    await release_readiness.wait()
+                    if readiness_outcome == 'value_error':
+                        return {
+                            'workflow_state_status': 'observed',
+                            'tasks': {
+                                'wait': {
+                                    **task,
+                                    'status': 'waiting_job',
+                                    'eligible': False,
+                                    'receipt': None,
+                                    'waiting_receipt': waiting_receipt,
+                                },
+                            },
+                        }
+                    if readiness_outcome == 'unavailable':
+                        return {'workflow_state_status': 'unavailable'}
+            return {
+                'workflow_state_status': 'observed',
+                'tasks': {
+                    'wait': {
+                        **task,
+                        'status': 'waiting_job',
+                        'eligible': True,
+                        'receipt': None,
+                        'waiting_receipt': waiting_receipt,
+                    },
+                },
+            }
+
+        async def rollover_supported(selected_handle, saved_opening):
+            return True
+
+        async def send_rollover(actual_client, command, *, expires_at):
+            nonlocal rollover_committed
+            rollover_sends.append(command)
+            rollover_committed = True
+            return records.update_receipt(command['intent'], command['attempt'], 'committed')
+
+        async def send_check(actual_client, command, *, expires_at, **scope):
+            check_sends.append((command, scope))
+            return records.check_receipt(command)
+
+        async def original_check(selected, project_id, source, cutoff, stopped):
+            assert (selected.root, project_id, source) == (state.root, 'demo', locator)
+            return {
+                **locator,
+                'project': 'demo',
+                'status': 'succeeded',
+                'cleanup_confirmed': True,
+                'stop_requested': False,
+                'receipt_sha256': '4' * 64,
+                'fixed_results_sha256': '5' * 64,
+            }
+
+        runtime = _stub_temporal_runtime(
+            opening, first_run,
+            connect=connect, current=current, read_check=read_check, runtime_status=runtime_status,
+            rollover_supported=rollover_supported, send_rollover=send_rollover, send_check=send_check,
+        )
+        monkeypatch.setattr(application, '_temporal', lambda: runtime)
+        monkeypatch.setattr(application, '_read_original_check', original_check)
+
+        observer = asyncio.create_task(application.observe_check(state, 'demo', files.campaign, 'wait', confirm=True))
+        successor_terminal = None
+        try:
+            async with asyncio.timeout(3):
+                await readiness_entered.wait()
+                assert not observer.done()
+                rolled = await application.rollover(state, 'demo', files.campaign, confirm=True)
+                saved_rollover = files.load_rollover(opening, start, first_run)
+                assert saved_rollover is not None and len(rollover_sends) == 1
+                assert rolled['rollover']['update_id'] == saved_rollover['attempt']['update_id']
+                if readiness_outcome == 'successor_observed':
+                    successor_result = await application.observe_check(state, 'demo', files.campaign, 'wait', confirm=True)
+                    assert successor_result['status'] == 'observed' and successor_result['run_id'] == successor_run
+                    successor_terminal = files.load_check(opening, start, successor_run, task)
+                    assert successor_terminal is not None and len(check_sends) == 1
+                else:
+                    assert files.load_check(opening, start, first_run, task) is None
+                    assert check_sends == []
+                assert not observer.done()
+        finally:
+            release_readiness.set()
+            async with asyncio.timeout(3):
+                outcome, = await asyncio.gather(observer, return_exceptions=True)
+
+        assert isinstance(outcome, ValueError) and 'Campaign original rollover attempt is unresolved' in str(outcome)
+        assert files.load_rollover(opening, start, first_run) == saved_rollover
+        if readiness_outcome == 'successor_observed':
+            assert files.load_check(opening, start, successor_run, task) == successor_terminal
+            assert len(check_sends) == 1
+        else:
+            assert files.load_check(opening, start, first_run, task) is None
+            assert check_sends == []
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('held_rpc', ('lookup', 'read_check', 'readiness', 'supported'))
+def test_campaign_rollover_fails_closed_when_check_resolves_during_probe_rpcs(
+        registration, tmp_path, monkeypatch, held_rpc):
+    from ergora.campaigns import records
+
+    state, files, opening, start, result, task, waiting_command, waiting_receipt = _seed_rollover_campaign(
+        registration, tmp_path, campaign=f'rollover-check-{held_rpc.replace("_", "-")}',
+    )
+    first_run = result['run_id']
+    locator = task['source']
+
+    async def exercise():
+        rpc_entered = asyncio.Event()
+        release_rpc = asyncio.Event()
+        rollover_sends = []
+        check_sends = []
+        client = SimpleNamespace(
+            get_workflow_handle=lambda wf_id, *, run_id: SimpleNamespace(id=wf_id, run_id=run_id),
+        )
+        handle = SimpleNamespace(id=opening['workflow_id'], run_id=first_run)
+
+        async def connect(saved_opening):
+            assert saved_opening == opening
+            return client
+
+        async def current(actual_client, _, saved_opening, saved_start, run_id):
+            assert (actual_client, saved_opening, saved_start, run_id) == (client, opening, start, first_run)
+            if held_rpc == 'lookup' and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+            return handle, SimpleNamespace(run_id=first_run, status=runtime.WorkflowExecutionStatus.RUNNING), None
+
+        async def read_check(actual_client, selected_handle, command):
+            if held_rpc == 'read_check' and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+            return waiting_receipt if command == waiting_command else records.check_receipt(command)
+
+        async def runtime_status(selected_handle, description, saved_opening, *args, **kwargs):
+            if held_rpc == 'readiness' and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+            return {
+                'workflow_state_status': 'observed',
+                'tasks': {
+                    'wait': {
+                        **task,
+                        'status': 'waiting_job',
+                        'eligible': True,
+                        'receipt': None,
+                        'waiting_receipt': waiting_receipt,
+                    },
+                },
+            }
+
+        async def rollover_supported(selected_handle, saved_opening):
+            if held_rpc == 'supported' and asyncio.current_task() is roller:
+                rpc_entered.set()
+                await release_rpc.wait()
+            return True
+
+        async def send_rollover(actual_client, command, *, expires_at):
+            rollover_sends.append(command)
+            raise AssertionError('Rollover must not send after the original wait resolved')
+
+        async def send_check(actual_client, command, *, expires_at, **scope):
+            check_sends.append(command)
+            return records.check_receipt(command)
+
+        async def original_check(selected, project_id, source, cutoff, stopped):
+            assert (selected.root, project_id, source) == (state.root, 'demo', locator)
+            return {
+                **locator,
+                'project': 'demo',
+                'status': 'succeeded',
+                'cleanup_confirmed': True,
+                'stop_requested': False,
+                'receipt_sha256': '4' * 64,
+                'fixed_results_sha256': '5' * 64,
+            }
+
+        runtime = _stub_temporal_runtime(
+            opening, first_run,
+            connect=connect, current=current, read_check=read_check, runtime_status=runtime_status,
+            rollover_supported=rollover_supported, send_rollover=send_rollover, send_check=send_check,
+        )
+        monkeypatch.setattr(application, '_temporal', lambda: runtime)
+        monkeypatch.setattr(application, '_read_original_check', original_check)
+
+        roller = asyncio.create_task(application.rollover(state, 'demo', files.campaign, confirm=True))
+        try:
+            async with asyncio.timeout(3):
+                await rpc_entered.wait()
+                assert not roller.done()
+                observed = await application.observe_check(state, 'demo', files.campaign, 'wait', confirm=True)
+                assert observed['status'] == 'observed' and observed['run_id'] == first_run
+                terminal_command = files.load_check(opening, start, first_run, task)
+                assert terminal_command is not None and check_sends == [terminal_command]
+                assert not roller.done()
+        finally:
+            release_rpc.set()
+            async with asyncio.timeout(3):
+                outcome, = await asyncio.gather(roller, return_exceptions=True)
+
+        assert isinstance(outcome, ValueError) and 'one unresolved original Job wait' in str(outcome)
+        assert files.load_rollover(opening, start, first_run) is None
+        assert not (files.directory / 'rollover-command.json').exists()
+        assert rollover_sends == []
+        assert files.load_check(opening, start, first_run, task) == terminal_command
+
+    asyncio.run(exercise())
+
+
+def test_campaign_concurrent_rollover_reuses_saved_command_without_resending(
+        registration, tmp_path, monkeypatch):
+    state, files, opening, start, result, task, waiting_command, waiting_receipt = _seed_rollover_campaign(
+        registration, tmp_path, campaign='rollover-duplicate',
+    )
+    first_run = result['run_id']
+
+    async def exercise():
+        supported_entered = asyncio.Event()
+        release_supported = asyncio.Event()
+        rollover_sends = []
+        client = SimpleNamespace(
+            get_workflow_handle=lambda wf_id, *, run_id: SimpleNamespace(id=wf_id, run_id=run_id),
+        )
+        handle = SimpleNamespace(id=opening['workflow_id'], run_id=first_run)
+
+        async def connect(saved_opening):
+            return client
+
+        async def current(actual_client, _, saved_opening, saved_start, run_id):
+            return handle, SimpleNamespace(run_id=first_run, status=runtime.WorkflowExecutionStatus.RUNNING), None
+
+        async def read_check(actual_client, selected_handle, command):
+            return waiting_receipt
+
+        async def runtime_status(selected_handle, description, saved_opening, *args, **kwargs):
+            return {
+                'workflow_state_status': 'observed',
+                'tasks': {
+                    'wait': {
+                        **task,
+                        'status': 'waiting_job',
+                        'eligible': True,
+                        'receipt': None,
+                        'waiting_receipt': waiting_receipt,
+                    },
+                },
+            }
+
+        async def rollover_supported(selected_handle, saved_opening):
+            if asyncio.current_task() is first_roller:
+                supported_entered.set()
+                await release_supported.wait()
+            return True
+
+        async def send_rollover(actual_client, command, *, expires_at):
+            rollover_sends.append(command)
+            raise runtime.RPCError('Controlled lost rollover acknowledgement', runtime.RPCStatusCode.UNAVAILABLE)
+
+        runtime = _stub_temporal_runtime(
+            opening, first_run,
+            connect=connect, current=current, read_check=read_check, runtime_status=runtime_status,
+            rollover_supported=rollover_supported, send_rollover=send_rollover,
+        )
+        monkeypatch.setattr(application, '_temporal', lambda: runtime)
+
+        first_roller = asyncio.create_task(application.rollover(state, 'demo', files.campaign, confirm=True))
+        try:
+            async with asyncio.timeout(3):
+                await supported_entered.wait()
+                assert not first_roller.done()
+                winner = await application.rollover(state, 'demo', files.campaign, confirm=True)
+                saved_rollover = files.load_rollover(opening, start, first_run)
+                assert saved_rollover is not None and rollover_sends == [saved_rollover]
+                assert winner['rollover']['update_id'] == saved_rollover['attempt']['update_id']
+                assert not first_roller.done()
+        finally:
+            release_supported.set()
+            async with asyncio.timeout(3):
+                second = await first_roller
+
+        assert files.load_rollover(opening, start, first_run) == saved_rollover
+        assert rollover_sends == [saved_rollover]
+        assert second['rollover'] == winner['rollover']
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.skipif(not os.environ.get('ERGORA_TEST_TEMPORAL_BIN'), reason='Requires the optional local Temporal CLI')
 def test_stop_reconciles_one_exact_update_and_keeps_original_closure(registration, tmp_path, monkeypatch):
     pytest.importorskip('temporalio')
