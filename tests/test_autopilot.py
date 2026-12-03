@@ -167,6 +167,64 @@ def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State,
     return state, repo
 
 
+@pytest.mark.parametrize(
+    ("required_verdicts", "advisory_verdict", "expected_status", "expected_round"),
+    [
+        ((), "approve", "awaiting_acceptance", 1),
+        ((), "request_changes", "awaiting_acceptance", 1),
+        (("approve",), "request_changes", "completed", 1),
+        (("approve",), "reject", "completed", 1),
+        (("approve", "request_changes"), "approve", "awaiting_acceptance", 2),
+        (("approve", "approve"), "reject", "completed", 1),
+    ],
+)
+def test_auto_accept_uses_required_reviews(
+    tmp_path: Path,
+    required_verdicts: tuple[str, ...],
+    advisory_verdict: str,
+    expected_status: str,
+    expected_round: int,
+) -> None:
+    state, _ = _make_project(tmp_path)
+    agent_ref = workflow_ref(agent_definitions.import_bundle(state, EXAMPLES / "agents/architecture-reviewer"), "agent")
+    nodes = [{**workflow_leaf("advisory-review", agent_ref), "review_requirement": "advisory"}]
+    verdicts = {"advisory-review": advisory_verdict}
+    requirements = {"advisory-review": "advisory"}
+    for index, verdict in enumerate(required_verdicts, start=1):
+        name = f"required-review-{index}"
+        nodes.append(workflow_leaf(name, agent_ref))
+        verdicts[name] = verdict
+        requirements[name] = "required"
+    doc = workflow_definition("review-requirements", nodes)
+    workflow_definitions.import_bundle(state, write_bundle(tmp_path / "workflow", doc))
+
+    def review(req: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "succeeded", "result": {"verdict": verdicts[req["leaf"]["short_path"]]}}
+
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "review-requirements",
+            "goal": "Review the proposal",
+            "auto_accept": True,
+            "budget": {"max_rounds": 2},
+        },
+        options=engine.StartOptions(leaf_runner=review),
+    )
+    report = run["acceptance_report"]
+    assert (run["status"], report["all_reviews_approved"]) == (expected_status, expected_status == "completed")
+    assert run["round"] == expected_round
+    assert report["review_verdicts"] == [
+        {
+            "node": node,
+            "verdict": "approve" if verdict == "approve" else "request-changes",
+            "review_requirement": requirements[node],
+        }
+        for node, verdict in verdicts.items()
+    ]
+
+
 @pytest.mark.parametrize(("review", "expected"), [
     ({}, ("codex", "gpt-6.2-sol", "max")),
     ({"review_backend": "antigravity-cli"}, ("antigravity-cli", None, "xhigh")),

@@ -19,6 +19,7 @@ from ergora.autopilot._types import (
     RUN_ID_RE,
     SAFE_SLUG_RE,
 )
+from ergora.definitions import workflows as workflow_definitions
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -584,6 +585,35 @@ def admission_report(
     if sections.prompt_budgets is not None:
         report["prompt_budgets"] = sections.prompt_budgets
     return report
+
+
+def frozen_review_requirement(leaf: dict[str, Any], instance: dict[str, Any], run_id: str) -> str:
+    requirement = instance.get("review_requirement", "required")
+    if leaf.get("review_requirement", requirement) != requirement:
+        raise ValueError(
+            f"Autopilot run {run_id} leaf {leaf['path']} review_requirement differs from frozen manifest instance"
+        )
+    return requirement
+
+
+def bind_frozen_review_requirements(run_dir: Path, run: dict[str, Any]) -> list[dict[str, Any]]:
+    """Bind review requirements for this operation while preserving the original admitted leaves."""
+    checked = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
+    if checked["digest"] != run["manifest_digest"] or checked["manifest"]["preview_sha256"] != run["preview_sha256"]:
+        raise ValueError(f"Autopilot run {run['run_id']} frozen manifest digest mismatch on disk")
+    agents = {
+        instance["path"]: instance for instance in checked["composition"]["instances"] if instance["kind"] == "agent"
+    }
+    bound_leaves = []
+    for leaf in run["leaves"]:
+        instance = agents.get(leaf["path"])
+        if instance is None or instance["role"] != leaf["role"]:
+            raise ValueError(f"Autopilot run {run['run_id']} leaf {leaf['path']} differs from frozen manifest instance")
+        if instance["role"] == "reviewer":
+            requirement = frozen_review_requirement(leaf, instance, run["run_id"])
+            leaf = {**leaf, "review_requirement": requirement}
+        bound_leaves.append(leaf)
+    return bound_leaves
 
 
 def initial_node_states(leaves: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

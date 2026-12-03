@@ -451,16 +451,17 @@ class _SpecialistSelection:
     skipped_paths: set[str]
 
 
-@dataclass(frozen=True)
+@dataclass
 class _VerifiedRunAcceptance:
     report: dict[str, Any]
     acceptance_source: str
     evidence_trust: dict[str, Any] | None
     owner_head_sha256: str | None = None
+    verified_review_verdicts: tuple[dict[str, Any], ...] = ()
 
     @property
     def all_reviews_approved(self) -> bool:
-        return _checkpoints.reviews_approved(self.report["review_verdicts"])
+        return _checkpoints.reviews_approved(self.verified_review_verdicts)
 
 
 @dataclass(frozen=True)
@@ -1176,6 +1177,8 @@ def _verify_manifest_leaf_binding(
             or leaf.get("short_path") != leaf_path.removeprefix("root/")
         ):
             raise ValueError(f"Autopilot run {run_id} leaf {leaf_path} differs from frozen manifest instance")
+        if inst.get("role") == "reviewer":
+            _store.frozen_review_requirement(leaf, inst, run_id)
     node_set = set(expected_nodes)
     if len(expected_nodes) != len(node_set):
         raise ValueError(f"Autopilot run {run_id} contains duplicate leaf paths")
@@ -1185,30 +1188,53 @@ def _verify_manifest_leaf_binding(
     return expected_nodes
 
 
+def _historical_review_report(leaves: list[dict[str, Any]], rows: Any) -> bool:
+    return (
+        isinstance(rows, list)
+        and all(isinstance(row, dict) and "review_requirement" not in row for row in rows)
+        and all("review_requirement" not in leaf for leaf in leaves if leaf["role"] == "reviewer")
+    )
+
+
 def _verify_reviewer_verdicts(
     run_id: str,
     report: dict[str, Any],
     manifest_agents: dict[str, dict[str, Any]],
     receipts: list[dict[str, Any]],
-) -> None:
+    *,
+    leaves: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], ...]:
     manifest_reviewers = {path for path, inst in manifest_agents.items() if inst.get("role") == "reviewer"}
     reviewer_receipts = [receipt for receipt in receipts if receipt["role"] == "reviewer"]
     if manifest_reviewers and not reviewer_receipts:
         raise ValueError(f"Autopilot run {run_id} has zero verified reviewer receipts for frozen manifest")
     if {receipt["node"] for receipt in reviewer_receipts} != manifest_reviewers:
         raise ValueError(f"Autopilot run {run_id} verified reviewer receipts do not match frozen manifest reviewers")
-    expected_reviews = [{"node": item["short_node"], "verdict": item["verdict"]} for item in reviewer_receipts]
-    expected_all_approved = _checkpoints.reviews_approved(expected_reviews)
+    expected_reviews = tuple(
+        {
+            "node": item["short_node"],
+            "verdict": item["verdict"],
+            "review_requirement": manifest_agents[item["node"]].get("review_requirement", "required"),
+        }
+        for item in reviewer_receipts
+    )
+    recorded_reviews = report.get("review_verdicts")
+    expected_report_rows = list(expected_reviews)
+    if _historical_review_report(leaves or [], recorded_reviews):
+        # The original report counted all reviewers. Verify that claim separately from current eligibility.
+        expected_report_rows = [{"node": row["node"], "verdict": row["verdict"]} for row in expected_reviews]
+    expected_all_approved = _checkpoints.reviews_approved(expected_report_rows)
     recorded_all_approved = report.get("all_reviews_approved")
     # Historical reports could claim approval even for an empty verified reviewer set.
     if type(recorded_all_approved) is not bool or (expected_reviews and recorded_all_approved is not expected_all_approved):
         raise ValueError(
             f"Autopilot run {run_id} acceptance_report.all_reviews_approved contradicts verified leaf verdicts"
         )
-    if report.get("review_verdicts") != expected_reviews:
+    if recorded_reviews != expected_report_rows:
         raise ValueError(
             f"Autopilot run {run_id} acceptance_report.review_verdicts contradicts verified leaf verdicts"
         )
+    return expected_reviews
 
 
 def _verify_all_leaf_receipts(
@@ -1249,7 +1275,9 @@ def _verify_all_leaf_receipts(
                 f"Autopilot run {run['run_id']} node_states contains leaf declared skipped: "
                 f"{', '.join(leaked_skipped)}"
             )
-    _verify_reviewer_verdicts(str(run["run_id"]), report, manifest_agents, receipts)
+    acceptance.verified_review_verdicts = _verify_reviewer_verdicts(
+        str(run["run_id"]), report, manifest_agents, receipts, leaves=leaves
+    )
     requires_review = acceptance.acceptance_source == "auto_accept" or acceptance.evidence_trust is not None
     if requires_review and not acceptance.all_reviews_approved:
         raise ValueError(f"Autopilot run {run['run_id']} requires independent reviewer approval for execution handoff")

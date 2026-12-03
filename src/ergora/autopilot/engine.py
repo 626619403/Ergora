@@ -820,7 +820,8 @@ def advance_run(
     on_event: EventCallback | None = None,
 ) -> dict[str, Any]:
     """Continue a runnable Autopilot run until completion, checkpoint, or reconciliation."""
-    run_dir, _ = _store.load_run_state(state, run_id)
+    run_dir, run = _store.load_run_state(state, run_id)
+    _store.bind_frozen_review_requirements(run_dir, run)
     ctx = ExecContext(state, run_dir, leaf_runner, clock, on_event)
     return _drive_run(ctx, run_id)
 
@@ -843,13 +844,14 @@ def set_checkpoint(
             raise ValueError(f"Autopilot run {run_id} expired: {run['stop_reason']}")
         if run["status"] in NON_EDITABLE_STATUSES:
             raise ValueError(f"Cannot modify checkpoints on run {run_id} (status={run['status']})")
+        leaves = _store.bind_frozen_review_requirements(run_dir, run)
         canonical = _checkpoints.resolve_checkpoint_target(target, run["leaves"])
         spec_input: Any = {"mode": mode, **({"when": opts.when} if opts.when is not None else {})}
         spec = profiles.normalize_checkpoint_spec(canonical, spec_input)
         if "owner_clock" in run and canonical == profiles.FINAL_ACCEPT_GATE and spec["mode"] != "human":
             raise ValueError("Owner-backed Autopilot final acceptance must remain manual")
         scope = _checkpoints.checkpoint_scope(run, canonical, spec)
-        released_pending = _checkpoints.release_pending_checkpoint_if_unblocked(run, canonical, spec)
+        released_pending = _checkpoints.release_pending_checkpoint_if_unblocked(run, canonical, spec, leaves=leaves)
         change_record = {
             "recorded_at": now(),
             "run_id": run["run_id"],
@@ -937,7 +939,8 @@ def decide_run(
             raise ValueError(
                 f"Stale or duplicate decision_id {opts.expected_decision_id!r}; current pending is {pending['decision_id']!r}"
             )
-        journal = _checkpoints.apply_decision(run, action, opts.note, carryover_blockers=carryover_blockers)
+        leaves = _store.bind_frozen_review_requirements(run_dir, run)
+        journal = _checkpoints.apply_decision(run, action, opts.note, leaves=leaves, carryover_blockers=carryover_blockers)
         persisted = _store.save_run_state(run_dir, run)
         for name, details in journal:
             _events.append_event(run_dir, name, details, on_event=opts.on_event)

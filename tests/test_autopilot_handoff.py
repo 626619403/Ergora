@@ -203,6 +203,166 @@ def _resign_evidence_packet(path: Path, base_doc: dict[str, Any], mutator: Any) 
     path.write_text(json.dumps(persisted, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _install_single_reviewer_workflow(state: State, tmp_path: Path, requirement: str) -> str:
+    from fixtures import workflow_support
+
+    from ergora.definitions import agents
+
+    agent = agents.import_bundle(state, workflow_support.EXAMPLES / "agents/architecture-reviewer")
+    workflow = f"{requirement}-review-only"
+    doc = workflow_support.definition(
+        workflow,
+        [{**workflow_support.leaf("review", workflow_support.ref(agent, "agent")), "review_requirement": requirement}],
+    )
+    workflow_definitions.import_bundle(state, workflow_support.write_bundle(tmp_path / "workflow", doc))
+    return workflow
+
+
+def _omit_review_requirements(doc: dict[str, Any]) -> None:
+    for leaf in doc["leaves"]:
+        leaf.pop("review_requirement", None)
+    report = doc["acceptance_report"]
+    for row in report["review_verdicts"]:
+        row.pop("review_requirement")
+    report["all_reviews_approved"] = True
+    if doc["pending_decision"] is not None:
+        doc["pending_decision"]["all_reviews_approved"] = True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+@pytest.mark.parametrize(("requirement", "approved"), [("advisory", False), ("required", True)])
+def test_resume_historical_final_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requirement: str, approved: bool,
+) -> None:
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow = _install_single_reviewer_workflow(state, tmp_path, requirement)
+    run = engine.start_run(state, raw_config=_training_run_config(workflow=workflow))
+    assert run["status"] == "awaiting_acceptance"
+    run_id = run["run_id"]
+    historical = _resign_run_state(state, run_id, _omit_review_requirements)
+    assert "review_requirement" not in historical["leaves"][0]
+
+    updated = engine.set_checkpoint(state, run_id, "final_accept", mode="auto")
+    resumed = engine.advance_run(state, run_id)
+    assert updated["checkpoint_changes"][-1]["released_paused_checkpoint"] is approved
+    assert resumed["status"] == ("completed" if approved else "awaiting_acceptance")
+    assert resumed["acceptance_report"]["all_reviews_approved"] is approved
+    assert resumed["acceptance_report"]["review_verdicts"] == [
+        {"node": "review", "verdict": "approve", "review_requirement": requirement},
+    ]
+    if not approved:
+        assert resumed["pending_decision"]["all_reviews_approved"] is False
+        assert resumed["pending_decision"]["decision_id"] == run["pending_decision"]["decision_id"]
+        accepted = engine.decide_run(state, run_id, "approve")
+        assert accepted["status"] == "completed"
+        assert accepted["acceptance_report"]["all_reviews_approved"] is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+@pytest.mark.parametrize("transition", ["checkpoint", "decision", "advance"])
+def test_final_acceptance_rejects_conflicting_review_requirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transition: str,
+) -> None:
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow = _install_single_reviewer_workflow(state, tmp_path, "advisory")
+    run_id = engine.start_run(state, raw_config=_training_run_config(workflow=workflow))["run_id"]
+
+    def contradict_manifest(doc: dict[str, Any]) -> None:
+        doc["leaves"][0]["review_requirement"] = "required"
+        if transition == "advance":
+            doc.update(status="running", pending_decision=None, acceptance_report=None)
+            doc["checkpoints"]["final_accept"]["mode"] = "auto"
+
+    historical = _resign_run_state(state, run_id, contradict_manifest)
+    with pytest.raises(ValueError, match="review_requirement.*frozen manifest"):
+        if transition == "checkpoint":
+            engine.set_checkpoint(state, run_id, "final_accept", mode="auto")
+        elif transition == "decision":
+            engine.decide_run(state, run_id, "approve")
+        else:
+            engine.advance_run(state, run_id)
+    assert engine.inspect_run(state, run_id)["state_sha256"] == historical["state_sha256"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+def test_final_checkpoint_verifies_frozen_manifest_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow = _install_single_reviewer_workflow(state, tmp_path, "advisory")
+    run_id = engine.start_run(state, raw_config=_training_run_config(workflow=workflow))["run_id"]
+    run_dir = state.root / "autopilot" / "runs" / run_id
+    manifest = run_dir / "manifest" / "manifest.json"
+    manifest.write_bytes(manifest.read_bytes() + b"\n")
+
+    with pytest.raises(ValueError, match="frozen manifest digest mismatch"):
+        engine.set_checkpoint(state, run_id, "final_accept", mode="auto")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+def test_handoff_binds_advisory_review_to_frozen_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow = _install_single_reviewer_workflow(state, tmp_path, "advisory")
+    run = _run_accepted_proposal(state, workflow=workflow)
+    run_id = run["run_id"]
+    state_path = state.root / "autopilot" / "runs" / run_id / "state.json"
+    original_state = state_path.read_bytes()
+
+    exported = handoff.export_execution_handoff(state, run_id, kind="development-work")
+    assert exported["acceptance"]["source"] == "human_final_accept"
+    assert exported["acceptance"]["all_reviews_approved"] is False
+    assert handoff.inspect_handoff(state, run_id, exported["handoff_id"]) == exported
+
+    for mutate, message in (
+        (lambda doc: doc["leaves"][0].update(review_requirement="required"), "differs from frozen manifest instance"),
+        (
+            lambda doc: doc["acceptance_report"]["review_verdicts"][0].update(review_requirement="required"),
+            "acceptance_report.review_verdicts",
+        ),
+        (
+            lambda doc: doc["acceptance_report"]["review_verdicts"][0].pop("review_requirement"),
+            "acceptance_report.review_verdicts",
+        ),
+        (lambda doc: doc["acceptance_report"].update(all_reviews_approved=True), "acceptance_report.all_reviews_approved"),
+    ):
+        state_path.write_bytes(original_state)
+        _resign_run_state(state, run_id, mutate)
+        with pytest.raises(ValueError, match=message):
+            handoff.export_execution_handoff(state, run_id, kind="development-work")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real on-disk leaf receipts")
+@pytest.mark.parametrize(("requirement", "auto_accept"), [("advisory", False), ("required", True)])
+def test_handoff_accepts_historical_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requirement: str, auto_accept: bool,
+) -> None:
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    workflow = _install_single_reviewer_workflow(state, tmp_path, requirement)
+    run_id = _run_accepted_proposal(state, auto_accept=auto_accept, workflow=workflow)["run_id"]
+    historical = _resign_run_state(state, run_id, _omit_review_requirements)
+    state_path = state.root / "autopilot" / "runs" / run_id / "state.json"
+    historical_bytes = state_path.read_bytes()
+    report = historical["acceptance_report"]
+    exported = handoff.export_execution_handoff(state, run_id, kind="development-work")
+    assert exported["acceptance"]["source"] == ("auto_accept" if auto_accept else "human_final_accept")
+    assert exported["acceptance"]["all_reviews_approved"] is auto_accept
+    assert exported["acceptance"]["report_sha256"] == canonical_sha256(report)
+    assert exported["acceptance"]["review_verdicts"] == [{"node": "review", "verdict": "approve"}]
+    assert handoff.inspect_handoff(state, run_id, exported["handoff_id"]) == exported
+    assert state_path.read_bytes() == historical_bytes
+    if requirement == "advisory":
+        def use_historical_auto_accept(doc: dict[str, Any]) -> None:
+            doc["decision_history"].clear()
+            doc["checkpoints"]["final_accept"]["mode"] = "auto"
+
+        _resign_run_state(state, run_id, use_historical_auto_accept)
+        with pytest.raises(ValueError, match="requires independent reviewer approval"):
+            handoff.export_execution_handoff(state, run_id, kind="development-work")
+
+
 def _build_nested_dict(levels: int) -> dict[str, Any]:
     node: Any = 1
     for idx in range(levels - 1):
@@ -2476,6 +2636,41 @@ def _approve_owner(state: State, pending: dict[str, Any]) -> dict[str, Any]:
         state, pending["run_id"], "approve",
         engine.DecisionOptions(expected_decision_id=pending["pending_decision"]["decision_id"]),
     )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+def test_historical_owner_run_preserves_admitted_reviewer_leaves(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    extract_leaves = _scheduler.extract_leaves
+
+    def historical_leaves(composition):
+        leaves = extract_leaves(composition)
+        for leaf in leaves:
+            leaf.pop("review_requirement", None)
+        return leaves
+
+    with monkeypatch.context() as historical:
+        historical.setattr(_scheduler, "extract_leaves", historical_leaves)
+        run = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+
+    assert any(leaf["role"] == "reviewer" for leaf in run["leaves"])
+    assert all("review_requirement" not in leaf for leaf in run["leaves"])
+    updated = engine.set_checkpoint(
+        state, run["run_id"], "specialists/kernels-compile", mode="human",
+        options=engine.CheckpointOptions(when="after"),
+    )
+    assert updated["leaves"] == run["leaves"]
+    paused = engine.advance_run(state, run["run_id"])
+    pending = _approve_owner(state, paused)
+    assert pending["status"] == "awaiting_acceptance"
+    accepted = _approve_owner(state, pending)
+    assert accepted["status"] == "completed"
+    assert accepted["leaves"] == run["leaves"]
+    assert accepted["acceptance_report"]["all_reviews_approved"]
+    artifact = handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
+    assert artifact["acceptance"]["all_reviews_approved"]
+    assert artifact["owner_head_sha256"]
 
 
 @pytest.mark.parametrize("invalid", ["node", "phase", "decision_id", "gate"])

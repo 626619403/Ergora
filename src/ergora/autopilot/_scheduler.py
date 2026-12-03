@@ -134,6 +134,8 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
             "readonly_safe": readonly_safe,
             "permissions": dict(perms),
         }
+        if entry["role"] == "reviewer":
+            entry["review_requirement"] = item.get("review_requirement", "required")
         if isinstance(item.get("required_flow_map"), str) and item["required_flow_map"]:
             entry["required_flow_map"] = item["required_flow_map"]
             entry["flow_map_producer"] = canonical_producers.get(path)
