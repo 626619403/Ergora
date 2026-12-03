@@ -29,7 +29,7 @@ def _source_identity(checkout: Path, deadline: float | None = None,
         if deadline is not None or stop_requested is not None:
             with tempfile.TemporaryDirectory(prefix="ergora-kernel-source-") as scratch:
                 output = Path(scratch) / "git"
-                result = processes.run(command, checkout, output, 5, env=env, deadline=deadline,
+                result = processes.run(command, Path(scratch), output, 5, env=env, deadline=deadline,
                                        stop_requested=stop_requested)
                 if result["status"] == "cancelled":
                     raise KeyboardInterrupt

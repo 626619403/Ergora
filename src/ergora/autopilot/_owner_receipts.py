@@ -600,7 +600,7 @@ def _original_reservations(receipts: list[dict[str, Any]], leaves: dict[str, dic
 def _verify_acceptance_selection(receipts: list[dict[str, Any]], run: dict[str, Any], original: dict[str, Any]) -> None:
     leaves = {leaf["path"]: leaf for leaf in run["leaves"]}
     active = _original_reservations(receipts, leaves)
-    if any(attempt.get("used_custom_runner") is True for attempt in active.values()):
+    if any(attempt.get("used_custom_runner") is not False for attempt in active.values()):
         raise ValueError("Autopilot owner acceptance requires original native leaf reservations")
     if _retained_attempts(active, original["selected"]).keys() != leaves.keys():
         raise ValueError("Autopilot acceptance differs from the complete original reservation selection")
