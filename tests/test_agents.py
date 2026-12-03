@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -3123,7 +3124,7 @@ def _import_skill_attachment_workflow(
     workflow_id: str,
     with_attachments: bool,
     inline_template: bool = False,
-    workflow_shadow_guide: bool = False,
+    workflow_shadow_kind: Literal["context", "skill"] | None = None,
 ) -> dict:
     import ergora.definitions.agents as agent_definitions
     import ergora.definitions.workflows as workflow_definitions
@@ -3204,14 +3205,25 @@ def _import_skill_attachment_workflow(
             }
         ],
     }
-    if workflow_shadow_guide:
+    if workflow_shadow_kind is not None:
         shadow = wf_dir / "skills" / "demo-skill" / "references" / "guide.md"
         shadow.parent.mkdir(parents=True, exist_ok=True)
         shadow.write_text("Workflow-owned shadow guide with different digest.\n", encoding="utf-8")
-        wf_doc["resources"].append({
-            "id": "wf-shadow-guide", "kind": "context", "path": "skills/demo-skill/references/guide.md",
-            "sha256": hashlib.sha256(shadow.read_bytes()).hexdigest(),
-        })
+        if workflow_shadow_kind == "skill":
+            workflow_skill = wf_dir / "skills"
+            (workflow_skill / "SKILL.md").write_text(
+                "---\nname: skills\ndescription: Workflow skill.\n---\nReview the guide.\n",
+                encoding="utf-8",
+            )
+            workflow_digest, _ = digest_tree(workflow_skill)
+            wf_doc["resources"].append({
+                "id": "workflow-skill", "kind": "skill", "path": "skills", "digest": workflow_digest,
+            })
+        else:
+            wf_doc["resources"].append({
+                "id": "wf-shadow-guide", "kind": "context", "path": "skills/demo-skill/references/guide.md",
+                "sha256": hashlib.sha256(shadow.read_bytes()).hexdigest(),
+            })
     (wf_dir / "workflow.json").write_text(json.dumps(wf_doc, indent=2) + "\n", encoding="utf-8")
     return workflow_definitions.import_bundle(state, wf_dir)
 
@@ -3447,7 +3459,7 @@ def test_w8_d46_dual_declared_presets_and_sibling_attachment_parity(tmp_path):
     # Same-bundle context excludes template.md; workflow-owned same-named context does NOT mask agent's guide.md.
     wf = _import_skill_attachment_workflow(
         state, tmp_path / "stage", workflow_id="wf-dual-sibling",
-        with_attachments=True, inline_template=True, workflow_shadow_guide=True,
+        with_attachments=True, inline_template=True, workflow_shadow_kind="context",
     )
     grant = {"schema_version": 1, "permissions": wf["definition"]["permissions"], "limits": wf["definition"]["limits"]}
     prepared = workflow_definitions.prepare_input(
@@ -3464,6 +3476,31 @@ def test_w8_d46_dual_declared_presets_and_sibling_attachment_parity(tmp_path):
     bad_leaf = {"resources": [{"kind": "skill", "sources": [{"definition": leaf["ref"], "path": "skills/demo-skill", "uri": None}]}]}
     with pytest.raises(ValueError, match="Invalid Skill attachment source metadata"):
         task_mcp.uninlined_skill_attachments(Path(prepared["path"]) / "assets", bad_leaf)
+
+
+def test_text_only_check_reports_both_uninlined_attachments_with_the_same_path(tmp_path):
+    import ergora.definitions.workflows as workflows
+
+    state, _ = project(tmp_path)
+    workflow_id = "wf-skill-collision"
+    wf = _import_skill_attachment_workflow(
+        state, tmp_path / "stage", workflow_id=workflow_id,
+        with_attachments=True, inline_template=True, workflow_shadow_kind="skill",
+    )
+    grant = {"schema_version": 1, "permissions": wf["definition"]["permissions"], "limits": wf["definition"]["limits"]}
+    prepared = workflows.prepare_input(
+        state.root, workflow_id, "1.0.0", "root/review", grant, b"Check.", tmp_path / "input", 65_536,
+    )
+
+    checked = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only")
+    diagnostic, = checked["diagnostics"]
+    shared_path = "skills/demo-skill/references/guide.md"
+    assert diagnostic["code"] == "text_only_unreadable_skill_attachments"
+    assert diagnostic["attachments"] == [
+        f"definitions/agent/{workflow_id}-agent/1.0.0/{shared_path}",
+        f"definitions/workflow/{workflow_id}/1.0.0/{shared_path}",
+    ]
+    assert "cannot read 2 uninlined Skill attachment(s)" in diagnostic["message"]
 
 
 def test_w8_d46_linux_task_mcp_remediation_reflects_optional_dependency(tmp_path, monkeypatch):

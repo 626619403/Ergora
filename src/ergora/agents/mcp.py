@@ -113,6 +113,19 @@ def _projected_resources(
     return projected
 
 
+def _attachment_labels(uninlined: list[tuple[str, str]]) -> list[str]:
+    """Keep plain bundle-relative paths unless uninlined URIs collide on name."""
+    counts: dict[str, int] = {}
+    for _, name in uninlined:
+        counts[name] = counts.get(name, 0) + 1
+    disambiguated = {uri for uri, name in uninlined if counts[name] > 1}
+    pending = set(disambiguated)
+    while pending:
+        pending = {uri for uri, name in uninlined if uri not in disambiguated and name in pending}
+        disambiguated.update(pending)
+    return sorted(uri if uri in disambiguated else name for uri, name in uninlined)
+
+
 def uninlined_skill_attachments(
     store_root: Path | str,
     leaf: dict[str, Any],
@@ -122,7 +135,12 @@ def uninlined_skill_attachments(
     """Deterministically list non-inlined Skill attachment paths without Linux-only checks."""
     cache = {} if bundle_cache is None else bundle_cache
     projected = _projected_resources(Path(store_root), leaf, cache)
-    return sorted({item["name"] for uri, item in projected.items() if not _is_inlined_in_prompt(uri, item)})
+    uninlined: list[tuple[str, str]] = [
+        (uri, str(item["name"]))
+        for uri, item in projected.items()
+        if not _is_inlined_in_prompt(uri, item)
+    ]
+    return _attachment_labels(uninlined)
 
 
 def _backend_modes(label: str, supported_modes: tuple[str, ...] | list[str] | None) -> tuple[str, ...]:
