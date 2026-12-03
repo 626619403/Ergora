@@ -7,10 +7,11 @@ import json
 import os
 import re
 import stat
+from collections import deque
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ergora.autopilot import profiles
 from ergora.autopilot._types import (
@@ -63,6 +64,16 @@ def _open_event_file_readonly(path: Path) -> int:
     return fd
 
 
+@contextmanager
+def _open_event_stream(path: Path) -> Iterator[BinaryIO]:
+    fd = _open_event_file_readonly(path)
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
 def _iter_bounded_lines(stream: Any) -> Iterator[bytes | None]:
     """Yield lines up to MAX_EVENT_LINE_BYTES without unbounded allocation; yield None for oversized lines."""
     limit = MAX_EVENT_LINE_BYTES + 1
@@ -109,10 +120,9 @@ def _read_fd_tail(fd: int, offset: int) -> bytes:
 
 def _scan_last_seq_from_start(fd: int) -> int:
     os.lseek(fd, 0, os.SEEK_SET)
-    dup_fd = os.dup(fd)
     max_seq = 0
     line_count = 0
-    with os.fdopen(dup_fd, "rb") as stream:
+    with os.fdopen(fd, "rb", closefd=False) as stream:
         for raw_line in _iter_bounded_lines(stream):
             if raw_line is not None and not raw_line.strip():
                 continue
@@ -243,12 +253,10 @@ def append_event(
     return bounded_entry
 
 
-def _read_all_events(path: Path) -> list[dict[str, Any]]:
+def _iter_events(path: Path) -> Iterator[dict[str, Any]]:
     if not path.exists() and not path.is_symlink():
-        return []
-    fd = _open_event_file_readonly(path)
-    events: list[dict[str, Any]] = []
-    with os.fdopen(fd, "rb") as stream:
+        return
+    with _open_event_stream(path) as stream:
         line_num = 0
         for raw_line in _iter_bounded_lines(stream):
             if raw_line is not None and not raw_line.strip():
@@ -256,8 +264,7 @@ def _read_all_events(path: Path) -> list[dict[str, Any]]:
             line_num += 1
             parsed = _parse_event_line(raw_line, line_num)
             if parsed is not None:
-                events.append(parsed)
-    return events
+                yield parsed
 
 
 def _validate_read_bounds(after_seq: int, limit: int) -> None:
@@ -283,17 +290,16 @@ def read_run_events(
     state_path = run_dir / "state.json"
     if not state_path.exists() and not state_path.is_symlink():
         raise ValueError(f"Unknown Autopilot run: {run_id}")
-    all_events = _read_all_events(_events_path(run_dir))
-    latest_seq = int(all_events[-1]["seq"]) if all_events else 0
-    filtered = [ev for ev in all_events if int(ev["seq"]) > after_seq]
-    if after_seq == 0:
-        truncated = len(filtered) > limit
-        selected = filtered[-limit:] if truncated else filtered
-        has_more = False
-    else:
-        truncated = False
-        has_more = len(filtered) > limit
-        selected = filtered[:limit]
+    recent = after_seq == 0
+    selected: deque[dict[str, Any]] = deque(maxlen=limit)
+    total_events = matching = latest_seq = 0
+    for event in _iter_events(_events_path(run_dir)):
+        total_events += 1
+        latest_seq = int(event["seq"])
+        if latest_seq > after_seq:
+            matching += 1
+            if recent or len(selected) < limit:
+                selected.append(event)
     last_seq = int(selected[-1]["seq"]) if selected else after_seq
     return {
         "schema_version": 1,
@@ -302,10 +308,10 @@ def read_run_events(
         "limit": limit,
         "last_seq": last_seq,
         "latest_seq": latest_seq,
-        "total_events": len(all_events),
-        "truncated": truncated,
-        "has_more": has_more,
-        "events": selected,
+        "total_events": total_events,
+        "truncated": recent and matching > limit,
+        "has_more": not recent and matching > limit,
+        "events": list(selected),
     }
 
 
@@ -313,9 +319,8 @@ def read_recent_events(run_dir: Path, limit: int) -> list[dict[str, Any]]:
     """Read the physical tail of a verified run's journal without synthesizing cursors."""
     _validate_read_bounds(0, limit)
     try:
-        fd = _open_event_file_readonly(_events_path(run_dir))
-        with os.fdopen(fd, "rb") as stream:
-            size = os.fstat(fd).st_size
+        with _open_event_stream(_events_path(run_dir)) as stream:
+            size = os.fstat(stream.fileno()).st_size
             offset = max(0, size - _RECENT_EVENT_BYTES)
             start = max(0, offset - 1)
             stream.seek(start)

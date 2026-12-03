@@ -1,9 +1,11 @@
 import ctypes
+import errno
 import json
 import os
 import shutil
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
@@ -47,7 +49,12 @@ def windows_file_api(monkeypatch):
 
 
 def test_autopilot_event_journal_uses_binary_descriptors(tmp_path, monkeypatch):
-    journal = tmp_path / 'events.jsonl'
+    state = State(tmp_path)
+    run_id = '0123456789abcdef'
+    run_dir = state.root / 'autopilot' / 'runs' / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / 'state.json').write_text('{}', encoding='utf-8')
+    journal = run_dir / 'events.jsonl'
     original = b'{"seq":4,"event":"original"}\r\n'
     journal.write_bytes(original)
     real_flag = getattr(os, 'O_BINARY', 0)
@@ -61,8 +68,8 @@ def test_autopilot_event_journal_uses_binary_descriptors(tmp_path, monkeypatch):
     simulated_os = SimpleNamespace(**{**vars(os), 'O_BINARY': binary_flag, 'open': observe_open})
     monkeypatch.setattr(autopilot_events, 'os', simulated_os)
 
-    created = autopilot_events.append_event(tmp_path, 'appended', {})
-    observed = autopilot_events._read_all_events(journal)
+    created = autopilot_events.append_event(run_dir, 'appended', {})
+    observed = autopilot_events.read_run_events(state, run_id)['events']
 
     assert created['seq'] == 5
     assert [entry['seq'] for entry in observed] == [4, 5]
@@ -70,6 +77,29 @@ def test_autopilot_event_journal_uses_binary_descriptors(tmp_path, monkeypatch):
     raw = journal.read_bytes()
     assert raw.startswith(original)
     assert raw[len(original):].endswith(b'}\n')
+
+
+def test_autopilot_event_tail_closes_descriptor_when_stream_setup_fails(tmp_path, monkeypatch):
+    (tmp_path / 'events.jsonl').write_bytes(b'{"seq":1,"event":"started"}\n')
+    opened: list[int] = []
+
+    def fail_fdopen(fd, *_args, **_kwargs):
+        opened.append(fd)
+        raise OSError(errno.EMFILE, 'Could not create event stream')
+
+    simulated_os = SimpleNamespace(**{**vars(os), 'fdopen': fail_fdopen})
+    monkeypatch.setattr(autopilot_events, 'os', simulated_os)
+
+    try:
+        assert autopilot_events.read_recent_events(tmp_path, 1) == []
+        fd, = opened
+        with pytest.raises(OSError) as error:
+            os.fstat(fd)
+        assert error.value.errno == errno.EBADF
+    finally:
+        for fd in opened:
+            with suppress(OSError):
+                os.close(fd)
 
 
 def test_windows_nofollow_rejects_nul_before_native_path_conversion(tmp_path, windows_file_api):

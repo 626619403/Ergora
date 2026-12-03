@@ -3412,6 +3412,32 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     assert scoped["checkpoint_changes"][-1]["applies_to"] == "current_round"
 
 
+def test_event_page_preserves_legacy_sequences_and_journal_order(tmp_path: Path):
+    state = State(tmp_path)
+    run_id = "0123456789abcdef"
+    run_dir = state.root / "autopilot" / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "state.json").write_text("{}", encoding="utf-8")
+    (run_dir / "events.jsonl").write_bytes(
+        b'{"seq":9,"event":"first"}\n\ninvalid journal record\n{"event":"legacy"}\n'
+        b'{"seq":8,"event":"third"}\n{"seq":2,"event":"last"}\n'
+    )
+
+    tail = engine.read_run_events(state, run_id, limit=3)
+    assert [event["seq"] for event in tail["events"]] == [3, 8, 2]
+    assert tail["latest_seq"] == tail["last_seq"] == 2
+    assert tail["total_events"] == 4
+    assert tail["truncated"] is True and tail["has_more"] is False
+
+    page = engine.read_run_events(state, run_id, after_seq=3, limit=1)
+    assert [event["seq"] for event in page["events"]] == [9]
+    assert page["latest_seq"] == 2 and page["last_seq"] == 9 and page["total_events"] == 4
+    assert page["truncated"] is False and page["has_more"] is True
+
+    empty = engine.read_run_events(state, run_id, after_seq=10, limit=1)
+    assert empty["events"] == [] and empty["last_seq"] == 10 and empty["latest_seq"] == 2
+
+
 def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     state, _ = _make_project(tmp_path, "w6-proj")
     run = engine.start_run(

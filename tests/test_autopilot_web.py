@@ -549,7 +549,7 @@ def test_autopilot_run_detail_reads_only_the_bounded_event_tail(autopilot_consol
     def fail_full_read(*args, **kwargs):
         pytest.fail("Run detail must not scan the full journal")
 
-    monkeypatch.setattr(_events, "_read_all_events", fail_full_read)
+    monkeypatch.setattr(_events, "_iter_events", fail_full_read)
     response = client.get(f"/api/autopilot/runs/{run_id}", params={"event_limit": 5})
     assert response.status_code == 200, response.text
     events = response.json()["events"]

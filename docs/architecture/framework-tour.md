@@ -2,438 +2,257 @@
 
 English · [简体中文](../zh-CN/architecture/framework-tour.md) · [Documentation](../README.md) · [Architecture contract](current.md)
 
-Ergora `0.2.0` is a control plane for project-bound specialist Agents, workflow composition, formal software delivery, training experiments and reusable improvements. Definitions describe reusable behavior. Each operation freezes its own inputs, checks its execution authority and produces evidence under its original identity.
+Ergora `0.2.0` is a control plane for project-bound specialist Agents, composable workflows, formal delivery, training experiments, and checked improvements. Static definitions stay immutable. Each execution freezes its inputs, checks its authority, and writes evidence under its original identity.
 
-This tour covers the current `0.2.0` architecture and static governance gates enforced across `portability.yml`, `quality-gates.yml`, and independent `campaign-temporal.yml` (whole-repo Ruff deep rules, Pyright `standard` targets, AST authoritative write-ownership gates, package-cycle ratchets, and the public hygiene & confidentiality gate; see [Testing and CI](testing.md)). Historical live-control references below retain their original published commits (such as `ea8838b0dba3fb75ce64a6ae44e4540f438ada78` and daily CLI/Console checks at `b62fa02`). Local definition libraries have their own revision identities. [Original Portability](https://github.com/inferiorMouse/Ergora/actions/runs/46358670705/attempts/1) · [Delivery and daily activation](../PLAN.md)
+This tour shows the `0.2.0` system spine, four execution routes, and one concrete CLI-to-protocol walkthrough. Read the [architecture contract](current.md) for CI and governance gates. Read the [source ownership map](module-map.md) for package boundaries and code owners.
 
 ## The whole system
 
-The template library offers exact bundled and saved starter graphs. An operator can preview and freeze a template before choosing its execution route.
+Ergora separates static definition selection from live execution and offline checks. An operator selects from 36 bundled presets or saved definitions, freezes an immutable manifest, and chooses one explicit execution route. Workers and process owners record original attempts and receipts that offline tools can check without calling a model.
 
 ```mermaid
 flowchart TB
-  Entry["CLI and Console"] --> Selection["Frozen project and<br/>template selections"]
-  Selection --> Graph["Standalone<br/>Agent graph"]
-  Selection --> Session["Native project<br/>session"]
-  Selection --> Development["Formal<br/>development"]
-  Selection --> Training["Training<br/>experiments"]
-  Selection --> Campaign["Campaign"]
-  Graph -.-> Evidence["Original evidence<br/>and recovery"]
-  Session -.-> Evidence
-  Development -.-> Evidence
-  Training -.-> Evidence
-  Campaign -.-> Evidence
-  Evidence -. "selected evidence" .-> Improvement["Retrospectives and<br/>verified Skill adoption"]
+  Templates["Bundled and saved templates\n36 presets · ergora workflow presets / lock / sync\ndefinitions.bundles · definitions.packages"]
+  Freeze["Frozen selection\nergora workflow preview / freeze-manifest / prepare-from-manifest\ndefinitions.workflows · interfaces.composition_preview"]
+
+  Templates --> Freeze
+
+  subgraph Routes["Four explicit execution routes"]
+    direction LR
+    Graph["1. Standalone graph and leaf\nergora workflow run / check-input / run-input\nergora run graph inspect | leaf | recover\nagents.graphs · agents.runs"]
+    Autopilot["2. Autopilot and console\nergora workflow autopilot start | advance | decide | handoff\nergora ui web · ergora ui terminal\nautopilot.engine · _scheduler · handoff"]
+    Dev["3. Formal development and review\nergora run development prepare | create | start | approve\nergora run review prepare | hotspots\ndevelopment.application · runtime · Temporal DevelopmentWorkflow"]
+    Train["4. Training and campaigns\nergora run training prepare | execute | evidence | cycle-*\nergora run campaign create | status | worker\ntraining.application · cycles · campaigns.workflow · Temporal ErgoraCampaign"]
+  end
+
+  Freeze --> Graph
+  Freeze --> Autopilot
+  Freeze --> Dev
+  Freeze --> Train
+
+  Exec["Tasks, original attempts, and workers\nProcess reaper · Budget clock · GPU pool · STOP fences\nruntime.processes · budget_clock · gpu_pool · gpu_guard"]
+
+  Graph --> Exec
+  Autopilot --> Exec
+  Dev --> Exec
+  Train --> Exec
+
+  Evidence["Trusted evidence and offline checks\nergora workflow verify-manifest / verify-input\nergora run review hotspots · ergora ops reference verify\nergora ops state recovery-scope"]
+
+  Exec --> Evidence
+
+  Improve["Retrospectives and checked Skill adoption\nergora run retrospective · ergora run evaluation\nergora project skill adopt · improvement.*"]
+
+  Evidence -. "selected evidence" .-> Improve
 ```
 
-### Detailed execution and evidence paths
+| Execution route | Primary CLI and UI entrypoints | Core modules | Authority and boundary |
+|---|---|---|---|
+| Standalone graph and leaf | `ergora workflow run`, `prepare-from-manifest`, `check-input`, `run-input`, `ergora run graph` | `agents.graphs`, `agents.runs`, `agents.invocation`, `agents.mcp` | Read-only leaves (`text-only`, `task-mcp`, `readonly-tools`). Records original attempts and leaf receipts. |
+| Autopilot and console | `ergora workflow autopilot` (`start`, `advance`, `decide`, `stop`, `chat`, `handoff`), `ergora ui web`, `ergora ui terminal` | `autopilot.engine`, `autopilot._scheduler`, `autopilot.handoff`, `autopilot.supervisor` | Config-driven read-only DAG execution with sliding-window parallelism and human checkpoints. Exports non-authorizing handoffs (`execution_authorized: false`). |
+| Formal development and review | `ergora run development` (`prepare`, `preview`, `create`, `start`, `approve`, `candidate-check`, `export`), `ergora run review` (`prepare`, `hotspots`, `report`) | `development.application`, `development.runtime`, `development.review`, Temporal `PreparationDAGWorkflow` / `DevelopmentWorkflow` | Six-stage delivery with owner plan approval, isolated worktrees, fixed checks, and candidate export. Standalone review packets stay read-only. |
+| Training and campaigns | `ergora run training` (`prepare`, `execute`, `evidence`, `cycle-*`), `ergora run campaign` (`create`, `status`, `observe-check`, `worker`), `ergora ops gpu-pool` | `training.application`, `training.cycles`, `training.runtime`, `campaigns.application`, `campaigns.workflow` (`ErgoraCampaign`) | Separate baseline/runner registration, guarded local GPU leases, retained archives, and durable Temporal observation or wake records. |
+
+## End-to-end example: from CLI to protocol
+
+This walkthrough traces one small review preset from CLI commands to on-disk protocol files. It uses the bundled `engineering-review-orthogonal` preset (`ergora-orthogonal-review@1.0.0`, four read-only review leaves plus `root/gather`) against a local Git project `demo-app`. Every command runs locally with `execution_authorized: false` until you explicitly call `run-input` or `workflow run`.
 
 ```mermaid
-flowchart TB
-  Entry["CLI and web Console"] --> Select["Select an operation"]
-  Entry --> Freeze["Static preview and freeze<br/>Exact manifest and selections"]
-  Entry --> RoutePreview["Selected-route preview<br/>Static admission and exact blocker"]
-  Entry -->|CLI| SharedCases["Shared case CLI<br/>Local Markdown library"]
-  Assets["Starter library<br/>Default six-stage or another exact graph"] --> Freeze
-  Freeze -. "selected material" .-> Select
-  Freeze -. "original graph and bindings" .-> RoutePreview
-  RoutePreview -. "admission facts" .-> Select
-  RoutePreview -. "pinned follow-up" .-> ReviewPreview["Static fixed-review admission<br/>Frozen branch, digests and output projection"]
-  Config["State home, project revision, bindings and grants"] --> Select
+sequenceDiagram
+  autonumber
+  participant Op as Operator CLI
+  participant Pkg as definitions.packages
+  participant Comp as definitions.workflows
+  participant Runs as agents.runs and mcp
+  participant Rev as development.review and ops
 
-  Select --> Check["Fixed-check CLI<br/>Separate authorization"]
-  Select --> Graph["Standalone graph<br/>Ready Agents and declared policies"]
-  Select --> Session["Prepared leaf or native project session<br/>Fresh Codex turns check recalled memory"]
-  Select --> NativeImplementer["Native CLI implementer<br/>Antigravity and DeepSeek options"]
-  Select --> Dev["Formal task<br/>Original preparation and creation readiness"]
-  Select --> Train["Training experiments and finite controllers<br/>training.application"]
-  Select --> Campaign["Campaign operator CLI<br/>Record, observe or stop"]
-  Select --> Improve["Retrospectives and Skill evaluation<br/>improvement"]
-
-  Check --> CheckJob["Registered executor<br/>Original fixed-check Job"]
-  Graph --> GraphProof["Offline run graph inspect<br/>Saved recovery and historical Agent evidence"]
-  Graph -->|only the selected route waits| Choice["Optional supervisor checkpoint<br/>Original recommendation and eligible branches"]
-  Choice -. "saved decision" .-> GraphProof
-  Choice -. "follow-up or explicit selection" .-> Specialist["One frozen Agent branch<br/>Original clock and STOP"]
-  Specialist -. "original branch result" .-> GraphProof
-  Choice -. "approved original follow-up" .-> Child["Pinned fixed review<br/>Live original receipt check<br/>Original grant, deadline and STOP"]
-  Child -. "original child receipt" .-> GraphProof
-  Choice -. "selected packaging consultation" .-> Consultation["Packaged reviewer request and reply<br/>Original Agent evidence"]
-  Consultation -. "saved consultation decision" .-> GraphProof
-  Graph --> BranchPolicy["Declared failure policy<br/>Independent branches and required outputs"]
-  BranchPolicy -. "verified failure or omitted output" .-> GraphProof
-  Graph --> Gate["verify-fixed-check<br/>Receipt gate before advisory review"]
-  CheckJob -. "receipt or bounded wait" .-> Gate
-  Gate --> GraphProof
-  Graph --> CandidateRead["verify-evidence<br/>One read alongside ready Agents"]
-  CandidateRead -. "verified evidence" .-> GraphProof
-  Graph --> FlowMap["Training proposal<br/>Verified FlowMap before profile"]
-  FlowMap -. "original producer or block" .-> GraphProof
-  Graph -. "Agent graph, saved proof or interrupted wait" .-> Resume["Opt-in run graph recover<br/>Acquire original lock and check saved cutoffs"]
-  Resume --> GraphProof
-  Session --> Turn["Original leaf result or Codex turn<br/>Dispatch and native observations"]
-  Dev -. "explicit preparation selection" .-> CaseLeaf["One frozen preparation leaf<br/>Current-case check at first intent if required<br/>Saved-intent replay"]
-  SharedCases -. "operator selects ID, revision and digest" .-> CaseLeaf
-  Dev -->|explicit submit| Six["Original Temporal six stages<br/>Exact approval and candidate evidence"]
-  Train --> Runner["Original training executor<br/>Guard preflight, runner and archive"]
-  Runner -. "registered local GPU runner" .-> WorkloadPreflight["Optional workload launch preflight<br/>Inspect effective command and device order<br/>Recheck authority before pool request"]
-  Campaign --> CampaignRun["Original Temporal campaign<br/>Explicit observations, STOP and expiry"]
-  Campaign --> Worker["Local Campaign Worker<br/>Bounded original Run reads and STOP fence"]
-  Entry -. "local campaign receive-notice" .-> CIHint["Signed GitHub Actions hint<br/>Frozen source, original Campaign Run and Job"]
-  CIHint -. "enables pre-due terminal owner observation" .-> Worker
-  Worker -. "original queue" .-> CampaignRun
-  CampaignRun -. "confirmed record-only rollover" .-> Rollover["One verified successor Run<br/>Original Job and deadline"]
-  CampaignRun -->|typed full result or owner release| CampaignRead["Optional timer or immediate due read<br/>One guarded status Activity"]
-  CampaignRun -->|confirmed operator wait| CampaignWait["Accepted fixed-check waiting Update<br/>Same original Job and executor"]
-  CampaignRun -. "frozen fixed-check plan" .-> OwnerWindow["Automatic first observation and owner notice cutoff<br/>Default due time or opt-in deadline minus cleanup reserve"]
-  Worker -->|arm_wait_on_worker| FirstOwner["Automatic first observation<br/>Exact authorized fixed-check Job"]
-  CheckJob -. "registered request and Job evidence" .-> FirstOwner
-  OwnerWindow -. "original cutoff and STOP" .-> FirstOwner
-  FirstOwner -->|queued or attempted| ArmWait["Original waiting Update<br/>Save before send<br/>Reconcile the same ID when a wait exists"]
-  FirstOwner -. "saved or concurrent wait" .-> ArmWait
-  ArmWait -->|verified original acceptance| CampaignWait
-  FirstOwner -->|admit_completed_before_first_wait| CompletedFirst["Passing Job before any original wait<br/>Verify receipt and cleanup<br/>Save terminal owner Update before send"]
-  CompletedFirst -->|verified original terminal Update| Ready
-  CheckJob -. "default completed-Job blocker or elapsed owner window" .-> FirstWaitBlocker["Read-only first-wait blocker<br/>Original Job observation digest"]
-  CampaignWait -->|original due time or immediate after a late wait| CampaignRead
-  CampaignWait -. "verified owner pass and Job cleanup<br/>Before frozen owner cutoff" .-> Ready
-  CampaignWait -->|selected assignment after accepted wait| Assignment["Independent native task A2<br/>Same role, separate authorization"]
-  Campaign -->|opt-in managed training assignment| TrainingWait["Frozen pending training attempt<br/>Owner acknowledgement before first Start"]
-  Runner -. "current selected native gate source" .-> TrainingWait
-  TrainingWait -->|verified first Workflow Started and fresh A2 checks| Assignment
-  CampaignRead -->|fixed-check wake| Ready["One verified original readiness<br/>Guarded result or opted-in observation"]
-  CampaignRead -. "managed full result with optional live wait" .-> TrainingRoot["Observed training root<br/>Result and separate lease evidence"]
-  CampaignRead -. "heartbeat timeout with durable full-result receipt" .-> FullResultRecovery["Opt-in full-result receipt-only Activity<br/>Same Run, read window and STOP"]
-  FullResultRecovery -. "verified saved result and cleanup" .-> TrainingRoot
-  CampaignRead -. "heartbeat timeout and confirmed loss before receipt" .-> FullResultReobservation["Opt-in guarded re-observation<br/>Same Job, attempt, cutoff and STOP"]
-  FullResultReobservation -. "verified original result" .-> TrainingRoot
-  Worker -->|wake_on_screen_owner_notice| ScreenNotice["Saved owner notice and Signal<br/>Original Campaign Run"]
-  Runner -. "original screen executor reap" .-> ScreenNotice
-  ScreenNotice --> ScreenNoticeCheck["Bounded notice check<br/>Match saved notice, native attempt and reap"]
-  CampaignRun -->|timed screen root| ScreenTimer["Original due_at Timer<br/>Fallback without an accepted notice"]
-  ScreenNoticeCheck -. "unusable notice" .-> ScreenTimer
-  ScreenNoticeCheck -->|verified check completes before due_at| ScreenRead["One guarded typed screen Activity<br/>Actual schedule in History<br/>Original deadline and STOP"]
-  ScreenTimer -->|fallback becomes due| ScreenRead
-  ScreenRead --> ScreenRoot["Observed screen decision<br/>Original outcome and separate lease"]
-  CampaignRead -. "guarded owner release" .-> ReleaseRoot["Observed local owner release<br/>Original Run, attempt, session and lease"]
-  CampaignRead -. "release read heartbeat timeout" .-> ReleaseRecovery["Opt-in receipt-only Activity<br/>Same Run, read window and STOP"]
-  ReleaseRecovery -. "verified receipt and cleanup" .-> ReleaseRoot
-  TrainingRoot -. "recorded prerequisite result" .-> DependentCheck["Dependent fixed-check observation<br/>Live eligibility and pre-authorized Job"]
-  CheckJob -. "own original Job evidence" .-> DependentCheck
-  CampaignRun -. "confirmed manual pass" .-> Ready
-  Ready --> Wake["Opt-in Codex wake Activity<br/>One original attempt and owned STOP"]
-  TrainingRoot -. "opt-in verified training readiness" .-> Wake
-  ScreenRoot -. "opt-in verified screen decision" .-> Wake
-  ReleaseRoot -. "opt-in verified owner release" .-> Wake
-  Wake -->|single recipient| Turn
-  Wake -->|with assignment| AssignmentResume["A1 native claim and reservation<br/>Verify original slot availability"]
-  Assignment -. "original A2 reap and slot release" .-> AssignmentResume
-  AssignmentResume --> Turn
-  Improve --> Eval["Trusted evaluation<br/>Verified manifest and disjoint splits"]
-  Eval --> ScoringArchive["Original scoring archive<br/>Frozen suite and Skill-bound requests and responses"]
-  ScoringArchive --> Adoption["Verified full-suite comparison<br/>Explicit Skill adoption"]
-
-  GraphProof -.-> Recover["Read original IDs, receipts and outcomes"]
-  CheckJob -.-> ActionRead["Original action observation<br/>Fixed-check and training receipts"]
-  Turn -.-> Recover
-  NativeImplementer -. "original native terminal and result" .-> Recover
-  Six -. "Plan lookup by original Run" .-> Recover
-  Runner -.-> Recover
-  Runner -. "archive retained after failure" .-> RetainedArchive["Training evidence<br/>Explicit retained archive read"]
-  Runner -. "passing managed full archive" .-> Primary["Durable primary checkpoint<br/>Before original tracking"]
-  Primary -. "saved evidence" .-> RetainedArchive
-  Primary -. "verified native success and reap" .-> TrainingRoot
-  RetainedArchive -.-> Recover
-  Runner --> Capture["Managed CPU profile<br/>Raw bytes and durable checkpoint"]
-  Capture -->|recorded before rendering| ProfileExport["Derived profile export<br/>Optional failure can coexist with primary success"]
-  Entry -. "CLI or HTTP evidence selector<br/>Exact raw attempt and capture SHA-256" .-> ProfileRead["Read-only profile recovery<br/>Bounded text from the original capture"]
-  Capture -. "verified original bytes" .-> ProfileRead
-  ProfileExport -. "receipt anchored by original result" .-> ProfileRead
-  ProfileRead -.-> Recover
-  Runner -. "original managed attempt" .-> Lease["Training execution readback<br/>Bounded release proof and historical clock"]
-  Lease -.-> ActionRead
-  ActionRead -. "same original Job" .-> CampaignRead
-  ActionRead -. "original Job status" .-> CampaignStatus
-  ActionRead -.-> Recover
-  CampaignRun -. "Workflow, History or frozen plan" .-> CampaignStatus["Campaign status<br/>History timing and Job correlation"]
-  CIHint -. "selected advisory receipt and due time" .-> CampaignStatus
-  FirstWaitBlocker -.-> CampaignStatus
-  Rollover -. "first and current Run" .-> CampaignStatus
-  CampaignRead -. "verified completion or full-result read terminal" .-> CampaignStatus
-  FullResultRecovery -. "full-result timeout and recovery events" .-> CampaignStatus
-  FullResultReobservation -. "original interruption and new read events" .-> CampaignStatus
-  TrainingRoot -. "verified root result" .-> CampaignStatus
-  ScreenNotice -. "bound local notice" .-> CampaignStatus
-  ScreenRoot -. "typed decision and verified History trigger" .-> CampaignStatus
-  ReleaseRoot -. "original release receipt" .-> CampaignStatus
-  ReleaseRecovery -. "original timeout and recovery events" .-> CampaignStatus
-  DependentCheck -. "saved observation Update" .-> CampaignStatus
-  Ready -. "original readiness evidence" .-> CampaignStatus
-  Wake -. "same native receipt" .-> CampaignStatus
-  Assignment -. "claim, History, native receipt and slot release" .-> CampaignStatus
-  CampaignStatus -. "named original Campaign" .-> ConsoleTaskList["Formal Tasks Campaign task list<br/>Task provenance and live eligibility<br/>Assignment slot, pool session and lease"]
-  ConsoleTaskList -->|select original task| ConsoleTimeline["Formal Tasks task timeline<br/>Direct dependencies and original evidence"]
-  CampaignStatus -. "direct original task lookup" .-> ConsoleTimeline
-  ConsoleTimeline -.-> Recover
-  CampaignStatus -.-> Recover
-  ScoringArchive -.-> Recover
-  Recover -. "offline recovery check" .-> Scope["Registered recovery scope<br/>Original paths, Git and SQLite"]
+  Op->>Pkg: workflow lock --preset engineering-review-orthogonal
+  Pkg-->>Op: workflow.lock.json (workflow-requirements v1)
+  Op->>Comp: workflow install-preset + preview + freeze-manifest
+  Comp-->>Op: manifest.json + composition.json + assets/ (composition-manifest v1)
+  Op->>Pkg: workflow sync --source manifest-dir workflow.lock.json
+  Pkg-->>Op: Cold library populated offline
+  Op->>Comp: workflow prepare-from-manifest ... root/architecture
+  Comp-->>Op: request.json + prompt.txt + assets/ (composition-input v1)
+  Op->>Runs: workflow check-input demo-app ./leaf-input --mode text-only
+  Runs-->>Op: composition-admission v1 (task-mcp-scope v1 on task-mcp)
+  Op->>Runs: workflow run-input (or workflow run), then run graph leaf
+  Runs-->>Op: Original receipts under runs/RUN_ID/, runs/RUN_ID.input/, and runs/RUN_ID.protocol/
+  Op->>Rev: verify-manifest, verify-input, run review hotspots, ops reference verify
+  Rev-->>Op: Offline digest, AST hotspot, and reference checks
 ```
 
-Development's [workflow extensions](../../src/ergora/development/runtime/workflows.py) and [executor](../../src/ergora/development/runtime/executor.py) extend the bundled reference. Training's [native entry point](../../src/ergora/training/runtime/execution.py) enters the bundled training executor. Dedicated processes select the installation, configuration and state before importing the reference. [Reference boundary](reference-boundary.md)
+Follow these six steps in order:
 
-`ergora project memory shared` searches and reads an explicitly selected local Markdown library from any workspace, independently of project State. A pinned read checks the case revision and digest. Publishing checks the reviewed Markdown SHA-256 and expected revision. [Shared local case library](../improvement/memory.md#shared-local-case-library)
+1. Register a local Git repository, lock the preset dependencies, and install the preset into `$ERGORA_HOME`.
+
+```bash
+ergora project add demo-app --repo ./demo-repo
+ergora workflow lock --preset engineering-review-orthogonal -o ./workflow.lock.json
+ergora workflow install-preset engineering-review-orthogonal
+```
+
+`workflow lock` writes `workflow.lock.json` (`kind: "workflow-requirements"`, `schema_version: 1`). It records `root` (`ergora-orthogonal-review@1.0.0`), the root `grant`, `preview_sha256`, and all five exact package digests (four reviewer Agents plus the root workflow) with their embedded Skill digests.
+
+2. Preview the composition under `grant.json`, freeze the immutable manifest, and test offline sync into a fresh home.
+
+```bash
+ergora workflow preview ergora-orthogonal-review 1.0.0 --grant ./grant.json
+ergora workflow freeze-manifest ergora-orthogonal-review 1.0.0 \
+  --grant ./grant.json --preview-sha256 PREVIEW_SHA256
+ergora workflow verify-manifest "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256"
+ERGORA_HOME=./cold-home ergora workflow sync --check \
+  --source "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" ./workflow.lock.json
+ERGORA_HOME=./cold-home ergora workflow sync \
+  --source "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" ./workflow.lock.json
+```
+
+`workflow preview` expands six instances (`root`, `root/architecture`, `root/code-quality`, `root/correctness`, `root/test-quality`, and `root/gather`) and returns `preview_sha256`. `workflow freeze-manifest` writes `manifest.json` (`kind: "composition-manifest"`, `execution_authorized: false`), `composition.json`, and `assets/` under `$ERGORA_HOME/composition-manifests/PREVIEW_SHA256/`. `workflow sync` installs all five locked packages into a cold library directly from that local manifest directory.
+
+3. Prepare one specialist leaf input bundle from the frozen manifest and check its digest offline.
+
+```bash
+ergora workflow prepare-from-manifest \
+  "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" root/architecture \
+  --task ./task.md --directory ./leaf-input --max-prompt-bytes 120000
+ergora workflow verify-input ./leaf-input
+```
+
+`prepare-from-manifest` creates `request.json` (`kind: "composition-input"`, `execution_authorized: false`), `composition.json`, `prompt.txt`, `task.txt`, and `assets/`. `request.json` binds `preview_sha256`, `task_sha256`, `prompt_sha256`, and `prompt_bytes`. For standalone Antigravity reviewers (such as `ergora-measurement-review` in `readonly-tools` mode), repeat `--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256` to freeze exact upstream result references into `request.json`.
+
+4. Check static admission and effective permissions for `demo-app` before calling any backend.
+
+```bash
+ergora workflow check-input demo-app ./leaf-input \
+  --input-digest INPUT_DIGEST --mode text-only
+```
+
+`check-input` returns `kind: "composition-admission"` with `formal_execution_authorized: false`, `project_revision`, resolved `binding`, `context.resources` (every inherited instruction and Skill SHA-256), and `policy`. Three read-only leaf modes exist:
+
+- `text-only`: inlines all ancestor instructions, Skills, and `task.txt` into `prompt.txt` with no file, shell, or network tools.
+- `task-mcp`: adds a per-call `task-mcp-scope` (`tools: ["list", "read"]`) on Linux/WSL2 so the model can read declared Skill attachments without live workspace access.
+- `readonly-tools`: runs on Linux/WSL2 with Landlock for supported backends (such as `antigravity-cli` with whole-workspace read scope) so the backend inspects live checkout files read-only.
+
+5. Execute the admitted leaf or full standalone graph, then inspect the immutable receipts under its original run ID.
+
+```bash
+ergora workflow run-input demo-app ./leaf-input \
+  --input-digest INPUT_DIGEST --mode text-only
+ergora run graph leaf demo-app RUN_ID
+```
+
+`run-input` reruns admission and records the run in SQLite. It copies the input bundle to `$ERGORA_HOME/runs/RUN_ID.input/`. It writes `prompt.txt`, `schema.json`, and `command.json` (`argv`) to `$ERGORA_HOME/runs/RUN_ID.protocol/`. It saves `stdout.txt`, `stderr.txt`, and structured `result.json` under `$ERGORA_HOME/runs/RUN_ID/`. To run all leaves of a supported read-only graph together, call `ergora workflow run` and read back with `ergora run graph inspect`.
+
+6. Run offline code-review hotspot analysis and reference integrity checks without calling any model or service.
+
+```bash
+ergora run review prepare ./demo-repo --repository-id demo/router \
+  --base BASE_SHA --head HEAD_SHA --requirements ./req.md --directory ./review-packet
+ergora run review verify ./review-packet --sha256 PACKET_SHA256
+ergora run review hotspots ./review-packet --sha256 PACKET_SHA256
+ergora ops reference verify
+```
+
+`run review hotspots` inspects changed Python hunks inside the checked packet with pure-stdlib iterative AST analysis (`authority_effect: "none"`, `language_scope: "python-only"`). `ops reference verify` checks all 283 bundled v2.2 reference files offline (`runtime_started: false`).
+
+### Protocol artifacts and schemas
+
+| Artifact or file | Schema file | Key bound fields | Authority boundary |
+|---|---|---|---|
+| `workflow.lock.json` | [workflow-requirements.json](../../src/ergora/data/schemas/workflow-requirements.json) | `root`, `grant`, `preview_sha256`, `preset`, `packages[]` | Exact offline dependency lock. Grants no execution. |
+| `manifest.json` | [composition-manifest.json](../../src/ergora/data/schemas/composition-manifest.json) | `root`, `grant`, `preview_sha256`, `execution_authorized: false` | Complete frozen graph and asset tree. Grants no execution. |
+| `request.json` | [composition-input.json](../../src/ergora/data/schemas/composition-input.json) | `instance`, `preview_sha256`, `task_sha256`, `prompt_sha256`, optional `original_evidence[]` | Single-leaf frozen input bundle. Grants no formal approval. |
+| Per-call MCP scope | [task-mcp-scope.json](../../src/ergora/data/schemas/task-mcp-scope.json) | `run_id`, `input_digest`, `instance`, `tools: ["list", "read"]`, `files` | In-memory read-only attachment table for one `task-mcp` call. |
+| Review packet (`packet.json`) and hotspots | [local-review-packet.json](../../src/ergora/data/schemas/local-review-packet.json) | `repository.{base,head,diff_base}`, `source.diff_sha256`, `changes[]`, `coverage.execution_authorized: false` | Complete local Git diff packet. `run review prepare` returns the whole-packet `packet_sha256` for `--sha256` checks. Hotspots carry `authority_effect: "none"`. |
 
 ## Definitions and execution routes
 
-`DefinitionLibrary` stores immutable Agent and Workflow versions with their complete ordinary-file bundles. The compiler resolves exact ID/version/digest references, ancestor instructions and Skills, permissions, capacity, dependencies and named ports. Structural ancestry supplies instructions and resources. Dependencies order work. Ports carry declared outputs. Inherited material stays within the original grants. Preview and freeze are static operations. Execution binds the selected manifest or session context to the project revision and admitted inputs. [Workflow compiler](../../src/ergora/definitions/workflows.py)
+`DefinitionLibrary` stores immutable Agent and Workflow packages with complete ordinary-file asset trees. The [workflow compiler](../../src/ergora/definitions/workflows.py) resolves exact `id@version` and digest references, ancestor instructions and Skills, narrowing permissions, capacity limits, dependencies, and named ports. Structural ancestry supplies instructions and resources. Dependencies order work. Named ports pass outputs. Added resources never expand original grants.
 
-“New template” preselects the bundled six-stage graph. Other bundled graphs and exact saved versions are peer choices. The selected starter opens an editable draft under its own destination ID and version. Formal task admission separately checks the published graph and explicitly selected route. [Choose a starter and save a template](../definitions/workflows/revisions.md#revise-workflows-on-the-page)
+Ergora ships 36 bundled presets (`ergora workflow presets`) covering governance, refactoring, large changes, orthogonal and domain reviews, evidence and optimization reports, retrospectives, and nineteen training-optimization directions. [Offline workflow packages](../../src/ergora/definitions/packages.py) (`workflow lock` and `workflow sync`) export and reinstall exact dependency closures without network access. `workflow plan-revisions` prepares dependency-ordered parent drafts before `workflow revise` publishes new versions. [Route preview](../../src/ergora/interfaces/composition_preview.py) (`workflow preview --admission`) checks static admission for a standalone graph, formal task, or single leaf while keeping live readiness as `not_queried`. [Compose and freeze workflows](../definitions/workflows/compose.md) · [Workflow revisions](../definitions/workflows/revisions.md)
 
-The read-only `workflow plan-revisions` command takes exact published replacements and explicit versions for affected parents. It checks the candidate roots with their selected grants and returns each complete parent draft and its checked digest in dependency order. Publication uses `workflow revise`. [Prepare parent drafts from published replacements](../definitions/workflows/revisions.md#prepare-parent-drafts-from-published-replacements)
+### Standalone graph and single-leaf calls
 
-The optional route check in the definition preview takes the selected standalone graph inputs, complete formal task definition, or prepared leaf. CLI, HTTP and Console show the static admission and required bindings from the original execution gates. A refusal names the affected instance when the gate identifies one. The route facts preserve the graph and manifest identities, and live readiness remains `not_queried`. [Inspect a selected execution route](../definitions/workflows/compose.md#inspect-a-selected-execution-route) · [Preview entry point](../../src/ergora/interfaces/composition_preview.py)
+`ergora workflow run` runs a frozen manifest by digest with exact root inputs, one overall deadline, and a fresh run directory. Ready read-only leaves start as soon as dependencies clear and project, root, and ancestor concurrency limits allow. The [graph runner](../../src/ergora/agents/graphs.py) reserves each attempt in `run.json` before dispatch. Failure fences new dispatch by default, while STOP and expiry fence dispatch and drain owned child calls.
 
-### Standalone graph
+- **Declared branch failure**: A root workflow can name direct Agents in `completion.continue_after_failure` and declare `optional_outputs`. Normal non-zero exits (1 to 255) block hard dependents while unrelated branches finish under the same deadline. [Declared failure policy](../definitions/workflows/compose.md#continue-independent-work-after-a-declared-failure)
+- **Conditional routing and supervised pause**: `choose-agent` selects one declared sibling Agent or `none` from a checked analyzer result. With `--recoverable --pause-before-route`, the graph pauses before reservation and returns `awaiting_route_decision` so `run graph recover` can record `--route-action follow-up`, `--route-action finish`, or `--route-action select --route-branch`. Python `ergora.agents.graphs.run_graph` can also bind `fixed_follow_up=PinnedFixedReview(...)`, and `--packaging-consultation` pins `ergora-structure-reviewer@1.0.4` and `ergora-dependency-reviewer@1.0.2`. [Decide on a recommended follow-up](../definitions/workflows/compose.md#decide-on-a-recommended-follow-up)
+- **Verification and FlowMap gates**: `verify-evidence` reads an original verification locator through the registered reference installation. `verify-fixed-check` waits on a separately authorized fixed-check Job before starting a pinned correctness reviewer. In `ergora-training-proposal@4.2.19`, the FlowMap gate checks source and baseline digests before reserving the profile leaf. [Gated advisory review](../definitions/workflows/compose.md#gate-an-advisory-review-on-a-completed-fixed-check) · [Training proposals](../training/proposals.md#organize-complete-proposals-around-bottlenecks)
+- **Offline inspection and recovery**: `run graph inspect` opens the control database read-only and reports saved attempts, routes, and recovery witnesses. On Linux/WSL2, `run graph recover` acquires the original coordinator lock, reconstructs completed ports, and starts only unreserved ready leaves. `run graph leaf` reads the complete input, invocation prompt, `process_start`, optional DeepSeek Harness `native_usage`, and full `result.json` by exact run ID. [Leaf calls](../definitions/workflows/leaf-calls.md)
+- **Native implementer calls and project sessions**: On Linux/WSL2, `ergora run agent run` supports native workspace calls through `codex`, `claude-code`, `antigravity-cli` (`agy`), and `deepseek-cli` (`dsh`). Persistent Codex project sessions freeze role, repository, backend config, and recalled memory revisions at session start. `ergora run agent continue` resumes the latest stopped parent with separate `dispatch`, `native_start`, and `run` cleanup receipts. [Agent backends](../agents/backends.md) · [Project sessions](../operations/services.md#project-native-sessions)
 
-`ergora workflow run` selects a complete manifest by digest, the exact root inputs and a new run directory. Read-only, text-only Agent leaves start when their dependencies are satisfied and project, root and ancestor concurrency limits have room. A ready successor can run while an unrelated branch is still active. The graph coordinator reserves each original attempt before dispatch. Failure fences new dispatch by default. Global STOP and expiry fence dispatch and drain the original owned calls. Nested workflows pass declared ports, and all-joins collect outputs by exact instance path. [Graph commands and limits](../definitions/workflows/compose.md#run-a-standalone-workflow-graph) · [Graph runner](../../src/ergora/agents/graphs.py)
+### Config-driven Autopilot and Supervisor
 
-For a standalone Workflow graph of Agents, Workflows and all-joins with ordinary ports, the root can explicitly name a direct Agent in `completion.continue_after_failure` and declare `optional_outputs`. A verified original normal exit with a code from 1 to 255 blocks hard dependents and lets independent branches finish under the same deadline. The graph retains the original failure and records blocked optional ports in `unavailable_outputs`. Success requires all required outputs. Other failures, global STOP and expiry still fence new work. [Declared branch failure policy](../definitions/workflows/compose.md#continue-independent-work-after-a-declared-failure)
+`ergora workflow autopilot` starts a workflow from a short YAML, TOML, or JSON file or a saved profile under `$ERGORA_HOME/autopilot/profiles/`. The [Autopilot engine](../../src/ergora/autopilot/engine.py) compiles and freezes the manifest, then runs read-only DAG leaves through `agents.runs` under frozen wall, inactivity, leaf, concurrency, and round budgets.
 
-- `choose-agent` reads the verified analyzer result and records the decision before any follow-up dispatch. Its typed route selects one declared sibling Agent or `none`. The all-join carries the selected branch's original result and explicit skipped states for untaken branches. [Routing contract](../definitions/workflows/contracts.md#conditional-agent-routing)
-- An operator can select one frozen `choose-agent` instance with `workflow run --recoverable --pause-before-route`. A specialist recommendation holds that route before reservation. The coordinator continues dependency-ready independent work under the original grants, concurrency limits and deadline, then returns `awaiting_route_decision` when runnable work settles. At the same checkpoint digest, `run graph recover` can accept `follow-up`, `finish`, or `select` with `--route-branch` naming one eligible ordinary frozen Agent instance. The checkpoint retains the analyzer's recommendation alongside the saved operator decision. Dispatch uses the original owner lock, clock and STOP fence. A `none` recommendation completes the selector automatically. [Decide on a recommended follow-up](../definitions/workflows/compose.md#decide-on-a-recommended-follow-up)
-- The Python `ergora.agents.graphs.run_graph` entry can pin one fixed-check review child with `fixed_follow_up=PinnedFixedReview(...)` when admitting a recoverable parent at its selected route pause. Select the same `fixed_follow_up` in CLI or HTTP route preview to check the frozen branch, manifest, grant, inputs and output projection. The report shows their binding and preserves the original child instance on a child-specific refusal. Execution requires approval of the original recommendation via `follow-up` and a live check of the passing original Job receipt, under the original grant, deadline and STOP fence. Parent recovery corroborates the saved child reservation, original attempt, verification proof and named output. An incomplete child remains unresolved. [Pinned Python follow-up](../definitions/workflows/compose.md#decide-on-a-recommended-follow-up) · [Selected route preview](../definitions/workflows/compose.md#inspect-a-selected-execution-route) · [Preview binding](../../src/ergora/interfaces/composition_preview.py#L35)
-- `--packaging-consultation` uses the original supervised checkpoint to ask one fixed question about an eager Temporal import in the standalone CLI. It pins the complete `ergora-structure-reviewer@1.0.4` and `ergora-dependency-reviewer@1.0.2` references. The graph verifies the original Agent input, prompt and result before issuing the scoped request and accepting the matching reply under the original deadline and STOP. A wrong reply blocks dependent output and leaves the specialist's original result readable. `run graph inspect` reads the request and reply evidence under the original graph identity. [Confirm one packaging consultation](../definitions/workflows/compose.md#confirm-one-packaging-consultation)
-- `verify-evidence` takes an exact original fixed-verify locator from a declared root input. The native reader uses the registered reference installation, original Temporal History and Job artifacts to validate the candidate, receipt, complete check results and process records. One candidate evidence read can wait alongside dependency-ready Agents. The graph saves the original locator and verified result before exposing the node's output and joins the original reader on stop or deadline. The formal executor owns execution of that verify Job. [Verification readback](../definitions/workflows/compose.md#read-original-fixed-verification-evidence)
-- `verify-fixed-check` reads a separately authorized fixed-check Job. Given a queued or attempted Job, it can wait until the earlier of the original graph deadline and the requested observation window. The original executor owns check execution, stop and cleanup. The gate requires a passing receipt and confirmed cleanup bound to the exact candidate, review packet, frozen manifest and prepared task before the pinned correctness reviewer starts. The graph publishes the verified receipt and report identities in `proof` alongside the separate advisory result. [Gated advisory review](../definitions/workflows/compose.md#gate-an-advisory-review-on-a-completed-fixed-check)
+- **Sliding-window scheduling and checkpoints**: The [scheduler](../../src/ergora/autopilot/_scheduler.py) dispatches ready branches in parallel up to `budget.max_concurrency`. Operators can pause before or after any node (`human_gates`, `checkpoints`, or `autopilot checkpoint`) and resolve cards with `autopilot decide` using compare-and-swap `decision_id` tokens. Reviewer verdicts fail closed when explicit approval is absent.
+- **Specialist subsets and evidence inputs**: For `training-optimization-specialists` (`ergora-training-specialist-proposal@1.0.1`), `specialist_groups` focuses screening on selected domain groups while `autopilot.handoff` preserves exact historical specialist coverage on readback. Operators can attach bounded UTF-8 files at start time with `--evidence-file` without storing absolute host paths in admission metadata.
+- **Live streaming, Console, and TUI**: Structured events append to `events.jsonl` and stream through `autopilot events`, CLI `--stream`, and bounded HTTP event tails in [autopilot_http](../../src/ergora/interfaces/autopilot_http.py). The Obsidian Web Console (`ergora ui web`) and interactive terminal console (`ergora ui terminal`, backed by [Supervisor](../../src/ergora/autopilot/supervisor.py)) read the same state.
+- **Non-authorizing handoffs**: Completed runs export SHA-256-bound handoff bundles (`autopilot handoff export --kind training-experiment|development-work`) hard-pinned to `execution_authorized: false`. `autopilot handoff attach-evidence` records post-execution files with `evidence_trust_level: "operator_attestation"`, and `autopilot handoff verify` checks digests offline. Leaves requesting workspace write, shell, or network access fail closed with `workspace_handoff_required`. [Autopilot guide](../operations/autopilot.md) · [Interactive TUI](../operations/tui-and-themes.md)
 
-In the standalone `ergora-training-proposal@4.2.18` graph, profile receives the original task with its checked FlowMap and producer identity. The gate verifies the map against the original source and baseline digests. Null, missing, malformed, mismatched or over-limit evidence blocks profile before reservation and preserves the independent design result. `run graph inspect` can corroborate the saved block from the original task and producer. [Training proposal and original evidence](../training/proposals.md#organize-complete-proposals-around-bottlenecks)
+### Formal development and code review
 
-After an interrupted run, `run graph inspect` uses the original directory and manifest digest and opens the existing control database read-only. It reports the saved graph status and attempts alongside the observed original Agent input, prompt and result identities. A corroborated route matches the frozen branches and original analyzer evidence. Saved verification references show native receipts as `not_queried`.
+Choose `ergora run development` when a change requires an approved plan, an exact Git candidate, and trusted checks. [Development use cases](../../src/ergora/development/application.py) check the registered repository, baseline, permissions, nonrenewable budget, and optional issue, memory, shared-case (`project memory shared`), or Skill snapshots. Submission uses the `composition-task-admission` envelope and `PreparationDAGWorkflow`, which extends the bundled Temporal `DevelopmentWorkflow`. [Development execution](execution/development.md) · [Formal tasks](../development/tasks.md)
 
-For recoverable runs, `recovery` reports the saved authorization, lock file identity, clock and stop observations, and the binding of local fixed-check attempt and completion witnesses. A matching completion can appear alongside captured `attempted` progress after the coordinator advances. Valid saved evidence remains readable when comparison with the current boot is unavailable. `owner_activity` stays `unknown`. [Graph observation](../definitions/workflows/compose.md#observe-an-original-graph-run)
+1. **`inventory`**: Inspects exact starting Git objects and writes canonical inventory sources.
+2. **`plan`**: Builds the plan DAG, hashes the plan receipt, and waits for the original owner to approve that exact request via `ergora run development approve`.
+3. **`work`**: Runs approved work units (`work:<unit-id>`) in isolated worktrees under declared path scopes, dependencies, and concurrency limits.
+4. **`integrate`**: Combines approved work through the trusted executor and fixes the candidate Git SHA.
+5. **`verify`**: Runs registered fixed checks against that candidate and checks the complete report, source binding, and process evidence.
+6. **`review`**: Collects candidate-bound required and advisory reviews and returns `REVIEW_READY` with original evidence. Explicit `export` writes a local branch for human merge review.
 
-For a collected text-only graph leaf on Linux/WSL2, `original_run.process_start` can show the historical direct local child's PID, boot ID and start ticks. The original process owner samples the child at launch and returns the sample after its wait. The leaf reader verifies the sample's binding to the original run, frozen input and prompt. The graph-level `process_start` and `stop_and_cleanup` fields remain `unknown`. Use `run graph leaf` on the exact original leaf run ID for complete result content. [Original leaf readback](../definitions/workflows/leaf-calls.md#read-an-original-composition-run-by-exact-id)
+Standalone fixed checks run on Linux/WSL2 through `ergora run development candidate-check`, `candidate-check-status`, and `candidate-check-stop`, sharing the read-only [action observer](../../src/ergora/runtime/action_observations.py) with Campaigns. Standalone PR and MR review runs without creating a formal task through `ergora run review` (`prepare`, `collect`, `hotspots`, `prepare-input`, `verify`, `report`). [Review materials](../review/materials.md) · [Run and recover](../development/run-and-recover.md)
 
-On Linux/WSL2, graphs with read-only, text-only Agent leaves, nested Workflows, all-joins and `choose-agent` can opt into recovery at launch with `workflow run --recoverable`. `run graph recover` acquires the original lock and checks admission for the same directory, control home, boot and saved deadline. It verifies original reservations and successful Agent results to reconstruct the graph's ports. Recovery derives each typed choice from the analyzer's original result and, at the supervised checkpoint, the saved operator decision. If a route record is missing and its dependent work has yet to be prepared or reserved, the coordinator reconstructs the choice from that evidence before proceeding. Only previously unreserved, ready Agent leaves can start. An active, stopped, terminal or expired graph, or any unproven original Agent attempt, blocks resume. [Standalone recovery](../definitions/workflows/compose.md#resume-an-interrupted-graph)
+### Training experiments, local GPU pool, and campaigns
 
-The pinned correctness-review graph can opt in with a completed locator or a bounded wait on its separately authorized fixed-check Job. When passing proof is already durable, resume revalidates it within the first gate read's saved cutoff and the graph deadline. For proof from an initial wait, the native reader uses the captured receipt and report digests for a completed lookup of the same Job. The graph keeps the original wait locator and proof.
+[Training use cases](../../src/ergora/training/application.py) separate baseline and runner registration (`baseline-preview`, `runner-preview`), experiment preparation (`prepare`), explicit managed execution (`execute`), archive inspection (`evidence`, `tracking-observe`), and exact-evidence approval (`approve`). [Execution protocol](../../src/ergora/training/execution_protocol.py) binds cross-process records, retained archives after failed runs, durable primary checkpoints before MLflow export, retained CPU profile captures, and workload-owned `training-guarded-launch-preflight` callbacks. `training.search`, `training.rounds`, and `training.cycles` run finite candidate packages and bounded controllers without advancing baselines automatically. [Training overview](../training/overview.md) · [Training execution](execution/training.md)
 
-A surviving reader can hold the original lock after coordinator loss. Once resume acquires the lock, it can continue an unfinished wait whose durable attempt matches the saved `attempted` progress, with no completion record or dependent work. The native reader observes the same authorized Job under the original cutoff and graph deadline. The graph durably records passing proof before preparing the reviewer. The original executor retains ownership of the Job. Formal `verify-evidence` uses ordinary standalone execution. [Fixed-check-gated recovery](../definitions/workflows/compose.md#resume-a-fixed-check-gated-review)
+On Linux/WSL2, [GPU pool](../../src/ergora/runtime/gpu_pool.py) and [GPU guard](../../src/ergora/runtime/gpu_guard.py) (`ergora ops gpu-pool`) own exclusive local GPU leases, subreaper cleanup proof, and closed-journal release readback. [Cluster allocators](../../src/ergora/runtime/cluster_allocators.py) (`ergora ops cluster`) provide read-only Slurm, Kubernetes, and opt-in plugin observation for jobs, release verdicts, and quota.
 
-### Separately authorized fixed checks
+On Unix, `ergora run campaign` freezes a finite DAG of up to eight tasks bound to a published project revision, Temporal scheduler, and absolute expiry (`ErgoraCampaign` in [campaigns.workflow](../../src/ergora/campaigns/workflow.py)). Supported roots cover fixed checks, managed training full results, managed screen decisions, and local GPU lease releases. Full-result roots support live wait, receipt recovery, or re-observation, and screen roots support owner notices. A supervised or foreground Worker (`worker-service` or `worker`) handles signed GitHub Actions hints (`receive-notice`), opted-in Continue-As-New (`rollover`), and bounded guarded readback. It also handles independent slot assignment (A2) and one prebound local Codex recipient wake (A1) under the original STOP fence and deadline. [Durable campaigns](../improvement/campaigns.md)
 
-On Linux/WSL2, `task candidate-check` authorizes one fixed-check Job for an already exported Git candidate using an exact request SHA256 and a stable operation ID. The registered reference executor runs `CandidateCheckJob` under the original clock, owns checker launch and cleanup, and publishes the scoped receipt. `task candidate-check-status` reads that original Job and `task candidate-check-stop` fences it. The checker Job's execution authority stays with its original permit and executor. [Fixed-check CLI and recovery](../development/run-and-recover.md#run-registered-fixed-checks-on-an-exported-candidate) · [Native operation](../../src/ergora/development/runtime/candidate_checks.py) · [Job owner](../../src/ergora/development/runtime/jobs.py)
+### Retrospectives, evaluation, and skill adoption
 
-The fixed-check status CLI and Campaign status Activity share the same read-only original action observer. `training execution` uses its training operation to read the registered attempt. The observer verifies returned identities through the original native readers. Outcome, executor stop and resource release each come from their owner. [Original action observations](../../src/ergora/runtime/action_observations.py)
+`ergora run retrospective` turns source-bound handoff evidence into checked Skill, memory, workflow, or project-document candidates. [Project memory](../../src/ergora/improvement/memory.py) (`ergora project memory`) owns SQLite revisions, validity, shared local Markdown libraries (`project memory shared`), and optional ReMe mirroring. [Evaluation](../../src/ergora/improvement/evaluation.py) (`ergora run evaluation`) freezes trusted evaluators and disjoint `train`, `validation`, and `holdout` splits, then compares full-suite snapshots locally with zero evaluator calls. Optional GEPA search (`improvement.optimization`) runs under explicit call, time, and cost bounds, and `ergora project skill adopt` explicitly advances a revision-checked active Skill head. [Improvement workflow](../improvement/workflow.md) · [Skills and evaluation](../improvement/skills-and-evaluation.md)
 
-### Campaign operator record
+## Evidence, recovery, and responsibility boundaries
 
-On Unix, `campaign create` binds an exact confirmed plan to the original published project revision, selected Temporal scheduler and absolute expiry. This operator entry uses local Unix process assurance. `campaign status` reads saved evidence offline or verifies the first Start event in the original Temporal History online. After a saved Start attempt, recovery checks its original identity and reports uncertainty unless it finds matching History. The foreground `campaign worker` serves its dedicated queue and the Workflow records expiry under the original deadline. [Campaign operator guide](../improvement/campaigns.md)
+Control-plane SQLite is not the execution ledger. Native task and training directories keep original jobs, claims, receipts, archives, and runtime histories. Git objects, definition digests, raw-file hashes, and record digests follow [distinct identity contracts](contracts/identities.md).
 
-On Linux/WSL2, `campaign worker-service` can give a verified local Campaign one Supervisor-managed Worker on its original queue. The service reports the process generation and original polling evidence separately. A replacement verifies the saved Run before polling. Transient startup and closure reads use their existing time windows, including verification of an opted-in rollover successor. The Worker remains on its original queue. Maintenance retains the owner during an in-flight Campaign command or a saved unresolved STOP. Repeating Campaign STOP reads the same Update ID. Verified Campaign closure allows maintenance to drain. [Manage one Campaign Worker](../improvement/campaigns.md#manage-one-campaign-worker)
+State home resolution checks CLI `--home` first, then `ERGORA_HOME`, then `XDG_DATA_HOME` or Windows `LOCALAPPDATA`, and falls back to the user home directory ([State](../../src/ergora/storage/state.py)). With writers stopped, `ergora ops state recovery-scope` checks original stack paths, Git alternates, and Temporal SQLite payloads offline. `ergora ops state backup`, `verify-backup`, and `restore` coordinate offline backups. [Backup and recovery](../operations/backup-recovery.md)
 
-`campaign stop` binds the local operator's confirmed request to the saved scheduler and original first Run or its verified opted-in successor. The CLI checks that the current Worker can handle the Update before saving an Update attempt. With an authorized native recipient on the first Run, the same confirmed operation can save the local STOP fence while the Worker is unavailable. The native owner reads that fence during execution, stops its payload and records actual reap. A replacement Worker receives the same saved STOP intent. [Stop the campaign plan](../improvement/campaigns.md#stop-the-original-campaign-plan)
+Every external side effect records an attempt before sending. A lost reply stays `unknown` until reconciliation checks the original ID, History, or receipt. Restarting never authorizes duplicate execution. Budgets preserve their original clock and consumed slots across recovery. Cancellation request, STOP fence, actual process exit, durable cleanup, terminal outcome, and lease release stay distinct facts owned by their respective modules.
 
-A record-only Campaign with one pending fixed check can opt in at creation with `rollover: true`. After the original waiting receipt is recorded manually, confirmed `campaign rollover` can request one Continue-As-New on the same queue. Verification binds both Run histories to the original Job, waiting Update and absolute deadline. The first Run ID stays fixed, and terminal observation and STOP can target the verified successor. An unresolved rollover fences new observations and STOP until the original Update is reconciled. The local acceptance exercised foreground Worker replacement while the same fixed-check Job remained active. [Continue one Campaign with a pending fixed check](../improvement/campaigns.md#continue-one-campaign-with-a-pending-fixed-check)
-
-A Campaign can freeze up to eight tasks in a dependency DAG. A fixed-check task binds one original Job. Confirmed `campaign observe-check` reads that Job through its existing status owner. It can record a waiting receipt for an opted-in pending source or a passing terminal receipt with confirmed Job cleanup. The original Workflow checks prerequisite observations before accepting an Update. Repeat the command after a lost reply to read the saved Update. STOP and expiry close new observations. [Record an original fixed check](../improvement/campaigns.md#record-an-original-fixed-check-for-a-task) · [Observe a pending check](../improvement/campaigns.md#observe-an-original-check-that-is-still-pending)
-
-With the Linux Worker, one pending fixed check can opt in to a bounded readback. An accepted waiting receipt arms the read. A future due time uses a Temporal Timer. The Workflow schedules one guarded status Activity within the original window and cleanup reserve. If the waiting receipt arrives at or after the due time, the Workflow can schedule it immediately. Available evidence binds the passing Job result and local reader cleanup. Its original window and single attempt carry across Worker replacement. [Timed readback](../improvement/campaigns.md#allow-one-timed-readback-of-a-waiting-check)
-
-On the selected root fixed-check task, `arm_wait_on_worker: true` extends `wake_on_owner_notice` to the first observation of the exact registered Job. A queued or attempted Job supplies a waiting Update. The Worker saves each Update attempt before sending it. By default, the owner window for the first observation and passing notification closes at `readback.due_at`. On a new automatic first-wait plan, `owner_notice_through_deadline: true` selects the frozen `readback.deadline_at` minus the existing cleanup reserve. The guarded Timer still uses the original due time. When a late wait is accepted and the window has room for cleanup, the guarded Activity can start immediately. The Campaign STOP fence governs both owner windows. The registered executor owns the Job's launch, separate STOP and cleanup. [Owner notice and first wait](../improvement/campaigns.md#admit-the-guarded-result-or-a-confirmed-observation) · [Worker admission](../../src/ergora/campaigns/application.py#L1287) · [Frozen owner cutoff](../../src/ergora/campaigns/records.py#L350)
-
-On a new automatic first-wait plan, `admit_completed_before_first_wait: true` authorizes an already passing Job as the first owner observation. The Worker verifies the frozen Job identity, passing receipt and confirmed cleanup within the selected owner window. When no original wait exists, the terminal Update on the original Run can supply one `owner_update` wake for the bound recipient. If an original wait is already saved, including one saved concurrently, the Worker reads that Update on the same Run. Verified acceptance links the passing owner result to that waiting receipt. An unresolved wait retains its original Update ID for readback. An observed wait without a matching local attempt blocks a new first observation. The guarded fixed-check Activity and its independent assignment (A2) each require an accepted waiting Update. [First passing owner observation](../improvement/campaigns.md#admit-the-guarded-result-or-a-confirmed-observation) · [Original Update reconciliation](../../src/ergora/campaigns/application.py#L1211) · [Workflow wake and assignment](../../src/ergora/campaigns/workflow.py#L124)
-
-A plan with automatic first wait, the extended owner window and completed-first admission can also select `github_actions_notice`. A local relay passes the signed successful Actions body and delivery ID to `campaign receive-notice`. The CLI checks the signature on the exact body, matches the frozen repository, workflow, run, attempt and head, and saves one hint for the original Campaign Run and Job before due and STOP. Before due, that durable hint enables the Worker to inspect the original terminal result. The registered checker supplies the passing receipt and cleanup, and the recipient keeps its frozen grant. Absent or unreadable hints preserve the original due-time fallback. The Timer can read an accepted wait, and the Worker can observe the original passing Job under the already selected completed-first policy. [Signed notice operator guide](../improvement/campaigns.md#receive-a-signed-ci-notice-for-an-original-fixed-check) · [Local receipt owner](../../src/ergora/campaigns/application.py#L1251) · [Fixed-check owner loop](../../src/ergora/campaigns/application.py#L1322)
-
-Under the default first-observation policy, selected `campaign status --task-id TASK` reports `original_job_terminal` for a verified passing Job with confirmed cleanup and no Job STOP, before a waiting or terminal Update has been saved or observed. For an open Campaign with a pending Job or an opted-in first passing Job, status at or after the selected cutoff reports `original_wait_due_elapsed` with `due_at` for the default window or `original_wait_window_elapsed` with `cutoff_at` for the extended window, subject to the same original observation checks. The Console presents the same blocker and digest, and displays the applicable cutoff in UTC. [First-wait status](../improvement/campaigns.md#admit-the-guarded-result-or-a-confirmed-observation) · [Blocker projection](../../src/ergora/campaigns/application.py#L663) · [Console cutoff display](../../src/ergora/data/console/campaign-timeline.js#L319)
-
-The controlled local `7fa6fbf` run replaced the standard Worker with the original CPU check pending. The replacement observed its passing result and cleanup and resumed one prebound Stock Codex recipient through loopback. On the private `3fe0823` installation, a separate control accepted Campaign STOP after the first wait. The original check completed once and confirmed cleanup while the stopped Campaign kept the dependent ineligible and recorded zero recipient claims. Live business use requires its own authorized Job and recipient binding. [Campaign and Job STOP owners](../improvement/campaigns.md#stop-the-original-campaign-plan)
-
-With a reachable Temporal service and unavailable Workflow state, `campaign status --online` can recover a verified `readback_completion` from the original Temporal History. For a timed fixed check, it matches the accepted waiting receipt, frozen Activity grant and original passing result, and reports the schedule and completion event IDs. The same status call can verify saved waiting and terminal Update receipts by task and stage in `task_observation_history`. A verified entry carries the original accepted and completed event IDs. A verified managed full result, screen decision or lease release can also give its original root task `status: observed`, `state_source: history` and `eligible: false`. The dependent task's current state and eligibility require live Workflow state. A dependent task can become eligible only after its prerequisites have accepted evidence and the original Run still admits observations. The executor owns the original Job. [Campaign operator guide](../improvement/campaigns.md#allow-one-timed-readback-of-a-waiting-check)
-
-For a fixed-check task, `campaign status --online --task-id TASK` reads its original Update History and separately owned Job together. `matched` requires the same Job identity, terminal fields and complete observation digest. Differing, contradictory or unavailable evidence retains its own status and the saved Run and Update identities. Offline `status --task-id` reads the original Job and local attempt IDs. Both are read-only, including after Campaign STOP or expiry. [Correlate an original fixed check and task Update](../improvement/campaigns.md#record-an-original-fixed-check-for-a-task)
-
-In the read-only Formal Tasks Campaign timeline, enter the original Campaign ID and leave the task ID blank to list that Campaign's tasks. Each row shows the original task and Job IDs, direct dependencies, observation eligibility and the state source. Verified Workflow state can establish current eligibility. Verified History can supply historical state, and the frozen plan keeps declared tasks visible when observations are unavailable. Both fallback sources keep tasks ineligible. A release row includes its original pool session and lease IDs. The independent assignment, when declared, shows its role, recorded slot state and native run when available, with a link to the original waiting task's detail. Select any task row or enter its original task ID directly to open the detail. [List tasks from the original plan](../improvement/campaigns.md#record-an-original-fixed-check-for-a-task) · [Read-only list projection](../../src/ergora/interfaces/web.py#L520) · [Formal Tasks list and detail](../../src/ergora/data/console/campaign-timeline.js#L345)
-
-Each frozen direct dependency has a row with its original ID, available status and evidence source. The selected task keeps its own eligibility and evidence. For a fixed-check task the Console shows the current Workflow Activity, verified original History and separately owned Job evidence. A failed terminal Update shows its saved reason, when supplied, with its original Run, Update and event IDs. A typed training root displays its frozen locator and reader guard cleanup. Full and screen roots show the verified original result and training reap. A selected screen root also shows its original native screen state, literal decision and screen result SHA-256. A release root shows the original pool session, lease, release sequence and stopped-guard proof digest. The separate lease panel uses the observation saved in verified History. When the root has a recipient, the timeline shows its original wake Activity and native continuation receipt separately. A recorded Activity timeout can coexist with a verified native success. [Inspect direct dependencies](../improvement/campaigns.md#inspect-direct-dependencies-in-formal-tasks) · [Formal Tasks Campaign timeline](../../src/ergora/data/console/campaign-timeline.js)
-
-For the selected fixed-check recipient, the Console shows the original wake History independently from native dispatch and confirmed payload start. A recorded STOP blocker or incomplete dispatch appears with the available receipt evidence. A recipient in `awaiting_readback` with no intent, History or native receipt has no recipient panels. [Selected fixed-check recipient](../improvement/campaigns.md#inspect-direct-dependencies-in-formal-tasks)
-
-On the selected CI task and Run, CLI status reports `external_notice` as `received`, `not_received` or `unavailable`, with the original due time. The Console shows the scoped state and, for a received hint, its delivery ID, receipt time and signed-body digest. An unreadable hint leaves original Job, History, STOP and recipient evidence readable. Three local registered-check controls admitted one reaped native continuation each, including the original Timer fallback. The isolated package replayed all 89 original events. Direct live callbacks and cross-host timing have separate acceptance. [Scoped status owner](../../src/ergora/campaigns/application.py#L511) · [HTTP projection](../../src/ergora/interfaces/web.py#L1167) · [Console receipt](../../src/ergora/data/console/campaign-timeline.js#L300)
-
-When the operator selects an assigned waiting task, the timeline shows the independent task's claim, verified Temporal Activity History, native receipt with actual payload start when recorded, and slot release evidence. The fixed-check view also shows its original waiting Update and Job evidence. The managed training view can show the first Workflow Started event that binds its waiting proof. Verified native start or release can remain visible when the delivery outcome is unresolved. [Read-only timeline projection](../../src/ergora/interfaces/web.py) · [Assignment status](../../src/ergora/campaigns/application.py)
-
-The confirmed plan can explicitly authorize one existing local Codex recipient for the timed task. After an accepted wait, `wake_on_observe` lets the first verified passing guarded result or confirmed terminal observation admit one original readiness under the same readback window, deadline and STOP fence. The guarded result can also make dependents eligible. `recipient.history.intent.source` identifies the guarded Activity by `activity_id` and a `manual_update` or `owner_update` by its original `update_id`. If a matching terminal Update loses the race to a guarded result, History preserves its failed disposition, original events and `readback_already_admitted` reason with a null receipt. [Admit the guarded result or a confirmed observation](../improvement/campaigns.md#admit-the-guarded-result-or-a-confirmed-observation) · [Workflow admission](../../src/ergora/campaigns/workflow.py#L315)
-
-In local Temporal controls with a registered CPU Job and a loopback Codex recipient, the late-first-wait and Worker replacement case verified 36 History events and one reaped native turn. The after-cutoff refusal verified 12 events with zero waiting or terminal attempts and zero recipient claims. Two separate overlap controls let the owner notice or the guarded read admit the result first. Each verified 36 events and one reaped native turn. All four Histories matched SQLite and replayed. Live business handoff retains its own Job and recipient binding. [Original owner and guarded receipt readback](../improvement/campaigns.md#admit-the-guarded-result-or-a-confirmed-observation)
-
-Separate local CPU and loopback controls matched and replayed 23 History events for the opted-in first passing owner observation and 12 for the default refusal. Both retained zero waiting and A2 attempts. The opted-in Run supplied one reaped recipient. In a held-send control, a replacement Worker kept the same unresolved waiting Update with zero terminal attempts or native starts. All 12 events matched SQLite and replayed. Cold CLI readback recovered the opted-in turn from its original Run and preserved eight original Campaign files. [Read the original owner Update](../improvement/campaigns.md#admit-the-guarded-result-or-a-confirmed-observation)
-
-The Worker schedules one original wake from the admitted source. The native session owner reserves the same turn and protects the selected installed ELF through the launch using a Linux read lease. The original Campaign expiry, native turn deadline and STOP fence bind launch and cleanup. Unknown delivery is read back through the pinned wake History and the same native receipt. [Authorize one local Codex recipient](../improvement/campaigns.md#authorize-one-local-codex-recipient) · [Recipient Activity](../../src/ergora/campaigns/recipient.py) · [Launch gate](../../src/ergora/campaigns/recipient_gate.py)
-
-`recipient.history.timing` links the original readiness event, wake scheduling, Worker start and delivery termination by original event ID and Temporal timestamp. Intervals use nanoseconds on that History clock. Missing or reversed timestamps leave the affected interval null. The original native receipt reports actual payload start and cleanup. [Campaign timing and receipts](../improvement/campaigns.md#authorize-one-local-codex-recipient)
-
-For a verified stopped native continuation, `recipient.native_receipt.native_start.payload_timing` can report the interval from the original authorization to the process owner's first observation of the selected executable. Both endpoints use Linux `CLOCK_BOOTTIME` and bind to the original boot and process. The interval includes any slot wait after authorization. The Console displays milliseconds when both ordered endpoints verify. [Native receipt reader](../../src/ergora/agents/runs.py#L1397) · [Selected timeline projection](../../src/ergora/interfaces/web.py#L554)
-
-A timed fixed check can opt in to one independent native task (A2) with separate authorization for the same role and permission generation. The accepted waiting Update and its exact receipt admit the handoff while the original Job and guarded readback proceed independently. When A2 starts, the native owner must verify that its original turn stopped and its slot is available before the waiting recipient (A1) can resume from the original passing result. Both Campaign turns and the guarded readback use the Campaign's original STOP fence and deadline. The fixed-check executor retains the original Job's own authority and lifetime. [Independent assignment](../improvement/campaigns.md#give-the-same-assigned-role-one-independent-task) · [Scheduling](../../src/ergora/campaigns/workflow.py) · [Native slot verification](../../src/ergora/campaigns/recipient.py)
-
-A plan can bind one root to `training_full_result` for an already authorized managed full verification. The locator pins the original experiment, Workflow, Run, Job and raw request and attempt digests under the same registered project revision. The original Campaign Run schedules one guarded read. A verified successful native result and archive evidence make the root observed. The readback reports the result digest and the resource owner's lease observation separately. A dependent fixed-check task uses confirmed `campaign observe-check` on its own pre-authorized Job.
-
-Set `wait_for_live: true` on the full-result source to wait within that same guarded Activity for the original acknowledged attempt's executor exit and durable reap. The reader follows the original supervisor generation under the frozen read cutoff and STOP fence, with time reserved for cleanup. Omitting the option requests one immediate read at `due_at`.
-
-The managed full-result live wait can opt in to the same shared assignment slot for A2. Before the first Temporal Start, Campaign creation freezes and rechecks the exact registered attempt's durable pending launch acknowledgement. The original training gate source must match the selected runtime. The Worker verifies the first `WorkflowExecutionStarted` event and the original A2 schedule against the frozen opening. It rechecks the same pending proof at A2 claim, native reservation after the session-slot wait, and immediately before payload launch. The original training result, native cleanup, assignment slot release and training lease observation keep their own evidence. [Managed training assignment](../improvement/campaigns.md#give-the-same-assigned-role-one-independent-task) · [Pending attempt reader](../../src/ergora/training/runtime/evidence.py) · [A2 admission](../../src/ergora/campaigns/recipient_gate.py)
-
-For the original full-result read Activity, `readback_terminal` reports a verified failure, timeout or cancellation with the original schedule and terminal event IDs and the start event ID when present. It includes a typed cause when available and binds a cancellation to its original request. `readback_completion` carries verified successful readbacks. The original Job owner supplies the execution outcome and the live Workflow supplies task eligibility.
-
-On a full-result task with a declared recipient, set `recover_full_result_receipt: true` at the task level to allow one separate receipt-only Activity after the original heartbeat timeout. It verifies the durable full-result receipt, original reader reap and process identities on the same Run under the original read cutoff and STOP fence. A missing or incomplete durable receipt leaves the read unavailable. History verification requires a valid recovery completion timestamp strictly before the original read deadline.
-
-`readback_terminal` retains the original heartbeat timeout. `readback_completion.recovery_history` links that timeout to the recovery Activity's schedule, start and completion. The accepted recovery completion supplies readiness for the declared recipient. The wake has its own `recipient.history`, and the native receipt records the continuation's start and cleanup.
-
-A task with `wait_for_live: true` and a declared recipient can select `reobserve_full_result_after_reader_loss: true` as its sole full-result follow-up. After the original heartbeat timeout, admission requires proof that the original Worker and guard exited, the guard reaped the interrupted reader after an unsuccessful exit, and the result, cancellation and STOP records are absent. A successful original reader with a missing receipt leaves the result unavailable. The follow-up Activity heartbeats while waiting for the original Campaign lock under the original wall and monotonic cutoffs and STOP fence. It rechecks the interruption proof under the lock before saving one attempt. Only the supervised read is repeated, using the same original training Job and attempt.
-
-`readback_completion` identifies the new read with `reobservation_activity_id` and `reobservation_interruption_sha256`. Its `recovery_history` links the original timeout to the re-observation schedule, start and completion. [Read one managed training full result](../improvement/campaigns.md#read-one-managed-training-full-result)
-
-In the controlled local CPU case on published `09a5d5d`, loss of the original Worker interrupted the reader while the training executor and A2 kept running. A replacement Worker used the original grant to re-observe the same passing training result. Its A1 Activity was scheduled while A2 still held the shared slot. A1's native claim and reservation waited for proof of the exact A2 reap and slot release, then A1 resumed its original thread once. [Managed assignment operator guide](../improvement/campaigns.md#give-the-same-assigned-role-one-independent-task)
-
-An explicit `recipient` on that root opts in to one wake from the verified original training Activity. The existing local Codex recipient uses its authorized stopped parent and approved prompt under the same registered project revision. The native gate checks the original result and wake schedule before reserving the turn under the original cutoff and STOP fence. Local acceptance used loopback Temporal, a registered CPU attempt and a provider-free Codex fixture to verify one wake Activity, one reservation, one native start and confirmed reap. [Training-result recipient gate](../../src/ergora/campaigns/recipient_gate.py)
-
-A `training_screen_result` root selects one original managed screen by its exact locator and read window. The existing guard and History verify `SCREEN_COMPLETED` or `SCREEN_REJECTED`, the literal decision, diagnostic evidence and separate lease observation. A verified rejection is usable decision evidence and can trigger one wake for its explicitly authorized recipient. A linked full verification requires its own prepared experiment and execution grant. [Read one managed training screen decision](../improvement/campaigns.md#read-one-managed-training-screen-decision)
-
-On that timed screen root with a declared `recipient`, `wake_on_screen_owner_notice: true` lets the Worker save a notice bound to the selected native attempt and raw executor reap digest, then signal the original Campaign Run. A bounded Activity verifies the saved notice and original reap. A check accepted before `due_at` can trigger the existing guarded typed screen reader. The original due-time Timer supplies the fallback when the notice is missing or unusable. Both routes use the frozen `deadline_at`, cleanup reserve and STOP fence. The recipient gate requires the typed result and original reader cleanup and, for a noticed read, matches the result's reap digest to the notice. [Operator options](../improvement/campaigns.md#read-one-managed-training-screen-decision) · [Notice owner](../../src/ergora/campaigns/application.py#L1371) · [Guarded scheduling](../../src/ergora/campaigns/workflow.py#L153) · [Recipient gate](../../src/ergora/campaigns/recipient_gate.py#L58)
-
-History verifies the original Signal and notice-check completion before `due_at`. The typed read has its own `ActivityTaskScheduled` event. Temporal can record that schedule after `due_at` when it follows the accepted notice check and precedes the frozen deadline. In the controlled local CPU case, the typed schedule was 152.903 ms after due and the original recipient started and reaped once. Separate local controls recorded one early wake, one Timer wake after a stale notice, and zero notice or recipient effects when STOP was saved during an exclusive SQLite writer. [Typed read in History](../../src/ergora/campaigns/workflow.py#L703) · [Notice chronology checks](../../src/ergora/campaigns/workflow.py#L857)
-
-For the selected opted-in screen, CLI status and the Console show the bound local `screen_owner_notice` as `saved`, `not_saved` or `unavailable`, with the frozen due time and the saved reap digest when available. The verified `readback_completion.original_trigger` records the route used on the original Run. `screen_owner_notice` identifies the Signal and notice-check completion events, and `due_time` identifies readback at or after the original due time. The same Run can retain a saved notice and a verified `due_time` trigger. [Local notice status](../../src/ergora/campaigns/application.py#L524) · [Original trigger verification](../../src/ergora/campaigns/workflow.py#L740)
-
-A `training_gpu_release` root opts in to observing one original local pool release. Its locator binds the registered Run and raw training attempt to the exact pool session and lease, alongside the original experiment, Workflow, Job and raw request digest. The guarded reader can wait for the matching owner receipt through its original authorized release cutoff. One declared recipient can wake after the original owner release is verified. Release, training result and STOP retain separate evidence. The current pool determines present capacity, and a successor uses its own authorization and consume request. [Read one original managed GPU lease release](../improvement/campaigns.md#read-one-original-managed-gpu-lease-release)
-
-A release task with a declared recipient can set `recover_release_receipt: true` to authorize one separate receipt-only Activity after the original read Activity times out on heartbeat. It verifies the durable owner receipt and original reader cleanup on the same Run under the original read window and STOP fence. History verification requires a valid recovery completion timestamp strictly before the original read deadline. `readback_completion.recovery_history` retains the original timeout event ID and the recovery Activity event IDs. The verified receipt can wake the declared recipient under its original authorization.
-
-For a verified original readback, `readback_completion.timing` shows the available schedule, Worker start and accepted completion event IDs and timestamps. Schedule-to-start and start-to-completion spans use nanoseconds from one Temporal History clock. Missing, malformed or reversed endpoints leave the affected span null. Wake timing uses `recipient.history.timing`. When readback uses receipt recovery or re-observation, the accepted follow-up completion supplies the wake's readiness event. Use the pool receipt for lease release and the native receipt for payload start and cleanup. [Readback and wake timing](../improvement/campaigns.md#authorize-one-local-codex-recipient)
-
-The original read cutoff and Campaign STOP fence govern the reader and publication of its observation. A saved local STOP closes new dependent eligibility and leaves verified result evidence readable, including through original online History after Worker exit. The registered training executor keeps execution control and the original resource owner confirms lease release. [Guarded Campaign readback](../../src/ergora/campaigns/readback.py)
-
-### Native CLI implementer calls
-
-On Linux/WSL2, `run agent run` can use `antigravity-cli` (`agy`) or `deepseek-cli` (`dsh`) for one native implementer call in a trusted workspace. Ergora verifies the original working directory and a successful terminal event for the invocation. Structured calls also validate the Ergora result schema. Antigravity requests its terminal sandbox, and DeepSeek selects its headless `workspace-write` preset. The executable probe reports `authentication: not_checked`. Account access, effective sandbox permissions, actual edits and test results require their own evidence. [Antigravity CLI and DeepSeek CLI](../agents/backends.md#antigravity-cli-and-deepseek-cli)
-
-### One leaf or a native project session
-
-`workflow run-input` explicitly runs one admitted leaf. Supply its prerequisite evidence with the prepared input. The backend validates the requested mode; fixed task MCP, when used, exposes the frozen resource table and records resource reads. Backend admission, delivered bytes, actual reading and model quality are separate observations. [Leaf calls](../definitions/workflows/leaf-calls.md)
-
-Restricted DeepSeek leaves use the DeepSeek Harness SDK. For completed `text-only` Chat Completions leaves, `run graph leaf` verifies `native_usage` against the original native result hash and zero-based assistant event index. It retains the SDK's token fields, including separate input and cache-read counters when supplied. The SDK's identical all-zero counters for omitted and explicit-zero usage appear as `zero_or_unreported`. An invalid optional usage observation can stay unavailable while the accepted leaf result remains readable. Billing and workflow-wide cost have their own evidence. [DeepSeek Harness leaf readback](../agents/deepseek-harness.md#deepseek-harness-read-only-leaf-backend)
-
-An ordinary native project session uses the role's original workspace grants. It freezes the role, repository, selected backend configuration and context at session start. The current persistent native session route uses Codex on Linux/WSL2. Continuation selects the latest stopped parent with its saved native session identity and a stable turn intent. A caller that opts in with `run agent continue --wait-for-slot` waits for the original session slot within the same turn timeout. The CLI and Console read the same receipt by original session, parent and intent. [Project sessions](../operations/services.md#project-native-sessions)
-
-A new ordinary turn supplies the current project revision and records the revision checked at admission. Unrelated binding updates can preserve the frozen session context. An effective change to the selected role, registration or correction policy revokes the original authority, including when the earlier setting is restored. Campaign recipients retain the grant frozen by their original Campaign. [Native session authority](../operations/services.md#project-native-sessions) · [Campaign recipient selection](../improvement/campaigns.md#authorize-one-local-codex-recipient)
-
-A fresh native continuation includes only the session's originally selected memory records that still match valid revisions in the current catalog. A final check before the first durable write leaves the intent unrecorded if the selection changed, the catalog is unavailable or the turn cutoff elapsed. Exact-intent readback keeps the saved inputs, and the native transcript can still carry historical copies. [Native continuation and recalled memory](../agents/deepseek-harness.md#project-native-development-sessions)
-
-|Receipt evidence|What it establishes|
+| Responsibility | Primary code owners |
 |---|---|
-|`dispatch`|`reserved` records the original reservation. `attempted` records dispatch before launching supervision. `accepted` records original supervision under the inherited session lock. A published request without its verified reservation is `incomplete` with `run: null` and keeps the original intent pending. `unrecorded` can race publication.|
-|`native_start`|The native owner observes the actual child. For a Campaign recipient, it verifies exec of the selected Codex payload by that process. `running` checks the saved PID, boot ID and process start ticks. `started` preserves historical launch evidence. `incomplete` reports missing or invalid evidence.|
-|`run` and cleanup|The original run can show a live supervision process, a verified final record or an unknown outcome. Stop request and notification are separate from `execution_stopped`, which confirms the original owner has no remaining execution to reap. Use the same original intent for readback after a lost response.|
+| Transport and UI | [cli.main](../../src/ergora/interfaces/cli.py), [tui](../../src/ergora/interfaces/tui.py), [web.create_app](../../src/ergora/interfaces/web.py), [autopilot_http](../../src/ergora/interfaces/autopilot_http.py), [composition_preview](../../src/ergora/interfaces/composition_preview.py), [console](../../src/ergora/data/console) |
+| Configuration and definitions | [catalog](../../src/ergora/configuration/catalog.py), [bindings](../../src/ergora/configuration/bindings.py), [projects](../../src/ergora/configuration/projects.py), [workflows](../../src/ergora/definitions/workflows.py), [packages](../../src/ergora/definitions/packages.py), [bundles](../../src/ergora/definitions/bundles.py) |
+| Graphs, Autopilot, and runs | [graphs](../../src/ergora/agents/graphs.py), [runs](../../src/ergora/agents/runs.py), [mcp](../../src/ergora/agents/mcp.py), [autopilot.engine](../../src/ergora/autopilot/engine.py), [autopilot._scheduler](../../src/ergora/autopilot/_scheduler.py), [autopilot.handoff](../../src/ergora/autopilot/handoff.py) |
+| Development and review | [development.application](../../src/ergora/development/application.py), [development.runtime](../../src/ergora/development/runtime), [review.packets](../../src/ergora/development/review/packets.py), [review.hotspots](../../src/ergora/development/review/hotspots.py), [issues](../../src/ergora/issues) |
+| Training and campaigns | [training.application](../../src/ergora/training/application.py), [execution_protocol](../../src/ergora/training/execution_protocol.py), [training.cycles](../../src/ergora/training/cycles.py), [campaigns.application](../../src/ergora/campaigns/application.py), [campaigns.workflow](../../src/ergora/campaigns/workflow.py) |
+| Storage, runtime, and ops | [storage](../../src/ergora/storage), [runtime.processes](../../src/ergora/runtime/processes.py), [gpu_pool](../../src/ergora/runtime/gpu_pool.py), [cluster_allocators](../../src/ergora/runtime/cluster_allocators.py), [native](../../src/ergora/native), [operations](../../src/ergora/operations) |
 
-The start receipt's metadata writer runs in a separate thread from the native child's sole reaper, so storage publication can stay pending while cancellation and cleanup proceed. The owner bounds any wait for that writer by the original stop and deadline. A missing receipt leaves the independent dispatch and outcome readable. These records concern the local Agent process. Provider receipt and external training execution have their own evidence. [Continuation reader and session owner](../../src/ergora/agents/runs.py) · [Process owner](../../src/ergora/runtime/processes.py)
+## Current scope vs planned work
 
-## From a development request to a reviewable candidate
+This table separates capabilities shipped in Ergora `0.2.0` from planned work that is not yet delivered.
 
-Choose the formal task route when delivery requires an approved plan, an exact Git candidate and trusted checks. In a composed task definition (`schema_version: 1`), `composition.native` can explicitly select one six-stage instance at `root` or under a supported parent that forwards its task and result. `development.application` checks the registered repository, baseline, permissions, budget and optional issue, memory and Skill snapshots, then prepares and creates the frozen task. Explicit submission uses the composed `schema_version: 1` formal admission envelope (`composition-task-admission`) and `PreparationDAGWorkflow`. The original Temporal run owns these stages. [Formal route selection](../definitions/workflows/compose.md#select-a-composition-on-the-formal-task-page)
+| Area | Shipped in `0.2.0` | Not yet delivered (planned work) |
+|---|---|---|
+| Workflow definitions and packages | 36 bundled presets, immutable `DefinitionLibrary`, offline `workflow lock` and `workflow sync`, frozen manifests, and `plan-revisions`. | Generalized compile-time composition spec for subset specialist selection without hand-authored derived workflows. Declarative black-box tool definitions. |
+| Standalone leaves and reviews | `text-only`, Linux `task-mcp`, and Linux Landlock `readonly-tools` modes. Frozen `--original-evidence` inputs for standalone Antigravity reviewers. Offline Python AST `run review hotspots`. | Local content-addressed storage (CAS) deduplication for review packets. |
+| Autopilot and UI | Sliding-window parallel DAG execution, pluggable checkpoints, bounded HTTP event tail, exact historical specialist coverage, non-authorizing handoffs, TUI, and Obsidian Web Console. | Hash-chained Autopilot control-directory commit log for cross-round selection authority. Durable multi-round outer loop contract. |
+| Formal execution and campaigns | Six-stage Temporal delivery, fixed-check Jobs, managed training, local GPU pool and guard, read-only cluster observation, and durable Temporal campaigns. | General Repeat loops, arbitrary mixed-stage graphs, multiple native six-stage instances per task, and the executable protected human design-approval channel. |
 
-For a prepared, budgeted native task, the Console checks the original preparation and preview digests and reads original creation status before offering first creation. `run development preview` reports this readiness on standard error and preserves its static JSON and exit status. When an original creation is pending, published or uncertain, `task creation` reads that intent by the original task ID. `task preparation` reads the receipt when the original budget blocks publication. The creation owner checks that budget again on explicit publication. [Formal task page](../development/tasks.md#formal-task-page)
+Static definitions, preset counts, backend authentication, and CI checks do not prove model quality, real GPU speedups, or target-host execution behavior. Full native development, `task-mcp`, Landlock `readonly-tools`, and persistent Codex sessions run on Linux/WSL2. Windows supports the native control plane, static definitions, and documented Windows backends. [Supported scope](current.md) · [Windows guide](../install/windows.md) · [Current plan](../PLAN.md)
 
-A budgeted formal task can explicitly set `context.shared_case` for one read-only preparation Agent in `task-mcp` mode. Preparation freezes the exact Markdown and source references in the selected leaf's context resource. Frozen input verification binds the case ID and revision to the Markdown front matter and the digest to the complete bytes. With `require_current: true`, the creation owner rechecks revision, digest and validity under the library lock while saving the first intent. With `false`, first creation uses the valid case frozen during preparation. `task resume-create` replays the saved intent with its original frozen case, including after correction or withdrawal. [Select one shared case for a preparation Agent](../development/preparation.md#select-one-shared-case-for-a-preparation-agent)
+## Short source-reading route
 
-1. **`inventory`** inspects the exact starting Git objects. Frozen inventory specialists supply declared results to their coordinator; the canonical inventory records the trusted sources.
-2. **`plan`** uses that inventory and the selected planning DAG. The original workflow computes the plan receipt digest and waits for **the original owner's approval of that exact request and plan**. `development.application.approve` delivers this decision through the native approval owner. A proposed plan alone grants no work execution.
-3. **`work`** runs approved work units (`work:<unit-id>`), respecting dependency commits, path scopes and concurrency limits. Isolated worktrees and original receipts bind each output to its producer; declared ports supply predecessor artifacts.
-4. **`integrate`** combines the work through the trusted executor and establishes the candidate Git SHA. An Agent's text cannot substitute for this integration result.
-5. **`verify`** runs trusted checks against that candidate. Registered fixed verification freezes its check declaration at task creation and validates the complete check-results report, source binding and process evidence. A model's claim that tests passed is insufficient.
-6. **`review`** collects candidate-bound independent sessions, required/advisory duties and verification material. Success returns `REVIEW_READY` with original evidence. Explicit export obtains the exact candidate for human merge review; merge, push and deployment are separate actions.
-
-If the browser loses the Plan decision ID, the Formal task page can find original local approval records by submitted task and Run. The lookup is read-only. Recovering a prepared intent or reconciling an unknown signal uses the same original decision and explicit confirmation. Read the original Run separately to observe actual acceptance. [Formal task page](../development/tasks.md#formal-task-page)
-
-The [workflow contract](../definitions/workflows/contracts.md) owns detailed graph rules. [Formal recovery](../development/run-and-recover.md) follows the original task and run IDs.
-
-PR/MR review also works without creating a formal development task. `development.review.packets.prepare` captures exact local base/head Git material and requirements; `review.sources.collect` binds supported same-repository platform observations; `review.requests.prepare` freezes reviewer inputs and `report` aggregates actual results. Issue snapshots are optional context. External comments/labels and candidate associations have explicit writeback owners; collecting a review does not approve or merge a remote request.
-
-## Training experiments and evaluation
-
-### Managed training and original evidence
-
-`training.application` previews and registers baselines and runners, prepares experiment manifests, submits original runs, explicitly requests managed execution, reads archives and delivers exact-evidence approval. `training.native` uses dedicated operations and readers. `training.runtime.execution.Execution` checks the original queued run and publishes a single request and launch chain before the executor enters its existing lock, sandbox, runner and archive path. `training.execution_protocol` owns cross-process records, source and context bindings and offline lifecycle reads. Target models, optimizers, datasets, gradients and numerical quality remain the target training project's responsibility.
-
-`training evidence --retained-archive` verifies the local archive of an unsuccessful managed full experiment against its original request, process outcome, gate, archive output and artifact digests. The response preserves the original execution state and reports retained evidence separately from accepted evidence. Baseline references and approval still use the original accepted archive. [Retained archive guide](../training/evidence-and-approval.md#read-a-retained-local-archive-after-unsuccessful-execution)
-
-For a passing managed full archive, the archive step synchronizes its verified primary evidence before reporting success. The original executor then persists a checkpoint bound to the managed attempt, original clock, gate, archive output and evidence digests before calling the original MLflow exporter. Retained readback reports a saved exporter return or local error. A verified checkpoint with no saved tracking outcome remains `unknown`, leaving the external outcome and any retry unresolved. [Durable primary evidence and tracking](../training/evidence-and-approval.md#read-a-retained-local-archive-after-unsuccessful-execution)
-
-With a verified retained archive and an uncertain tracking checkpoint, `training tracking-observe` verifies the independently identified original MLflow Run before reading the selected metric and artifact. A lost reply or early end to a length-delimited response marks the affected observation `unavailable` with `provider_transport_unavailable`. The other selected observation retains its result. Run-binding failures and invalid HTTP framing still refuse the read. The read leaves retry authorization false. [Tracking readback](../training/evidence-and-approval.md#observe-selected-effects-on-the-original-mlflow-run) · [Run binding and effect readers](../../src/ergora/training/runtime/tracking.py#L130)
-
-The managed CPU profile child publishes the raw cProfile capture and its durable checkpoint before rendering or writing derived text. After the original executor is reaped, `training evidence` with `--profile-attempt-sha256` and `--profile-capture-sha256`, or the local HTTP evidence GET with `profile_attempt_sha256` and `profile_capture_sha256`, selects that exact original attempt and capture. The same read-only owner verifies the saved policy, checkpoint and raw bytes, then returns a bounded text window. It returns the original profile receipt when the full archive or screen result pins it. Without a receipt pin, the text can still be derived and the receipt field is null. Missing or changed original capture evidence is refused. [Operator commands](../training/evidence-and-approval.md#read-the-derived-text-from-a-retained-cpu-profile-capture) · [Capture publication](../../src/ergora/training/configuration.py#L871) · [Recovery reader](../../src/ergora/training/runtime/evidence.py#L593)
-
-An optional profile export can fail while the primary result succeeds. The original diagnostic receipt keeps its failure after read-only recovery. The installed CPU controls verified a record-only Campaign read and a separate prebound recipient wake after the guarded Activity verified the successful native result, archive and reap. In the live STOP control, Campaign reaped its reader while the separately owned training executor continued. The stopped Campaign scheduled zero wakes. Scientific comparisons and GPU performance still require their own measured evidence. [Read one managed training full result](../improvement/campaigns.md#read-one-managed-training-full-result) · [Full-result verifier](../../src/ergora/training/runtime/evidence.py#L339)
-
-The local GPU guard resolves the registered executable using the child's actual working directory and PATH before READY and pool admission. If process launch raises an OS error after lease consumption, the original guard checks for an empty child list and can publish stopped evidence for that attempt. The pool independently verifies the guard's proof and assigned devices before accepting the original release. [GPU guard](../../src/ergora/runtime/gpu_guard.py)
-
-An eligible registered local GPU runner can declare `training-guarded-launch-preflight`. Its workload-owned `check_guarded_launch` reads a copy of the effective `argv`, `cwd` and environment, including assigned device order, before pool connection. The wrapper rechecks the original launch authority before connecting to the pool and retains the original clock for the guard. In the local CPU control with simulated inventory, the matching restore role and checkpoint launched once and released the original lease. Wrong role, wrong checkpoint and missing callback refused before any pool request or guard READY. Any external workload still requires the workload owner's trusted registration and authorized CPU probe. [Register a trusted runner](../training/prepare-experiments.md#preview-and-register-a-trusted-runner) · [Guarded runner wrapper](../../src/ergora/training/configuration.py#L1129)
-
-For a reviewed local GPU runner, `training execution PROJECT EXPERIMENT_ID` links `local_gpu_lease` to the raw SHA-256 of the original managed attempt and its resource request. It can read the original open pool or recover the accepted release from its closed journal after a successor takes over. Release requires the original stopped guard proof and the pool's own observation that the assigned devices are clear. Execution outcome, confirmed cleanup, release and current capacity each have their original owner. [Observe the local GPU lease](../training/execution.md#observe-the-local-gpu-lease-of-a-managed-run) · [Read a closed-pool release](../training/execution.md#read-an-original-local-gpu-release-after-pool-closure)
-
-The local pool commits required stop and device evidence within its bounded journal. A fresh release records that required evidence. Live and archived reads preserve `release_ref.owner_decision_clock` when the owner already recorded it. Those UTC and Linux boot-clock values describe the original decision before journal publication. Recovery and later payload starts have their own events. [Pool owner decision clock](../training/execution.md#read-an-original-local-gpu-release-after-pool-closure)
-
-`training.search` freezes a finite candidate package. `training.cycles` authorizes a bounded controller; `training.runtime.worker` executes its supported protocol using the original submission, budget and stop owners. Current consent distinguishes full-accepted execution from bounded screen/profile/no-effect-skip. `training.rounds` links original observations; its index neither executes candidates nor advances the baseline. Resource grants, specialist proposals, experiment execution and evidence approval stay separate. A template's GPU topology or optimization suggestion is not a GPU measurement.
-
-### Trusted evaluation and adoption
-
-`improvement.retrospectives` turns source-bound handoff material into checked Skill, memory or Workflow candidates. `memory` owns revisions, validity, deletion and restore, and optional ReMe mirroring. `evaluation` freezes trusted evaluator files and train, validation and holdout cases, then binds results to exact Skill content. Using a selected suite checks its registered manifest digest. New suite registration, GEPA search and adoption require disjoint splits by canonical JSON input and declared lineage. A suite can pin the evaluator-reported provider, model and cost unit. A missing or different report withholds the grade and retains the original evidence. Provider and billing claims depend on the trusted evaluator's evidence. [Evaluation and adoption](../improvement/skills-and-evaluation.md#skill-candidates-evaluation-and-adoption)
-
-Paired comparison verifies each original full-suite snapshot and case archive locally with zero evaluator calls. It checks case order and splits, the saved requests against the exact Skill and case inputs, and the saved responses against recorded scores, correctness and any pinned evaluator identity. New runs record SHA-256 of the exact request and response bytes. Comparison withholds adoption eligibility if either archive fails verification. Historical records remain inspectable. `skill_adoption.adopt` uses the verified comparison and explicitly moves a revision-checked head. [Original scoring evidence and adoption](../improvement/skills-and-evaluation.md#skill-candidates-evaluation-and-adoption)
-
-Optional GEPA search in `optimization` starts from the registered Skill's exact seed bytes and evaluates visible cases under call, time and reported-cost bounds. A suite with pinned execution identity requires the proposer to use the same cost unit. Ambiguous proposer cost ends the search with incomplete cost coverage. Rollback and later task-context freezing have their own operations. Project-document correction suggestions have their own exact-preview consent and apply owner. Research scheduling and native kernel campaigns retain separate domain lifecycles and capability checks. [Optional GEPA](../improvement/skills-and-evaluation.md#optional-gepa)
-
-## Where each responsibility lives
-
-|Responsibility|Code entry points and contract|
-|---|---|
-|Transport and pages|[cli.main](../../src/ergora/interfaces/cli.py), [web.create_app](../../src/ergora/interfaces/web.py), [route preview](../../src/ergora/interfaces/composition_preview.py), [console assets](../../src/ergora/data/console). Parse requests, call the original admission gates and render domain results.|
-|Configuration|[catalog](../../src/ergora/configuration/catalog.py), [bindings](../../src/ergora/configuration/bindings.py), [projects](../../src/ergora/configuration/projects.py), [registrations](../../src/ergora/configuration/registrations.py). Effective choices, project revisions and one-way native publication.|
-|Reusable assets|[agents](../../src/ergora/definitions/agents.py), [workflows](../../src/ergora/definitions/workflows.py), [bundles](../../src/ergora/definitions/bundles.py), [skills](../../src/ergora/definitions/skills.py). Admission, compilation, immutable content and active Skill heads.|
-|Graph and Agent calls|[graphs](../../src/ergora/agents/graphs.py), [runs](../../src/ergora/agents/runs.py), [native record readers](../../src/ergora/agents/native_sources.py), [invocation](../../src/ergora/agents/invocation.py), [backends](../../src/ergora/agents/backends.py), [MCP](../../src/ergora/agents/mcp.py). Standalone scheduling, route decisions and inspection, original leaf and session records, backend selection and fixed resources.|
-|Development and review|[application](../../src/ergora/development/application.py), [native](../../src/ergora/development/native.py), [runtime](../../src/ergora/development/runtime), [review](../../src/ergora/development/review), [verification](../../src/ergora/development/verification.py). Exact task/candidate decisions and trusted evidence.|
-|External sources|[issue backends](../../src/ergora/issues/backends.py), [snapshots](../../src/ergora/issues/snapshots.py), [writebacks](../../src/ergora/issues/writebacks.py). Platform identity, frozen context and attempted external effects.|
-|Training|[application](../../src/ergora/training/application.py), [execution protocol](../../src/ergora/training/execution_protocol.py), [runtime](../../src/ergora/training/runtime), [cycles](../../src/ergora/training/cycles.py), [rounds](../../src/ergora/training/rounds.py). Original experiments, managed attempt and local lease readback, finite controllers and [archive evidence reads](../../src/ergora/training/runtime/evidence.py).|
-|Campaign operator records|[application](../../src/ergora/campaigns/application.py), [records](../../src/ergora/campaigns/records.py), [workflow](../../src/ergora/campaigns/workflow.py), [readback](../../src/ergora/campaigns/readback.py), [Worker service](../../src/ergora/campaigns/worker_service.py), [recipient](../../src/ergora/campaigns/recipient.py). Original plan, Updates, Worker ownership, History and Job correlation, timed readback and optional wake.|
-|Improvement|[retrospectives](../../src/ergora/improvement/retrospectives.py), [memory](../../src/ergora/improvement/memory.py), [evaluation](../../src/ergora/improvement/evaluation.py), [optimization](../../src/ergora/improvement/optimization.py), [adoption](../../src/ergora/improvement/skill_adoption.py). Generation, evaluation and explicit reuse.|
-|Persistence and live resources|[State](../../src/ergora/storage/state.py), [assets](../../src/ergora/storage/assets.py), [Git material](../../src/ergora/storage/git.py), [processes](../../src/ergora/runtime/processes.py), [budget clock](../../src/ergora/runtime/budget_clock.py), [GPU pool](../../src/ergora/runtime/gpu_pool.py). Durable control records, complete material and owned lifetimes.|
-|Native integration and operations|[resources](../../src/ergora/native/resources.py), [compiler](../../src/ergora/native/compiler.py), [registration](../../src/ergora/native/registration.py), [operations](../../src/ergora/operations). Source identity, isolated integration, diagnostics, services and coordinated backups.|
-
-## Evidence, recovery and current limits
-
-Control-plane SQLite is not the execution ledger: native task/training directories retain original jobs, claims, receipts, archives and runtime history. Exact Git objects, bundle digests, raw-file hashes and record digests have [distinct identity contracts](contracts/identities.md). A changed registration or library head affects new selections; recovery reads the original frozen materials.
-
-State home resolution takes an explicit root such as CLI `--home` first, then `ERGORA_HOME`, then the configured platform data directory from `XDG_DATA_HOME` or Windows `LOCALAPPDATA`. The system user home is the final fallback. [State home resolution](../../src/ergora/storage/state.py)
-
-With writers stopped, `state recovery-scope` discovers a registered local stack's original paths, canonical Git metadata and Temporal SQLite link and payload, including retained sidecars. It identifies alternate Git object directories and linked alternates files, and verifies reachable borrowed history offline. It reads the control database and retained WAL in a verified private copy. An optional original task selector binds its local creation and submission records. After a same-path restore, `--expected` checks the saved scope before services reopen, including an external SQLite payload behind a restored link. [Registered recovery scope](../operations/backup-recovery.md#create-and-verify-the-offline-copy) · [Same-path restore](../operations/backup-recovery.md#restore-on-the-same-platform-at-the-original-paths)
-
-External effects record an attempt before sending. A lost reply remains **unknown** until reconciliation of the original ID/history/receipt; restarting cannot authorize duplicate execution. Budgets retain their original clock and consumed slots across recovery. Cancellation delivery, fences, actual process stopping, durable cleanup, terminal outcome and lease release are separate facts. Each supervised subtree has one reaper; its stopped record follows actual collection, and it cannot spawn after stopping. See [development](execution/development.md) and [training recovery](execution/training.md) before changing these owners.
-
-Local acceptance exercised a stock Codex recipient through the foreground Campaign Worker and original fixed check with a credential-free loopback response substitute. It verified original wake recovery, STOP, expiry and process cleanup. Host isolation and provider adoption have their own evidence. The local GPU pool retains the managed attempt's resource request and accepted release independently of training output. [Current plan](../PLAN.md) · [Local GPU pool](../../src/ergora/runtime/gpu_pool.py)
-
-General Repeat, arbitrary mixed-stage graphs, multiple native six-stage instances and the protected human design-approval channel remain outside the current execution scope. Optional backend modes, ReMe, GEPA, research and ForgeKernel depend on actual integration support and availability. Model quality and GPU gains require corresponding run evidence. Full native development and persistent Codex sessions use Linux/WSL2. Windows has its own control-plane and backend support. Local containers run in the trusted current-user boundary. [Supported scope](current.md) · [Windows guide](../install/windows.md) · [Current plan](../PLAN.md)
-
-## A short source-reading route
-
-1. Start at `interfaces.cli.main` or `interfaces.web.create_app`; follow one domain call.
-2. Read `configuration.catalog`, `bindings` and `registrations` for effective authority and publication.
-3. Follow `definitions.workflows.preview` into `_Compilation` and `DefinitionLibrary`. Read `interfaces.composition_preview` and `agents.graphs` for selected admission, standalone execution and evidence readback.
-4. Trace `development.application` → `development.native` → `PreparationDAGWorkflow` → bundled `DevelopmentWorkflow.run`.
-5. Read `development.runtime.executor.Executor`, `jobs` and `verification`, then `agents.invocation.invoke` and `AgentBackend`.
-6. Compare `training.application.execute`, `runtime.execution.Execution` and `execution_protocol`. Follow archive and local lease reads through their original owners.
-7. Trace the original Campaign from `campaigns.workflow` through `readback` and `recipient` to `agents.runs` and native receipts.
-8. Trace `retrospectives` through trusted `evaluation` and `skill_adoption.adopt` to `development.context` for the next task.
-9. Inspect `storage.state`, `runtime.processes`, `budget_clock` and the relevant recovery guide before editing an owner. [Component protocol](component-change-protocols.md)
-
-Keep this tour focused on relationships and boundaries. Update affected source links and explanations when ownership changes; keep detailed schemas, operational commands and changing acceptance status in their existing owners.
+1. Open [cli.py](../../src/ergora/interfaces/cli.py) or [web.py](../../src/ergora/interfaces/web.py) and follow one transport call into its domain owner.
+2. Read `configuration.catalog`, `configuration.bindings`, and `configuration.registrations` to see effective authority and project revisions.
+3. Follow `definitions.workflows.preview` and `definitions.packages.sync` to inspect compilation, freezing, and offline dependency locks.
+4. Read `agents.graphs`, `agents.runs`, and `agents.mcp` for standalone graphs, leaf execution modes, and original receipts.
+5. Trace `autopilot.engine`, `autopilot._scheduler`, `autopilot.handoff`, and `interfaces.autopilot_http` for Autopilot runs and handoffs.
+6. Follow `development.application` through `development.native`, `PreparationDAGWorkflow`, `development.runtime.executor`, and `development.review.hotspots`.
+7. Compare `training.application`, `training.execution_protocol`, `training.cycles`, `runtime.gpu_pool`, and `runtime.cluster_allocators`.
+8. Trace `campaigns.workflow` (`ErgoraCampaign`) through `campaigns.readback` and `campaigns.recipient` to `agents.runs`.
+9. Read `storage.state`, `runtime.processes`, `runtime.budget_clock`, and the [component change protocols](component-change-protocols.md) before editing any owner.
