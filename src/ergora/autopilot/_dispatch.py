@@ -221,23 +221,8 @@ def _effective_compiled_limit(run: dict[str, Any], path: str) -> int:
     if selected is None:
         return config_limit
     adapter = agent_backends.for_binding({"tool": selected["tool"]})
-    mode = str(selected["mode"])
-    try:
-        adapter.check_prompt_size(mode, config_limit)
-        return config_limit
-    except ValueError:
-        pass
-    low, high = 1, config_limit - 1
-    best = 0
-    while low <= high:
-        mid = (low + high) // 2
-        try:
-            adapter.check_prompt_size(mode, mid)
-            best = mid
-            low = mid + 1
-        except ValueError:
-            high = mid - 1
-    return best
+    transport_limit = adapter.max_prompt_bytes(str(selected["mode"]))
+    return config_limit if transport_limit is None else min(config_limit, transport_limit)
 
 
 def _compiled_prompt_bytes(composition: dict[str, Any], path: str, task: bytes) -> int:

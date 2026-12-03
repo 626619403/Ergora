@@ -23,9 +23,8 @@ from ergora.configuration import catalog as components
 from ergora.configuration import routing as model_routing
 from ergora.configuration import validation as contracts
 from ergora.definitions import agents, bundles, workflows
-from ergora.development import dags
+from ergora.definitions.graph_contracts import RouteBlocked, fixed_check_review
 from ergora.development import native as development_native
-from ergora.development.route_errors import RouteBlocked
 from ergora.improvement import kernel
 from ergora.runtime import action_observations, budget_clock
 from ergora.storage.assets import is_link, publish_directory, write_atomic_bytes
@@ -93,7 +92,7 @@ def _verify_sources(composition, inputs):
 def _fixed_review_context(composition, inputs, manifest_digest):
     from ergora.development.review.requests import task_identity
 
-    selected = dags.fixed_check_review(composition)
+    selected = fixed_check_review(composition)
     if selected is None:
         return None
     _, leaf = selected
@@ -183,7 +182,7 @@ def _fixed_follow_up_binding(composition, selector, selection, max_prompt_bytes,
     if manifest['digest'] != selection.manifest_digest:
         raise ValueError('Fixed review follow-up manifest differs from its exact selection')
     child = manifest['composition']
-    gate = dags.fixed_check_review(child)
+    gate = fixed_check_review(child)
     if gate is None:
         raise ValueError('Fixed review follow-up requires the exact fixed-check review workflow')
     _, leaf = gate
@@ -1667,7 +1666,7 @@ def _graph_inputs(composition, inputs, max_prompt_bytes, *, recoverable=False, l
             raise RouteBlocked(unsupported['path'],
                 'Recoverable graphs support only Agent, Workflow, all-join, choose-agent and the fixed-check review gate')
         if any(node['kind'] == 'verify-fixed-check' for node in composition['instances']):
-            dags.fixed_check_review(composition)
+            fixed_check_review(composition)
     if mode == 'readonly-tools':
         fixed_check = next((node for node in composition['instances'] if node['kind'] == 'verify-fixed-check'), None)
         if fixed_check is not None:
@@ -2474,7 +2473,7 @@ def _read_fixed_follow_up(state, project, parent_receipt, parent_recovery, child
             or recovery['deadline_monotonic_ns'] != parent_recovery['deadline_monotonic_ns']
             or recovery['result_limit'] != invocation_record['result_limit']):
         raise native_sources.ArtifactIdentityError('Saved child receipt differs from the original follow-up authority')
-    fixed = dags.fixed_check_review(composition)
+    fixed = fixed_check_review(composition)
     if fixed is None:
         raise native_sources.ArtifactIdentityError('Original follow-up manifest lacks a fixed-check review pair')
     gate, leaf = fixed

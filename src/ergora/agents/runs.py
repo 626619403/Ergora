@@ -40,8 +40,8 @@ from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.configuration.bindings import validate_binding
 from ergora.definitions.bundles import parse_json
+from ergora.definitions.graph_contracts import fixed_check_review
 from ergora.definitions.workflows import OriginalEvidenceRef
-from ergora.development import dags
 from ergora.runtime import budget_clock, processes
 from ergora.storage.assets import inventory_tree, is_link, publish_directory
 from ergora.storage.state import State, file_lock, now
@@ -235,7 +235,7 @@ def _admit_input(state: State, project_id: str, source: Path, *, backend: str | 
     if input_digest is not None and prepared['digest'] != input_digest:
         raise ValueError('Composition input differs from the explicitly selected digest')
     request = prepared['request']
-    fixed = dags.fixed_check_review(prepared['composition'])
+    fixed = fixed_check_review(prepared['composition'])
     if fixed is not None:
         proof = _fixed_check_proof
         if (not isinstance(proof, dict) or proof.get('status') != 'validated' or proof.get('project') != project_id

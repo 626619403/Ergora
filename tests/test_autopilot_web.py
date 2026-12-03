@@ -558,6 +558,30 @@ def test_autopilot_run_detail_reads_only_the_bounded_event_tail(autopilot_consol
     assert events[-1] == recent_legacy_event
 
 
+def test_autopilot_run_detail_keeps_a_complete_tail_boundary_record(autopilot_console):
+    client, state, _repo = autopilot_console
+    started = client.post("/api/autopilot/runs", json={"config": {
+        "project": "demo", "workflow": "training-flow-map", "goal": "Read a bounded journal",
+    }})
+    assert started.status_code == 200, started.text
+    run_id = started.json()["run_id"]
+    path = state.root / "autopilot" / "runs" / run_id / "events.jsonl"
+    events: list[dict[str, Any]] = [
+        {"seq": seq, "event": "progress", "details": {"text": ""}} for seq in range(2, 5)
+    ]
+    fixed_bytes = sum(len(canonical_json_bytes(event)) + 1 for event in events)
+    width, remainder = divmod(_events._RECENT_EVENT_BYTES - fixed_bytes, len(events))
+    for index, event in enumerate(events):
+        event["details"]["text"] = "x" * (width + (index < remainder))
+    tail = b"".join(canonical_json_bytes(event) + b"\n" for event in events)
+    assert len(tail) == _events._RECENT_EVENT_BYTES
+    path.write_bytes(b'{"seq":1,"event":"start","details":{}}\n' + tail)
+
+    response = client.get(f"/api/autopilot/runs/{run_id}", params={"event_limit": 5})
+    assert response.status_code == 200, response.text
+    assert [event["seq"] for event in response.json()["events"]] == [2, 3, 4]
+
+
 def test_autopilot_http_security_csrf_origin_and_auth_token(autopilot_console, tmp_path: Path):
     client, _state, _repo = autopilot_console
 

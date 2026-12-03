@@ -182,6 +182,23 @@ def test_review_routing_inherits_model_and_effort_only_for_same_backend(review, 
     assert tuple(route[key] for key in ("backend", "model", "effort")) == expected
 
 
+@pytest.mark.parametrize(("tool", "mode", "budget", "expected"), [
+    ("antigravity-cli", "text-only", 189_999, 189_999),
+    ("antigravity-cli", "text-only", 190_000, 190_000),
+    ("antigravity-cli", "text-only", 190_001, 190_000),
+    ("antigravity-cli", "readonly-tools", 240_000, 190_000),
+    ("codex", "task-mcp", 240_000, 240_000),
+])
+def test_effective_prompt_limit_uses_the_selected_route_and_configured_budget(tool, mode, budget, expected):
+    config = {"budget": {"max_prompt_bytes": budget}}
+    run: dict[str, Any] = {"config": config}
+    assert _dispatch._effective_compiled_limit(run, "root/review") == budget
+
+    run["admission"] = {"routes": [{"path": "root/review", "tool": tool, "mode": mode}]}
+    assert _dispatch._effective_compiled_limit(run, "root/review") == expected
+    assert _dispatch._effective_compiled_limit(run, "root/other") == budget
+
+
 @pytest.mark.parametrize(("workflow", "budget", "sizes", "message"), [
     ("training-flow-map", 64_000, (40_000, 40_000), r"root/map: Complete composition prompt exceeds"),
     ("training-optimization", 250_000, (62_000, 62_000, 62_000),

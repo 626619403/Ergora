@@ -339,12 +339,14 @@ def test_export_training_and_development_handoffs_from_accepted_runs(
     assert ho_train["execution_authorized"] is False
     assert ho_train["acceptance"]["source"] == "human_final_accept"
     assert len(ho_train["leaf_receipts"]) == 5
-    assert {item["short_node"] for item in ho_train["leaf_receipts"]} == set(handoff.TRAINING_PREDECESSOR_STAGES)
+    active_stages = [leaf["short_path"] for leaf in train_run["leaves"]]
+    assert [item["short_node"] for item in ho_train["leaf_receipts"]] == active_stages
     for receipt in ho_train["leaf_receipts"]:
         disk_file = state.root / receipt["result_relpath"]
         assert receipt["result_sha256"] == hashlib.sha256(disk_file.read_bytes()).hexdigest()
 
     payload = ho_train["payload"]
+    assert payload["predecessor_stages"] == {"expected": active_stages, "present": active_stages, "missing": []}
     assert payload["execution_authorized"] is False
     assert payload["experiment_draft_scaffold"]["contract_approved"] is False
     assert payload["experiment_draft_scaffold"]["execution"] == {"operation": "full-verify"}
@@ -577,6 +579,11 @@ def test_export_rejects_manifest_tamper_leaf_substitution_and_verdict_forgery(
 
     state_path.write_bytes(orig_state)
     _resign_run_state(state, rid, lambda d: d["leaves"].pop())
+    with pytest.raises(ValueError, match="do not match frozen manifest"):
+        handoff.export_execution_handoff(state, rid, kind="training-experiment")
+
+    state_path.write_bytes(orig_state)
+    _resign_run_state(state, rid, lambda d: d["leaves"].reverse())
     with pytest.raises(ValueError, match="do not match frozen manifest"):
         handoff.export_execution_handoff(state, rid, kind="training-experiment")
 
@@ -1193,6 +1200,18 @@ def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
         handoff.export_execution_handoff(state, subset_rid, kind="training-experiment")
     state_path.write_bytes(orig_bytes)
     valid_ho = handoff.export_execution_handoff(state, subset_rid, kind="training-experiment")
+    active_stages = [leaf["short_path"] for leaf in subset_run["leaves"]]
+    assert set(active_stages) == {
+        "probe/inventory", "specialists/kernels-compile", "design/synthesize", "measurement/review",
+    }
+    assert valid_ho["payload"]["predecessor_stages"] == {
+        "expected": active_stages, "present": active_stages, "missing": [],
+    }
+    receipt_refs = valid_ho["payload"]["predecessor_receipts"]
+    assert set(receipt_refs) == set(active_stages)
+    assert {name: receipt["result_sha256"] for name, receipt in receipt_refs.items()} == {
+        receipt["short_node"]: receipt["result_sha256"] for receipt in valid_ho["leaf_receipts"]
+    }
     inspected = handoff.inspect_handoff(state, subset_rid, valid_ho["handoff_id"])
     assert inspected["handoff_sha256"] == valid_ho["handoff_sha256"]
 

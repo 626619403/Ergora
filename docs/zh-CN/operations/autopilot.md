@@ -181,7 +181,7 @@ CLI 使用以下 `ergora.autopilot.handoff` API。
    - 仅接受已进入验收通过终态的运行（`status == "completed"` 且具备匹配的验收通过 `acceptance_report`）；对 `awaiting_acceptance`、`aborted`、`stopped`、`running` 与 `needs_reconciliation` 均严格 fail-closed 拒收。
    - 重新核验磁盘上的冻结工作流清单，并通过 `agent_runs.inspect_run` 逐一复核每个叶节点磁盘 `result.json` 的真实 SHA-256；任意回执缺失、被篡改或被替换为符号链接时立即拒收。
    - 支持两种显式目标类型，且始终硬锁 **`execution_authorized: false`**：
-     - `kind="training-experiment"`：绑定验收通过的运行 ID、清单 SHA-256、经核验的前驱叶节点回执（`flow/map`、`analysis/design`、`analysis/profile`、`kernel/assess`、`measurement/review`）、候选摘要、工作负载/预算参数以及非授权 `experiment.json` 脚手架（`contract_approved: false`），等待操作者通过 `ergora run training ...` 显式确认并执行（详见[准备精确训练实验](../training/prepare-experiments.md)）。
+     - `training-experiment` 交接绑定验收通过的运行 ID、清单 SHA-256、本次启用的冻结叶节点的已核验回执、候选摘要、工作负载和预算，以及未授权的 `experiment.json` 草案（`contract_approved: false`）。运行的专家组覆盖记录保留明确跳过的组。操作者通过 `ergora run training ...` 准备实验并明确授权执行。[准备精确训练实验](../training/prepare-experiments.md)
      - `kind="development-work"`：绑定验收通过的运行 ID、经核验的规划/契约/审查叶节点回执、仓内相对路径 `allowed_paths`、验收/约束范围及开发任务草稿脚手架，等待操作者通过 `ergora run development ...` 显式准备与确认（详见[准备任务的冻结编排](../development/preparation.md)）。
    - 以原子方式将不可变规范 JSON 交接单及 `handoff_sha256` 写入 `$ERGORA_HOME/autopilot/runs/<run_id>/handoffs/<handoff_id>.json`（可选同步导出到经校验的 `output_dir/handoff.json`）。读取时通过 `list_handoffs` 与 `inspect_handoff` 强制校验路径安全与摘要完整性。
 

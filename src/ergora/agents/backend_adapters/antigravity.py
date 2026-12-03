@@ -592,11 +592,17 @@ class AntigravityBackend(HeadlessCliBackend):
             if not probe.supported:
                 raise ValueError(f"Antigravity CLI readonly-tools mode requires Linux Landlock LSM: {probe.reason}")
 
+    def max_prompt_bytes(self, mode: str) -> int | None:
+        if mode in ("text-only", "readonly-tools"):
+            return _AGY_MAX_RESTRICTED_PROMPT_BYTES
+        return None
+
     def check_prompt_size(self, mode: str, prompt_bytes: int) -> None:
-        if mode in ("text-only", "readonly-tools") and prompt_bytes > _AGY_MAX_RESTRICTED_PROMPT_BYTES:
+        limit = self.max_prompt_bytes(mode)
+        if limit is not None and prompt_bytes > limit:
             raise ValueError(
                 f"Antigravity {mode} compiled prompt is {prompt_bytes:,} UTF-8 bytes, exceeding its "
-                f"{_AGY_MAX_RESTRICTED_PROMPT_BYTES:,}-byte limit. The agy 1.5.22 CLI truncates user text "
+                f"{limit:,}-byte limit. The agy 1.5.22 CLI truncates user text "
                 "at 192,000 bytes after adding native framing. Reduce optional context and reprepare the input "
                 "or explicitly select an authorized backend that can carry the complete input."
             )

@@ -317,15 +317,16 @@ def read_recent_events(run_dir: Path, limit: int) -> list[dict[str, Any]]:
         with os.fdopen(fd, "rb") as stream:
             size = os.fstat(fd).st_size
             offset = max(0, size - _RECENT_EVENT_BYTES)
-            stream.seek(offset)
-            lines = stream.read(size - offset).split(b"\n")
+            start = max(0, offset - 1)
+            stream.seek(start)
+            tail = stream.read(size - start)
     except (OSError, ValueError):
         return []
     if offset:
-        # The byte window may start in the middle of a record.
-        lines = lines[1:]
+        # The preceding byte distinguishes a line boundary from a partial record.
+        tail = tail.partition(b"\n")[2]
     events = []
-    for line in reversed(lines):
+    for line in reversed(tail.split(b"\n")):
         event = _parse_event_line(line)
         if event is None or event.get("run_id", run_dir.name) != run_dir.name:
             continue

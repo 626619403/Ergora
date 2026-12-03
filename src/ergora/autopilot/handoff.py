@@ -31,13 +31,6 @@ from ergora.storage.assets import (
 from ergora.storage.state import State, file_lock, now
 
 HANDOFF_KINDS = frozenset({"training-experiment", "development-work"})
-TRAINING_PREDECESSOR_STAGES = (
-    "flow/map",
-    "analysis/design",
-    "analysis/profile",
-    "kernel/assess",
-    "measurement/review",
-)
 
 EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION = _store.EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION
 EVIDENCE_TRUST_LEVEL_MISSING = _store.EVIDENCE_TRUST_LEVEL_MISSING
@@ -1126,8 +1119,8 @@ def _verify_manifest_leaf_binding(
     if len(expected_nodes) != len(node_set):
         raise ValueError(f"Autopilot run {run_id} contains duplicate leaf paths")
     skipped = skipped_paths or set()
-    if node_set & skipped or (node_set | skipped) != set(manifest_agents):
-        raise ValueError(f"Autopilot run {run_id} leaves do not match frozen manifest agent instances")
+    if expected_nodes != [path for path in manifest_agents if path not in skipped]:
+        raise ValueError(f"Autopilot run {run_id} leaves do not match frozen manifest agent instance order")
     return expected_nodes
 
 
@@ -1234,19 +1227,8 @@ def _build_training_experiment_payload(
     notes: str,
     receipts_sha256: str,
 ) -> dict[str, Any]:
-    by_short = {item["short_node"]: item for item in receipts}
-    predecessor_receipts: dict[str, dict[str, Any]] = {}
-    present_stages: list[str] = []
-    missing_stages: list[str] = []
-    for stage in TRAINING_PREDECESSOR_STAGES:
-        if stage in by_short:
-            predecessor_receipts[stage] = _compact_receipt_ref(by_short[stage])
-            present_stages.append(stage)
-        else:
-            missing_stages.append(stage)
-    for item in receipts:
-        if item["short_node"] not in predecessor_receipts:
-            predecessor_receipts[item["short_node"]] = _compact_receipt_ref(item)
+    expected_stages = [leaf["short_path"] for leaf in run["leaves"]]
+    predecessor_receipts = {item["short_node"]: _compact_receipt_ref(item) for item in receipts}
 
     initial_ctx = run.get("initial_context") or {}
     context_sources = [
@@ -1268,9 +1250,9 @@ def _build_training_experiment_payload(
     return {
         "execution_authorized": False,
         "predecessor_stages": {
-            "expected": list(TRAINING_PREDECESSOR_STAGES),
-            "present": present_stages,
-            "missing": missing_stages,
+            "expected": expected_stages,
+            "present": list(predecessor_receipts),
+            "missing": [stage for stage in expected_stages if stage not in predecessor_receipts],
         },
         "predecessor_receipts": predecessor_receipts,
         "proposed_candidate_summary": {
