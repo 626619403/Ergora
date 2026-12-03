@@ -74,7 +74,285 @@
         "ergora-kernel-assessment",
         "ergora-measurement-review",
         "ergora-training-proposal"
-      ]
+      ],
+      "coverage": {
+        "kind": "generic-base",
+        "active_specialist_leaves": 0,
+        "min_specialists": 0,
+        "recommended_preset": "training-optimization-specialists",
+        "probe_leaf": null,
+        "design_leaf": {
+          "path": "root/analysis/design",
+          "agent_id": "ergora-experiment-designer",
+          "agent_version": "2.1.3",
+          "role": "experiment-planner"
+        },
+        "review_leaf": {
+          "path": "root/measurement/review",
+          "agent_id": "ergora-measurement-reviewer",
+          "agent_version": "2.0.4",
+          "role": "reviewer",
+          "direction_ids": []
+        },
+        "required_leaves": [
+          {
+            "path": "root/flow/map",
+            "agent_id": "ergora-training-flow-analyst",
+            "agent_version": "1.1.1",
+            "role": "performance-analyst",
+            "depends_on": [],
+            "direction_ids": []
+          },
+          {
+            "path": "root/analysis/design",
+            "agent_id": "ergora-experiment-designer",
+            "agent_version": "2.1.3",
+            "role": "experiment-planner",
+            "depends_on": [
+              "root/flow/map"
+            ],
+            "direction_ids": []
+          },
+          {
+            "path": "root/analysis/profile",
+            "agent_id": "ergora-performance-analyst",
+            "agent_version": "2.3.2",
+            "role": "performance-analyst",
+            "depends_on": [
+              "root/flow/map"
+            ],
+            "direction_ids": []
+          },
+          {
+            "path": "root/kernel/assess",
+            "agent_id": "ergora-kernel-designer",
+            "agent_version": "2.2.1",
+            "role": "kernel-tuner",
+            "depends_on": [
+              "root/analysis/design",
+              "root/analysis/profile"
+            ],
+            "direction_ids": []
+          },
+          {
+            "path": "root/measurement/review",
+            "agent_id": "ergora-measurement-reviewer",
+            "agent_version": "2.0.4",
+            "role": "reviewer",
+            "depends_on": [
+              "root/flow/map",
+              "root/analysis/design",
+              "root/analysis/profile",
+              "root/kernel/assess"
+            ],
+            "direction_ids": []
+          }
+        ],
+        "optional_domain_groups": {},
+        "canonical_directions": [
+          "activation-recompute",
+          "cluster-resiliency",
+          "cpu-offloading",
+          "cuda-graphs",
+          "hierarchical-cp",
+          "kernel",
+          "low-precision",
+          "megatron-fsdp",
+          "memory-snapshot",
+          "memory-tuning",
+          "model-verification",
+          "moe-dispatcher",
+          "moe-overlap",
+          "parallelism",
+          "performance-diagnosis",
+          "profiling",
+          "recipe-model",
+          "sequence-packing",
+          "tp-dp-overlap"
+        ]
+      }
+    },
+    "training-optimization-specialists": {
+      "description": "Readonly seven-leaf specialist optimization proposal: runtime probe, four parallel domain screening leaves covering all nineteen canonical directions, cross-domain experiment synthesis, and independent measurement review.",
+      "runtime": "proposal-leaves",
+      "root": "ergora-training-specialist-proposal",
+      "agents": [
+        "ergora-runtime-probe-analyst",
+        "ergora-domain-kernels-compile-analyst",
+        "ergora-domain-moe-comm-analyst",
+        "ergora-domain-parallel-memory-analyst",
+        "ergora-domain-pipeline-schedule-analyst",
+        "ergora-experiment-designer",
+        "ergora-measurement-reviewer"
+      ],
+      "workflows": [
+        "ergora-specialist-probe",
+        "ergora-specialist-fanout",
+        "ergora-specialist-design",
+        "ergora-specialist-measurement-review",
+        "ergora-training-specialist-proposal"
+      ],
+      "coverage": {
+        "kind": "specialist-fanout",
+        "active_specialist_leaves": 4,
+        "min_specialists": 1,
+        "recommended_preset": null,
+        "probe_leaf": {
+          "path": "root/probe/inventory",
+          "agent_id": "ergora-runtime-probe-analyst",
+          "agent_version": "1.0.0",
+          "role": "performance-analyst",
+          "direction_ids": [
+            "profiling",
+            "performance-diagnosis",
+            "memory-snapshot",
+            "sequence-packing"
+          ]
+        },
+        "design_leaf": {
+          "path": "root/design/synthesize",
+          "agent_id": "ergora-experiment-designer",
+          "agent_version": "2.1.3",
+          "role": "experiment-planner"
+        },
+        "review_leaf": {
+          "path": "root/measurement/review",
+          "agent_id": "ergora-measurement-reviewer",
+          "agent_version": "2.0.4",
+          "role": "reviewer",
+          "direction_ids": [
+            "model-verification",
+            "cluster-resiliency"
+          ]
+        },
+        "required_leaves": [
+          {
+            "path": "root/probe/inventory",
+            "agent_id": "ergora-runtime-probe-analyst",
+            "agent_version": "1.0.0",
+            "role": "performance-analyst",
+            "depends_on": [],
+            "direction_ids": [
+              "profiling",
+              "performance-diagnosis",
+              "memory-snapshot",
+              "sequence-packing"
+            ]
+          },
+          {
+            "path": "root/design/synthesize",
+            "agent_id": "ergora-experiment-designer",
+            "agent_version": "2.1.3",
+            "role": "experiment-planner",
+            "depends_on": [
+              "root/probe/inventory",
+              "root/specialists/kernels-compile",
+              "root/specialists/moe-comm",
+              "root/specialists/parallel-memory",
+              "root/specialists/pipeline-schedule"
+            ],
+            "direction_ids": []
+          },
+          {
+            "path": "root/measurement/review",
+            "agent_id": "ergora-measurement-reviewer",
+            "agent_version": "2.0.4",
+            "role": "reviewer",
+            "depends_on": [
+              "root/probe/inventory",
+              "root/specialists/kernels-compile",
+              "root/specialists/moe-comm",
+              "root/specialists/parallel-memory",
+              "root/specialists/pipeline-schedule",
+              "root/design/synthesize"
+            ],
+            "direction_ids": [
+              "model-verification",
+              "cluster-resiliency"
+            ]
+          }
+        ],
+        "optional_domain_groups": {
+          "kernels-compile": {
+            "leaf_path": "root/specialists/kernels-compile",
+            "agent_id": "ergora-domain-kernels-compile-analyst",
+            "agent_version": "1.0.0",
+            "role": "kernel-tuner",
+            "depends_on": [
+              "root/probe/inventory"
+            ],
+            "direction_ids": [
+              "kernel",
+              "cuda-graphs",
+              "low-precision"
+            ]
+          },
+          "moe-comm": {
+            "leaf_path": "root/specialists/moe-comm",
+            "agent_id": "ergora-domain-moe-comm-analyst",
+            "agent_version": "1.0.0",
+            "role": "performance-analyst",
+            "depends_on": [
+              "root/probe/inventory"
+            ],
+            "direction_ids": [
+              "moe-dispatcher",
+              "moe-overlap",
+              "tp-dp-overlap"
+            ]
+          },
+          "parallel-memory": {
+            "leaf_path": "root/specialists/parallel-memory",
+            "agent_id": "ergora-domain-parallel-memory-analyst",
+            "agent_version": "1.0.0",
+            "role": "performance-analyst",
+            "depends_on": [
+              "root/probe/inventory"
+            ],
+            "direction_ids": [
+              "parallelism",
+              "megatron-fsdp",
+              "hierarchical-cp",
+              "activation-recompute",
+              "memory-tuning",
+              "cpu-offloading"
+            ]
+          },
+          "pipeline-schedule": {
+            "leaf_path": "root/specialists/pipeline-schedule",
+            "agent_id": "ergora-domain-pipeline-schedule-analyst",
+            "agent_version": "1.0.0",
+            "role": "performance-analyst",
+            "depends_on": [
+              "root/probe/inventory"
+            ],
+            "direction_ids": [
+              "recipe-model"
+            ]
+          }
+        },
+        "canonical_directions": [
+          "activation-recompute",
+          "cluster-resiliency",
+          "cpu-offloading",
+          "cuda-graphs",
+          "hierarchical-cp",
+          "kernel",
+          "low-precision",
+          "megatron-fsdp",
+          "memory-snapshot",
+          "memory-tuning",
+          "model-verification",
+          "moe-dispatcher",
+          "moe-overlap",
+          "parallelism",
+          "performance-diagnosis",
+          "profiling",
+          "recipe-model",
+          "sequence-packing",
+          "tp-dp-overlap"
+        ]
+      }
     },
     "refactoring": {
       "description": "Behavior-preserving six-stage refactoring with repository-specific style, module ownership and realistic test-seam guidance.",

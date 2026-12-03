@@ -1,0 +1,3 @@
+Read all inherited resources, upstream `probe`, and this complete Skill. Keep this leaf strictly read-only (`write: []`, `shell: false`, `network: []`).
+
+Screen `parallelism`, `megatron-fsdp`, `hierarchical-cp`, `activation-recompute`, `memory-tuning`, and `cpu-offloading`; prune inapplicable directions first from probe evidence. Assign `P1..Pn`; authoritative ref is `producer leaf/run/round + local ID` (`root/specialists/parallel-memory`), preserving `R1..Rn`/`F1..Fn`. Without a line-numbered source view, cite only `file::Symbol` or JSON path. Emit `advisory_blocker_handoffs` (`authority_effect: "none"`).

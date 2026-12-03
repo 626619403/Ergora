@@ -171,6 +171,131 @@ def _format_admission_diagnostic_lines(raw_diags: Any, *, sub: str, max_diagnost
     return lines
 
 
+def _format_admission_coverage_lines(raw_coverage: Any, *, sub: str) -> list[str]:
+    if not isinstance(raw_coverage, dict):
+        return []
+    status = _clean_inline(raw_coverage.get("coverage_status")) or _clean_inline(raw_coverage.get("kind"))
+    if not status:
+        return []
+    active = raw_coverage.get("active_specialist_leaves")
+    total = raw_coverage.get("total_available_specialists")
+    parts = [f"status={status}"]
+    if _is_valid_byte_size(active):
+        if isinstance(total, int) and not isinstance(total, bool) and total > 0:
+            parts.append(f"active_specialists={active}/{total}")
+        else:
+            parts.append(f"active_specialists={active}")
+    selected = raw_coverage.get("selected_groups")
+    if isinstance(selected, list):
+        clean_sel = [label for item in selected if (label := _clean_inline(item))]
+        if clean_sel:
+            parts.append(f"selected={', '.join(clean_sel)}")
+    skipped = raw_coverage.get("skipped_groups")
+    if isinstance(skipped, list):
+        clean_skip = [label for item in skipped if (label := _clean_inline(item))]
+        if clean_skip:
+            parts.append(f"skipped={', '.join(clean_skip)}")
+    recommended = _clean_inline(raw_coverage.get("recommended_preset"))
+    if recommended:
+        parts.append(f"recommended_preset={recommended}")
+    return [f"{sub}Coverage    : {' | '.join(parts)}"]
+
+
+def _format_admission_source_excerpt_lines(
+    context: dict[str, Any] | None,
+    *,
+    sub: str,
+    max_items: int,
+) -> list[str]:
+    if context is None or not isinstance(context.get("source_excerpts"), list):
+        return []
+    items = [item for item in context["source_excerpts"] if isinstance(item, dict) and _clean_inline(item.get("path"))]
+    if not items:
+        return []
+    lines = [f"{sub}Source Excerpts ({len(items)}):"]
+    for item in items[:max_items]:
+        path = _clean_inline(item.get("path"))
+        start = item.get("start_line")
+        end = item.get("end_line")
+        span = f" L{start}-L{end}" if _is_valid_byte_size(start) and _is_valid_byte_size(end) else ""
+        meta = []
+        commit = _clean_inline(item.get("source_commit"))
+        if commit:
+            meta.append(f"commit={commit[:12]}")
+        sha = _clean_inline(item.get("file_sha256"))
+        if sha:
+            meta.append(f"sha256={sha[:12]}")
+        suffix = f" ({', '.join(meta)})" if meta else ""
+        lines.append(f"{sub}  - {path}{span}{suffix}")
+    extra = len(items) - max_items
+    if extra > 0:
+        lines.append(f"{sub}  ... (+{extra} more source excerpts)")
+    return lines
+
+
+def _format_admission_flow_map_lines(raw_reqs: Any, *, sub: str) -> list[str]:
+    if not isinstance(raw_reqs, list):
+        return []
+    items = [item for item in raw_reqs if isinstance(item, dict) and (_clean_inline(item.get("leaf")) or _clean_inline(item.get("short_leaf")))]
+    if not items:
+        return []
+    lines = [f"{sub}FlowMap Requirements ({len(items)}):"]
+    for item in items[:8]:
+        leaf = _clean_inline(item.get("short_leaf")) or _clean_inline(item.get("leaf"))
+        port = _clean_inline(item.get("port")) or "flow"
+        producer = _clean_inline(item.get("producer")) or "none"
+        status = _clean_inline(item.get("status")) or ("satisfied" if item.get("satisfied") else "incompatible")
+        reason = _clean_inline(item.get("reason"))
+        tag = f"{status}: {reason}" if reason and status != "satisfied" else status
+        lines.append(f"{sub}  - {leaf} port={port} producer={producer} [{tag}]")
+    return lines
+
+
+def _format_admission_evidence_trust_lines(raw_trust: Any, *, sub: str) -> list[str]:
+    if not isinstance(raw_trust, dict):
+        return []
+    level = _clean_inline(raw_trust.get("evidence_trust_level"))
+    if not level:
+        return []
+    parts: list[str] = []
+    stage = _clean_inline(raw_trust.get("review_stage"))
+    if stage:
+        parts.append(f"stage={stage}")
+    parts.append(f"level={level}")
+    eligible = raw_trust.get("measured_adoption_eligible")
+    if isinstance(eligible, bool):
+        parts.append(f"measured_adoption_eligible={'yes' if eligible else 'no'}")
+    status = _clean_inline(raw_trust.get("measured_adoption_status"))
+    if status:
+        parts.append(f"status={status}")
+    return [f"{sub}Evidence Trust: {' | '.join(parts)}"]
+
+
+def format_advisory_blocker_lines(raw_blockers: Any, *, indent: str = "", max_items: int = 8) -> list[str]:
+    """Render read-only ``advisory_blocker_handoffs`` entries without altering any authority state."""
+    if not isinstance(raw_blockers, list):
+        return []
+    items = [item for item in raw_blockers if isinstance(item, dict) and _clean_inline(item.get("blocker"))]
+    if not items:
+        return []
+    lines = [f"{indent}Advisory Blockers ({len(items)}) [read-only, authority_effect=none]:"]
+    for item in items[:max_items]:
+        source = _clean_inline(item.get("source")) or "current_round"
+        producer = _clean_inline(item.get("producer_leaf")) or "?"
+        direction = _clean_inline(item.get("suggested_direction")) or "?"
+        blocker = _clean_inline(item.get("blocker"))
+        ev_ref = _clean_inline(item.get("evidence_ref"))
+        rnd = item.get("round")
+        att = item.get("attempt")
+        tag = f"r{rnd} a{att}" if _is_valid_byte_size(rnd) and _is_valid_byte_size(att) else "advisory"
+        suffix = f" (ref={ev_ref})" if ev_ref else ""
+        lines.append(f"{indent}  - [{source} {tag}] {producer} -> {direction}: {blocker}{suffix}")
+    extra = len(items) - max_items
+    if extra > 0:
+        lines.append(f"{indent}  ... (+{extra} more advisory blockers)")
+    return lines
+
+
 def format_admission_lines(
     admission: Any,
     *,
@@ -187,7 +312,11 @@ def format_admission_lines(
     sub = indent + "  "
     body = [
         *_format_admission_header_lines(mode, context, sub=sub, max_context_files=cfg.max_context_files),
+        *_format_admission_coverage_lines(admission.get("coverage"), sub=sub),
+        *_format_admission_source_excerpt_lines(context, sub=sub, max_items=cfg.max_evidence_files),
         *_format_admission_evidence_lines(context, sub=sub, max_evidence_files=cfg.max_evidence_files),
+        *_format_admission_flow_map_lines(admission.get("flow_map_requirements"), sub=sub),
+        *_format_admission_evidence_trust_lines(admission.get("evidence_trust"), sub=sub),
         *_format_admission_route_lines(admission.get("routes"), sub=sub, max_routes=cfg.max_routes),
         *_format_admission_diagnostic_lines(
             admission.get("diagnostics"), sub=sub, max_diagnostics=cfg.max_diagnostics
@@ -262,7 +391,15 @@ def format_run_human(
     stop_reason = _clean_inline(run.get("stop_reason"))
     if stop_reason:
         lines.append(f"  Reason   : {stop_reason}")
+    report = run.get("acceptance_report")
+    if isinstance(report, dict) and _clean_inline(report.get("evidence_trust_level")):
+        stage = _clean_inline(report.get("review_stage")) or "measured-adoption"
+        level = _clean_inline(report.get("evidence_trust_level"))
+        elig = report.get("measured_adoption_eligible")
+        elig_text = "yes" if elig is True else "no" if elig is False else "unknown"
+        lines.append(f"  Trust    : stage={stage} | level={level} | measured_adoption_eligible={elig_text}")
     lines.extend(format_admission_lines(run.get("admission"), indent=""))
+    lines.extend(format_advisory_blocker_lines(run.get("advisory_blocker_handoffs"), indent=""))
     if events:
         seq_note = f" (latest seq #{latest_event_seq})" if latest_event_seq is not None else ""
         lines.append(f"Events{seq_note}:")
@@ -466,6 +603,13 @@ def register_autopilot_parser(commands: Any) -> None:
     decide_cmd.add_argument("action", choices=("approve", "revise", "abort"))
     decide_cmd.add_argument("--note", help="Operator feedback or acceptance note (required for revise)")
     decide_cmd.add_argument("--decision-id", help="Expected pending decision_id to prevent duplicate approvals")
+    decide_cmd.add_argument(
+        "--carryover-blocker",
+        action="append",
+        default=None,
+        metavar="ID",
+        help="Explicitly carry an advisory blocker handoff ID into the next revision round (repeatable)",
+    )
     decide_cmd.add_argument("--no-advance", action="store_true", help="Record decision without auto-resuming")
     _add_stream_arguments(decide_cmd)
 
@@ -658,6 +802,7 @@ def _handle_advance(state: State, args: Any) -> int:
 
 def _handle_decide(state: State, args: Any) -> int:
     on_event = _build_stream_callback(bool(getattr(args, "stream", False)), str(getattr(args, "stream_format", "human")))
+    raw_carryover = getattr(args, "carryover_blocker", None)
     run = engine.decide_run(
         state,
         args.run_id,
@@ -668,8 +813,9 @@ def _handle_decide(state: State, args: Any) -> int:
             auto_advance=not bool(args.no_advance),
             on_event=on_event,
         ),
+        carryover_blockers=list(raw_carryover) if raw_carryover else None,
     )
-    return _emit_json(run)
+    return _emit_json(run, 0 if args.no_advance else _execution_exit_code(run))
 
 
 def handle_autopilot(args: Any) -> int:

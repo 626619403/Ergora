@@ -12,7 +12,7 @@ from typing import Any
 import ergora.agents.backends as agent_backends
 from ergora.agents import native_sources
 from ergora.agents.backend_adapters.antigravity import audit_readonly_tool_step
-from ergora.agents.backend_adapters.base import AgentBackend, Invocation
+from ergora.agents.backend_adapters.base import AgentBackend, Invocation, ReadonlyEvidenceFiles
 from ergora.configuration import bindings as layer_bindings
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
@@ -887,7 +887,8 @@ def invoke(binding: dict, role: str, prompt: str, cwd: Path, output: Path, timeo
            session: dict | None = None, stop_requested=None, record_lifecycle: bool = False,
            deadline: float | None = None, on_start=None, observe_direct_child_start: bool = False,
            launch_prefix: list[str] | None = None, payload_executable: tuple[int, int] | None = None,
-           allow_omitted_response: bool = False, inactivity_timeout: float | None = None) -> dict:
+           allow_omitted_response: bool = False, inactivity_timeout: float | None = None,
+           readonly_evidence_files: ReadonlyEvidenceFiles = ()) -> dict:
     """A successful process is not evidence acceptance; structured consumers validate separately."""
     validate_binding(role, binding, formal=bool(schema))
     backend = agent_backends.for_binding(binding, {"codex": {
@@ -897,6 +898,7 @@ def invoke(binding: dict, role: str, prompt: str, cwd: Path, output: Path, timeo
     else:
         backend.validate_session_configuration(session['configuration'], cwd)
     backend.check_mode(mode)
+    backend.check_readonly_evidence_files(mode, readonly_evidence_files)
     if (mode in ("task-mcp", "workspace-task-mcp")) != (task_mcp is not None):
         raise ValueError("Task MCP mode requires its explicit per-call server configuration")
     protocol = output.with_name(output.name + ".protocol")
@@ -904,7 +906,8 @@ def invoke(binding: dict, role: str, prompt: str, cwd: Path, output: Path, timeo
     (protocol / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
     if schema:
         (protocol / "schema.json").write_text(json.dumps(schema), encoding="utf-8", newline="\n")
-    request = Invocation(role, prompt, cwd, protocol, timeout, schema, mode, task_mcp, session)
+    request = Invocation(role, prompt, cwd, protocol, timeout, schema, mode, task_mcp, session,
+                         readonly_evidence_files=readonly_evidence_files)
     try:
         return _invoke_body(
             binding,

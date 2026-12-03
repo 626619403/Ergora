@@ -1,0 +1,3 @@
+Read all inherited root resources and run `root/probe/inventory` as a strictly read-only runtime and source-flow probe (`write: []`, `shell: false`, `network: []`).
+
+Produce a compact evidence-anchored inventory covering `profiling`, `performance-diagnosis`, `memory-snapshot`, `sequence-packing`, source execution flow (`F1..Fn`), runtime findings (`R1..Rn`), and `requested vs effective` configuration. Authoritative machine references bind `producer leaf/run/round + local ID`. Identify inapplicable domains explicitly so downstream specialists prune them immediately. When real trace, source, or critical-path evidence is absent, deliver the smallest next probe request rather than fabricating proposals.

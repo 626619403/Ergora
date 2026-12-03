@@ -352,6 +352,9 @@ def _register_composition_execution_parsers(operations) -> None:
         operation.add_argument("directory", type=Path)
         operation.add_argument("--input-digest", help="Require this complete input digest before admission")
         operation.add_argument("--mode", choices=("text-only", "readonly-tools", "task-mcp"), default="text-only")
+        operation.add_argument("--original-evidence", action="append", nargs=3, default=[],
+                               metavar=("RUN_ID", "INPUT_SHA256", "RESULT_SHA256"),
+                               help="Read an exact original result with an Antigravity readonly reviewer (repeatable)")
         operation.add_argument("--backend", choices=sorted({tool for choices in agents.CHOICES.values() for tool in choices}),
                                help="Registered Agent backend; unsupported role/mode/configuration fails admission")
         operation.add_argument("--model")
@@ -2220,13 +2223,17 @@ def _composition_preview(args):
         resolve_home(args.home), args.id, args.version, definition_bundles.read_json(args.grant), selection)
 
 
+def _composition_evidence(args) -> tuple[agent_runs.OriginalEvidenceRef, ...]:
+    return tuple(agent_runs.OriginalEvidenceRef(*reference) for reference in args.original_evidence)
+
+
 def _composition_check_input(args) -> dict:
     admission = agent_runs.check_input(
         State(args.home), args.project, args.directory,
         backend=args.backend, model=args.model, effort=args.effort, reason=args.backend_reason, mode=args.mode,
         codex_config=args.codex_config, input_digest=args.input_digest,
         use_project_bindings=args.use_project_bindings, routing_profile=args.routing_profile,
-        allow_provider_switch=args.allow_provider_switch)
+        allow_provider_switch=args.allow_provider_switch, readonly_evidence=_composition_evidence(args))
     return agent_backends.attach_inference_routing(admission, mode=args.mode, codex_config=args.codex_config)
 
 
@@ -2280,7 +2287,7 @@ def _handle_composition(args) -> int:
             backend=args.backend, model=args.model, effort=args.effort, reason=args.backend_reason,
             codex_config=args.codex_config, mode=args.mode, input_digest=args.input_digest,
             use_project_bindings=args.use_project_bindings, routing_profile=args.routing_profile,
-            allow_provider_switch=args.allow_provider_switch),
+            allow_provider_switch=args.allow_provider_switch, readonly_evidence=_composition_evidence(args)),
         "import": lambda: workflow_definitions.import_bundle(State(args.home), args.directory),
         "revise": lambda: workflow_definitions.revise(
             State(args.home), args.id, args.version, args.base_digest, **_definition_revision_options(args)),

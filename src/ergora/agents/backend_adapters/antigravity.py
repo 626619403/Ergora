@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -12,7 +13,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import cast
 
-from ergora.agents.backend_adapters.base import Invocation, restricted_policy
+from ergora.agents.backend_adapters.base import Invocation, ReadonlyEvidenceFiles, restricted_policy
 from ergora.agents.backend_adapters.headless import HeadlessCliBackend, check_headless_cwd, headless_turn, read_events
 from ergora.configuration import catalog as components
 from ergora.runtime import landlock
@@ -30,6 +31,8 @@ _AGY_READONLY_TOOLS_NOTICE = (
 # agy 1.5.22 truncated both restricted modes at 192,000 wrapped user-text bytes
 # in loopback probes. Reserve room for the mode notice and agy's own framing.
 _AGY_MAX_RESTRICTED_PROMPT_BYTES = 190_000
+# Keep the manifest pointer within the framing headroom already reserved above.
+_AGY_MAX_EVIDENCE_NOTICE_BYTES = 512
 _AGY_READONLY_TOOLS_STEP_TYPES = _AGY_TEXT_ONLY_STEP_TYPES | frozenset({"tool"})
 _AGY_READONLY_ALLOWED_TOOLS = frozenset(
     {
@@ -74,6 +77,9 @@ _AGY_ISOLATED_HOME_SETTINGS = json.dumps(
 _AGY_AUTH_FILENAMES = ("antigravity-oauth-token", "installation_id")
 _AGY_AUTH_MAX_BYTES = 1024 * 1024
 _AGY_SCRATCH_PREFIX = "ergora-agy-ro-"
+_AGY_EVIDENCE_SCRATCH_PREFIX = _AGY_SCRATCH_PREFIX + "evidence-"
+_AGY_EVIDENCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}")
+_AGY_EVIDENCE_MANIFEST = "manifest.json"
 _AGY_WORKSPACE_CUSTOMIZATION_DIRS = (".agents", ".agent", "_agents", "_agent")
 _AGY_WORKSPACE_FORBIDDEN_CUSTOMIZATION_ENTRIES = (
     "config.json",
@@ -301,6 +307,34 @@ def _stage_isolated_agy_home(iso_home: Path) -> list[Path]:
         os.close(host_gemini_fd)
 
 
+def _evidence_scratch_prefix(protocol_root: Path) -> str:
+    # Bind the recoverable scratch name to the original invocation directory.
+    owner = protocol_root.stat()
+    return f"{_AGY_EVIDENCE_SCRATCH_PREFIX}{owner.st_dev:x}-{owner.st_ino:x}-"
+
+
+def _stage_readonly_evidence(evidence: Path, files: ReadonlyEvidenceFiles) -> None:
+    os.mkdir(evidence, 0o700)
+    directory = os.open(evidence, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name, content in files:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=directory)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                os.fchmod(stream.fileno(), 0o444)
+        os.fchmod(directory, 0o500)
+    finally:
+        os.close(directory)
+
+
+def _readonly_evidence_notice(evidence: Path) -> str:
+    manifest = json.dumps(str(evidence / _AGY_EVIDENCE_MANIFEST), ensure_ascii=False)
+    notice = f" Read the frozen evidence manifest with read_file at {manifest}. Use it to locate the evidence files."
+    if len(notice.encode("utf-8")) > _AGY_MAX_EVIDENCE_NOTICE_BYTES:
+        raise ValueError("Antigravity readonly-tools evidence path is too long. Use a shorter TMPDIR.")
+    return notice
+
+
 def _resolve_readonly_executable(executable: str, ws_root: Path, protocol_root: Path) -> Path:
     is_bare = os.sep not in executable and not executable.startswith("~")
     if is_bare:
@@ -472,10 +506,22 @@ def _remove_readonly_scratch_dir(
         _rmtree_readonly_scratch(resolved_scratch)
 
 
-def _cleanup_readonly_scratch(protocol_root: Path, cwd: Path | None = None) -> None:
+def _recover_readonly_scratch(workspace: Path, protocol_root: Path, *, has_evidence: bool) -> Path | None:
+    if has_evidence:
+        scratch = workspace.parent
+        if workspace.name == "runtime" and scratch.name.startswith(_evidence_scratch_prefix(protocol_root)):
+            return scratch
+        return None
+    if workspace.name.startswith(_AGY_EVIDENCE_SCRATCH_PREFIX):
+        return None
+    return workspace
+
+
+def _cleanup_readonly_scratch(request: Invocation) -> None:
+    protocol_root = request.protocol.resolve()
     policy_file = protocol_root / "landlock-readonly.json"
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with suppress(OSError, ValueError):
+    with suppress(OSError, ValueError, RecursionError):
         fd = os.open(policy_file, flags)
         try:
             st = os.fstat(fd)
@@ -492,7 +538,11 @@ def _cleanup_readonly_scratch(protocol_root: Path, cwd: Path | None = None) -> N
         saved = json.loads(raw.decode("utf-8"))
         workspace = saved.get("workspace") if isinstance(saved, dict) else None
         if isinstance(workspace, str):
-            _remove_readonly_scratch_dir(Path(workspace), protocol_root, cwd, require_tempdir_parent=True)
+            scratch = _recover_readonly_scratch(
+                Path(workspace), protocol_root, has_evidence=bool(request.readonly_evidence_files),
+            )
+            if scratch is not None:
+                _remove_readonly_scratch_dir(scratch, protocol_root, request.cwd, require_tempdir_parent=True)
 
 
 def _check_readonly_path_boundaries(ws_root: Path, protocol_root: Path, writable_paths: tuple[Path, ...]) -> None:
@@ -550,6 +600,23 @@ class AntigravityBackend(HeadlessCliBackend):
                 "at 192,000 bytes after adding native framing. Reduce optional context and reprepare the input "
                 "or explicitly select an authorized backend that can carry the complete input."
             )
+
+    def check_readonly_evidence_files(self, mode: str, files: ReadonlyEvidenceFiles) -> None:
+        if mode != "readonly-tools" or not files or type(files) is not tuple:
+            super().check_readonly_evidence_files(mode, files)
+            return
+        names: set[str] = set()
+        for entry in files:
+            if not isinstance(entry, tuple) or len(entry) != 2:
+                raise ValueError("Read-only evidence entries require a filename and immutable bytes")
+            name, content = entry
+            if not isinstance(name, str) or not _AGY_EVIDENCE_NAME.fullmatch(name) or not isinstance(content, bytes):
+                raise ValueError("Read-only evidence entries require an ordinary filename and immutable bytes")
+            if name in names:
+                raise ValueError("Read-only evidence filenames must be unique")
+            names.add(name)
+        if _AGY_EVIDENCE_MANIFEST not in names:
+            raise ValueError("Read-only evidence files require manifest.json")
 
     def composition_policy(self, mode: str) -> dict:
         if mode == "readonly-tools":
@@ -717,7 +784,7 @@ class AntigravityBackend(HeadlessCliBackend):
         finally:
             os.close(cwd_fd)
 
-    def _prepare_readonly_tools(self, request: Invocation, agy_argv: list[str]) -> list[str]:
+    def _prepare_readonly_tools(self, request: Invocation, agy_argv: list[str]) -> tuple[list[str], str]:
         self.check_mode("readonly-tools")
         ws_root = _require_real_directory(request.cwd, "readonly-tools working directory")
         protocol_root = _require_real_directory(request.protocol, "readonly-tools protocol directory")
@@ -728,13 +795,15 @@ class AntigravityBackend(HeadlessCliBackend):
             raise ValueError("Antigravity readonly-tools requires a file-backed Landlock launcher module")
         landlock_script = Path(landlock.__file__).resolve()
 
-        scratch = Path(tempfile.mkdtemp(prefix=_AGY_SCRATCH_PREFIX)).resolve()
+        evidence_files = request.readonly_evidence_files
+        prefix = _evidence_scratch_prefix(protocol_root) if evidence_files else _AGY_SCRATCH_PREFIX
+        scratch = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+        evidence = scratch / "evidence" if evidence_files else None
         policy_file = protocol_root / "landlock-readonly.json"
         policy_written = False
+        notice = ""
         try:
             os.chmod(scratch, 0o700)
-            iso_home = scratch / "home"
-            tmp_dir = scratch / "tmp"
             protocol_parent = protocol_root.parent
             overlaps_protocol_parent = protocol_parent != Path("/tmp").resolve() and scratch.parent == protocol_parent
             if (
@@ -744,17 +813,31 @@ class AntigravityBackend(HeadlessCliBackend):
                 or overlaps_protocol_parent
             ):
                 raise ValueError("Antigravity readonly-tools scratch directory must not overlap with the protocol directory")
+            runtime = scratch
+            extra_readonly = [ws_root, resolved_exe]
+            if evidence is not None:
+                runtime = scratch / "runtime"
+                notice = _readonly_evidence_notice(evidence)
+                runtime.mkdir(mode=0o700)
+                extra_readonly.append(evidence)
+            iso_home = runtime / "home"
+            tmp_dir = runtime / "tmp"
             os.mkdir(iso_home, 0o700)
             os.mkdir(tmp_dir, 0o700)
             readonly_auth = _stage_isolated_agy_home(iso_home)
             policy = landlock.build_policy(
                 "landlock-workspace",
-                workspace=scratch,
-                extra_readonly_paths=[ws_root, resolved_exe, *readonly_auth],
+                workspace=runtime,
+                extra_readonly_paths=[*extra_readonly, *readonly_auth],
             )
             _check_readonly_path_boundaries(ws_root, protocol_root, policy.writable_paths)
+            if evidence is not None and any(evidence.is_relative_to(path) for path in policy.writable_paths):
+                raise ValueError("Antigravity readonly-tools evidence cannot be in a writable Landlock directory")
             _write_exclusive_text(policy_file, json.dumps(policy.to_dict(), indent=2, sort_keys=True) + "\n")
             policy_written = True
+            if evidence is not None:
+                # Publish the original cleanup locator before writing evidence.
+                _stage_readonly_evidence(evidence, evidence_files)
         except BaseException:
             _rmtree_readonly_scratch(scratch)
             if policy_written:
@@ -781,11 +864,12 @@ class AntigravityBackend(HeadlessCliBackend):
             str(policy_file),
             "--",
             *isolated_exec,
-        ]
+        ], notice
 
     def command(self, request: Invocation) -> tuple[list[str], str]:
         model, effort = self._model_and_effort()
         self.check_prompt_size(request.mode, len(request.prompt.encode("utf-8")))
+        self.check_readonly_evidence_files(request.mode, request.readonly_evidence_files)
         argv = [self.executable(), "--input-format", "stream-json", "--output-format", "stream-json"]
         prompt = request.prompt
         if request.mode != "readonly-tools":
@@ -799,7 +883,6 @@ class AntigravityBackend(HeadlessCliBackend):
             prompt = f"{notice}\n\n{prompt}"
         elif request.mode == "readonly-tools":
             argv.extend(("--disable-slash-commands", "--settings", _AGY_READONLY_TOOLS_SETTINGS))
-            prompt = f"{_AGY_READONLY_TOOLS_NOTICE}\n\n{prompt}"
         if model is not None:
             argv.append(f"--model={model}")
         if effort is not None:
@@ -807,7 +890,8 @@ class AntigravityBackend(HeadlessCliBackend):
         if request.schema is not None:
             argv.extend(("--json-schema", json.dumps(request.schema)))
         if request.mode == "readonly-tools":
-            argv = self._prepare_readonly_tools(request, argv)
+            argv, evidence_notice = self._prepare_readonly_tools(request, argv)
+            prompt = f"{_AGY_READONLY_TOOLS_NOTICE}{evidence_notice}\n\n{prompt}"
         message = {"event": "user", "message": {"content": prompt}}
         return argv, json.dumps(message, ensure_ascii=False) + "\n"
 
@@ -853,12 +937,12 @@ class AntigravityBackend(HeadlessCliBackend):
         tracked = self._readonly_scratches.pop(protocol_root, None)
         if tracked is not None:
             _remove_readonly_scratch_dir(tracked, protocol_root, request.cwd)
-        _cleanup_readonly_scratch(protocol_root, request.cwd)
+        _cleanup_readonly_scratch(request)
 
     @classmethod
     def _terminal(cls, output: Path, request: Invocation) -> dict:
         if request.mode == "readonly-tools":
-            _cleanup_readonly_scratch(request.protocol.resolve(), request.cwd)
+            _cleanup_readonly_scratch(request)
         events = list(read_events(output))
         opening, terminal = headless_turn(events, "event", "init", "result")
         init = opening.get("init")

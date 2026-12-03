@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -77,18 +78,31 @@ __all__ = [
 ]
 
 
-def _apply_start_overrides(config: dict[str, Any], options: StartOptions) -> dict[str, Any]:
+def _copy_config_for_overrides(config: dict[str, Any]) -> dict[str, Any]:
+    raw_inputs = config["inputs"]
+    inputs_copy: dict[str, Any] = {
+        **raw_inputs,
+        "context_files": list(raw_inputs["context_files"]),
+        "extra": dict(raw_inputs["extra"]),
+    }
+    if "source_excerpts" in raw_inputs:
+        inputs_copy["source_excerpts"] = [dict(item) for item in raw_inputs["source_excerpts"]]
+    if "carryover_blockers" in raw_inputs:
+        inputs_copy["carryover_blockers"] = [dict(item) for item in raw_inputs["carryover_blockers"]]
     merged: dict[str, Any] = {
         **config,
         "budget": dict(config["budget"]),
         "routing": dict(config["routing"]),
         "checkpoints": {k: dict(v) for k, v in config["checkpoints"].items()},
-        "inputs": {
-            **config["inputs"],
-            "context_files": list(config["inputs"]["context_files"]),
-            "extra": dict(config["inputs"]["extra"]),
-        },
+        "inputs": inputs_copy,
     }
+    if "specialist_groups" in config:
+        merged["specialist_groups"] = list(config["specialist_groups"])
+    return merged
+
+
+def _apply_start_overrides(config: dict[str, Any], options: StartOptions) -> dict[str, Any]:
+    merged = _copy_config_for_overrides(config)
     if options.goal is not None:
         merged["goal"] = options.goal
     if options.mode is not None:
@@ -135,8 +149,9 @@ def _apply_runtime_checkpoint_overrides(
     return updated
 
 
-def _resolve_workflow(state: State, workflow_name: str, workflow_version: str | None) -> tuple[str, str, str | None]:
-    preset_map = {item["id"]: item for item in workflow_definitions.presets()}
+def _resolve_workflow(
+    state: State, workflow_name: str, workflow_version: str | None, preset_map: dict[str, dict],
+) -> tuple[str, str, str | None]:
     if workflow_name in preset_map:
         root_ref = preset_map[workflow_name]["root"]
         root_id, root_version = str(root_ref["id"]), str(root_ref["version"])
@@ -190,6 +205,330 @@ def _drive_run(ctx: ExecContext, run_id: str) -> dict[str, Any]:
     return _scheduler.drive_run(ctx, run_id, next_step_override=override)
 
 
+def _validate_coverage_leaf(
+    spec: Any,
+    by_path: dict[str, dict[str, Any]],
+    *,
+    path_key: str = "path",
+    label: str = "coverage leaf",
+) -> str:
+    if not isinstance(spec, dict):
+        raise ValueError(f"Invalid {label} declaration: expected mapping")
+    leaf_path = spec.get(path_key)
+    if not isinstance(leaf_path, str) or not leaf_path.strip():
+        raise ValueError(f"Invalid {label} declaration: missing {path_key}")
+    leaf = by_path.get(leaf_path)
+    if leaf is None:
+        raise ValueError(f"Declared {label} missing from compiled workflow: {leaf_path}")
+    role = spec.get("role")
+    if role is not None and leaf["role"] != role:
+        raise ValueError(f"Declared {label} role mismatch at {leaf_path}: expected {role!r}, got {leaf['role']!r}")
+    ref = leaf.get("ref") or {}
+    agent_id = spec.get("agent_id")
+    if agent_id is not None and ref.get("id") != agent_id:
+        raise ValueError(f"Declared {label} agent_id mismatch at {leaf_path}: expected {agent_id!r}, got {ref.get('id')!r}")
+    agent_ver = spec.get("agent_version")
+    if agent_ver is not None and ref.get("version") != agent_ver:
+        raise ValueError(
+            f"Declared {label} agent_version mismatch at {leaf_path}: expected {agent_ver!r}, got {ref.get('version')!r}"
+        )
+    leaf_deps = set(leaf.get("depends_on") or ())
+    raw_deps = spec.get("depends_on") or ()
+    if not isinstance(raw_deps, list | tuple):
+        raise ValueError(f"Declared {label} depends_on must be a list at {leaf_path}")
+    for dep in raw_deps:
+        if not isinstance(dep, str) or dep not in by_path or dep not in leaf_deps:
+            raise ValueError(f"Declared {label} dependency edge missing at {leaf_path}: {dep!r}")
+    return leaf_path
+
+
+def _validate_role_summary_leaves(raw_coverage: dict[str, Any], by_path: dict[str, dict[str, Any]]) -> None:
+    for key in ("probe_leaf", "design_leaf", "review_leaf"):
+        entry = raw_coverage.get(key)
+        if entry is not None:
+            _validate_coverage_leaf(entry, by_path, label=key)
+
+
+def _validate_required_coverage_leaves(raw_coverage: dict[str, Any], by_path: dict[str, dict[str, Any]]) -> list[str]:
+    required_raw = raw_coverage.get("required_leaves") or ()
+    if not isinstance(required_raw, list | tuple):
+        raise ValueError("Preset coverage required_leaves must be a list")
+    paths: list[str] = []
+    seen: set[str] = set()
+    for item in required_raw:
+        leaf_path = _validate_coverage_leaf(item, by_path, label="required leaf")
+        if leaf_path in seen:
+            raise ValueError(f"Duplicate declared required coverage leaf: {leaf_path}")
+        seen.add(leaf_path)
+        paths.append(leaf_path)
+    return paths
+
+
+def _filter_specialist_leaves(
+    preview_leaves: list[dict[str, Any]],
+    skipped_leaf_paths: list[str],
+) -> list[dict[str, Any]]:
+    if not skipped_leaf_paths:
+        return list(preview_leaves)
+    skipped_set = set(skipped_leaf_paths)
+    kept: list[dict[str, Any]] = []
+    kept_paths: set[str] = set()
+    for leaf in preview_leaves:
+        if leaf["path"] in skipped_set:
+            continue
+        filtered = {
+            **leaf,
+            "depends_on": [dep for dep in leaf.get("depends_on", ()) if dep not in skipped_set],
+        }
+        kept.append(filtered)
+        kept_paths.add(filtered["path"])
+    for leaf in kept:
+        broken = [dep for dep in leaf["depends_on"] if dep not in kept_paths]
+        if broken:
+            raise ValueError(f"Filtered specialist leaf {leaf['path']} has broken dependency edge(s): {', '.join(broken)}")
+    return kept
+
+
+def _select_specialist_groups(
+    optional_groups: dict[str, Any],
+    requested_groups: list[str] | None,
+    min_specialists: int,
+) -> tuple[list[str], list[str]]:
+    if requested_groups is None:
+        return list(optional_groups.keys()), []
+    unknown = [group for group in requested_groups if group not in optional_groups]
+    if unknown:
+        raise ValueError(
+            f"Unknown specialist_groups: {', '.join(unknown)}; available: {', '.join(sorted(optional_groups))}"
+        )
+    if len(requested_groups) < min_specialists:
+        raise ValueError(
+            f"specialist_groups requires at least {min_specialists} domain group(s), got {len(requested_groups)}"
+        )
+    selected_groups = list(requested_groups)
+    selected_set = set(selected_groups)
+    skipped_groups = [group for group in optional_groups if group not in selected_set]
+    return selected_groups, skipped_groups
+
+
+def _admit_specialist_fanout(
+    raw_coverage: dict[str, Any],
+    preview_leaves: list[dict[str, Any]],
+    requested_groups: list[str] | None,
+    root_digest: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, str]]]:
+    by_path = {leaf["path"]: leaf for leaf in preview_leaves}
+    if len(by_path) != len(preview_leaves):
+        raise ValueError("Compiled workflow contains duplicate leaf paths")
+    _validate_role_summary_leaves(raw_coverage, by_path)
+    required_paths = _validate_required_coverage_leaves(raw_coverage, by_path)
+    optional_groups = raw_coverage.get("optional_domain_groups")
+    if not isinstance(optional_groups, dict) or not optional_groups:
+        raise ValueError("specialist-fanout preset coverage requires a non-empty optional_domain_groups mapping")
+    seen_paths = set(required_paths)
+    group_leaf_paths: dict[str, str] = {}
+    for group_id, spec in optional_groups.items():
+        if not isinstance(group_id, str) or not group_id.strip():
+            raise ValueError(f"Invalid optional_domain_groups key: {group_id!r}")
+        leaf_path = _validate_coverage_leaf(spec, by_path, path_key="leaf_path", label=f"domain group {group_id}")
+        if leaf_path in seen_paths:
+            raise ValueError(f"Duplicate leaf path in preset coverage: {leaf_path}")
+        seen_paths.add(leaf_path)
+        group_leaf_paths[group_id] = leaf_path
+    raw_min = raw_coverage.get("min_specialists")
+    if type(raw_min) is not int or not (1 <= raw_min <= len(optional_groups)):
+        raise ValueError(f"Invalid specialist-fanout min_specialists: {raw_min!r}")
+    selected_groups, skipped_groups = _select_specialist_groups(optional_groups, requested_groups, raw_min)
+    skipped_leaf_paths = [group_leaf_paths[group] for group in skipped_groups]
+    effective_leaves = _filter_specialist_leaves(preview_leaves, skipped_leaf_paths)
+    coverage_doc: dict[str, Any] = {
+        "coverage_status": "specialist-fanout",
+        "kind": "specialist-fanout",
+        "root_digest": root_digest,
+        "active_specialist_leaves": len(selected_groups),
+        "total_available_specialists": len(optional_groups),
+        "min_specialists": raw_min,
+        "recommended_preset": raw_coverage.get("recommended_preset"),
+        "selected_groups": selected_groups,
+        "skipped_groups": skipped_groups,
+        "skipped_leaf_paths": skipped_leaf_paths,
+        "declared_leaves": [leaf["path"] for leaf in effective_leaves],
+        "probe_leaf": raw_coverage.get("probe_leaf"),
+        "design_leaf": raw_coverage.get("design_leaf"),
+        "review_leaf": raw_coverage.get("review_leaf"),
+        "canonical_directions": list(raw_coverage.get("canonical_directions") or ()),
+    }
+    return effective_leaves, coverage_doc, []
+
+
+def _admit_generic_base(
+    raw_coverage: dict[str, Any],
+    preview_leaves: list[dict[str, Any]],
+    requested_groups: list[str] | None,
+    root_digest: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, str]]]:
+    by_path = {leaf["path"]: leaf for leaf in preview_leaves}
+    if len(by_path) != len(preview_leaves):
+        raise ValueError("Compiled workflow contains duplicate leaf paths")
+    _validate_role_summary_leaves(raw_coverage, by_path)
+    required_paths = _validate_required_coverage_leaves(raw_coverage, by_path)
+    recommended = raw_coverage.get("recommended_preset")
+    if requested_groups is not None:
+        hint = f" Use preset {recommended!r} instead." if isinstance(recommended, str) and recommended else ""
+        raise ValueError(f"specialist_groups is not supported on generic-base workflow.{hint}")
+    coverage_doc: dict[str, Any] = {
+        "coverage_status": "generic-base",
+        "kind": "generic-base",
+        "root_digest": root_digest,
+        "active_specialist_leaves": 0,
+        "total_available_specialists": 0,
+        "recommended_preset": recommended,
+        "selected_groups": [],
+        "skipped_groups": [],
+        "skipped_leaf_paths": [],
+        "declared_leaves": required_paths,
+        "probe_leaf": raw_coverage.get("probe_leaf"),
+        "design_leaf": raw_coverage.get("design_leaf"),
+        "review_leaf": raw_coverage.get("review_leaf"),
+        "canonical_directions": list(raw_coverage.get("canonical_directions") or ()),
+    }
+    diag: dict[str, str] = {
+        "code": "generic_base_coverage",
+        "severity": "info",
+        "message": "Workflow uses generic-base coverage (active_specialist_leaves=0).",
+    }
+    if isinstance(recommended, str) and recommended.strip():
+        diag["remediation"] = f"Use preset {recommended} for specialist domain fan-out coverage."
+    return list(preview_leaves), coverage_doc, [diag]
+
+
+def _admit_preset_coverage(
+    previewed: dict[str, Any],
+    preview_leaves: list[dict[str, Any]],
+    raw_coverage: dict[str, Any] | None,
+    requested_groups: list[str] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, str]]]:
+    root_digest = str(previewed["root"]["digest"])
+    if raw_coverage is None:
+        if requested_groups is not None:
+            raise ValueError("specialist_groups is only supported on specialist-fanout workflows with declared coverage")
+        coverage_doc: dict[str, Any] = {
+            "coverage_status": "custom-unclassified",
+            "kind": "custom-unclassified",
+            "root_digest": root_digest,
+            "active_specialist_leaves": 0,
+            "total_available_specialists": 0,
+            "recommended_preset": None,
+            "selected_groups": [],
+            "skipped_groups": [],
+            "skipped_leaf_paths": [],
+            "declared_leaves": [],
+            "probe_leaf": None,
+            "design_leaf": None,
+            "review_leaf": None,
+            "canonical_directions": [],
+        }
+        diag = {
+            "code": "workflow_coverage_unclassified",
+            "severity": "info",
+            "message": "Workflow has no preset coverage classification (custom-unclassified; active_specialist_leaves=0).",
+        }
+        return list(preview_leaves), coverage_doc, [diag]
+    kind = raw_coverage.get("kind")
+    if kind == "generic-base":
+        return _admit_generic_base(raw_coverage, preview_leaves, requested_groups, root_digest)
+    if kind == "specialist-fanout":
+        return _admit_specialist_fanout(raw_coverage, preview_leaves, requested_groups, root_digest)
+    raise ValueError(f"Unsupported preset coverage kind: {kind!r}")
+
+
+def _build_flow_map_requirements(
+    leaves: list[dict[str, Any]],
+    initial_context: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    active_paths = {leaf["path"] for leaf in leaves}
+    original_identities, identity_error = _dispatch.extract_flow_map_identities(initial_context)
+    requirements: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, str]] = []
+    for leaf in leaves:
+        port = leaf.get("required_flow_map")
+        if not isinstance(port, str) or not port:
+            continue
+        producer = leaf.get("flow_map_producer")
+        producer_ok = (
+            isinstance(producer, str)
+            and producer in active_paths
+            and producer in set(leaf.get("depends_on") or ())
+        )
+        compatible = producer_ok and original_identities is not None
+        reason = None if compatible else ("unverified-producer" if not producer_ok else identity_error)
+        entry: dict[str, Any] = {
+            "leaf": leaf["path"],
+            "short_leaf": leaf["short_path"],
+            "port": port,
+            "producer": producer if isinstance(producer, str) else None,
+            "compatible": compatible,
+            "satisfied": compatible,
+            "status": "satisfied" if compatible else "incompatible",
+        }
+        if compatible and original_identities is not None:
+            entry["baseline_sha256"] = str(original_identities["baseline"]["raw_sha256"])
+            entry["source_sha256"] = str(original_identities["source"]["source_sha256"])
+        elif reason is not None:
+            entry["reason"] = reason
+            diagnostics.append({
+                "code": "required_flow_map_unsatisfied",
+                "severity": "warning",
+                "message": (
+                    f"Leaf {leaf['path']} cannot satisfy required_flow_map port {port!r} ({reason}); "
+                    "dispatch will fail closed unless the FlowMap contract is satisfied."
+                ),
+                "remediation": (
+                    "Supply inputs.extra.baseline.raw_sha256 and inputs.extra.source.source_sha256 "
+                    "with an upstream FlowMap producer, or use an explicit exploratory preset without required_flow_map."
+                ),
+            })
+        requirements.append(entry)
+    return requirements, diagnostics
+
+
+def _initial_advisory_blockers(config: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_items = config["inputs"].get("carryover_blockers") or ()
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in raw_items:
+        item = _store.build_advisory_blocker_item(
+            producer_leaf=entry["producer_leaf"],
+            attempt=entry["attempt"],
+            round_num=entry["round"],
+            payload=entry,
+            source="carryover",
+        )
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            items.append(item)
+    return items
+
+
+def _admit_evidence_trust(
+    initial_context: dict[str, Any],
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    trust = _store.evaluate_evidence_trust(initial_context)
+    if trust is None:
+        return None, []
+    if trust["tier"] == 1:
+        raise ValueError(f"measured-adoption requires frozen execution evidence: {trust['reason']}")
+    return trust, [{
+        "code": "evidence_operator_attestation_only",
+        "severity": "info",
+        "message": (
+            "Measured-adoption review uses operator-attested evidence only "
+            f"(evidence_trust_level={trust['evidence_trust_level']}, measured_adoption_eligible=false, "
+            f"status={trust['measured_adoption_status']})."
+        ),
+    }]
+
+
 def _build_initial_run_doc(
     run_id: str,
     config: dict[str, Any],
@@ -215,6 +554,7 @@ def _build_initial_run_doc(
         "node_states": _store.initial_node_states(metadata["leaves"]),
         "initial_context": metadata["initial_context"],
         "admission": metadata["admission"],
+        "advisory_blocker_handoffs": metadata["advisory_blocker_handoffs"],
         "feedback_notes": [],
         "decision_history": [],
         "round_history": [],
@@ -237,6 +577,71 @@ def _build_initial_run_doc(
     }
 
 
+def _prepare_start_admission(
+    state: State,
+    config: dict[str, Any],
+    project: dict[str, Any],
+    opts: StartOptions,
+) -> dict[str, Any]:
+    preset_map = workflow_definitions.presets_by_id()
+    root_id, root_version, preset_id = _resolve_workflow(
+        state, config["workflow"], config["workflow_version"], preset_map,
+    )
+    root_doc = workflow_definitions.get(state, root_id, root_version, material=True)
+    definition = root_doc["definition"]
+    grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
+    previewed = workflow_definitions.preview(state.root, root_id, root_version, grant)
+    raw_leaves = _scheduler.extract_leaves(previewed)
+    raw_coverage = workflow_definitions.preset_coverage_for_root(
+        previewed["root"], preset_id=preset_id, catalog=preset_map,
+    )
+    effective_leaves, coverage_doc, coverage_diags = _admit_preset_coverage(
+        previewed, raw_leaves, raw_coverage, config.get("specialist_groups")
+    )
+    routes = _dispatch.preflight_readonly_leaves(project, previewed, effective_leaves, config)
+    base_resolved_checkpoints = _checkpoints.resolve_checkpoint_map(config["checkpoints"], effective_leaves)
+    effective_checkpoints = _apply_runtime_checkpoint_overrides(base_resolved_checkpoints, config, effective_leaves, opts)
+    initial_context = _store.snapshot_initial_context(config, project, evidence_files=opts.evidence_files)
+    evidence_trust, trust_diags = _admit_evidence_trust(initial_context)
+    flow_map_reqs, flow_map_diags = _build_flow_map_requirements(effective_leaves, initial_context)
+    workspace_requested = any(
+        path == "workspace" or path.startswith("workspace/")
+        for leaf in effective_leaves if leaf["readonly_safe"]
+        for path in leaf["permissions"]["read"]
+    )
+    all_diagnostics = [
+        *_dispatch.route_admission_diagnostics(config, routes),
+        *coverage_diags,
+        *flow_map_diags,
+        *trust_diags,
+    ]
+    admission = _store.admission_report(
+        config,
+        initial_context,
+        routes,
+        _store.AdmissionSections(
+            workspace_requested=workspace_requested,
+            diagnostics=all_diagnostics,
+            coverage=coverage_doc,
+            flow_map_requirements=flow_map_reqs,
+            evidence_trust=evidence_trust,
+        ),
+    )
+    return {
+        "root_id": root_id,
+        "root_version": root_version,
+        "preset_id": preset_id,
+        "grant": grant,
+        "previewed": previewed,
+        "leaves": effective_leaves,
+        "checkpoints": effective_checkpoints,
+        "initial_context": initial_context,
+        "admission": admission,
+        "coverage": coverage_doc,
+        "advisory_blocker_handoffs": _initial_advisory_blockers(config),
+    }
+
+
 def start_run(
     state: State,
     *,
@@ -254,25 +659,10 @@ def start_run(
     pinned_workspace = (
         agent_runs.readonly_tools_workspace(project) if config["mode"] == "readonly-tools" else None
     )
-    root_id, root_version, preset_id = _resolve_workflow(state, config["workflow"], config["workflow_version"])
-    root_doc = workflow_definitions.get(state, root_id, root_version, material=True)
-    definition = root_doc["definition"]
-    grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
-    previewed = workflow_definitions.preview(state.root, root_id, root_version, grant)
-    preview_leaves = _scheduler.extract_leaves(previewed)
-    routes = _dispatch.preflight_readonly_leaves(project, previewed, preview_leaves, config)
-    base_resolved_checkpoints = _checkpoints.resolve_checkpoint_map(config["checkpoints"], preview_leaves)
-    effective_checkpoints = _apply_runtime_checkpoint_overrides(base_resolved_checkpoints, config, preview_leaves, opts)
-    initial_context = _store.snapshot_initial_context(config, project, evidence_files=opts.evidence_files)
-    workspace_requested = any(
-        path == "workspace" or path.startswith("workspace/")
-        for leaf in preview_leaves if leaf["readonly_safe"]
-        for path in leaf["permissions"]["read"]
-    )
-    admission = _store.admission_report(
-        config, initial_context, routes, workspace_requested=workspace_requested,
-        route_diagnostics=_dispatch.route_admission_diagnostics(config, routes),
-    )
+    admitted = _prepare_start_admission(state, config, project, opts)
+    root_id, root_version, preset_id = admitted["root_id"], admitted["root_version"], admitted["preset_id"]
+    grant, previewed = admitted["grant"], admitted["previewed"]
+    admission = admitted["admission"]
 
     run_id = uuid.uuid4().hex[:16]
     run_dir = _store.run_dir(state, run_id, create=True)
@@ -281,8 +671,11 @@ def start_run(
         with _store.state_lock(run_dir):
             manifest = workflow_definitions.prepare_manifest(state.root, root_id, root_version, grant, run_dir / "manifest")
             checked = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
-            if (checked["manifest"]["preview_sha256"] != previewed["preview_sha256"]
-                    or checked["digest"] != manifest["digest"]):
+            if (
+                checked["manifest"]["preview_sha256"] != previewed["preview_sha256"]
+                or checked["digest"] != manifest["digest"]
+                or checked["manifest"]["root"]["digest"] != admitted["coverage"]["root_digest"]
+            ):
                 raise ValueError("Frozen Autopilot manifest differs from the admitted preview")
             workflow_meta = {"id": root_id, "version": root_version, "preset": preset_id}
             run = _build_initial_run_doc(
@@ -295,13 +688,15 @@ def start_run(
                     "workflow": workflow_meta,
                     "manifest_digest": checked["digest"],
                     "preview_sha256": checked["manifest"]["preview_sha256"],
-                    "checkpoints": effective_checkpoints,
-                    "leaves": preview_leaves,
-                    "initial_context": initial_context,
+                    "checkpoints": admitted["checkpoints"],
+                    "leaves": admitted["leaves"],
+                    "initial_context": admitted["initial_context"],
                     "admission": admission,
+                    "advisory_blocker_handoffs": admitted["advisory_blocker_handoffs"],
                 },
             )
             _dispatch.check_initial_prompt_capacity(run, checked["composition"])
+            admission["prompt_budgets"] = _dispatch.compute_initial_prompt_budgets(run, checked["composition"])
             _dispatch.verify_run_binding(state, run)
             _events.append_event(
                 run_dir,
@@ -434,12 +829,22 @@ def decide_run(
     run_id: str,
     action: str,
     options: DecisionOptions | None = None,
+    *,
+    carryover_blockers: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Record a human decision (``approve``, ``revise``, or ``abort``) for a paused run."""
     if action not in ("approve", "revise", "abort"):
         raise ValueError("Decision action must be 'approve', 'revise', or 'abort'")
     opts = options or DecisionOptions()
     run_dir, _ = _store.load_run_state(state, run_id)
+    ctx = ExecContext(
+        state,
+        run_dir,
+        opts.leaf_runner,
+        opts.clock,
+        opts.on_event,
+        opts.heartbeat_interval_seconds,
+    )
     with _store.state_lock(run_dir):
         _, run = _store.load_run_state(state, run_id)
         if _checkpoints.expire_if_past_deadline(run_dir, run, opts.clock, on_event=opts.on_event):
@@ -452,17 +857,9 @@ def decide_run(
             raise ValueError(
                 f"Stale or duplicate decision_id {opts.expected_decision_id!r}; current pending is {pending['decision_id']!r}"
             )
-        _checkpoints.apply_decision(run_dir, run, action, opts.note, on_event=opts.on_event)
+        _checkpoints.apply_decision(ctx, run, action, opts.note, carryover_blockers=carryover_blockers)
         persisted = _store.save_run_state(run_dir, run)
     if persisted["status"] == "running" and opts.auto_advance:
-        ctx = ExecContext(
-            state,
-            run_dir,
-            opts.leaf_runner,
-            opts.clock,
-            opts.on_event,
-            opts.heartbeat_interval_seconds,
-        )
         return _drive_run(ctx, run_id)
     return persisted
 

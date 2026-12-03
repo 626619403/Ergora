@@ -237,6 +237,154 @@ function renderAdmissionEvidence(context) {
   );
 }
 
+function renderAdmissionCoverage(admission) {
+  const coverage = admission?.coverage;
+  if (!coverage || typeof coverage !== "object" || Array.isArray(coverage)) return null;
+  const status = cleanText(coverage.coverage_status) || cleanText(coverage.kind);
+  if (!status) return null;
+  const active =
+    typeof coverage.active_specialist_leaves === "number" && Number.isInteger(coverage.active_specialist_leaves)
+      ? coverage.active_specialist_leaves
+      : null;
+  const total =
+    typeof coverage.total_available_specialists === "number" && Number.isInteger(coverage.total_available_specialists)
+      ? coverage.total_available_specialists
+      : null;
+  const selected = Array.isArray(coverage.selected_groups)
+    ? coverage.selected_groups.map((item) => cleanText(item)).filter(Boolean)
+    : [];
+  const skipped = Array.isArray(coverage.skipped_groups)
+    ? coverage.skipped_groups.map((item) => cleanText(item)).filter(Boolean)
+    : [];
+  const recommended = cleanText(coverage.recommended_preset);
+  const statusTone = status === "specialist-fanout" ? "green" : status === "generic-base" ? "amber" : "gray";
+  const badges = [
+    badge(`coverage: ${status}`, statusTone),
+    active !== null
+      ? badge(total && total > 0 ? `specialists: ${active}/${total}` : `specialists: ${active}`, "gray")
+      : null,
+    recommended ? badge(`recommended: ${recommended}`, "gray") : null,
+  ].filter(Boolean);
+  const details = [];
+  if (selected.length) details.push(`selected_groups: ${selected.join(", ")}`);
+  if (skipped.length) details.push(`skipped_groups: ${skipped.join(", ")}`);
+  return node(
+    "div",
+    { className: "autopilot-admission-materials", "data-autopilot-admission-coverage": "1" },
+    node("div", { className: "autopilot-inline-badges" }, ...badges),
+    ...details.map((line) => node("div", { className: "autopilot-meta mono" }, line)),
+  );
+}
+
+function renderAdmissionSourceExcerpts(context) {
+  if (!context || !Array.isArray(context.source_excerpts)) return null;
+  const items = context.source_excerpts
+    .filter((item) => item && typeof item === "object" && !Array.isArray(item) && cleanText(item.path))
+    .slice(0, 24);
+  if (!items.length) return null;
+  return node(
+    "div",
+    { className: "autopilot-admission-materials", "data-autopilot-admission-source-excerpts": "1" },
+    node("div", { className: "autopilot-inline-badges" }, badge(`source_excerpts: ${items.length}`, "gray")),
+    ...items.map((item) => {
+      const pathText = cleanText(item.path);
+      const span =
+        Number.isInteger(item.start_line) && Number.isInteger(item.end_line)
+          ? ` L${item.start_line}-L${item.end_line}`
+          : "";
+      const meta = [];
+      const commit = cleanText(item.source_commit);
+      if (commit) meta.push(`commit=${short(commit)}`);
+      const sha = cleanText(item.file_sha256);
+      if (sha) meta.push(`sha256=${short(sha)}`);
+      return node("div", { className: "autopilot-meta mono" }, `${pathText}${span}${meta.length ? ` (${meta.join(", ")})` : ""}`);
+    }),
+  );
+}
+
+function renderAdmissionFlowMapRequirements(admission) {
+  if (!Array.isArray(admission?.flow_map_requirements)) return null;
+  const items = admission.flow_map_requirements.filter(
+    (item) => item && typeof item === "object" && !Array.isArray(item) && (cleanText(item.leaf) || cleanText(item.short_leaf)),
+  );
+  if (!items.length) return null;
+  return node(
+    "div",
+    { className: "autopilot-admission-materials", "data-autopilot-admission-flow-map": "1" },
+    node("div", { className: "autopilot-inline-badges" }, badge(`flow_map_requirements: ${items.length}`, "gray")),
+    ...items.map((item) => {
+      const leaf = cleanText(item.short_leaf) || cleanText(item.leaf);
+      const port = cleanText(item.port) || "flow";
+      const producer = cleanText(item.producer) || "none";
+      const satisfied = item.satisfied === true && item.compatible !== false;
+      const status = cleanText(item.status) || (satisfied ? "satisfied" : "incompatible");
+      const reason = cleanText(item.reason);
+      const badgeLabel = reason && !satisfied ? `${status}: ${reason}` : status;
+      return node(
+        "div",
+        { className: "autopilot-inline-badges" },
+        badge(badgeLabel, satisfied ? "green" : "red"),
+        node("span", { className: "autopilot-meta mono" }, `${leaf} port=${port} producer=${producer}`),
+      );
+    }),
+  );
+}
+
+function renderAdmissionEvidenceTrust(admission) {
+  const trust = admission?.evidence_trust;
+  if (!trust || typeof trust !== "object" || Array.isArray(trust)) return null;
+  const level = cleanText(trust.evidence_trust_level);
+  if (!level) return null;
+  const stage = cleanText(trust.review_stage);
+  const status = cleanText(trust.measured_adoption_status);
+  const eligible = trust.measured_adoption_eligible === true;
+  const tone = eligible ? "green" : level === "operator_attestation" ? "amber" : "red";
+  return node(
+    "div",
+    { className: "autopilot-admission-materials", "data-autopilot-admission-evidence-trust": "1" },
+    node(
+      "div",
+      { className: "autopilot-inline-badges" },
+      stage ? badge(`stage: ${stage}`, "gray") : null,
+      badge(`evidence_trust: ${level}`, tone),
+      badge(`measured_adoption_eligible: ${eligible ? "yes" : "no"}`, eligible ? "green" : "amber"),
+      status ? badge(`status: ${status}`, "gray") : null,
+    ),
+  );
+}
+
+export function renderAdvisoryBlockersSection(run) {
+  const raw = run?.advisory_blocker_handoffs;
+  if (!Array.isArray(raw)) return null;
+  const items = raw.filter(
+    (item) => item && typeof item === "object" && !Array.isArray(item) && cleanText(item.blocker),
+  );
+  if (!items.length) return null;
+  return node(
+    "div",
+    { className: "autopilot-admission-card", "data-autopilot-advisory-blockers": "1" },
+    node(
+      "div",
+      { className: "autopilot-card-head" },
+      node("strong", {}, `只读阻塞建议投影 / Advisory Blocker Handoffs (${items.length})`),
+      node("div", { className: "autopilot-inline-badges" }, badge("authority_effect: none", "gray")),
+    ),
+    table(
+      ["来源叶 / Producer", "轮次 / Round", "阻塞 / Blocker", "建议方向 / Direction", "证据引用 / Ref"],
+      items.slice(0, 16).map((item) => [
+        node("span", { className: "mono" }, cleanText(item.producer_leaf) || "—"),
+        badge(
+          `${cleanText(item.source) || "current_round"} · r${item.round ?? "?"} a${item.attempt ?? "?"}`,
+          "gray",
+        ),
+        node("span", {}, cleanText(item.blocker)),
+        node("span", {}, cleanText(item.suggested_direction) || "—"),
+        node("span", { className: "mono" }, cleanText(item.evidence_ref) || "—"),
+      ]),
+    ),
+  );
+}
+
 export function renderAdmissionSection(run) {
   const admission = run?.admission;
   if (!admission || typeof admission !== "object" || Array.isArray(admission)) {
@@ -262,7 +410,11 @@ export function renderAdmissionSection(run) {
   ].filter(Boolean);
 
   const materialsNode = renderAdmissionMaterials(context);
+  const coverageNode = renderAdmissionCoverage(admission);
+  const excerptsNode = renderAdmissionSourceExcerpts(context);
   const evidenceNode = renderAdmissionEvidence(context);
+  const flowMapNode = renderAdmissionFlowMapRequirements(admission);
+  const evidenceTrustNode = renderAdmissionEvidenceTrust(admission);
 
   const routesNode = routes.length
     ? node(
@@ -321,7 +473,17 @@ export function renderAdmissionSection(run) {
       )
     : null;
 
-  if (!headerBadges.length && !materialsNode && !evidenceNode && !diagnosticsNode && !routesNode) {
+  if (
+    !headerBadges.length &&
+    !materialsNode &&
+    !coverageNode &&
+    !excerptsNode &&
+    !evidenceNode &&
+    !flowMapNode &&
+    !evidenceTrustNode &&
+    !diagnosticsNode &&
+    !routesNode
+  ) {
     return null;
   }
 
@@ -335,7 +497,11 @@ export function renderAdmissionSection(run) {
       headerBadges.length ? node("div", { className: "autopilot-inline-badges" }, ...headerBadges) : null,
     ),
     materialsNode,
+    coverageNode,
+    excerptsNode,
     evidenceNode,
+    flowMapNode,
+    evidenceTrustNode,
     diagnosticsNode,
     routesNode,
   );
@@ -973,6 +1139,18 @@ function renderDecisionCard(container, expectedScope, run) {
               run.acceptance_report.all_reviews_approved ? "green" : "amber",
             ),
             badge(`Manifest ${short(run.acceptance_report.manifest_digest)}`, "gray"),
+            cleanText(run.acceptance_report.evidence_trust_level)
+              ? badge(
+                  `trust: ${cleanText(run.acceptance_report.evidence_trust_level)}`,
+                  run.acceptance_report.measured_adoption_eligible === true ? "green" : "amber",
+                )
+              : null,
+            typeof run.acceptance_report.measured_adoption_eligible === "boolean"
+              ? badge(
+                  `measured_adoption_eligible: ${run.acceptance_report.measured_adoption_eligible ? "yes" : "no"}`,
+                  run.acceptance_report.measured_adoption_eligible ? "green" : "amber",
+                )
+              : null,
           ),
           Array.isArray(run.acceptance_report.review_verdicts) && run.acceptance_report.review_verdicts.length
             ? node(
@@ -1350,6 +1528,7 @@ function renderRunDetail(container, expectedScope, run) {
     actionControls,
     renderDecisionCard(container, expectedScope, run),
     renderAdmissionSection(run),
+    renderAdvisoryBlockersSection(run),
     checkpointBar,
     node("h3", {}, "工作流叶子节点进度 / Leaf Progress"),
     table(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +96,34 @@ def sync_cursor(run: dict[str, Any]) -> int:
     return cursor
 
 
-def build_acceptance_report(run: dict[str, Any]) -> dict[str, Any]:
+def _select_carryover_blockers(
+    run: dict[str, Any],
+    carryover_ids: Sequence[str] | None,
+) -> list[dict[str, Any]]:
+    current = run.get("advisory_blocker_handoffs")
+    items = [item for item in current if isinstance(item, dict)] if isinstance(current, list) else []
+    if carryover_ids is None:
+        return []
+    requested = [str(item).strip() for item in carryover_ids if isinstance(item, str) and item.strip()]
+    by_id = {str(item.get("id")): item for item in items if isinstance(item.get("id"), str)}
+    unknown = [bid for bid in requested if bid not in by_id]
+    if unknown:
+        raise ValueError(f"Unknown advisory_blocker_handoffs ID(s) for carryover: {', '.join(unknown)}")
+    selected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for bid in requested:
+        if bid in seen:
+            continue
+        seen.add(bid)
+        selected.append({**by_id[bid], "authority_effect": "none", "source": "carryover"})
+    return selected
+
+
+def build_acceptance_report(
+    run: dict[str, Any],
+    *,
+    evidence_trust: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     leaf_rows: list[dict[str, Any]] = []
     review_verdicts: list[dict[str, Any]] = []
     for leaf in run["leaves"]:
@@ -115,7 +143,7 @@ def build_acceptance_report(run: dict[str, Any]) -> dict[str, Any]:
         if leaf["role"] == "reviewer":
             review_verdicts.append({"node": leaf["short_path"], "verdict": nstate["verdict"]})
     all_approved = all(item["verdict"] == "approve" for item in review_verdicts)
-    return {
+    report: dict[str, Any] = {
         "schema_version": 1,
         "run_id": run["run_id"],
         "project": run["project"],
@@ -130,6 +158,14 @@ def build_acceptance_report(run: dict[str, Any]) -> dict[str, Any]:
         "review_verdicts": review_verdicts,
         "leaf_results": leaf_rows,
     }
+    if evidence_trust is not None:
+        report["review_stage"] = evidence_trust["review_stage"]
+        report["evidence_trust_level"] = evidence_trust["evidence_trust_level"]
+        report["verified_by_training_readback"] = bool(evidence_trust["verified_by_training_readback"])
+        report["measured_adoption_eligible"] = bool(evidence_trust["measured_adoption_eligible"])
+        report["measured_adoption_status"] = evidence_trust["measured_adoption_status"]
+        report["evidence_trust"] = dict(evidence_trust)
+    return report
 
 
 def checkpoint_expiry(run: dict[str, Any], clock: ClockFn | None) -> tuple[float | None, str | None]:
@@ -175,27 +211,32 @@ def expire_if_past_deadline(
 
 
 def begin_next_round(
-    run_dir: Path,
+    ctx: ExecContext,
     run: dict[str, Any],
     *,
     source: str,
     note: str,
-    on_event: EventCallback | None = None,
+    carryover_blockers: Sequence[str] | None = None,
 ) -> None:
-    run["round_history"].append({
+    carried = _select_carryover_blockers(run, carryover_blockers)
+    history_entry: dict[str, Any] = {
         "round": run["round"],
         "partial": False,
         "completed_at": now(),
         "node_states": {k: dict(v) for k, v in run["node_states"].items()},
-    })
+    }
+    if run.get("advisory_blocker_handoffs"):
+        history_entry["advisory_blocker_handoffs"] = [dict(item) for item in run["advisory_blocker_handoffs"]]
+    run["round_history"].append(history_entry)
     run["round"] += 1
     run["cursor"] = 0
     run["acceptance_report"] = None
+    run["advisory_blocker_handoffs"] = carried
     run["feedback_notes"].append({"round": run["round"], "source": source, "note": note})
     for nstate in run["node_states"].values():
         _store.reset_node_outcome(nstate)
     _events.append_event(
-        run_dir,
+        ctx.run_dir,
         "round_started",
         {
             "round": run["round"],
@@ -203,17 +244,11 @@ def begin_next_round(
             "source": source,
             "note": note,
         },
-        on_event=on_event,
+        on_event=ctx.on_event,
     )
 
 
-def finish_round_or_loop(
-    run_dir: Path,
-    run: dict[str, Any],
-    clock: ClockFn | None,
-    *,
-    on_event: EventCallback | None = None,
-) -> bool:
+def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> bool:
     """Return True if a new auto-revision round started, else finalize/pause for acceptance."""
     rejected = [
         (leaf, run["node_states"][leaf["path"]])
@@ -222,47 +257,62 @@ def finish_round_or_loop(
     ]
     if rejected and run["round"] < run["config"]["budget"]["max_rounds"]:
         notes = "; ".join(f"{leaf['short_path']}: {nstate.get('summary') or 'request-changes'}" for leaf, nstate in rejected)
-        begin_next_round(run_dir, run, source="independent-reviewer", note=notes, on_event=on_event)
+        begin_next_round(ctx, run, source="independent-reviewer", note=notes)
         return True
-    report = build_acceptance_report(run)
-    run["acceptance_report"] = report
     final_gate = run["checkpoints"].get(profiles.FINAL_ACCEPT_GATE, {"mode": "human", "when": "after"})
-    if final_gate["mode"] == "human" or rejected or not report["all_reviews_approved"]:
-        _pause_final_acceptance(
-            run_dir,
-            run,
-            report,
-            rejected=bool(rejected),
-            clock_and_cb=(clock, on_event),
-        )
+    evidence_trust = _store.evaluate_run_evidence_trust(run)
+    report = build_acceptance_report(run, evidence_trust=evidence_trust)
+    run["acceptance_report"] = report
+    adoption_blocked = evidence_trust is not None and not evidence_trust["measured_adoption_eligible"]
+    if final_gate["mode"] == "human" or rejected or not report["all_reviews_approved"] or adoption_blocked:
+        _pause_final_acceptance(ctx, run, report, rejected=bool(rejected), evidence_trust=evidence_trust)
         return False
     run["status"] = "completed"
     run["pending_decision"] = None
     run["finished_at"] = now()
-    _events.append_event(run_dir, "run_completed", {"round": run["round"], "auto_accepted": True}, on_event=on_event)
+    _events.append_event(ctx.run_dir, "run_completed", {"round": run["round"], "auto_accepted": True}, on_event=ctx.on_event)
     return False
 
 
-def _pause_final_acceptance(
-    run_dir: Path,
+def _final_acceptance_reason_and_options(
     run: dict[str, Any],
     report: dict[str, Any],
     *,
     rejected: bool,
-    clock_and_cb: tuple[ClockFn | None, EventCallback | None],
-) -> None:
-    clock, on_event = clock_and_cb
-    run["status"] = "awaiting_acceptance"
+    evidence_trust: dict[str, Any] | None,
+) -> tuple[str, list[str]]:
+    at_max = run["round"] >= run["config"]["budget"]["max_rounds"]
+    if evidence_trust is not None and not evidence_trust["measured_adoption_eligible"]:
+        reason = (
+            f"Measured-adoption review retained evidence_trust_level={evidence_trust['evidence_trust_level']} "
+            f"(measured_adoption_eligible=false); {evidence_trust['reason']}"
+        )
+        return reason, (["abort"] if at_max else ["revise", "abort"])
     if rejected:
         reason = "Independent review requested changes and max_rounds was reached; operator decision required."
     elif not report["all_reviews_approved"]:
         reason = "Independent review did not emit an explicit approval verdict; operator acceptance required."
     else:
         reason = "All workflow nodes completed; ready for final human acceptance."
-    expires_epoch, expires_iso = checkpoint_expiry(run, clock)
-    options = ["approve", "abort"] if run["round"] >= run["config"]["budget"]["max_rounds"] else ["approve", "revise", "abort"]
+    options = ["approve", "abort"] if at_max else ["approve", "revise", "abort"]
+    return reason, options
+
+
+def _pause_final_acceptance(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    report: dict[str, Any],
+    *,
+    rejected: bool,
+    evidence_trust: dict[str, Any] | None = None,
+) -> None:
+    run["status"] = "awaiting_acceptance"
+    reason, options = _final_acceptance_reason_and_options(
+        run, report, rejected=rejected, evidence_trust=evidence_trust
+    )
+    expires_epoch, expires_iso = checkpoint_expiry(run, ctx.clock)
     decision_id = new_decision_id(run, profiles.FINAL_ACCEPT_GATE, "after")
-    run["pending_decision"] = {
+    pending: dict[str, Any] = {
         "decision_id": decision_id,
         "kind": "final_acceptance",
         "node": profiles.FINAL_ACCEPT_GATE,
@@ -276,8 +326,14 @@ def _pause_final_acceptance(
         "expires_at_epoch": expires_epoch,
         "options": options,
     }
+    if evidence_trust is not None:
+        pending["review_stage"] = evidence_trust["review_stage"]
+        pending["evidence_trust_level"] = evidence_trust["evidence_trust_level"]
+        pending["measured_adoption_eligible"] = bool(evidence_trust["measured_adoption_eligible"])
+        pending["measured_adoption_status"] = evidence_trust["measured_adoption_status"]
+    run["pending_decision"] = pending
     _events.append_event(
-        run_dir,
+        ctx.run_dir,
         "checkpoint_waiting",
         {
             "kind": "final_acceptance",
@@ -290,7 +346,7 @@ def _pause_final_acceptance(
             "options": options,
             "summary": reason,
         },
-        on_event=on_event,
+        on_event=ctx.on_event,
     )
 
 
@@ -411,7 +467,13 @@ def release_pending_checkpoint_if_unblocked(run: dict[str, Any], canonical: str,
         run["pending_decision"] = None
         run["status"] = "running"
         return True
-    if (run.get("acceptance_report") or {}).get("all_reviews_approved"):
+    report = run.get("acceptance_report") or {}
+    evidence_trust = _store.evaluate_run_evidence_trust(run)
+    if report.get("measured_adoption_eligible") is False or (
+        evidence_trust is not None and not evidence_trust["measured_adoption_eligible"]
+    ):
+        return False
+    if report.get("all_reviews_approved"):
         run["pending_decision"] = None
         run["status"] = "running"
         return True
@@ -419,23 +481,35 @@ def release_pending_checkpoint_if_unblocked(run: dict[str, Any], canonical: str,
 
 
 def apply_final_decision(
-    run_dir: Path,
+    ctx: ExecContext,
     run: dict[str, Any],
     action: str,
     note: str | None,
     *,
-    on_event: EventCallback | None = None,
+    carryover_blockers: Sequence[str] | None = None,
 ) -> None:
     if action == "approve":
+        evidence_trust = _store.evaluate_run_evidence_trust(run)
+        if evidence_trust is not None:
+            if not evidence_trust["measured_adoption_eligible"]:
+                raise ValueError(
+                    f"Cannot approve measured-adoption acceptance (tier={evidence_trust['tier']}, "
+                    f"evidence_trust_level={evidence_trust['evidence_trust_level']!r}, "
+                    f"measured_adoption_eligible=false, status={evidence_trust['measured_adoption_status']!r}): "
+                    f"{evidence_trust['reason']}"
+                )
+            if not (run.get("acceptance_report") or {}).get("all_reviews_approved"):
+                raise ValueError("Cannot approve measured-adoption acceptance without independent reviewer approval")
+            run["acceptance_report"] = build_acceptance_report(run, evidence_trust=evidence_trust)
         run["status"] = "completed"
         run["acceptance_note"] = note
         run["pending_decision"] = None
         run["finished_at"] = now()
         _events.append_event(
-            run_dir,
+            ctx.run_dir,
             "run_completed",
             {"round": run["round"], "auto_accepted": False, "note": note},
-            on_event=on_event,
+            on_event=ctx.on_event,
         )
         return
     if note is None:
@@ -444,16 +518,22 @@ def apply_final_decision(
         raise ValueError("Cannot start another revision round: budget.max_rounds reached")
     run["pending_decision"] = None
     run["status"] = "running"
-    begin_next_round(run_dir, run, source="operator-acceptance", note=note, on_event=on_event)
+    begin_next_round(
+        ctx,
+        run,
+        source="operator-acceptance",
+        note=note,
+        carryover_blockers=carryover_blockers,
+    )
 
 
 def apply_node_decision(
-    run_dir: Path,
+    ctx: ExecContext,
     run: dict[str, Any],
     action: str,
     note: str | None,
     *,
-    on_event: EventCallback | None = None,
+    carryover_blockers: Sequence[str] | None = None,
 ) -> None:
     pending = run["pending_decision"]
     target_path = pending["node"]
@@ -477,22 +557,27 @@ def apply_node_decision(
     else:
         if run["round"] >= run["config"]["budget"]["max_rounds"]:
             raise ValueError("Cannot re-run node after revision: budget.max_rounds reached")
-        run["round_history"].append({
+        carried = _select_carryover_blockers(run, carryover_blockers)
+        history_entry: dict[str, Any] = {
             "round": run["round"],
             "partial": True,
             "revised_node": pending["short_node"],
             "completed_at": now(),
             "node_states": {k: dict(v) for k, v in run["node_states"].items()},
-        })
+        }
+        if run.get("advisory_blocker_handoffs"):
+            history_entry["advisory_blocker_handoffs"] = [dict(item) for item in run["advisory_blocker_handoffs"]]
+        run["round_history"].append(history_entry)
         run["round"] += 1
         run["acceptance_report"] = None
+        run["advisory_blocker_handoffs"] = carried
         run["feedback_notes"].append({"round": run["round"], "source": f"operator-revise:{pending['short_node']}", "note": note})
         _store.reset_node_outcome(nstate)
         nstate["before_approved_round"] = run["round"]
         target_idx = next((idx for idx, item in enumerate(run["leaves"]) if item["path"] == target_path), 0)
         run["cursor"] = min(int(run.get("cursor", 0)), target_idx)
         _events.append_event(
-            run_dir,
+            ctx.run_dir,
             "round_started",
             {
                 "round": run["round"],
@@ -500,20 +585,22 @@ def apply_node_decision(
                 "source": f"operator-revise:{pending['short_node']}",
                 "note": note,
             },
-            on_event=on_event,
+            on_event=ctx.on_event,
         )
     run["pending_decision"] = None
     run["status"] = "running"
 
 
 def apply_decision(
-    run_dir: Path,
+    ctx: ExecContext,
     run: dict[str, Any],
     action: str,
     note: str | None,
     *,
-    on_event: EventCallback | None = None,
+    carryover_blockers: Sequence[str] | None = None,
 ) -> None:
+    if carryover_blockers is not None and action != "revise":
+        raise ValueError("carryover_blockers is only supported with action='revise'")
     pending = run["pending_decision"]
     cleaned_note = note.strip() if isinstance(note, str) and note.strip() else None
     history_entry = {
@@ -528,18 +615,23 @@ def apply_decision(
     }
     if action == "abort":
         run["decision_history"].append(history_entry)
-        _events.append_event(run_dir, "decision_recorded", history_entry, on_event=on_event)
+        _events.append_event(ctx.run_dir, "decision_recorded", history_entry, on_event=ctx.on_event)
         run["status"] = "aborted"
         run["stop_reason"] = cleaned_note or "aborted by operator"
         run["pending_decision"] = None
         run["finished_at"] = now()
-        _events.append_event(run_dir, "run_aborted", {"reason": run["stop_reason"], "round": run["round"]}, on_event=on_event)
+        _events.append_event(
+            ctx.run_dir,
+            "run_aborted",
+            {"reason": run["stop_reason"], "round": run["round"]},
+            on_event=ctx.on_event,
+        )
         return
     if pending["kind"] == "workspace_handoff_required":
         raise ValueError("Leaf requires formal workspace authorization; abort autopilot or execute via ergora run development")
     if pending["kind"] == "final_acceptance":
-        apply_final_decision(run_dir, run, action, cleaned_note, on_event=on_event)
+        apply_final_decision(ctx, run, action, cleaned_note, carryover_blockers=carryover_blockers)
     else:
-        apply_node_decision(run_dir, run, action, cleaned_note, on_event=on_event)
+        apply_node_decision(ctx, run, action, cleaned_note, carryover_blockers=carryover_blockers)
     run["decision_history"].append(history_entry)
-    _events.append_event(run_dir, "decision_recorded", history_entry, on_event=on_event)
+    _events.append_event(ctx.run_dir, "decision_recorded", history_entry, on_event=ctx.on_event)

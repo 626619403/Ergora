@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -29,6 +30,7 @@ from fixtures.workflow_support import (
     ref as workflow_ref,
 )
 
+import ergora.agents.graphs as agent_graphs
 import ergora.agents.runs as agent_runs
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
@@ -41,6 +43,116 @@ from ergora.storage.assets import canonical_sha256
 from ergora.storage.state import State
 
 pytestmark = pytest.mark.usefixtures("supported_headless_preflight")
+
+
+_DEMO_BASELINE_SHA = "a" * 64
+_DEMO_SOURCE_SHA = "b" * 64
+_DEMO_FLOW_MAP_RESPONSE = json.dumps(
+    {
+        "schema_version": 1,
+        "kind": "training-flow-map",
+        "baseline_sha256": _DEMO_BASELINE_SHA,
+        "source_sha256": _DEMO_SOURCE_SHA,
+        "map": "Step 1: forward -> backward -> optimizer overlap boundary verified",
+    },
+    sort_keys=True,
+)
+
+
+def test_measured_adoption_rechecks_frozen_evidence_file_bytes():
+    from ergora.autopilot import _store
+
+    extra = {"review_stage": "measured-adoption"}
+    content = "冻结证据\r\n"
+    raw = content.encode("utf-8")
+    evidence = {"name": "evidence.txt", "text": content, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    attested = _store.evaluate_evidence_trust({"extra": extra, "evidence_files": [evidence]})
+    assert attested is not None and attested["tier"] == 2 and attested["measured_adoption_eligible"] is False
+
+    for files in (
+        [{**evidence, "name": "wrong\0name"}],
+        [{**evidence, "size": 0, "text": "", "sha256": hashlib.sha256(b"").hexdigest()}],
+        [{**evidence, "size": len(raw) - 1}],
+        [{**evidence, "text": "Changed content\r\n"}],
+        [{**evidence, "sha256": "0" * 64}],
+        [evidence] * 33,
+    ):
+        missing = _store.evaluate_evidence_trust({"extra": extra, "evidence_files": files})
+        assert missing is not None and missing["tier"] == 1
+
+
+def test_final_checkpoint_rechecks_frozen_evidence_stage(tmp_path: Path):
+    state, repo = _make_project(tmp_path)
+    evidence = repo / "evidence.txt"
+    evidence.write_text("Operator-attested measurement", encoding="utf-8")
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-optimization-specialists",
+            "goal": "Review operator-attested measured results",
+            "specialist_groups": ["kernels-compile"],
+            "auto_accept": True,
+            "inputs": {"extra": {"review_stage": "measured-adoption"}},
+        },
+        options=engine.StartOptions(
+            evidence_files=(evidence,),
+            leaf_runner=lambda _: {"status": "succeeded", "result": {"summary": "ok", "verdict": "approve"}},
+        ),
+    )
+    run_id = run["run_id"]
+    assert run["status"] == "awaiting_acceptance"
+    directory = state.root / "autopilot" / "runs" / run_id
+    run["acceptance_report"]["measured_adoption_eligible"] = True
+    engine._save_run_state(directory, run)
+
+    paused = engine.set_checkpoint(state, run_id, "final_accept", mode="auto")
+    assert paused["status"] == "awaiting_acceptance"
+    assert paused["checkpoint_changes"][-1]["released_paused_checkpoint"] is False
+
+    paused["initial_context"]["extra"].pop("review_stage")
+    pending = paused["pending_decision"]
+    pending["options"].append("approve")
+    engine._save_run_state(directory, paused)
+    with pytest.raises(ValueError, match="disagree on the measured-adoption review stage"):
+        engine.decide_run(
+            state, run_id, "approve", engine.DecisionOptions(expected_decision_id=pending["decision_id"]),
+        )
+    assert engine.inspect_run(state, run_id)["status"] == "awaiting_acceptance"
+
+
+def _install_exploratory_diamond_workflow(state: State, tmp_path: Path) -> str:
+    """Install a 5-leaf exploratory diamond DAG mirroring training-optimization without required_flow_map."""
+    wf_id = "ergora-exploratory-training-dag"
+    if any(item["id"] == wf_id for item in workflow_definitions.definitions(state)):
+        return wf_id
+    workflow_definitions.install_preset(state, "training-optimization")
+    stage = tmp_path / "_exploratory_dag_bundles"
+    analysis_dir = stage / "analysis"
+    workflow_definitions.export(state, "ergora-training-analysis", "2.2.5", analysis_dir)
+    analysis_doc = json.loads((analysis_dir / "workflow.json").read_text(encoding="utf-8"))
+    analysis_doc["id"] = "ergora-exploratory-analysis"
+    for node in analysis_doc["nodes"]:
+        node.pop("required_flow_map", None)
+    (analysis_dir / "workflow.json").write_text(json.dumps(analysis_doc, indent=2) + "\n", encoding="utf-8")
+    imported_analysis = workflow_definitions.import_bundle(state, analysis_dir)
+    analysis_meta = imported_analysis.get("definition") or imported_analysis
+
+    root_dir = stage / "root"
+    workflow_definitions.export(state, "ergora-training-proposal", "4.2.19", root_dir)
+    root_doc = json.loads((root_dir / "workflow.json").read_text(encoding="utf-8"))
+    root_doc["id"] = wf_id
+    for node in root_doc["nodes"]:
+        if node.get("id") == "analysis":
+            node["ref"] = {
+                "kind": "workflow",
+                "id": analysis_meta["id"],
+                "version": analysis_meta["version"],
+                "digest": imported_analysis["digest"],
+            }
+    (root_dir / "workflow.json").write_text(json.dumps(root_doc, indent=2) + "\n", encoding="utf-8")
+    workflow_definitions.import_bundle(state, root_dir)
+    return wf_id
 
 
 def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State, Path]:
@@ -283,10 +395,11 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
 
 def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(tmp_path: Path):
     state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     cfg_path = tmp_path / "opt.yaml"
     cfg_path.write_text(
         "project: demo-proj\n"
-        "workflow: training-optimization\n"
+        f"workflow: {wf}\n"
         "goal: Reduce forward pass latency without losing accuracy\n"
         "budget:\n"
         "  wall_seconds: 600\n"
@@ -361,8 +474,9 @@ def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(
 
 def test_cli_freezes_operator_evidence_for_later_leaf_dispatch(tmp_path: Path, capsys, monkeypatch):
     state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     profile_config = {
-        "project": "demo-proj", "workflow": "training-optimization", "goal": "Review baseline",
+        "project": "demo-proj", "workflow": wf, "goal": "Review baseline",
         "routing": {"backend": "codex", "model": "gpt-6.2-sol", "effort": "max", "allow_provider_switch": True,
                     "backend_reason": "Verify evidence intake with one portable route"},
     }
@@ -496,6 +610,7 @@ def test_operator_evidence_counts_against_complete_leaf_prompt_limit(tmp_path: P
 
 def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(tmp_path: Path):
     state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     now_epoch = [1_700_000_000.0]
 
     def fake_clock() -> float:
@@ -516,7 +631,7 @@ def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Validate mid-DAG checkpoints",
             "auto_accept": True,
             "budget": {"wall_seconds": 300, "checkpoint_ttl_seconds": 60},
@@ -642,10 +757,11 @@ def test_non_readonly_leaf_never_silently_escalates_permissions(tmp_path: Path):
 
 def test_conversational_supervisor_and_cli_and_tui_integration(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     cfg_file = tmp_path / "opt-profile.yaml"
     cfg_file.write_text(
         "project: demo-proj\n"
-        "workflow: training-optimization\n"
+        f"workflow: {wf}\n"
         "human_gates:\n"
         "  - kernel/assess\n"
         "  - final_accept\n",
@@ -665,7 +781,7 @@ def test_conversational_supervisor_and_cli_and_tui_integration(tmp_path: Path, c
     assert json.loads(capsys.readouterr().out) == list_out
 
     assert cli.main(["--home", str(state.root), "workflow", "autopilot", "profile", "show", "opt", "--yaml"]) == 0
-    assert "workflow: training-optimization" in capsys.readouterr().out
+    assert f"workflow: {wf}" in capsys.readouterr().out
 
     # Conversational Supervisor end-to-end (bilingual EN + ZH)
     def ok_runner(req: dict[str, Any]) -> dict[str, Any]:
@@ -814,6 +930,7 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
 
 def test_fail_closed_verdict_revise_flows_paused_auto_release_budget_and_list_resilience(tmp_path: Path):
     state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
 
     # Reviewer omitting verdict must fail closed to unknown & force awaiting_acceptance even when auto_accept=True
     def omitted_verdict_runner(req: dict[str, Any]) -> dict[str, Any]:
@@ -823,7 +940,7 @@ def test_fail_closed_verdict_revise_flows_paused_auto_release_budget_and_list_re
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Verify fail-closed reviewer verdict",
             "auto_accept": True,
         },
@@ -843,7 +960,7 @@ def test_fail_closed_verdict_revise_flows_paused_auto_release_budget_and_list_re
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Test revise & checkpoint unblock",
             "budget": {"wall_seconds": 300, "max_rounds": 2},
             "checkpoints": {
@@ -904,7 +1021,7 @@ def test_fail_closed_verdict_revise_flows_paused_auto_release_budget_and_list_re
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Exhaust budget",
             "budget": {"wall_seconds": 10},
         },
@@ -965,8 +1082,9 @@ def test_tui_resume_reload_readonly_error_cli_advance_and_supervisor_edge_cases(
     assert ro_tui.goal_state.active is None
 
     # CLI advance command + Chinese pause on final_accept (no 前/后) + supervisor auto-unblock
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     cfg_file = tmp_path / "adv.yaml"
-    cfg_file.write_text("project: demo-proj\nworkflow: training-optimization\ngoal: Advance smoke\n", encoding="utf-8")
+    cfg_file.write_text(f"project: demo-proj\nworkflow: {wf}\ngoal: Advance smoke\n", encoding="utf-8")
     assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--human-gate", "flow/map", "--no-advance"]) == 0
     rid = json.loads(capsys.readouterr().out)["run_id"]
     assert cli.main(["--home", str(state.root), "workflow", "autopilot", "advance", rid]) == 0
@@ -1087,6 +1205,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     assert all(item["name"] != "nosaved" for item in profiles.list_profiles(state))
 
     # P1-4 / P2-E: set_checkpoint & stop_run expiry, unapproved final_accept release refusal, final_acceptance revise
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     clock_val = [2_000_000_000.0]
 
     def clock() -> float:
@@ -1099,7 +1218,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Test final_accept guards",
             "budget": {"wall_seconds": 300, "max_rounds": 2, "checkpoint_ttl_seconds": 30},
         },
@@ -1205,7 +1324,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     assert supervisor.load_session(state, "tui-proj-keep")["project"] == "other-proj"
 
     cfg_path = tmp_path / "sup-save.yaml"
-    cfg_path.write_text("project: demo-proj\nworkflow: training-optimization\nhuman_gates:\n  - flow/map\n", encoding="utf-8")
+    cfg_path.write_text(f"project: demo-proj\nworkflow: {wf}\nhuman_gates:\n  - flow/map\n", encoding="utf-8")
     s2 = supervisor.open_session(state, supervisor.OpenSessionOptions(session_id="sup-r3"))
     assert supervisor.handle_message(state, s2["session_id"], f"load config {cfg_path}")["intent"] == "load_config"
     assert supervisor.handle_message(state, s2["session_id"], "save profile saved-from-chat")["intent"] == "save_profile"
@@ -1322,8 +1441,11 @@ with pathlib.Path({str(prompt_log)!r}).open("a", encoding="utf-8") as fh:
 out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
 result = {{
     "summary": "Controlled structured proposal summary",
-    "artifacts": {{"response": {{"root/flow/map": "null", "root/analysis/design": {design_response!r}}}.get(target,
-                               "Controlled evidence for " + target)}},
+    "artifacts": {{"response": {{
+        "root/flow/map": {_DEMO_FLOW_MAP_RESPONSE!r},
+        "root/analysis/design": {design_response!r},
+        "root/kernel/assess": "null",
+    }}.get(target, "Controlled evidence for " + target)}},
 }}
 out_path.write_text(json.dumps(result), encoding="utf-8")
 print(json.dumps({{"type": "turn.started"}}))
@@ -1359,6 +1481,12 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
         "goal": "Verify real subprocess structured result inspection and evidence handoff",
         "auto_accept": True,
         "budget": {"wall_seconds": 60, "leaf_timeout_seconds": 15, "max_rounds": 2},
+        "inputs": {
+            "extra": {
+                "baseline": {"raw_sha256": _DEMO_BASELINE_SHA},
+                "source": {"source_sha256": _DEMO_SOURCE_SHA},
+            },
+        },
         "routing": {
             "backend": "codex",
             "model": "gpt-6.2-sol",
@@ -1394,12 +1522,13 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
     assert "[Response excerpt. Original length " in design["response_excerpt"]
     assert "FULL_DESIGN_RESPONSE_END" not in design["response_excerpt"]
     assert "result.json" not in review_prompt
+    assert "Structured Response Unavailable" in review_prompt
+    assert "Verified Summary: Controlled structured proposal summary" in review_prompt
+    assert "Verified Response (artifacts.response):\nnull" not in review_prompt
     profile_prompt = next(entry["prompt"] for entry in logged_prompts
                           if "Target Leaf: root/analysis/profile" in entry["prompt"])
     assert "FULL_DESIGN_RESPONSE_END" not in profile_prompt
-    assert "Structured Response Unavailable" in profile_prompt
-    assert "Verified Summary: Controlled structured proposal summary" in profile_prompt
-    assert "Verified Response (artifacts.response):\nnull" not in profile_prompt
+    assert _DEMO_FLOW_MAP_RESPONSE in profile_prompt
 
     # Round-1 request-changes -> automatic round-2 retry -> approve over real subprocesses
     review_counter.unlink()
@@ -1457,14 +1586,21 @@ print(json.dumps({{"type": "turn.completed"}}))
         "prompt-capacity": "cannot fit its complete prompt",
         "backend-prompt-capacity": "cannot fit its complete prompt",
     }.get(fault, "cannot verify upstream evidence")
-    with pytest.raises(ValueError, match=f"root/analysis/design.*{reason}.*root/flow/map.*Run {source_id}") as stopped:
-        engine.decide_run(state, run["run_id"], "approve", engine.DecisionOptions(
-            expected_decision_id=run["pending_decision"]["decision_id"],
-        ))
-    if fault == "backend-prompt-capacity":
-        assert "Antigravity text-only compiled prompt" in str(stopped.value)
-        assert "190,000-byte limit" in str(stopped.value)
+    pattern = f"root/analysis/design.*{reason}.*root/flow/map.*Run {source_id}"
+    decision = engine.DecisionOptions(expected_decision_id=run["pending_decision"]["decision_id"])
+    if fault.endswith("capacity"):
+        stopped = engine.decide_run(state, run["run_id"], "approve", decision)
+        assert stopped["status"] == "failed"
+        assert re.search(pattern, stopped["stop_reason"])
+        if fault == "backend-prompt-capacity":
+            assert "Antigravity text-only compiled prompt" in stopped["stop_reason"]
+            assert "190,000-byte limit" in stopped["stop_reason"]
+    else:
+        with pytest.raises(ValueError, match=pattern):
+            engine.decide_run(state, run["run_id"], "approve", decision)
     after = engine.inspect_run(state, run["run_id"])
+    if fault.endswith("capacity"):
+        assert after["status"] == "failed" and after["finished_at"] is not None
     assert after["node_states"]["root/analysis/design"]["attempts"] == 0
     assert after["in_flight_leaves"] == [] and set((run_dir / "inputs").iterdir()) == before_inputs
 
@@ -1947,10 +2083,11 @@ print(json.dumps({{"type": "turn.completed"}}))
     assert engine.inspect_run(state, norm_run["run_id"])["status"] == "stopped"
 
     # 6) r6 P1-2: Concurrent start R1 -> stop -> use profile P2 -> start R2 must NOT clobber R2/P2 when R1 finishes
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     profiles.save_profile(
         state,
         "prof-p2",
-        {"project": "demo-proj", "workflow": "training-optimization", "goal": "Profile P2 goal"},
+        {"project": "demo-proj", "workflow": wf, "goal": "Profile P2 goal"},
     )
     sess2 = supervisor.open_session(
         state,
@@ -2200,6 +2337,7 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
 
 def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
     state, _ = _make_project(tmp_path, "w6-proj")
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
 
     # 1) Verify true parallel execution of analysis/design + analysis/profile via threading.Barrier(2)
     barrier = threading.Barrier(2, timeout=4.0)
@@ -2233,7 +2371,7 @@ def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Verify bounded parallel DAG execution",
             "auto_accept": True,
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -2304,6 +2442,7 @@ def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
 
 def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
     state, _ = _make_project(tmp_path, "w6-proj")
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     wait_seconds = 20.0
 
     # 1) After checkpoint on one parallel sibling settles the other sibling deterministically before pausing
@@ -2326,7 +2465,7 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Settle sibling before pausing at after checkpoint",
             "auto_accept": True,
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -2379,7 +2518,7 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Live STOP during parallel batch",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
         },
@@ -2778,11 +2917,12 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
             return {"status": "succeeded", "result": {"summary": f"{short} ok"}}
         return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
 
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     live_run = engine.start_run(
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Surface live TUI progress",
             "human_gates": ["kernel/assess"],
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -2841,6 +2981,7 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
 
 def test_parallel_sibling_failure_cancels_peer_and_preserves_root_cause(tmp_path: Path):
     state, _ = _make_project(tmp_path, "w6-proj")
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
     barrier = threading.Barrier(2, timeout=4.0)
     peer_cancelled = [False]
 
@@ -2866,7 +3007,7 @@ def test_parallel_sibling_failure_cancels_peer_and_preserves_root_cause(tmp_path
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Cancel healthy peer when sibling fails",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
         },
@@ -2895,9 +3036,11 @@ def test_parallel_lost_parent_partial_promotion_and_tui_live_poller(
         f"""import json, pathlib, sys
 with pathlib.Path({str(starts_file)!r}).open("a", encoding="utf-8") as fh:
     fh.write("1\\n")
-_ = sys.stdin.read()
+prompt = sys.stdin.read()
+target = next((line.split()[2] for line in prompt.splitlines() if line.startswith("Target Leaf: ")), "")
+response = {_DEMO_FLOW_MAP_RESPONSE!r} if target == "root/flow/map" else "ok"
 out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
-out_path.write_text(json.dumps({{"summary": "Promoted parallel leaf", "artifacts": {{"response": "ok"}}}}), encoding="utf-8")
+out_path.write_text(json.dumps({{"summary": "Promoted parallel leaf", "artifacts": {{"response": response}}}}), encoding="utf-8")
 print(json.dumps({{"type": "turn.completed"}}))
 """,
     )
@@ -2913,6 +3056,12 @@ print(json.dumps({{"type": "turn.completed"}}))
             "goal": "Parallel lost-parent partial promotion",
             "human_gates": ["kernel/assess"],
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+            "inputs": {
+                "extra": {
+                    "baseline": {"raw_sha256": _DEMO_BASELINE_SHA},
+                    "source": {"source_sha256": _DEMO_SOURCE_SHA},
+                },
+            },
             "routing": {
                 "backend": "codex",
                 "model": "gpt-6.2-sol",
@@ -3005,6 +3154,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ):
     state, _ = _make_project(tmp_path, "w6-proj")
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
 
     # P1-2: Pre-Wave-6 schema_version=1 state (no dependency_graph_version, no max_concurrency, empty depends_on)
     # must resume strictly serially in original leaf order.
@@ -3012,7 +3162,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Legacy serial resume",
             "auto_accept": True,
         },
@@ -3053,7 +3203,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Recover after parallel needs_reconciliation",
             "auto_accept": True,
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -3112,7 +3262,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
         state,
         raw_config={
             "project": "w6-proj",
-            "workflow": "training-optimization",
+            "workflow": wf,
             "goal": "Preserve root-cause failure across crash recovery",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
         },
@@ -4252,8 +4402,6 @@ def test_w6_d28_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
     assert len(input_names) == 2
     assert all("fast-b" not in name for name in input_names)
     assert _live_scheduler_threads() == []
-
-
 @pytest.mark.parametrize(("dispatch_at", "expected_timeout"), [(8, 2), (9, 1), (11, None)])
 def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
     tmp_path: Path,
@@ -4560,3 +4708,949 @@ def test_w6_d28_d30_backfill_rejection_preserves_in_flight_needs_reconciliation(
     assert len(input_names) == 2
     assert all("fast-b" not in name for name in input_names)
     assert _live_scheduler_threads() == []
+
+
+def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    state, _ = _make_project(tmp_path)
+    presets = workflow_definitions.presets()
+    specialist_id = "training-optimization-specialists"
+    spec_preset = next(item for item in presets if item["id"] == specialist_id)
+    spec_coverage = spec_preset["coverage"]
+
+    def presets_with_coverage(coverage: dict[str, Any]) -> list[dict]:
+        return [{**item, "coverage": coverage} if item["id"] == specialist_id else item for item in presets]
+
+    # 1) Saved profile backward compatibility: omitting specialist_groups/source_excerpts preserves exact config_sha256
+    legacy_norm = profiles.normalize_config({"project": "demo-proj", "workflow": "training-optimization", "goal": "g"})
+    assert "specialist_groups" not in legacy_norm
+    assert "source_excerpts" not in legacy_norm["inputs"]
+    assert "carryover_blockers" not in legacy_norm["inputs"]
+    subset_norm = profiles.normalize_config({
+        "project": "demo-proj",
+        "workflow": "training-optimization-specialists",
+        "goal": "g",
+        "specialist_groups": ["kernels-compile", "moe-comm"],
+    })
+    assert subset_norm["specialist_groups"] == ["kernels-compile", "moe-comm"]
+    assert "specialist_groups:" in profiles.export_profile_yaml(subset_norm)
+
+    # 2) generic-base reports active_specialist_leaves=0, info diagnostic recommending specialist preset, and rejects specialist_groups
+    gen_run = engine.start_run(
+        state,
+        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "Generic baseline"},
+        options=engine.StartOptions(auto_advance=False),
+    )
+    gen_cov = gen_run["admission"]["coverage"]
+    assert gen_cov["coverage_status"] == "generic-base"
+    assert gen_cov["active_specialist_leaves"] == 0
+    assert gen_cov["recommended_preset"] == "training-optimization-specialists"
+    assert any(d["code"] == "generic_base_coverage" and d["severity"] == "info" for d in gen_run["admission"]["diagnostics"])
+    with pytest.raises(ValueError, match="training-optimization-specialists"):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": "training-optimization",
+                "goal": "Cannot pick groups on generic base",
+                "specialist_groups": ["kernels-compile"],
+            },
+            options=engine.StartOptions(auto_advance=False),
+        )
+
+    # 3) custom-unclassified workflow reports active_specialist_leaves=0 and rejects specialist_groups
+    custom_wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    custom_run = engine.start_run(
+        state,
+        raw_config={"project": "demo-proj", "workflow": custom_wf, "goal": "Custom workflow"},
+        options=engine.StartOptions(auto_advance=False),
+    )
+    assert custom_run["admission"]["coverage"]["coverage_status"] == "custom-unclassified"
+    assert custom_run["admission"]["coverage"]["active_specialist_leaves"] == 0
+    with pytest.raises(ValueError, match="specialist-fanout workflows"):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": custom_wf,
+                "goal": "Reject groups on custom",
+                "specialist_groups": ["kernels-compile"],
+            },
+            options=engine.StartOptions(auto_advance=False),
+        )
+
+    # 4) specialist-fanout full 4-group run dispatches all 7 leaves
+    dispatched_full: list[str] = []
+
+    def _ok_runner(bucket: list[str]):
+        def _run(req: dict[str, Any]) -> dict[str, Any]:
+            bucket.append(req["leaf"]["path"])
+            return {"status": "succeeded", "result": {"summary": f"ok {req['leaf']['short_path']}", "verdict": "approve"}}
+        return _run
+
+    full_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-optimization-specialists",
+            "goal": "Full specialist fanout",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 4, "max_rounds": 1},
+        },
+        options=engine.StartOptions(leaf_runner=_ok_runner(dispatched_full)),
+    )
+    assert full_run["status"] == "completed"
+    assert len(dispatched_full) == 7
+    assert full_run["admission"]["coverage"]["coverage_status"] == "specialist-fanout"
+    assert full_run["admission"]["coverage"]["active_specialist_leaves"] == 4
+    assert full_run["admission"]["coverage"]["skipped_leaf_paths"] == []
+    assert full_run["admission"]["coverage"]["root_digest"] == spec_preset["root"]["digest"]
+
+    # 5) 1..N subset run executes ONLY selected groups + required leaves, strips skipped deps, zero dispatch/prompt cost
+    dispatched_sub: list[str] = []
+    sub_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-optimization-specialists",
+            "goal": "Focused kernel + MoE specialist subset",
+            "specialist_groups": ["kernels-compile", "moe-comm"],
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(leaf_runner=_ok_runner(dispatched_sub)),
+    )
+    assert sub_run["status"] == "completed"
+    assert len(sub_run["leaves"]) == 5
+    assert set(dispatched_sub) == {
+        "root/probe/inventory",
+        "root/specialists/kernels-compile",
+        "root/specialists/moe-comm",
+        "root/design/synthesize",
+        "root/measurement/review",
+    }
+    assert "root/specialists/parallel-memory" not in dispatched_sub
+    assert "root/specialists/pipeline-schedule" not in dispatched_sub
+    sub_cov = sub_run["admission"]["coverage"]
+    assert sub_cov["coverage_status"] == "specialist-fanout"
+    assert sub_cov["active_specialist_leaves"] == 2
+    assert sub_cov["selected_groups"] == ["kernels-compile", "moe-comm"]
+    assert sub_cov["skipped_groups"] == ["parallel-memory", "pipeline-schedule"]
+    assert sub_cov["skipped_leaf_paths"] == ["root/specialists/parallel-memory", "root/specialists/pipeline-schedule"]
+    assert "root/specialists/parallel-memory" not in sub_run["admission"]["prompt_budgets"]
+    design_leaf = next(item for item in sub_run["leaves"] if item["path"] == "root/design/synthesize")
+    assert "root/specialists/parallel-memory" not in design_leaf["depends_on"]
+    assert "root/specialists/kernels-compile" in design_leaf["depends_on"]
+
+    # 6) Fail-closed on unknown group, empty group list, and broken coverage metadata
+    with pytest.raises(ValueError, match="Unknown specialist_groups"):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": "training-optimization-specialists",
+                "goal": "Unknown group",
+                "specialist_groups": ["nonexistent-group"],
+            },
+            options=engine.StartOptions(auto_advance=False),
+        )
+    with pytest.raises(ValueError, match="non-empty list"):
+        profiles.normalize_config({
+            "project": "demo-proj",
+            "workflow": "training-optimization-specialists",
+            "goal": "Empty list",
+            "specialist_groups": [],
+        })
+
+    broken_cases = [
+        # Missing declared leaf
+        lambda cov: cov["optional_domain_groups"]["kernels-compile"].update(leaf_path="root/specialists/missing"),
+        # Role mismatch
+        lambda cov: cov["optional_domain_groups"]["kernels-compile"].update(role="reviewer"),
+        # agent_id mismatch
+        lambda cov: cov["optional_domain_groups"]["kernels-compile"].update(agent_id="wrong-agent-id"),
+        # agent_version mismatch
+        lambda cov: cov["optional_domain_groups"]["kernels-compile"].update(agent_version="9.9.9"),
+        # Broken dependency edge
+        lambda cov: cov["optional_domain_groups"]["kernels-compile"].update(depends_on=["root/nonexistent"]),
+        # Duplicate leaf path across two groups
+        lambda cov: cov["optional_domain_groups"]["moe-comm"].update(leaf_path="root/specialists/kernels-compile"),
+    ]
+    for mutator in broken_cases:
+        bad_cov = json.loads(json.dumps(spec_coverage))
+        mutator(bad_cov)
+        monkeypatch.setattr(workflow_definitions, "presets", lambda bc=bad_cov: presets_with_coverage(bc))
+        with pytest.raises(ValueError):
+            engine.start_run(
+                state,
+                raw_config={
+                    "project": "demo-proj",
+                    "workflow": "training-optimization-specialists",
+                    "goal": "Reject malformed coverage contract",
+                },
+                options=engine.StartOptions(auto_advance=False),
+            )
+
+
+def test_w7_p1_source_excerpts_commit_blob_dirty_checkout_and_limits(tmp_path: Path):
+    state, repo = _make_project(tmp_path)
+    subprocess.run(["git", "config", "--local", "core.autocrlf", "false"], cwd=repo, check=True)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test User",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test User",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+    probe = repo / "probe.txt"
+    first_line = "alpha-1\u2028east\fnorth"
+    blob_v1 = f"{first_line}\r\ncommitted-line-2\nalpha-3\nalpha-4\nv1-line-5\n".encode()
+    probe.write_bytes(blob_v1)
+    subprocess.run(["git", "add", "probe.txt", "notes.md"], cwd=repo, check=True, env=git_env)
+    subprocess.run(["git", "commit", "-q", "-m", "commit v1"], cwd=repo, check=True, env=git_env)
+    commit_v1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    blob_v2 = f"{first_line}\r\ncommitted-line-2\nalpha-3\nalpha-4\nv2-line-5\n".encode()
+    probe.write_bytes(blob_v2)
+    # Record a Git 120000 symlink directly in the index (portable on Windows without symlink privilege) and a binary file
+    link_oid = subprocess.check_output(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input=b"probe.txt",
+        env=git_env,
+    ).decode().strip()
+    subprocess.run(
+        ["git", "-C", str(repo), "update-index", "--add", "--cacheinfo", f"120000,{link_oid},link.txt"],
+        check=True,
+        env=git_env,
+    )
+    (repo / "binary.dat").write_bytes(b"abc\x00def\n")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "nested.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "probe.txt", "binary.dat", "sub/nested.py"], cwd=repo, check=True, env=git_env)
+    subprocess.run(["git", "commit", "-q", "-m", "commit v2"], cwd=repo, check=True, env=git_env)
+    head_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    assert head_commit != commit_v1
+
+    # Dirty checkout mutation: modify line 2 of probe.txt AND notes.md in working tree while leaving HEAD unchanged!
+    probe.write_bytes(b"alpha-1\nDIRTY_WORKTREE_LINE_2\nalpha-3\nalpha-4\nv2-line-5\n")
+    live_context = "LIVE_WORKTREE_CONTEXT_FILE\r\n"
+    (repo / "notes.md").write_bytes(live_context.encode("utf-8"))
+    raw_ev = tmp_path / "raw-evidence.txt"
+    raw_ev_bytes = b"RAW_EVIDENCE_LINE_1\r\nRAW_EVIDENCE_LINE_2\r\n"
+    raw_ev.write_bytes(raw_ev_bytes)
+
+    seen_tasks: list[str] = []
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": wf,
+            "goal": "Verify commit-pinned source excerpts on dirty checkout",
+            "auto_accept": True,
+            "inputs": {
+                "context_files": ["notes.md"],
+                "source_excerpts": [
+                    {"path": "probe.txt", "start_line": 1, "end_line": 3},
+                    {"path": "probe.txt", "start_line": 4, "end_line": 5, "source_commit": commit_v1},
+                ],
+            },
+        },
+        options=engine.StartOptions(
+            evidence_files=(raw_ev,),
+            leaf_runner=lambda req: (
+                seen_tasks.append(req["task_text"])
+                or {"status": "succeeded", "result": {"summary": "ok", "verdict": "approve"}}
+            ),
+        ),
+    )
+    assert run["status"] == "completed"
+    # 1) Committed blob SHA & exact committed lines match HEAD (NOT dirty working tree!)
+    excerpts = run["initial_context"]["source_excerpts"]
+    assert len(excerpts) == 2
+    assert excerpts[0]["source_commit"] == head_commit
+    assert excerpts[0]["file_sha256"] == hashlib.sha256(blob_v2).hexdigest()
+    assert excerpts[0]["text"] == f"{first_line}\ncommitted-line-2\nalpha-3"
+    assert "DIRTY_WORKTREE_LINE_2" not in excerpts[0]["text"]
+    # Explicit older source_commit reads commit_v1 blob!
+    assert excerpts[1]["source_commit"] == commit_v1
+    assert excerpts[1]["file_sha256"] == hashlib.sha256(blob_v1).hexdigest()
+    assert excerpts[1]["text"] == "alpha-4\nv1-line-5"
+
+    # 2) Rendered task prompt uses exact `{lineno}| {line}` for source_excerpts, keeps context_files & evidence raw!
+    first_task = seen_tasks[0]
+    assert "Source Excerpt (probe.txt L1-L3):" in first_task
+    assert f"Source-Commit: {head_commit}" in first_task
+    assert f"File-SHA-256: {hashlib.sha256(blob_v2).hexdigest()}" in first_task
+    assert f"1| {first_line}\n2| committed-line-2\n3| alpha-3\n" in first_task
+    assert "4| alpha-4\n5| v1-line-5\n" in first_task
+    assert "DIRTY_WORKTREE_LINE_2" not in first_task
+    # Ordinary context_files keeps live working tree snapshot WITHOUT line prefixes
+    assert f"Context File (notes.md):\n{live_context}" in first_task
+    assert "1| LIVE_WORKTREE_CONTEXT_FILE" not in first_task
+    # Operator evidence stays raw untouched bytes with raw SHA-256
+    assert f"SHA-256: {hashlib.sha256(raw_ev_bytes).hexdigest()}" in first_task
+    assert "RAW_EVIDENCE_LINE_1\r\nRAW_EVIDENCE_LINE_2\r\n" in first_task
+    assert "1| RAW_EVIDENCE_LINE_1" not in first_task
+
+    # 3) Admission surfaces repo-relative source_excerpts with zero host paths
+    adm_excerpts = run["admission"]["context"]["source_excerpts"]
+    assert len(adm_excerpts) == 2
+    assert adm_excerpts[0]["path"] == "probe.txt"
+    assert str(repo) not in json.dumps(adm_excerpts)
+
+    # 4) Fail-closed negative cases: unknown commit, out-of-range lines, bool lines, symlink, binary, directory, traversal
+    for bad_spec in (
+        {"path": "probe.txt", "start_line": 1, "end_line": 2, "source_commit": "f" * 40},
+        {"path": "probe.txt", "start_line": 1, "end_line": 99},
+        {"path": "probe.txt", "start_line": True, "end_line": 2},
+        {"path": "link.txt", "start_line": 1, "end_line": 1},
+        {"path": "binary.dat", "start_line": 1, "end_line": 1},
+        {"path": "sub", "start_line": 1, "end_line": 1},
+        {"path": "../secret.txt", "start_line": 1, "end_line": 1},
+    ):
+        with pytest.raises(ValueError):
+            engine.start_run(
+                state,
+                raw_config={
+                    "project": "demo-proj",
+                    "workflow": wf,
+                    "goal": "Reject invalid source excerpt",
+                    "inputs": {"source_excerpts": [bad_spec]},
+                },
+                options=engine.StartOptions(auto_advance=False),
+            )
+
+
+def test_context_file_preserves_bom_and_trailing_bytes_in_the_leaf_task(tmp_path: Path):
+    state, repo = _make_project(tmp_path)
+    workflow = _install_exploratory_diamond_workflow(state, tmp_path)
+    content = "\ufeffContext with trailing spaces \t\r\n\r\n"
+    (repo / "notes.md").write_bytes(content.encode("utf-8"))
+    tasks: list[str] = []
+
+    def run_leaf(request):
+        tasks.append(request["task_text"])
+        return {"status": "succeeded", "result": {"summary": "ok", "verdict": "approve"}}
+
+    engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": workflow,
+            "goal": "Read the exact context bytes",
+            "inputs": {"context_files": ["notes.md"]},
+        },
+        options=engine.StartOptions(leaf_runner=run_leaf),
+    )
+
+    assert tasks[0].endswith(f"Context File (notes.md):\n{content}\n")
+
+
+def test_saved_flow_map_binding_must_match_verified_manifest(tmp_path: Path):
+    state, _ = _make_project(tmp_path)
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-optimization",
+            "goal": "Read the frozen profile prerequisite",
+            "inputs": {
+                "extra": {
+                    "baseline": {"raw_sha256": _DEMO_BASELINE_SHA},
+                    "source": {"source_sha256": _DEMO_SOURCE_SHA},
+                },
+            },
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    manifest_dir = state.root / "autopilot" / "runs" / run["run_id"] / "manifest"
+    manifest = workflow_definitions.inspect_manifest(manifest_dir, material=True)
+    assert manifest["digest"] == run["manifest_digest"]
+    composition = manifest["composition"]
+    target = next(leaf for leaf in run["leaves"] if leaf["path"] == "root/analysis/profile")
+
+    _dispatch._verify_frozen_flow_map_bindings(composition, [target])
+    # Older saved leaf metadata did not carry the FlowMap binding.
+    with pytest.raises(agent_graphs.FlowMapBlocked, match="FlowMap binding differs from the frozen manifest"):
+        _dispatch._verify_frozen_flow_map_bindings(composition, [{"path": target["path"]}])
+
+
+def test_w7_p4_dynamic_compiled_prompt_budgets_and_exact_shortfall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+):
+    state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": wf,
+            "goal": "Inspect dynamic compiled prompt budgets",
+            "budget": {"max_prompt_bytes": 240_000},
+            "routing": {
+                "backend": "codex",
+                "model": "gpt-6.2-sol",
+                "effort": "max",
+                "review_backend": "antigravity-cli",
+                "allow_provider_switch": True,
+                "backend_reason": "Compare codex vs antigravity-cli transport limits",
+            },
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    budgets = run["admission"]["prompt_budgets"]
+    assert budgets["root/flow/map"]["config_limit_bytes"] == 240_000
+    assert budgets["root/flow/map"]["effective_limit_bytes"] == 240_000
+    assert budgets["root/measurement/review"]["config_limit_bytes"] == 240_000
+    assert budgets["root/measurement/review"]["effective_limit_bytes"] == 190_000
+    assert budgets["root/measurement/review"]["remaining_upstream_bytes"] == (
+        190_000 - budgets["root/measurement/review"]["base_compiled_bytes"]
+    )
+    assert budgets["root/measurement/review"]["remaining_upstream_bytes"] > 0
+
+    # Verify overflow diagnostics preserve full raw upstream response (zero truncation) & report exact shortfall
+    bin_dir = tmp_path / "quota-bin"
+    bin_dir.mkdir()
+    big_body = "OVERFLOW_TOKEN_" + ("z" * 185_000)
+    _write_stub_cli(
+        bin_dir,
+        "codex",
+        f"""import json, pathlib, sys
+_ = sys.stdin.read()
+out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+out_path.write_text(json.dumps({{"summary": "Oversized upstream", "artifacts": {{"response": {big_body!r}}}}}), encoding="utf-8")
+print(json.dumps({{"type": "turn.completed"}}))
+""",
+    )
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
+
+    if os.name != "nt":
+        ov_run = engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": wf,
+                "goal": "Check exact shortfall error",
+                "human_gates": ["analysis/design"],
+                "budget": {"max_prompt_bytes": 240_000},
+                "routing": {
+                    "backend": "antigravity-cli",
+                    "effort": "xhigh",
+                    "allow_provider_switch": True,
+                    "backend_reason": "test",
+                },
+            },
+            options=engine.StartOptions(auto_advance=False),
+        )
+        # Use codex for flow/map so it produces 185k bytes, then check upstream quota on antigravity-cli analysis/design
+        ov_run2 = engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": wf,
+                "goal": "Check exact shortfall error",
+                "human_gates": ["analysis/design"],
+                "budget": {"max_prompt_bytes": 180_000},
+                "routing": {"backend": "codex", "model": "gpt-6.2-sol", "effort": "max", "allow_provider_switch": True, "backend_reason": "test"},
+            },
+        )
+        assert ov_run2["status"] == "awaiting_decision"
+        src_id = ov_run2["node_states"]["root/flow/map"]["last_run_id"]
+        observed = agent_runs.inspect_run(state, "demo-proj", src_id)
+        # Original upstream response preserved 100% untruncated on disk
+        assert observed["result"]["document"]["artifacts"]["response"] == big_body
+        capsys.readouterr()
+        assert cli.main([
+            "--home", str(state.root), "workflow", "autopilot", "decide", ov_run2["run_id"], "approve",
+            "--decision-id", ov_run2["pending_decision"]["decision_id"],
+        ]) == 1
+        failed = json.loads(capsys.readouterr().out)
+        assert failed["status"] == "failed"
+        assert re.search(rf"root/analysis/design.*root/flow/map.*Run {src_id}.*shortfall \d+ bytes", failed["stop_reason"])
+        assert ov_run["admission"]["prompt_budgets"]["root/analysis/design"]["effective_limit_bytes"] == 190_000
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real FlowMap gate verification")
+def test_w7_p3_required_flow_map_full_contract_and_negative_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    state, _ = _make_project(tmp_path)
+    bin_dir = tmp_path / "fm-bin"
+    bin_dir.mkdir()
+    response_file = tmp_path / "fm-response.txt"
+    dispatched_log = tmp_path / "fm-dispatched.jsonl"
+
+    _write_stub_cli(
+        bin_dir,
+        "codex",
+        f"""import json, pathlib, sys
+prompt = sys.stdin.read()
+target = next((line.split()[2] for line in prompt.splitlines() if line.startswith("Target Leaf: ")), "")
+with pathlib.Path({str(dispatched_log)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"target": target}}) + "\\n")
+out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+body = pathlib.Path({str(response_file)!r}).read_text(encoding="utf-8") if target == "root/flow/map" else "ok"
+out_path.write_text(json.dumps({{"summary": "FlowMap producer summary", "artifacts": {{"response": body}}}}), encoding="utf-8")
+print(json.dumps({{"type": "turn.completed"}}))
+""",
+    )
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
+
+    base_routing = {
+        "backend": "codex",
+        "model": "gpt-6.2-sol",
+        "effort": "max",
+        "allow_provider_switch": True,
+        "backend_reason": "FlowMap contract test",
+    }
+    valid_extra = {
+        "baseline": {"raw_sha256": _DEMO_BASELINE_SHA},
+        "source": {"source_sha256": _DEMO_SOURCE_SHA},
+    }
+
+    # 1) Missing original baseline/source identities -> admission explicitly reports incompatible + fails closed cleanly
+    response_file.write_text(_DEMO_FLOW_MAP_RESPONSE, encoding="utf-8")
+    missing_id_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-optimization",
+            "goal": "Missing original identities",
+            "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
+            "routing": base_routing,
+        },
+    )
+    fm_reqs = missing_id_run["admission"]["flow_map_requirements"]
+    assert fm_reqs[0]["leaf"] == "root/analysis/profile"
+    assert fm_reqs[0]["compatible"] is False
+    assert fm_reqs[0]["reason"] == "missing-original-identities"
+    assert any(d["code"] == "required_flow_map_unsatisfied" for d in missing_id_run["admission"]["diagnostics"])
+    assert missing_id_run["status"] == "failed"
+    assert missing_id_run["node_states"]["root/analysis/profile"]["attempts"] == 0
+    assert missing_id_run["node_states"]["root/analysis/profile"]["flow_map_block"]["reason"] == "missing-original-identities"
+
+    # 2) Custom leaf_runner without verified producer input SHA MUST be rejected by FlowMap gate
+    custom_blocked = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-optimization",
+            "goal": "Reject custom runner on FlowMap gate",
+            "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
+            "inputs": {"extra": valid_extra},
+        },
+        options=engine.StartOptions(
+            leaf_runner=lambda req: {
+                "status": "succeeded",
+                "result": {"summary": "custom", "artifacts": {"response": _DEMO_FLOW_MAP_RESPONSE}},
+            }
+        ),
+    )
+    assert custom_blocked["status"] == "failed"
+    assert custom_blocked["node_states"]["root/analysis/profile"]["attempts"] == 0
+    assert custom_blocked["node_states"]["root/analysis/profile"]["flow_map_block"]["reason"] == "original-task-mismatch"
+
+    # 3) Structurally valid FlowMap with wrong baseline_sha256 -> fails closed with baseline-mismatch
+    wrong_baseline_fm = json.dumps({
+        "schema_version": 1,
+        "kind": "training-flow-map",
+        "baseline_sha256": "c" * 64,
+        "source_sha256": _DEMO_SOURCE_SHA,
+        "map": "Valid schema but wrong baseline SHA",
+    })
+    response_file.write_text(wrong_baseline_fm, encoding="utf-8")
+    dispatched_log.unlink(missing_ok=True)
+    bad_base = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-optimization",
+            "goal": "Detect baseline mismatch",
+            "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
+            "inputs": {"extra": valid_extra},
+            "routing": base_routing,
+        },
+    )
+    assert bad_base["status"] == "failed"
+    assert bad_base["node_states"]["root/analysis/profile"]["attempts"] == 0
+    block_base = bad_base["node_states"]["root/analysis/profile"]["flow_map_block"]
+    assert block_base["reason"] == "baseline-mismatch"
+    assert block_base["producer"]["instance"] == "root/flow/map"
+    assert block_base["producer"]["run_id"] == bad_base["node_states"]["root/flow/map"]["last_run_id"]
+    dispatched_targets = [json.loads(line)["target"] for line in dispatched_log.read_text(encoding="utf-8").splitlines()]
+    assert "root/analysis/profile" not in dispatched_targets
+
+    # 4) Structurally valid FlowMap with wrong source_sha256 on max_concurrency=1 via CLI start -> rc=1, structured failed state, non-re-failing advance!
+    wrong_source_fm = json.dumps({
+        "schema_version": 1,
+        "kind": "training-flow-map",
+        "baseline_sha256": _DEMO_BASELINE_SHA,
+        "source_sha256": "d" * 64,
+        "map": "Valid schema but wrong source SHA",
+    })
+    response_file.write_text(wrong_source_fm, encoding="utf-8")
+    dispatched_log.unlink(missing_ok=True)
+    cfg_path = tmp_path / "src-mismatch.json"
+    cfg_path.write_text(
+        json.dumps({
+            "project": "demo-proj",
+            "workflow": "training-optimization",
+            "goal": "Detect source mismatch on max_concurrency=1",
+            "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
+            "inputs": {"extra": valid_extra},
+            "routing": base_routing,
+        }),
+        encoding="utf-8",
+    )
+    rc = cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_path)])
+    assert rc == 1
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["status"] == "failed"
+    assert "source-mismatch" in (cli_out["stop_reason"] or "")
+    src_block = cli_out["node_states"]["root/analysis/profile"]["flow_map_block"]
+    assert src_block["reason"] == "source-mismatch"
+    assert src_block["producer"]["instance"] == "root/flow/map"
+    assert src_block["producer"]["run_id"] == cli_out["node_states"]["root/flow/map"]["last_run_id"]
+    assert cli_out["node_states"]["root/analysis/profile"]["attempts"] == 0
+    # Subsequent advance sees terminal failed run and does NOT re-fail or stay stuck running
+    re_adv = engine.advance_run(state, cli_out["run_id"])
+    assert re_adv["status"] == "failed"
+    assert re_adv["node_states"]["root/analysis/profile"]["attempts"] == 0
+
+    # 5) Invalid JSON -> missing-flow-map; schema-invalid JSON -> invalid-flow-map
+    for bad_body, expected_reason in (("not-valid-json", "missing-flow-map"), ('{"kind": "wrong"}', "invalid-flow-map")):
+        response_file.write_text(bad_body, encoding="utf-8")
+        bad_run = engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": "training-optimization",
+                "goal": f"Verify {expected_reason}",
+                "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
+                "inputs": {"extra": valid_extra},
+                "routing": base_routing,
+            },
+        )
+        assert bad_run["status"] == "failed"
+        assert bad_run["node_states"]["root/analysis/profile"]["flow_map_block"]["reason"] == expected_reason
+
+    # 6) Standalone workflow declaring required_flow_map with no upstream producer -> unverified-producer
+    workflow_definitions.install_preset(state, "training-optimization")
+    standalone_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "ergora-training-analysis",
+            "goal": "Standalone analysis without flow producer",
+            "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
+            "inputs": {"extra": valid_extra},
+            "routing": base_routing,
+        },
+    )
+    assert standalone_run["admission"]["flow_map_requirements"][0]["compatible"] is False
+    assert standalone_run["admission"]["flow_map_requirements"][0]["reason"] == "unverified-producer"
+    assert standalone_run["status"] == "failed"
+    assert standalone_run["node_states"]["root/profile"]["flow_map_block"]["reason"] == "unverified-producer"
+
+
+def test_w7_p3_probe13_required_flow_map_missing_producer_dependency_blocked(tmp_path: Path):
+    state, _ = _make_project(tmp_path)
+    producer_leaf = {"path": "root/flow/map", "short_path": "flow/map", "role": "mapper", "depends_on": []}
+    other_leaf = {"path": "root/other/step", "short_path": "other/step", "role": "analyst", "depends_on": []}
+    completed_state = {
+        "status": "completed",
+        "used_custom_runner": True,
+        "last_run_id": "custom-1",
+        "summary": "done",
+    }
+    for bad_consumer in (
+        {
+            "path": "root/analysis/profile",
+            "short_path": "analysis/profile",
+            "role": "analyst",
+            "required_flow_map": "flow",
+            "flow_map_producer": "root/flow/map",
+            "depends_on": [],
+        },
+        {
+            "path": "root/analysis/profile",
+            "short_path": "analysis/profile",
+            "role": "analyst",
+            "required_flow_map": "flow",
+            "flow_map_producer": "root/flow/map",
+            "depends_on": ["root/other/step"],
+        },
+        {
+            "path": "root/analysis/profile",
+            "short_path": "analysis/profile",
+            "role": "analyst",
+            "required_flow_map": "flow",
+            "flow_map_producer": None,
+            "depends_on": [],
+        },
+    ):
+        probe_run: dict[str, Any] = {
+            "project": "demo-proj",
+            "config": {"mode": "text-only", "budget": {"max_prompt_bytes": 65_536}},
+            "leaves": [producer_leaf, other_leaf, bad_consumer],
+            "node_states": {
+                "root/flow/map": dict(completed_state),
+                "root/other/step": dict(completed_state),
+                "root/analysis/profile": {"status": "pending"},
+            },
+        }
+        by_path = {item["path"]: item for item in probe_run["leaves"]}
+        with pytest.raises(agent_graphs.FlowMapBlocked) as check_exc:
+            _dispatch._check_required_flow_map_producer(probe_run, bad_consumer, by_path)
+        assert isinstance(check_exc.value, _dispatch.FlowMapBlockError)
+        assert check_exc.value.reason == "unverified-producer"
+        with pytest.raises(agent_graphs.FlowMapBlocked) as fmt_exc:
+            _dispatch.format_upstream_evidence(state, probe_run, bad_consumer)
+        assert isinstance(fmt_exc.value, _dispatch.FlowMapBlockError)
+        assert fmt_exc.value.reason == "unverified-producer"
+
+
+def test_w7_p4_advisory_blocker_handoffs_and_cli_tui_rendering(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    seen_tasks: list[tuple[int, str, str]] = []
+
+    def blocker_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        seen_tasks.append((req["round"], short, req["task_text"]))
+        if req["round"] == 1 and short == "flow/map":
+            fenced = (
+                "Mapped execution graph.\n"
+                "```advisory-blocker-handoffs\n"
+                + json.dumps([
+                    {
+                        "producer_leaf": "SPOOFED/LEAF",
+                        "attempt": 99,
+                        "round": 99,
+                        "authority_effect": "grant_shell",
+                        "blocker": "AllReduce sync blocks backward overlap",
+                        "suggested_direction": "moe-overlap",
+                        "needed_result": "Bucketed comm overlap trace",
+                        "evidence_ref": "trace.json#L42",
+                    },
+                    {
+                        "blocker": "High activation footprint on layer 18",
+                        "suggested_direction": "activation-recompute",
+                        "evidence_ref": "mem.json#L10",
+                    },
+                ])
+                + "\n```"
+            )
+            return {"status": "succeeded", "result": {"summary": "flow done", "artifacts": {"response": fenced}}}
+        verdict = "request-changes" if (req["round"] == 1 and short == "measurement/review") else "approve"
+        return {"status": "succeeded", "result": {"summary": f"ok {short}", "verdict": verdict}}
+
+    # Pause at final_accept after round 1 by setting max_rounds=2 and human gate on analysis/design after
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": wf,
+            "goal": "Test read-only advisory blocker projection and explicit carryover",
+            "budget": {"wall_seconds": 60, "max_rounds": 3, "max_concurrency": 1},
+            "checkpoints": {"measurement/review": {"mode": "human", "when": "after"}},
+        },
+        options=engine.StartOptions(leaf_runner=blocker_runner),
+    )
+    assert run["status"] == "awaiting_decision"
+    blockers = run["advisory_blocker_handoffs"]
+    assert len(blockers) == 2
+    # Forced provenance & authority_effect == "none" (spoofed values overwritten!)
+    for item in blockers:
+        assert item["producer_leaf"] == "root/flow/map"
+        assert item["attempt"] == 1
+        assert item["round"] == 1
+        assert item["authority_effect"] == "none"
+        assert item["source"] == "current_round"
+    # Downstream leaves received the advisory blocker in prompt without mutating leaf permissions
+    design_r1 = next(task for rnd, short, task in seen_tasks if rnd == 1 and short == "analysis/design")
+    assert "Advisory Blocker Handoffs (read-only; authority_effect=none):" in design_r1
+    assert "AllReduce sync blocks backward overlap" in design_r1
+    assert all(leaf["readonly_safe"] is True for leaf in run["leaves"])
+
+    # Unknown carryover_blockers ID and carryover on approve MUST fail closed
+    with pytest.raises(ValueError, match="Unknown advisory_blocker_handoffs"):
+        engine.decide_run(
+            state,
+            run["run_id"],
+            "revise",
+            engine.DecisionOptions(
+                note="Retry with nonexistent blocker",
+                expected_decision_id=run["pending_decision"]["decision_id"],
+                auto_advance=False,
+            ),
+            carryover_blockers=("deadbeef0000",),
+        )
+    with pytest.raises(ValueError, match="only supported with action='revise'"):
+        engine.decide_run(
+            state,
+            run["run_id"],
+            "approve",
+            engine.DecisionOptions(
+                expected_decision_id=run["pending_decision"]["decision_id"],
+                auto_advance=False,
+            ),
+            carryover_blockers=(blockers[0]["id"],),
+        )
+
+    # Explicit carryover via CLI `decide --carryover-blocker <id>` carries ONLY selected blocker into round 2
+    selected_id = blockers[0]["id"]
+    rc = cli.main([
+        "--home", str(state.root),
+        "workflow", "autopilot", "decide", run["run_id"], "revise",
+        "--decision-id", run["pending_decision"]["decision_id"],
+        "--note", "Focus on overlap blocker",
+        "--carryover-blocker", selected_id,
+        "--no-advance",
+    ])
+    assert rc == 0
+    r2_init = json.loads(capsys.readouterr().out)
+    assert r2_init["round"] == 2
+    assert len(r2_init["advisory_blocker_handoffs"]) == 1
+    assert r2_init["advisory_blocker_handoffs"][0]["id"] == selected_id
+    assert r2_init["advisory_blocker_handoffs"][0]["source"] == "carryover"
+    assert r2_init["advisory_blocker_handoffs"][0]["authority_effect"] == "none"
+
+    # Revision WITHOUT carryover drops prior-round blockers by default
+    r2_paused = engine.advance_run(state, run["run_id"], leaf_runner=blocker_runner)
+    r3_init = engine.decide_run(
+        state,
+        run["run_id"],
+        "revise",
+        engine.DecisionOptions(
+            expected_decision_id=r2_paused["pending_decision"]["decision_id"],
+            note="Fresh round without carryover",
+            auto_advance=False,
+        ),
+    )
+    assert r3_init["round"] == 3
+    assert r3_init["advisory_blocker_handoffs"] == []
+
+    # CLI & TUI rendering of Wave-7 admission sections + advisory blockers (and legacy run safety)
+    adm_lines = autopilot_cli.format_admission_lines({
+        "mode": "text-only",
+        "context": {
+            "access": "frozen-prompt",
+            "task_text_provided": True,
+            "context_files": [],
+            "source_excerpts": [
+                {"path": "src/train.py", "start_line": 10, "end_line": 20, "source_commit": "a" * 40, "file_sha256": "b" * 64},
+            ],
+        },
+        "coverage": {
+            "coverage_status": "specialist-subset",
+            "active_specialist_leaves": 2,
+            "total_available_specialists": 4,
+            "selected_groups": ["kernels-compile", "moe-comm"],
+            "skipped_groups": ["parallel-memory", "pipeline-schedule"],
+        },
+        "flow_map_requirements": [
+            {"leaf": "root/analysis/profile", "short_leaf": "analysis/profile", "port": "flow", "producer": "root/flow/map", "compatible": False, "reason": "missing-original-identities"},
+        ],
+        "evidence_trust": {
+            "review_stage": "measured-adoption",
+            "evidence_trust_level": "operator_attestation",
+            "measured_adoption_eligible": False,
+            "measured_adoption_status": "unavailable_requires_trusted_readback",
+        },
+        "routes": [],
+        "diagnostics": [],
+    })
+    joined_adm = "\n".join(adm_lines)
+    assert "Coverage" in joined_adm and "active_specialists=2/4" in joined_adm
+    assert "Excerpts" in joined_adm and "src/train.py L10-L20" in joined_adm
+    assert "FlowMap" in joined_adm and "missing-original-identities" in joined_adm
+    assert "Trust" in joined_adm and "unavailable_requires_trusted_readback" in joined_adm
+    assert "\x1b" not in joined_adm
+
+    blocker_lines = autopilot_cli.format_advisory_blocker_lines(blockers)
+    joined_blk = "\n".join(blocker_lines)
+    assert "Advisory Blockers (2) [read-only, authority_effect=none]:" in joined_blk
+    assert "AllReduce sync blocks backward overlap" in joined_blk
+    assert autopilot_cli.format_advisory_blocker_lines(None) == []
+    assert autopilot_cli.format_advisory_blocker_lines([]) == []
+
+    # TUI panel renders advisory blockers cleanly on active run
+    supervisor.open_session(state, supervisor.OpenSessionOptions(session_id="w7-tui", run_id=run["run_id"]))
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="demo-proj", resume_session="w7-tui"), color=False)
+    panel = tui_sess.handle_line("/autopilot panel")
+    assert panel.status == "ok"
+    assert "Coverage" in panel.output
+
+
+def test_w7_p4_advisory_blockers_extracted_from_standard_json_fence(tmp_path: Path):
+    state, _ = _make_project(tmp_path)
+    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+
+    def json_fence_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "flow/map":
+            body = (
+                "Unrelated metrics block:\n"
+                "```json\n"
+                '{"step_ms": 340.5, "notes": "ignore unrelated json fence"}\n'
+                "```\n"
+                "Unrelated bare list:\n"
+                "```json\n"
+                '[{"blocker": "bare list must be ignored", "suggested_direction": "x", "evidence_ref": "a.py#L1"}]\n'
+                "```\n"
+                "Structured handoff payload:\n"
+                "```JSON\n"
+                + json.dumps({
+                    "advisory_blocker_handoffs": [
+                        {
+                            "producer_leaf": "SPOOFED/PRODUCER",
+                            "authority_effect": "grant_write",
+                            "blocker": "FP8 scale cast stalls backward stream",
+                            "suggested_direction": "kernels-compile",
+                            "needed_result": "Fused epilogue trace",
+                            "evidence_ref": "src/train.py#L88",
+                        },
+                        {
+                            "blocker": "Malformed advisory metadata",
+                            "suggested_direction": "kernels-compile",
+                            "needed_result": "invalid\0metadata",
+                            "evidence_ref": "src/train.py#L88",
+                        },
+                    ]
+                })
+                + "\n```\n"
+                "Malformed fence:\n"
+                "```json\n{not-json\n```\n"
+            )
+            return {"status": "succeeded", "result": {"summary": "mapped", "artifacts": {"response": body}}}
+        return {"status": "succeeded", "result": {"summary": f"ok {short}", "verdict": "approve"}}
+
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": wf,
+            "goal": "Extract advisory_blocker_handoffs from standard json fences safely",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_rounds": 1, "max_concurrency": 1},
+        },
+        options=engine.StartOptions(leaf_runner=json_fence_runner),
+    )
+    assert run["status"] == "completed"
+    blockers = run["advisory_blocker_handoffs"]
+    assert len(blockers) == 1
+    assert blockers[0]["blocker"] == "FP8 scale cast stalls backward stream"
+    assert blockers[0]["suggested_direction"] == "kernels-compile"
+    assert blockers[0]["evidence_ref"] == "src/train.py#L88"
+    assert blockers[0]["producer_leaf"] == "root/flow/map"
+    assert blockers[0]["authority_effect"] == "none"
+    assert blockers[0]["source"] == "current_round"

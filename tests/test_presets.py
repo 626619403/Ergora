@@ -1057,7 +1057,7 @@ def test_single_authoritative_skills_declare_text_only_boundary_and_workflows_us
     """Bundled structure/experiment/measurement SKILL.md are self-contained for text-only and all bundled workflows use schema_version 1."""
     presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
     workflow_files = sorted((presets_root / 'workflows').glob('*/workflow.json'))
-    assert len(workflow_files) == 51
+    assert len(workflow_files) == 56
     for wf_path in workflow_files:
         doc = json.loads(wf_path.read_text(encoding='utf-8'))
         assert type(doc['schema_version']) is int and doc['schema_version'] == 1, wf_path
@@ -1450,3 +1450,351 @@ def test_training_proposal_v4_2_19_coexists_with_prior_v4_2_18_published_chain(t
 
     assert agent_definitions.verify_store(state.root) >= 8
     assert workflows.verify_store(state.root) >= 8
+
+
+def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_and_low_review_base(tmp_path):
+    """Specialist preset installs cleanly beside 4.2.19, compiles exact 7 leaves, and keeps review base well below 190 KB."""
+    from ergora.autopilot import _scheduler
+
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    state = State(tmp_path / 'specialists-state')
+
+    # Coexistence with existing 5-leaf training-optimization@4.2.19 must keep original digests untouched.
+    base_installed = workflows.install_preset(state, 'training-optimization')
+    assert base_installed['root']['version'] == '4.2.19'
+    installed = workflows.install_preset(state, 'training-optimization-specialists')
+    assert installed == workflows.install_preset(state, 'training-optimization-specialists')
+    assert installed['execution_authorized'] is False
+    assert installed['root']['id'] == 'ergora-training-specialist-proposal'
+    assert installed['root']['version'] == '1.0.0'
+    assert workflows.install_preset(state, 'training-optimization') == base_installed
+
+    # Compact byte-budget checks on new specialist agents and workflow instructions.
+    new_agents = (
+        'ergora-runtime-probe-analyst',
+        'ergora-domain-kernels-compile-analyst',
+        'ergora-domain-moe-comm-analyst',
+        'ergora-domain-parallel-memory-analyst',
+        'ergora-domain-pipeline-schedule-analyst',
+    )
+    for agent_id in new_agents:
+        instr_size = (presets_root / 'agents' / agent_id / 'instructions.md').stat().st_size
+        skill_size = (presets_root / 'agents' / agent_id / 'skills' / agent_id / 'SKILL.md').stat().st_size
+        assert 2400 <= instr_size + skill_size <= 3584, (agent_id, instr_size, skill_size)
+    for sub_wf in ('ergora-specialist-design', 'ergora-specialist-measurement-review'):
+        assert (presets_root / 'workflows' / sub_wf / 'instructions.md').stat().st_size <= 1228, sub_wf
+    assert (presets_root / 'workflows/ergora-training-specialist-proposal/instructions.md').stat().st_size <= 4096
+
+    definition = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
+    grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+    manifest = workflows.prepare_manifest(state.root, definition['id'], definition['version'], grant, tmp_path / 'manifest')
+    shutil.rmtree(state.root / 'agent-definitions')
+    shutil.rmtree(state.root / 'workflow-definitions')
+
+    graph = workflows.inspect_manifest(Path(manifest['path']), material=True)['composition']
+    extracted = _scheduler.extract_leaves(graph)
+    expected_leaves = [
+        ('root/probe/inventory', 'ergora-runtime-probe-analyst', '1.0.0', 'performance-analyst', []),
+        ('root/specialists/kernels-compile', 'ergora-domain-kernels-compile-analyst', '1.0.0', 'kernel-tuner', ['root/probe/inventory']),
+        ('root/specialists/moe-comm', 'ergora-domain-moe-comm-analyst', '1.0.0', 'performance-analyst', ['root/probe/inventory']),
+        ('root/specialists/parallel-memory', 'ergora-domain-parallel-memory-analyst', '1.0.0', 'performance-analyst', ['root/probe/inventory']),
+        ('root/specialists/pipeline-schedule', 'ergora-domain-pipeline-schedule-analyst', '1.0.0', 'performance-analyst', ['root/probe/inventory']),
+        (
+            'root/design/synthesize',
+            'ergora-experiment-designer',
+            '2.1.3',
+            'experiment-planner',
+            [
+                'root/probe/inventory',
+                'root/specialists/kernels-compile',
+                'root/specialists/moe-comm',
+                'root/specialists/parallel-memory',
+                'root/specialists/pipeline-schedule',
+            ],
+        ),
+        (
+            'root/measurement/review',
+            'ergora-measurement-reviewer',
+            '2.0.4',
+            'reviewer',
+            [
+                'root/probe/inventory',
+                'root/specialists/kernels-compile',
+                'root/specialists/moe-comm',
+                'root/specialists/parallel-memory',
+                'root/specialists/pipeline-schedule',
+                'root/design/synthesize',
+            ],
+        ),
+    ]
+    assert [
+        (item['path'], item['ref']['id'], item['ref']['version'], item['role'], item['depends_on'])
+        for item in extracted
+    ] == expected_leaves
+
+    instances_by_path = {item['path']: item for item in graph['instances'] if item['kind'] == 'agent'}
+    expected_gemini = {'tool': 'antigravity-cli', 'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
+    for path, leaf in instances_by_path.items():
+        assert not leaf['permissions']['write'] and not leaf['permissions']['shell'] and not leaf['permissions']['network']
+        if path in ('root/design/synthesize', 'root/measurement/review'):
+            assert leaf['backend_request'] == leaf['invocation_minimum'] == expected_gemini
+        else:
+            floor = 'high' if path == 'root/probe/inventory' else 'max'
+            assert leaf['backend_request'] == {'tool': 'codex', 'model': 'gpt-6.2-sol', 'reasoning_effort': floor}
+            assert leaf['invocation_minimum'] == {'model': 'gpt-6.2-sol', 'reasoning_effort': floor}
+    assert instances_by_path['root/measurement/review']['review_requirement'] == 'required'
+
+    # Base compiled prompt bytes at root/measurement/review must remain compact (<= 30 KB, far below 190 KB D36 gate).
+    review_doc, review_bytes = workflows.compile_input(graph, 'root/measurement/review', b'Minimal proposal task.', 190_000)
+    assert review_doc['prompt_bytes'] <= 30_000
+    review_prompt = review_bytes.decode('utf-8')
+    for marker in (
+        'Declared workflow review stage: `review_stage: proposal-readiness`',
+        'review_stage: measured-adoption',
+        'proposal ready for authorized execution handoff (not post-execution adoption)',
+        'workflow autopilot handoff export',
+        'workflow autopilot handoff attach-evidence',
+        'process-set PSS/shared-page + cgroup',
+        'UNKNOWN',
+        'operator_attestation',
+        'requested vs effective',
+        'earliest candidate error',
+        'file::Symbol',
+        'producer leaf/run/round + local ID',
+        'R/F/K/C/P/S/D',
+        'M1..Mn',
+    ):
+        assert marker in review_prompt, f'Missing specialist review marker: {marker}'
+
+    _, design_bytes = workflows.compile_input(graph, 'root/design/synthesize', b'Minimal proposal task.', 190_000)
+    design_prompt = design_bytes.decode('utf-8')
+    for marker in (
+        'advisory_blocker_handoffs',
+        'authority_effect: "none"',
+        'supervisor_rationale',
+        'runtime_overlay_or_wheel',
+        'cache_state',
+        'Rung 4 checkpoint save/restore',
+        'zero-legacy',
+        'file::Symbol',
+    ):
+        assert marker in design_prompt, f'Missing specialist design marker: {marker}'
+
+
+def test_preset_root_coverage_rejects_ambiguous_and_invalid_references(monkeypatch):
+    name = "training-optimization-specialists"
+    original = workflows.presets_by_id()[name]
+    root = original["root"]
+    catalog = {name: original}
+    copied = workflows.preset_coverage_for_root(root, preset_id=name, catalog=catalog)
+    assert copied is not None
+    copied["canonical_directions"].clear()
+    assert original["coverage"]["canonical_directions"]
+
+    for changed in ({**root, "digest": None}, {**root, "kind": "agent"}, {"id": root["id"]}):
+        with pytest.raises(ValueError):
+            workflows.preset_coverage_for_root(changed, catalog=catalog)
+    with pytest.raises(ValueError, match="Preset ID"):
+        workflows.preset_coverage_for_root(root, preset_id="", catalog=catalog)
+    with pytest.raises(ValueError, match="differs from"):
+        workflows.preset_coverage_for_root({**root, "digest": "0" * 64}, preset_id=name, catalog=catalog)
+
+    alias = {**original, "id": "another-preset"}
+    with pytest.raises(ValueError, match="Multiple presets"):
+        workflows.preset_coverage_for_root(root, catalog={**catalog, alias["id"]: alias})
+    monkeypatch.setattr(workflows, "presets", lambda: [original, original])
+    with pytest.raises(ValueError, match="duplicate preset IDs"):
+        workflows.presets_by_id()
+
+
+def test_preset_coverage_contract_matches_compiled_graphs_and_returns_defensive_copies(tmp_path):
+    """workflows.presets() and preset_coverage() expose validated coverage matching compiled graphs and all 19 directions."""
+    from ergora.autopilot import _scheduler
+
+    listed = workflows.presets()
+    by_id = {item['id']: item for item in listed}
+    assert sorted(pid for pid, item in by_id.items() if 'coverage' in item) == [
+        'training-optimization',
+        'training-optimization-specialists',
+    ]
+    assert workflows.preset_coverage('large-change') is None
+    assert workflows.preset_coverage('engineering-review') is None
+    assert workflows.preset_coverage('unknown-preset-id') is None
+
+    # Defensive copy guarantee.
+    cov_copy = workflows.preset_coverage('training-optimization-specialists')
+    assert cov_copy is not None
+    assert cov_copy == by_id['training-optimization-specialists']['coverage']
+    cov_copy['canonical_directions'].append('mutated')
+    assert 'mutated' not in workflows.preset_coverage('training-optimization-specialists')['canonical_directions']
+
+    # Canonical 19 directions match the 19 optimization-* presets exactly.
+    opt_directions = sorted(
+        pid.removeprefix('optimization-')
+        for pid in by_id
+        if pid.startswith('optimization-') and not pid.startswith('optimization-report')
+    )
+    assert len(opt_directions) == 19
+    for pid in ('training-optimization', 'training-optimization-specialists'):
+        assert by_id[pid]['coverage']['canonical_directions'] == opt_directions
+
+    # Cross-verify declared coverage leaves & depends_on against actual compiled graphs for both presets.
+    state = State(tmp_path / 'coverage-state')
+    for pid in ('training-optimization', 'training-optimization-specialists'):
+        installed = workflows.install_preset(state, pid)
+        definition = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
+        grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+        graph = workflows.preview(state.root, definition['id'], definition['version'], grant)
+        actual_by_path = {
+            leaf['path']: (leaf['ref']['id'], leaf['ref']['version'], leaf['role'], leaf['depends_on'])
+            for leaf in _scheduler.extract_leaves(graph)
+        }
+        cov = workflows.preset_coverage(pid)
+        assert cov is not None
+        declared_by_path = {
+            leaf['path']: (leaf['agent_id'], leaf['agent_version'], leaf['role'], leaf['depends_on'])
+            for leaf in cov['required_leaves']
+        }
+        for group in cov['optional_domain_groups'].values():
+            assert group['leaf_path'] not in declared_by_path
+            declared_by_path[group['leaf_path']] = (
+                group['agent_id'],
+                group['agent_version'],
+                group['role'],
+                group['depends_on'],
+            )
+        assert declared_by_path == actual_by_path
+
+    base_cov = workflows.preset_coverage('training-optimization')
+    assert base_cov is not None
+    assert base_cov['kind'] == 'generic-base'
+    assert base_cov['active_specialist_leaves'] == 0
+    assert base_cov['min_specialists'] == 0
+    assert base_cov['recommended_preset'] == 'training-optimization-specialists'
+    assert base_cov['probe_leaf'] is None
+    assert base_cov['optional_domain_groups'] == {}
+
+    spec_cov = workflows.preset_coverage('training-optimization-specialists')
+    assert spec_cov is not None
+    assert spec_cov['kind'] == 'specialist-fanout'
+    assert spec_cov['active_specialist_leaves'] == 4
+    assert spec_cov['min_specialists'] == 1
+    assert spec_cov['recommended_preset'] is None
+    assigned = [
+        *spec_cov['probe_leaf']['direction_ids'],
+        *(d for grp in spec_cov['optional_domain_groups'].values() for d in grp['direction_ids']),
+        *spec_cov['review_leaf']['direction_ids'],
+    ]
+    assert len(assigned) == 19
+    assert sorted(assigned) == opt_directions
+
+
+def test_validate_preset_coverage_rejects_malformed_declarations():
+    """Typed coverage validator rejects bool-as-int, unknown/duplicate/missing directions, bad paths, and graph errors."""
+    valid = workflows.preset_coverage('training-optimization-specialists')
+    assert valid is not None
+
+    def _check_invalid(mutator, match: str) -> None:
+        broken = deepcopy(valid)
+        mutator(broken)
+        with pytest.raises(ValueError, match=match):
+            workflows._validate_preset_coverage(
+                'training-optimization-specialists',
+                broken,
+                known_presets={'training-optimization', 'training-optimization-specialists'},
+            )
+
+    _check_invalid(lambda c: c.__setitem__('active_specialist_leaves', True), 'non-negative integer')
+    _check_invalid(lambda c: c.__setitem__('min_specialists', True), 'non-negative integer')
+    _check_invalid(lambda c: c.__setitem__('kind', 'custom'), 'kind')
+    _check_invalid(lambda c: c.__setitem__('active_specialist_leaves', 3), 'must equal optional_domain_groups count')
+    _check_invalid(lambda c: c.__setitem__('min_specialists', 0), '1 <= min_specialists')
+    _check_invalid(lambda c: c.__setitem__('min_specialists', 5), '1 <= min_specialists')
+    _check_invalid(lambda c: c.__setitem__('recommended_preset', 'no-such-preset'), 'unknown preset')
+    _check_invalid(lambda c: c.__setitem__('extra_key', 1), 'keys mismatch')
+    _check_invalid(lambda c: c.pop('review_leaf'), 'keys mismatch')
+    _check_invalid(lambda c: c['canonical_directions'].reverse(), 'sorted')
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['moe-comm']['direction_ids'].append('unknown-dir'),
+        'unknown canonical directions',
+    )
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['moe-comm']['direction_ids'].append('kernel'),
+        'more than once',
+    )
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['pipeline-schedule']['direction_ids'].clear(),
+        'must be non-empty',
+    )
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['moe-comm']['direction_ids'].pop(),
+        'does not cover all canonical_directions',
+    )
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['moe-comm'].__setitem__('leaf_path', 'specialists/moe-comm'),
+        'root-anchored leaf path',
+    )
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['moe-comm'].__setitem__('leaf_path', 'root/probe/inventory'),
+        'duplicates another declared leaf',
+    )
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['moe-comm']['depends_on'].append('root/specialists/moe-comm'),
+        'cannot depend on itself',
+    )
+    _check_invalid(
+        lambda c: c['optional_domain_groups']['moe-comm']['depends_on'].append('root/missing/leaf'),
+        'undeclared leaf',
+    )
+    _check_invalid(
+        lambda c: c['required_leaves'][0]['depends_on'].append('root/specialists/moe-comm'),
+        'cycle',
+    )
+
+
+def test_static_skill_attachment_boundary_governance():
+    """Wave-7 specialist presets stay self-contained without unread references/; remediated skills declare text-only boundaries."""
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    concrete_ref_link = re.compile(r'\[[^\]]*\]\((references/[^)#\s]+)\)')
+    read_ref_directive = re.compile(r'(?i)\bread\s+(?:\[[^\]]+\]\()?references/[a-z0-9._-]+\.md')
+
+    # 1. All 5 Wave-7 specialist/probe agents are strictly self-contained with zero references/ files.
+    w7_agents = (
+        'ergora-runtime-probe-analyst',
+        'ergora-domain-kernels-compile-analyst',
+        'ergora-domain-moe-comm-analyst',
+        'ergora-domain-parallel-memory-analyst',
+        'ergora-domain-pipeline-schedule-analyst',
+    )
+    for agent_id in w7_agents:
+        skill_dir = presets_root / 'agents' / agent_id / 'skills' / agent_id
+        assert not (skill_dir / 'references').exists(), f'Wave-7 agent must not ship external references/: {agent_id}'
+        text = (skill_dir / 'SKILL.md').read_text(encoding='utf-8')
+        assert 'Attachment boundary:' in text and 'text-only' in text, agent_id
+        assert not concrete_ref_link.search(text), f'Unexpected references/ link in {agent_id}'
+        assert not read_ref_directive.search(text), f'Unexpected Read references/ directive in {agent_id}'
+
+    # 2. All 5 Wave-7 workflows never reference unread external references/*.md files.
+    w7_workflows = (
+        'ergora-specialist-probe',
+        'ergora-specialist-fanout',
+        'ergora-specialist-design',
+        'ergora-specialist-measurement-review',
+        'ergora-training-specialist-proposal',
+    )
+    for wf_id in w7_workflows:
+        text = (presets_root / 'workflows' / wf_id / 'instructions.md').read_text(encoding='utf-8')
+        assert not concrete_ref_link.search(text), f'Unexpected references/ link in {wf_id}'
+        assert not read_ref_directive.search(text), f'Unexpected Read references/ directive in {wf_id}'
+
+    # 3. Remediated shared review/design skills declare explicit Attachment boundary for text-only.
+    for agent_id in ('ergora-structure-reviewer', 'ergora-experiment-designer', 'ergora-measurement-reviewer'):
+        text = (presets_root / 'agents' / agent_id / 'skills' / agent_id / 'SKILL.md').read_text(encoding='utf-8')
+        assert 'Attachment boundary:' in text and 'text-only' in text, agent_id
+
+    # 4. Across all bundled SKILL.md files, every markdown link to references/<file> resolves to a real file.
+    for skill_md in sorted(presets_root.glob('*/*/skills/*/SKILL.md')):
+        text = skill_md.read_text(encoding='utf-8')
+        for rel_target in concrete_ref_link.findall(text):
+            resolved = skill_md.parent / rel_target
+            assert resolved.is_file(), f'Broken skill attachment link {rel_target} in {skill_md}'

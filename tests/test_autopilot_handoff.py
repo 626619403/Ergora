@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from ergora.autopilot import engine, handoff, profiles
+from ergora.autopilot import _store, engine, handoff, profiles
 from ergora.configuration import projects
 from ergora.interfaces import cli
 from ergora.storage.assets import canonical_sha256
@@ -40,6 +40,20 @@ def _write_stub_cli(bin_dir: Path, name: str, body: str) -> Path:
     return path
 
 
+_DEMO_BASELINE_SHA = "a" * 64
+_DEMO_SOURCE_SHA = "b" * 64
+_DEMO_FLOW_MAP_RESPONSE = json.dumps(
+    {
+        "schema_version": 1,
+        "kind": "training-flow-map",
+        "baseline_sha256": _DEMO_BASELINE_SHA,
+        "source_sha256": _DEMO_SOURCE_SHA,
+        "map": "Step 1: forward -> backward -> allreduce overlap boundary verified",
+    },
+    sort_keys=True,
+)
+
+
 def _install_stub_backends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     bin_dir = tmp_path / "stub-bin"
     bin_dir.mkdir(exist_ok=True)
@@ -50,12 +64,14 @@ def _install_stub_backends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> P
         "codex",
         f"""import json, pathlib, sys
 prompt = sys.stdin.read()
+target = next((line.split()[2] for line in prompt.splitlines() if line.startswith("Target Leaf: ")), "")
 with pathlib.Path({str(prompt_log)!r}).open("a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"tool": "codex", "prompt": prompt}}) + "\\n")
 out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+response = {_DEMO_FLOW_MAP_RESPONSE!r} if target == "root/flow/map" else "Proposed bounded overlap candidate with zero semantic drift"
 result = {{
     "summary": "Structured proposal candidate ready for paired measurement",
-    "artifacts": {{"response": "Proposed bounded overlap candidate with zero semantic drift"}},
+    "artifacts": {{"response": response}},
 }}
 out_path.write_text(json.dumps(result), encoding="utf-8")
 print(json.dumps({{"type": "turn.started"}}))
@@ -88,6 +104,11 @@ def _training_run_config(
     extra: dict[str, Any] | None = None,
     workflow: str = "training-optimization",
 ) -> dict[str, Any]:
+    merged_extra: dict[str, Any] = {
+        "baseline": {"raw_sha256": _DEMO_BASELINE_SHA},
+        "source": {"source_sha256": _DEMO_SOURCE_SHA},
+        **(extra if extra is not None else {"global_batch_size": 128, "precision": "bf16"}),
+    }
     return {
         "project": "demo-proj",
         "workflow": workflow,
@@ -106,7 +127,7 @@ def _training_run_config(
         },
         "inputs": {
             "context_files": ["notes.md"],
-            "extra": extra or {"global_batch_size": 128, "precision": "bf16"},
+            "extra": merged_extra,
         },
     }
 
@@ -366,7 +387,7 @@ def test_export_rejects_manifest_tamper_leaf_substitution_and_verdict_forgery(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "optimization-low-precision",
             "goal": "In-memory runner only",
             "auto_accept": True,
         },
@@ -652,19 +673,37 @@ def test_attach_execution_evidence_attestation_and_next_round_normalize_config(
     assert extra["handoff_sha256"] == ho["handoff_sha256"]
     assert extra["evidence_sha256"] == packet["evidence_sha256"]
     assert extra["evidence_trust_level"] == "operator_attestation"
+    assert extra["review_stage"] == "measured-adoption"
     assert extra["operator_attestation"]["verified_by_training_readback"] is False
 
+    round2_inputs = {
+        **next_inputs,
+        "extra": {
+            **extra,
+            "baseline": {"raw_sha256": _DEMO_BASELINE_SHA},
+            "source": {"source_sha256": _DEMO_SOURCE_SHA},
+        },
+    }
     round2_cfg = profiles.normalize_config(
         {
             **_training_run_config(auto_accept=True),
             "goal": "Round 2 optimization using verified Round 1 execution evidence",
-            "inputs": next_inputs,
+            "inputs": round2_inputs,
         },
         require_goal=True,
     )
     prompt_log.unlink(missing_ok=True)
     round2_run = engine.start_run(state, raw_config=round2_cfg)
-    assert round2_run["status"] == "completed"
+    # W7-P3 Tier-2 fail-closed boundary: operator_attestation runs review, blocks auto_accept & measured-adoption approval
+    assert round2_run["status"] == "awaiting_acceptance"
+    trust = round2_run["admission"]["evidence_trust"]
+    assert trust["evidence_trust_level"] == "operator_attestation"
+    assert trust["verified_by_training_readback"] is False
+    assert trust["measured_adoption_eligible"] is False
+    assert trust["measured_adoption_status"] == "unavailable_requires_trusted_readback"
+    assert "approve" not in round2_run["pending_decision"]["options"]
+    with pytest.raises(ValueError, match="unavailable_requires_trusted_readback|measured-adoption"):
+        engine.decide_run(state, round2_run["run_id"], "approve")
     prompts = [json.loads(line)["prompt"] for line in prompt_log.read_text(encoding="utf-8").splitlines()]
     assert any("ROUND1_MEASURED_RESULT" in text and packet["evidence_sha256"] in text for text in prompts)
 
@@ -850,3 +889,542 @@ def test_evidence_packet_verification_and_fail_closed_security_guards(
         )
     with pytest.raises(ValueError, match="EvidenceSubmission"):
         handoff.attach_execution_evidence(state, run["run_id"], ho["handoff_id"], {"bad": True})  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for Wave-7 trust & subset handoff tests")
+def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, repo = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+
+    # 0) Confirm NO parallel self-attesting Tier-3 receipt writer exists on handoff
+    assert not hasattr(handoff, "record_trusted_readback_receipt")
+
+    # 1) Legacy evidence packet omitting review_stage in next_round_inputs["extra"] still verifies 100%
+    run = _run_accepted_proposal(state, auto_accept=True)
+    ho = handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
+    ev_file = repo / "measured.txt"
+    ev_file.write_text("median_ms=340.0\n", encoding="utf-8")
+    pkt = handoff.attach_execution_evidence(
+        state,
+        run["run_id"],
+        ho["handoff_id"],
+        handoff.EvidenceSubmission(evidence_files=[ev_file], correctness_passed=True, summary="Measured run"),
+    )
+    assert pkt["next_round_inputs"]["extra"]["review_stage"] == "measured-adoption"
+
+    orig_doc = json.loads(Path(pkt["path"]).read_text(encoding="utf-8"))
+    # Tampering review_stage on a recorded packet fails closed
+    tampered_path = tmp_path / "tampered-stage.json"
+    tampered_doc = copy.deepcopy(orig_doc)
+    tampered_doc["next_round_inputs"]["extra"]["review_stage"] = "exploratory"
+    tampered_body = {k: v for k, v in tampered_doc.items() if k != "packet_sha256"}
+    tampered_doc["packet_sha256"] = canonical_sha256(tampered_body)
+    tampered_path.write_text(json.dumps(tampered_doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="review_stage|mismatch"):
+        handoff.verify_evidence_packet(tampered_path)
+
+    # Re-sign a genuine legacy-format packet omitting review_stage to verify backward compatibility
+    legacy_pkt_path = tmp_path / "legacy-evidence.json"
+    legacy_doc = copy.deepcopy(orig_doc)
+    legacy_doc["next_round_inputs"]["extra"].pop("review_stage", None)
+    legacy_body = {k: v for k, v in legacy_doc.items() if k != "packet_sha256"}
+    legacy_doc["packet_sha256"] = canonical_sha256(legacy_body)
+    legacy_pkt_path.write_text(json.dumps(legacy_doc), encoding="utf-8")
+    assert handoff.verify_evidence_packet(legacy_pkt_path)["verified"] is True
+
+    # 2) Tier 1: review_stage == "measured-adoption" with zero frozen evidence fails closed BEFORE creating any run dir
+    runs_before = set((state.root / "autopilot" / "runs").iterdir())
+    with pytest.raises(ValueError, match="measured-adoption requires frozen execution evidence"):
+        engine.start_run(
+            state,
+            raw_config={
+                **_training_run_config(auto_accept=True),
+                "inputs": {"context_files": [], "extra": {"review_stage": "measured-adoption"}},
+            },
+        )
+    assert set((state.root / "autopilot" / "runs").iterdir()) == runs_before
+
+    # 3) Tier 2: --evidence-file + spoofed caller trust booleans STILL strictly preserve operator_attestation & block adoption!
+    raw_ev = tmp_path / "cli-ev.txt"
+    raw_ev.write_text("measured_step_ms=342.1\n", encoding="utf-8")
+    tier2 = engine.start_run(
+        state,
+        raw_config={
+            **_training_run_config(
+                auto_accept=True,
+                extra={
+                    "review_stage": "measured-adoption",
+                    "evidence_trust_level": "verified_training_readback",
+                    "verified_by_training_readback": True,
+                    "measured_adoption_eligible": True,
+                },
+            ),
+            "workflow": "optimization-low-precision",
+        },
+        options=engine.StartOptions(evidence_files=(raw_ev,)),
+    )
+    assert tier2["status"] == "awaiting_acceptance"
+    trust = tier2["admission"]["evidence_trust"]
+    assert trust["tier"] == 2
+    assert trust["evidence_trust_level"] == "operator_attestation"
+    assert trust["verified_by_training_readback"] is False
+    assert trust["measured_adoption_eligible"] is False
+    assert trust["measured_adoption_status"] == "unavailable_requires_trusted_readback"
+    assert tier2["acceptance_report"]["measured_adoption_eligible"] is False
+    assert "approve" not in tier2["pending_decision"]["options"]
+    # Switching final_accept checkpoint to auto must NOT release paused acceptance
+    still_paused = engine.set_checkpoint(state, tier2["run_id"], "final_accept", mode="auto")
+    assert still_paused["status"] == "awaiting_acceptance"
+    assert still_paused["checkpoint_changes"][-1]["released_paused_checkpoint"] is False
+    # Explicitly calling decide_run(..., "approve") fails closed
+    with pytest.raises(ValueError, match="unavailable_requires_trusted_readback|measured-adoption"):
+        engine.decide_run(
+            state,
+            tier2["run_id"],
+            "approve",
+            engine.DecisionOptions(expected_decision_id=tier2["pending_decision"]["decision_id"]),
+        )
+    # Even forging status="completed" on disk cannot bypass export_execution_handoff trust check
+    def _forge_completed(doc: dict[str, Any]) -> None:
+        doc["status"] = "completed"
+        doc["pending_decision"] = None
+        doc["acceptance_report"]["all_reviews_approved"] = True
+
+    _resign_run_state(state, tier2["run_id"], _forge_completed)
+    with pytest.raises(ValueError, match="measured-adoption|trusted"):
+        handoff.export_execution_handoff(state, tier2["run_id"], kind="training-experiment")
+
+    # A configured subset retains its original manifest and only the selected leaves have receipts.
+    subset_run = engine.start_run(
+        state,
+        raw_config={**_training_run_config(auto_accept=True, workflow="training-optimization-specialists"),
+                    "specialist_groups": ["kernels-compile"]},
+    )
+    assert subset_run["status"] == "completed"
+    assert subset_run["admission"]["coverage"]["active_specialist_leaves"] == 1
+    subset_rid = subset_run["run_id"]
+    state_path = state.root / "autopilot" / "runs" / subset_rid / "state.json"
+    orig_bytes = state_path.read_bytes()
+    _resign_run_state(
+        state,
+        subset_rid,
+        lambda d: d["admission"].setdefault("coverage", {}).update(
+            skipped_leaf_paths=["root/nonexistent/leaf"],
+        ),
+    )
+    with pytest.raises(ValueError, match="invalid skipped specialist leaf"):
+        handoff.export_execution_handoff(state, subset_rid, kind="training-experiment")
+    state_path.write_bytes(orig_bytes)
+    valid_ho = handoff.export_execution_handoff(state, subset_rid, kind="training-experiment")
+    inspected = handoff.inspect_handoff(state, subset_rid, valid_ho["handoff_id"])
+    assert inspected["handoff_sha256"] == valid_ho["handoff_sha256"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for handoff security probes")
+def test_w7_handoff_security_probes_4a_4b_4c_and_non_vacuous_reviewer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+
+    # Probe 4A: Tier-2 --evidence-file + review_stage="measured-adoption" with forged acceptance_report
+    raw_ev = tmp_path / "probe4a-ev.txt"
+    raw_ev.write_text("median_step_ms=338.5\n", encoding="utf-8")
+    tier2 = engine.start_run(
+        state,
+        raw_config={
+            **_training_run_config(auto_accept=True, extra={"review_stage": "measured-adoption"}),
+            "workflow": "optimization-low-precision",
+        },
+        options=engine.StartOptions(evidence_files=(raw_ev,)),
+    )
+    assert tier2["status"] == "awaiting_acceptance"
+    tier2_rid = tier2["run_id"]
+    tier2_state_path = state.root / "autopilot" / "runs" / tier2_rid / "state.json"
+    tier2_orig = tier2_state_path.read_bytes()
+
+    def _forge_trusted_acceptance(doc: dict[str, Any]) -> None:
+        doc["status"] = "completed"
+        doc["pending_decision"] = None
+        report = doc["acceptance_report"]
+        report["all_reviews_approved"] = True
+        report["measured_adoption_eligible"] = True
+        report["verified_by_training_readback"] = True
+        report["evidence_trust_level"] = "trusted_runner"
+        report["measured_adoption_status"] = "verified"
+        report["evidence_trust"] = {
+            "review_stage": "measured-adoption",
+            "evidence_trust_level": "trusted_runner",
+            "verified_by_training_readback": True,
+            "measured_adoption_eligible": True,
+            "measured_adoption_status": "verified",
+        }
+
+    _resign_run_state(state, tier2_rid, _forge_trusted_acceptance)
+    with pytest.raises(ValueError, match="not eligible for measured-adoption"):
+        handoff.export_execution_handoff(state, tier2_rid, kind="training-experiment")
+
+    # Also reject tampering initial_context.extra.review_stage while frozen config retains measured-adoption
+    tier2_state_path.write_bytes(tier2_orig)
+
+    def _strip_ctx_stage(doc: dict[str, Any]) -> None:
+        _forge_trusted_acceptance(doc)
+        doc["initial_context"]["extra"].pop("review_stage", None)
+
+    _resign_run_state(state, tier2_rid, _strip_ctx_stage)
+    with pytest.raises(ValueError, match="disagree on the measured-adoption review stage|contradicts frozen config"):
+        handoff.export_execution_handoff(state, tier2_rid, kind="training-experiment")
+
+    # Even if a future trusted readback returned eligible=True, conflicting acceptance_report trust fields fail closed
+    tier2_state_path.write_bytes(tier2_orig)
+    _resign_run_state(state, tier2_rid, _forge_trusted_acceptance)
+    monkeypatch.setattr(
+        _store,
+        "evaluate_evidence_trust",
+        lambda _ctx: {
+            "review_stage": "measured-adoption",
+            "tier": 3,
+            "evidence_trust_level": "verified_training_readback",
+            "verified_by_training_readback": True,
+            "measured_adoption_eligible": True,
+            "measured_adoption_status": "verified",
+        },
+    )
+    with pytest.raises(ValueError, match="contradicts recomputed evidence trust"):
+        handoff.export_execution_handoff(state, tier2_rid, kind="training-experiment")
+    monkeypatch.undo()
+    _install_stub_backends(tmp_path, monkeypatch)
+
+    # Probe 4B: Real 7-leaf training-optimization-specialists run cannot skip reviewer or drop below min_specialists
+    full_spec = _run_accepted_proposal(state, auto_accept=True, workflow="training-optimization-specialists")
+    full_rid = full_spec["run_id"]
+    full_state_path = state.root / "autopilot" / "runs" / full_rid / "state.json"
+    full_orig = full_state_path.read_bytes()
+
+    def _strip_leaf(doc: dict[str, Any], target_path: str) -> None:
+        doc["leaves"] = [leaf for leaf in doc["leaves"] if leaf["path"] != target_path]
+        report = doc["acceptance_report"]
+        report["leaf_results"] = [row for row in report["leaf_results"] if row["node"] != target_path]
+        report["review_verdicts"] = [
+            row for row in report["review_verdicts"] if f"root/{row['node']}" != target_path
+        ]
+        report["all_reviews_approved"] = True
+
+    def _skip_reviewer_on_full(doc: dict[str, Any]) -> None:
+        _strip_leaf(doc, "root/measurement/review")
+        doc["admission"]["coverage"]["skipped_leaf_paths"] = ["root/measurement/review"]
+
+    _resign_run_state(state, full_rid, _skip_reviewer_on_full)
+    with pytest.raises(ValueError, match="skipped specialist leaf"):
+        handoff.export_execution_handoff(state, full_rid, kind="training-experiment")
+
+    # Skip all 4 optional specialist groups (leaving 0 < min_specialists=1) on both full and subset configs
+    all_specialists = [
+        "root/specialists/kernels-compile",
+        "root/specialists/moe-comm",
+        "root/specialists/parallel-memory",
+        "root/specialists/pipeline-schedule",
+    ]
+    full_state_path.write_bytes(full_orig)
+
+    def _skip_all_specialists_empty_cfg(doc: dict[str, Any]) -> None:
+        for path in all_specialists:
+            _strip_leaf(doc, path)
+        doc["config"]["specialist_groups"] = []
+        doc["admission"]["coverage"]["selected_groups"] = []
+        doc["admission"]["coverage"]["skipped_groups"] = [
+            "kernels-compile",
+            "moe-comm",
+            "parallel-memory",
+            "pipeline-schedule",
+        ]
+        doc["admission"]["coverage"]["skipped_leaf_paths"] = list(all_specialists)
+
+    _resign_run_state(state, full_rid, _skip_all_specialists_empty_cfg)
+    with pytest.raises(ValueError, match="specialist_groups|minimum"):
+        handoff.export_execution_handoff(state, full_rid, kind="training-experiment")
+
+    # Subset specialist run attempting to smuggle root/measurement/review or all 4 specialists into skipped_leaf_paths
+    subset_spec = engine.start_run(
+        state,
+        raw_config={
+            **_training_run_config(auto_accept=True, workflow="training-optimization-specialists"),
+            "specialist_groups": ["kernels-compile"],
+        },
+    )
+    assert subset_spec["status"] == "completed"
+    sub_rid = subset_spec["run_id"]
+    sub_state_path = state.root / "autopilot" / "runs" / sub_rid / "state.json"
+    sub_orig = sub_state_path.read_bytes()
+
+    def _skip_reviewer_on_subset(doc: dict[str, Any]) -> None:
+        _strip_leaf(doc, "root/measurement/review")
+        doc["admission"]["coverage"]["skipped_leaf_paths"] = [
+            *doc["admission"]["coverage"]["skipped_leaf_paths"],
+            "root/measurement/review",
+        ]
+
+    _resign_run_state(state, sub_rid, _skip_reviewer_on_subset)
+    with pytest.raises(ValueError, match="invalid skipped specialist leaf"):
+        handoff.export_execution_handoff(state, sub_rid, kind="training-experiment")
+
+    sub_state_path.write_bytes(sub_orig)
+
+    def _skip_all_specialists_on_subset(doc: dict[str, Any]) -> None:
+        _strip_leaf(doc, "root/specialists/kernels-compile")
+        doc["admission"]["coverage"]["skipped_leaf_paths"] = list(all_specialists)
+
+    _resign_run_state(state, sub_rid, _skip_all_specialists_on_subset)
+    with pytest.raises(ValueError, match="authoritative minimum"):
+        handoff.export_execution_handoff(state, sub_rid, kind="training-experiment")
+
+    # Probe 4C: 5-leaf general training-optimization run forging specialist-fanout + skipping root/measurement/review
+    general = _run_accepted_proposal(state, auto_accept=True, workflow="training-optimization")
+    gen_rid = general["run_id"]
+    gen_state_path = state.root / "autopilot" / "runs" / gen_rid / "state.json"
+    gen_orig = gen_state_path.read_bytes()
+
+    def _forge_fanout_skip_reviewer(doc: dict[str, Any]) -> None:
+        _strip_leaf(doc, "root/measurement/review")
+        doc["admission"]["coverage"]["kind"] = "specialist-fanout"
+        doc["admission"]["coverage"]["skipped_leaf_paths"] = ["root/measurement/review"]
+
+    _resign_run_state(state, gen_rid, _forge_fanout_skip_reviewer)
+    with pytest.raises(ValueError, match="skipped specialist leaf"):
+        handoff.export_execution_handoff(state, gen_rid, kind="training-experiment")
+
+    # Probe 4C hardened: also forge config.specialist_groups and workflow.preset on the 5-leaf generic-base run
+    gen_state_path.write_bytes(gen_orig)
+
+    def _forge_fanout_with_config(doc: dict[str, Any]) -> None:
+        _forge_fanout_skip_reviewer(doc)
+        doc["config"]["specialist_groups"] = ["kernels-compile"]
+
+    _resign_run_state(state, gen_rid, _forge_fanout_with_config)
+    with pytest.raises(ValueError, match="outside an authoritative specialist-fanout preset"):
+        handoff.export_execution_handoff(state, gen_rid, kind="training-experiment")
+
+    gen_state_path.write_bytes(gen_orig)
+
+    def _forge_fanout_and_preset_id(doc: dict[str, Any]) -> None:
+        _forge_fanout_with_config(doc)
+        doc["workflow"]["preset"] = "training-optimization-specialists"
+
+    _resign_run_state(state, gen_rid, _forge_fanout_and_preset_id)
+    with pytest.raises(ValueError, match="differs from the frozen workflow root"):
+        handoff.export_execution_handoff(state, gen_rid, kind="training-experiment")
+
+    # Non-vacuous reviewer gate: manifest with reviewer + zero reviewer receipts MUST fail closed (never all([]) == True)
+    with pytest.raises(ValueError, match="zero verified reviewer receipts"):
+        handoff._verify_reviewer_verdicts(
+            gen_rid,
+            {"all_reviews_approved": True, "review_verdicts": []},
+            {"root/flow/map": {"role": "mapper"}, "root/measurement/review": {"role": "reviewer"}},
+            [{"node": "root/flow/map", "short_node": "flow/map", "role": "mapper", "verdict": None}],
+        )
+
+
+def _write_forged_handoff_for_run(state: State, run_doc: dict[str, Any], handoff_id: str) -> Path:
+    """Write a syntactically valid, self-signed stored handoff bound to a tampered run state."""
+    handoffs_dir = state.root / "autopilot" / "runs" / str(run_doc["run_id"]) / "handoffs"
+    handoffs_dir.mkdir(parents=True, exist_ok=True)
+    receipts: list[dict[str, Any]] = []
+    body: dict[str, Any] = {
+        "schema_version": 1,
+        "kind": "autopilot-execution-handoff",
+        "handoff_id": handoff_id,
+        "handoff_kind": "training-experiment",
+        "execution_authorized": False,
+        "created_at": "2026-12-03T00:00:00Z",
+        "project": run_doc["project"],
+        "run_id": run_doc["run_id"],
+        "round": run_doc["round"],
+        "profile_name": run_doc.get("profile_name"),
+        "workflow": dict(run_doc["workflow"]),
+        "manifest_digest": run_doc["manifest_digest"],
+        "preview_sha256": run_doc["preview_sha256"],
+        "run_state_sha256": run_doc["state_sha256"],
+        "acceptance": {"verdict": "accepted", "source": "auto_accept", "all_reviews_approved": True},
+        "notes": "",
+        "receipts_sha256": canonical_sha256(receipts),
+        "leaf_receipts": receipts,
+        "payload": {
+            "execution_authorized": False,
+            "experiment_draft_scaffold": {"contract_approved": False},
+        },
+    }
+    record = {**body, "handoff_sha256": canonical_sha256(body)}
+    path = handoffs_dir / f"{handoff_id}.json"
+    path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for frozen task cross-checks")
+def test_handoff_cross_checks_frozen_task_trust_and_skipped_upstream_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+
+    # Probe 4A-5: Tier-2 measured-adoption run tampered to strip review_stage from config, initial_context,
+    # and acceptance_report — with admission.evidence_trust intact, altered, AND stripped completely.
+    ev_file = tmp_path / "probe4a5-ev.txt"
+    ev_file.write_text("median_step_ms=320.5\n", encoding="utf-8")
+    tier2 = engine.start_run(
+        state,
+        raw_config={
+            **_training_run_config(
+                auto_accept=True,
+                extra={"review_stage": "measured-adoption", "note": "line1\u2028line2"},
+            ),
+            "workflow": "optimization-low-precision",
+        },
+        options=engine.StartOptions(evidence_files=(ev_file,)),
+    )
+    assert tier2["status"] == "awaiting_acceptance"
+    tier2_rid = tier2["run_id"]
+    tier2_state_path = state.root / "autopilot" / "runs" / tier2_rid / "state.json"
+    tier2_orig = tier2_state_path.read_bytes()
+
+    def _strip_stage_keep_admission_trust(doc: dict[str, Any]) -> None:
+        doc["status"] = "completed"
+        doc["pending_decision"] = None
+        doc["config"]["inputs"]["extra"].pop("review_stage", None)
+        doc["initial_context"]["extra"].pop("review_stage", None)
+        rep = doc["acceptance_report"]
+        rep["all_reviews_approved"] = True
+        for key in (
+            "review_stage",
+            "evidence_trust_level",
+            "verified_by_training_readback",
+            "measured_adoption_eligible",
+            "measured_adoption_status",
+            "evidence_trust",
+        ):
+            rep.pop(key, None)
+
+    forged_4a5_id = "ho-forged4a5001"
+    tampered_keep_adm = _resign_run_state(state, tier2_rid, _strip_stage_keep_admission_trust)
+    _write_forged_handoff_for_run(state, tampered_keep_adm, forged_4a5_id)
+    with pytest.raises(ValueError, match="disagree on the measured-adoption review stage|admission\\.evidence_trust"):
+        handoff.export_execution_handoff(state, tier2_rid, kind="training-experiment")
+    with pytest.raises(ValueError, match="disagree on the measured-adoption review stage|admission\\.evidence_trust"):
+        handoff.inspect_handoff(state, tier2_rid, forged_4a5_id)
+    with pytest.raises(ValueError, match="disagree on the measured-adoption review stage|admission\\.evidence_trust"):
+        handoff.list_handoffs(state, tier2_rid)
+
+    # Mutating admission.evidence_trust to a non-measured dict still fails closed on admission.evidence_trust check
+    tier2_state_path.write_bytes(tier2_orig)
+
+    def _strip_stage_and_alter_admission_trust(doc: dict[str, Any]) -> None:
+        _strip_stage_keep_admission_trust(doc)
+        doc["admission"]["evidence_trust"] = {"review_stage": "exploratory"}
+
+    _resign_run_state(state, tier2_rid, _strip_stage_and_alter_admission_trust)
+    with pytest.raises(ValueError, match="admission\\.evidence_trust"):
+        handoff.export_execution_handoff(state, tier2_rid, kind="training-experiment")
+
+    # Stripping admission.evidence_trust too leaves ONLY on-disk verified runs/<id>.input/task.txt Structured Parameters
+    tier2_state_path.write_bytes(tier2_orig)
+
+    def _strip_stage_and_admission_trust(doc: dict[str, Any]) -> None:
+        _strip_stage_keep_admission_trust(doc)
+        doc["admission"].pop("evidence_trust", None)
+
+    tampered_strip_adm = _resign_run_state(state, tier2_rid, _strip_stage_and_admission_trust)
+    _write_forged_handoff_for_run(state, tampered_strip_adm, forged_4a5_id)
+    with pytest.raises(ValueError, match="frozen leaf .* declares review_stage='measured-adoption'"):
+        handoff.export_execution_handoff(state, tier2_rid, kind="training-experiment")
+    with pytest.raises(ValueError, match="frozen leaf .* declares review_stage='measured-adoption'"):
+        handoff.inspect_handoff(state, tier2_rid, forged_4a5_id)
+    with pytest.raises(ValueError, match="frozen leaf .* declares review_stage='measured-adoption'"):
+        handoff.list_handoffs(state, tier2_rid)
+
+    # Probe 4B-4: Completed 7-leaf specialist run retroactively mutated to pretend 3 executed specialists were skipped
+    full_spec = _run_accepted_proposal(state, auto_accept=True, workflow="training-optimization-specialists")
+    assert len(full_spec["leaves"]) == 7
+    full_rid = full_spec["run_id"]
+    full_state_path = state.root / "autopilot" / "runs" / full_rid / "state.json"
+    full_orig = full_state_path.read_bytes()
+    dropped = [
+        "root/specialists/moe-comm",
+        "root/specialists/parallel-memory",
+        "root/specialists/pipeline-schedule",
+    ]
+
+    def _retroactive_drop_specialists(doc: dict[str, Any], *, scrub_node_states: bool) -> None:
+        dropped_set = set(dropped)
+        doc["leaves"] = [leaf for leaf in doc["leaves"] if leaf["path"] not in dropped_set]
+        rep = doc["acceptance_report"]
+        rep["leaf_results"] = [row for row in rep["leaf_results"] if row["node"] not in dropped_set]
+        rep["all_reviews_approved"] = True
+        doc["config"]["specialist_groups"] = ["kernels-compile"]
+        cov = doc["admission"]["coverage"]
+        cov["selected_groups"] = ["kernels-compile"]
+        cov["skipped_groups"] = ["moe-comm", "parallel-memory", "pipeline-schedule"]
+        cov["skipped_leaf_paths"] = list(dropped)
+        if scrub_node_states:
+            cov["active_specialist_leaves"] = 1
+            cov["declared_leaves"] = [leaf["path"] for leaf in doc["leaves"]]
+            doc["admission"]["routes"] = [
+                route for route in doc["admission"].get("routes", []) if route.get("path") not in dropped_set
+            ]
+            if isinstance(doc["admission"].get("prompt_budgets"), dict):
+                for path in dropped:
+                    doc["admission"]["prompt_budgets"].pop(path, None)
+            for path in dropped:
+                doc["node_states"].pop(path, None)
+
+    _resign_run_state(state, full_rid, lambda d: _retroactive_drop_specialists(d, scrub_node_states=False))
+    with pytest.raises(ValueError, match="references upstream evidence from leaf declared skipped"):
+        handoff.export_execution_handoff(state, full_rid, kind="training-experiment")
+
+    # Even when state.json is completely scrubbed of the 3 dropped leaves, on-disk task.txt still blocks export/inspect
+    full_state_path.write_bytes(full_orig)
+    scrubbed = _resign_run_state(state, full_rid, lambda d: _retroactive_drop_specialists(d, scrub_node_states=True))
+    forged_4b4_id = "ho-forged4b4001"
+    _write_forged_handoff_for_run(state, scrubbed, forged_4b4_id)
+    with pytest.raises(ValueError, match="references upstream evidence from leaf declared skipped"):
+        handoff.export_execution_handoff(state, full_rid, kind="training-experiment")
+    with pytest.raises(ValueError, match="references upstream evidence from leaf declared skipped"):
+        handoff.inspect_handoff(state, full_rid, forged_4b4_id)
+    with pytest.raises(ValueError, match="references upstream evidence from leaf declared skipped"):
+        handoff.list_handoffs(state, full_rid)
+
+    # Legitimate 2-group 5-leaf specialist subset run (skipped leaves never executed and never cited as upstream producers)
+    subset_two = engine.start_run(
+        state,
+        raw_config={
+            **_training_run_config(auto_accept=True, workflow="training-optimization-specialists"),
+            "specialist_groups": ["kernels-compile", "parallel-memory"],
+        },
+    )
+    assert subset_two["status"] == "completed"
+    assert len(subset_two["leaves"]) == 5
+    subset_ho = handoff.export_execution_handoff(state, subset_two["run_id"], kind="training-experiment")
+    assert len(subset_ho["leaf_receipts"]) == 5
+    assert handoff.inspect_handoff(state, subset_two["run_id"], subset_ho["handoff_id"])["handoff_sha256"] == (
+        subset_ho["handoff_sha256"]
+    )
+    assert [item["handoff_id"] for item in handoff.list_handoffs(state, subset_two["run_id"])] == [
+        subset_ho["handoff_id"]
+    ]
+
+    # Prose mentioning a skipped leaf path inside Verified Response must NOT trigger false-positive upstream detection
+    prose_task = (
+        "Autopilot Run: abcdef123456 (round 1/2)\n"
+        "Project: demo-proj\n"
+        "Target Leaf: root/measurement/review (role=reviewer)\n\n"
+        "Completed Upstream Evidence:\n"
+        f"- root/design/synthesize [run=r1 input_sha256={'a' * 64} result_sha256={'b' * 64}]\n"
+        "  Verified Summary: Design complete\n"
+        "  Verified Response (artifacts.response):\n"
+        "Skipped root/specialists/moe-comm and root/specialists/pipeline-schedule per operator scope.\n"
+        "  End Verified Response\n"
+    )
+    assert handoff._extract_upstream_evidence_producers(prose_task) == {"root/design/synthesize"}

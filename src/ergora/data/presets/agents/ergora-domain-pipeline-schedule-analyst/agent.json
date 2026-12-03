@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-domain-pipeline-schedule-analyst",
+  "version": "1.0.0",
+  "description": "Screen recipe/model construction, cross-submodule execution scheduling, host synchronization overhead, and DataLoader pipelines.",
+  "roles": [
+    "performance-analyst",
+    "planner"
+  ],
+  "specialties": [
+    "recipe-and-model-config",
+    "cross-submodule-scheduling",
+    "host-sync-and-dataloader",
+    "stream-and-recompute-safety"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-domain-pipeline-schedule-analyst-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "84360cb7814374069b240b06cced4f34749aafaf20e8781f8dd5e6b00818eab8"
+    },
+    {
+      "id": "ergora-domain-pipeline-schedule-analyst-skill",
+      "kind": "skill",
+      "path": "skills/ergora-domain-pipeline-schedule-analyst",
+      "digest": "8d313cea60aabf9dd147d55a2fa97e69b82757f916263da64ed874bf3ef545a0"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

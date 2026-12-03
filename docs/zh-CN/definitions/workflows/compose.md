@@ -283,6 +283,7 @@ ergora workflow presets
 ergora workflow install-preset repository-governance
 ergora workflow install-preset large-change
 ergora workflow install-preset training-optimization
+ergora workflow install-preset training-optimization-specialists
 ergora workflow install-preset refactoring
 ergora workflow install-preset optimization-performance-diagnosis
 ergora workflow install-preset training-flow-map
@@ -305,7 +306,8 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 |---|---|---|
 |repository-governance|`ergora-governance-template@1.1.10`|共享模块/校验/协调者盘点与规划 → 并行知识地图与架构回归工作 → 可信集成/验证与三路审查；11 个模型槽位|
 |large-change|`ergora-large-change-template@1.1.12`|共享模块/校验/协调者盘点与规划 → 当前契约 → 并行服务端/客户端工作 → 集成验证 → 可信集成/验证与三路审查；13 个模型槽位|
-|training-optimization|`ergora-training-proposal@4.2.18`|只读提案，包含经校验的 FlowMap 交付至性能诊断、独立实验设计、kernel 评估与测量审查；支持独立交接与显式单叶调用，详见[专家提案](../../training/proposals.md)|
+|training-optimization|`ergora-training-proposal@4.2.19`|只读五叶通用基线提案（`coverage.kind: generic-base`，`active_specialist_leaves: 0`，`recommended_preset: training-optimization-specialists`），包含经校验的 FlowMap 交付至性能诊断、独立实验设计、kernel 评估与测量审查；支持独立交接与显式单叶调用，详见[专家提案](../../training/proposals.md)|
+|training-optimization-specialists|`ergora-training-specialist-proposal@1.0.0`|只读七叶四级专项提案（`coverage.kind: specialist-fanout`，`active_specialist_leaves: 4`）：运行时探针（`root/probe/inventory`）、四个并行领域筛选叶（`root/specialists/{kernels-compile,moe-comm,parallel-memory,pipeline-schedule}`）、跨域实验综合（`root/design/synthesize`）与独立测量审查（`root/measurement/review`），无损覆盖全部十九个规范方向，详见[可选实验专家提案](../../training/proposals.md#可选实验专家提案)|
 |refactoring|`ergora-refactoring-template@1.3.10`|共享模块/校验/协调者盘点与规划 → 串行重写/兼容工作 → 可信集成/验证与三路审查；11 个模型槽位，正式任务类型沿用 large-change，组合任务定义（`schema_version: 1`）|
 |optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.3`|受限症状/兼容读取专家与本地测试设计及测量提案；实际 profile 采集仍归原所有者|
 |training-flow-map|`ergora-training-flow-map`|只读 `root/map` 独立产出算法/执行依赖图谱、状态生命周期与可证伪冗余假设；不自动触发下游专家或训练执行|
@@ -333,6 +335,8 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 训练组合的 `root/analysis/design`、`root/analysis/profile`、`root/kernel/assess` 与 `root/measurement/review` 支持[单叶调用](leaf-calls.md#调用准备好的叶)；操作员须在任务文件中提供完整工作负载、基线及前驱输出。独立 `run-input` 不执行图前驱。生成的提案/代码文本及模型审查既非实验结果，也非采用批准。真实 CPU/GPU 工作、Forge 候选与测量仍使用[训练概览](../../training/overview.md)所述的原可信运行器与门禁。目录中的 `runtime` 描述本发行支持的使用范围，不证明后端、服务或硬件已就绪。
 
 当前训练根包含源码流图、跨域规划与诊断、kernel 实施评估、独立测量审查以及库/环境选择。所有叶保持只读且 `shell=false`、`network=[]`；带 Skill 附件的调用需使用受支持的 task-MCP。[独立提案路由](../../training/proposals.md)在派发诊断前检查原 FlowMap 并保留独立设计结果，将原始任务与完成分析传给 kernel，再将原始任务、流图、分析与 kernel 评估传给测量审查。提案将异构验证、环境兼容性与实测收益留给各自的原证据所有者。
+
+如需在不改动五叶 `training-optimization` 基线的前提下开展多领域并发筛选，`training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.0`）提供了面向 `text-only` 模式自包含且紧凑的七叶四级工作流，并通过 `ergora workflow presets`（`workflows.presets()` 与只读辅助 `workflows.preset_coverage()`）透出经类型校验的 `coverage` 声明。其中 `training-optimization` 声明 `coverage.kind: "generic-base"`（`active_specialist_leaves: 0`，`recommended_preset: "training-optimization-specialists"`），`training-optimization-specialists` 声明 `coverage.kind: "specialist-fanout"`（`active_specialist_leaves: 4`，`min_specialists: 1`），将全部十九个规范方向 1 对 1 无损映射至 `root/probe/inventory`（`4`）、四个并行 `root/specialists/*` 领域叶（`3 + 3 + 6 + 1`）与 `root/measurement/review`（`2`）。全图采用互不碰撞的人读前缀（`R/F/K/C/P/S/D/M`，机器权威引用绑定 `producer leaf/run/round + local ID`）、无权限副作用的 `advisory_blocker_handoffs`（`authority_effect: "none"`）以及显式 `proposal-readiness` 与 `measured-adoption` 两阶段审查边界，全部七叶严格只读。
 
 面向[十六个优化方向与三个支持角色](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#sixteen-optimization-directions-and-three-support-roles)的十九个 `optimization-*` 方法 preset 在 `root/specialist` 选择定向专家，并配备 `root/design` 与 `root/measurement/review`。Profiling 与性能诊断复用同一证据分析专家但配以不同主题指令，kernel 复用 kernel 设计者，其余方向使用各自的专家定义与完整方法。低精度方向在分析与测量之间保留 `root/kernel`，且测量要求其完整结果。
 

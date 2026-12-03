@@ -64,6 +64,305 @@ _REVISION_PLAN = {
 }
 
 
+_COVERAGE_KEYS = frozenset({
+    "kind",
+    "active_specialist_leaves",
+    "min_specialists",
+    "recommended_preset",
+    "probe_leaf",
+    "design_leaf",
+    "review_leaf",
+    "required_leaves",
+    "optional_domain_groups",
+    "canonical_directions",
+})
+_COVERAGE_KINDS = frozenset({"generic-base", "specialist-fanout"})
+_COVERAGE_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_COVERAGE_VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+_LEAF_BASE_KEYS = frozenset({"path", "agent_id", "agent_version", "role"})
+_LEAF_DIRECTION_KEYS = _LEAF_BASE_KEYS | {"direction_ids"}
+_REQUIRED_LEAF_KEYS = _LEAF_DIRECTION_KEYS | {"depends_on"}
+_DOMAIN_GROUP_KEYS = frozenset({"leaf_path", "agent_id", "agent_version", "role", "depends_on", "direction_ids"})
+
+
+def _cov_id(value: object, label: str) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= 64 or _COVERAGE_ID_RE.fullmatch(value) is None:
+        raise ValueError(f"{label} must be a canonical lowercase kebab identifier: {value!r}")
+    return value
+
+
+def _cov_version(value: object, label: str) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= 64 or _COVERAGE_VERSION_RE.fullmatch(value) is None:
+        raise ValueError(f"{label} must be a valid semantic version: {value!r}")
+    return value
+
+
+def _cov_leaf_path(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.startswith("root/"):
+        raise ValueError(f"{label} must be a root-anchored leaf path: {value!r}")
+    parts = value.split("/")
+    if len(parts) < 2 or any(not 1 <= len(part) <= 64 or _COVERAGE_ID_RE.fullmatch(part) is None for part in parts):
+        raise ValueError(f"{label} must contain valid path segments: {value!r}")
+    return value
+
+
+def _cov_nonneg_int(value: object, label: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer: {value!r}")
+    return value
+
+
+def _cov_exact_mapping(value: object, expected: frozenset[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be an object")
+    actual = set(value)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise ValueError(f"{label} keys mismatch (missing={missing}, extra={extra})")
+    return value
+
+
+def _cov_id_list(
+    value: object,
+    label: str,
+    *,
+    allow_empty: bool = True,
+    allowed: set[str] | None = None,
+    require_sorted: bool = False,
+) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{label} must be a list")
+    items = [_cov_id(entry, f"{label}[{idx}]") for idx, entry in enumerate(value)]
+    if not allow_empty and not items:
+        raise ValueError(f"{label} must be non-empty")
+    if len(set(items)) != len(items):
+        raise ValueError(f"{label} contains duplicate identifiers")
+    if allowed is not None:
+        unknown = sorted(set(items) - allowed)
+        if unknown:
+            raise ValueError(f"{label} contains unknown canonical directions: {unknown}")
+    if require_sorted and items != sorted(items):
+        raise ValueError(f"{label} must be sorted in ascending order")
+    return items
+
+
+def _cov_path_list(value: object, label: str) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{label} must be a list")
+    items = [_cov_leaf_path(entry, f"{label}[{idx}]") for idx, entry in enumerate(value)]
+    if len(set(items)) != len(items):
+        raise ValueError(f"{label} contains duplicate leaf paths")
+    return items
+
+
+def _cov_optional_leaf(
+    value: object,
+    label: str,
+    *,
+    with_directions: bool,
+    canonical: set[str],
+) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    expected = _LEAF_DIRECTION_KEYS if with_directions else _LEAF_BASE_KEYS
+    mapping = _cov_exact_mapping(value, expected, label)
+    leaf: dict[str, Any] = {
+        "path": _cov_leaf_path(mapping["path"], f"{label}.path"),
+        "agent_id": _cov_id(mapping["agent_id"], f"{label}.agent_id"),
+        "agent_version": _cov_version(mapping["agent_version"], f"{label}.agent_version"),
+        "role": _cov_id(mapping["role"], f"{label}.role"),
+    }
+    if with_directions:
+        leaf["direction_ids"] = _cov_id_list(mapping["direction_ids"], f"{label}.direction_ids", allowed=canonical)
+    return leaf
+
+
+def _cov_required_leaves(
+    raw: object,
+    label: str,
+    canonical: set[str],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"{label} must be a non-empty list")
+    leaves: list[dict[str, Any]] = []
+    by_path: dict[str, dict[str, Any]] = {}
+    for idx, entry in enumerate(raw):
+        item_label = f"{label}[{idx}]"
+        mapping = _cov_exact_mapping(entry, _REQUIRED_LEAF_KEYS, item_label)
+        path = _cov_leaf_path(mapping["path"], f"{item_label}.path")
+        if path in by_path:
+            raise ValueError(f"{label} contains duplicate leaf path: {path}")
+        depends_on = _cov_path_list(mapping["depends_on"], f"{item_label}.depends_on")
+        if path in depends_on:
+            raise ValueError(f"{item_label} cannot depend on itself: {path}")
+        leaf: dict[str, Any] = {
+            "path": path,
+            "agent_id": _cov_id(mapping["agent_id"], f"{item_label}.agent_id"),
+            "agent_version": _cov_version(mapping["agent_version"], f"{item_label}.agent_version"),
+            "role": _cov_id(mapping["role"], f"{item_label}.role"),
+            "depends_on": depends_on,
+            "direction_ids": _cov_id_list(mapping["direction_ids"], f"{item_label}.direction_ids", allowed=canonical),
+        }
+        leaves.append(leaf)
+        by_path[path] = leaf
+    return leaves, by_path
+
+
+def _cov_optional_groups(
+    raw: object,
+    label: str,
+    canonical: set[str],
+    required_paths: set[str],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be an object")
+    groups: dict[str, dict[str, Any]] = {}
+    by_path: dict[str, dict[str, Any]] = {}
+    for raw_key, entry in raw.items():
+        group_id = _cov_id(raw_key, f"{label} key")
+        item_label = f"{label}.{group_id}"
+        mapping = _cov_exact_mapping(entry, _DOMAIN_GROUP_KEYS, item_label)
+        leaf_path = _cov_leaf_path(mapping["leaf_path"], f"{item_label}.leaf_path")
+        if leaf_path in required_paths or leaf_path in by_path:
+            raise ValueError(f"{item_label}.leaf_path duplicates another declared leaf: {leaf_path}")
+        depends_on = _cov_path_list(mapping["depends_on"], f"{item_label}.depends_on")
+        if leaf_path in depends_on:
+            raise ValueError(f"{item_label} cannot depend on itself: {leaf_path}")
+        group: dict[str, Any] = {
+            "leaf_path": leaf_path,
+            "agent_id": _cov_id(mapping["agent_id"], f"{item_label}.agent_id"),
+            "agent_version": _cov_version(mapping["agent_version"], f"{item_label}.agent_version"),
+            "role": _cov_id(mapping["role"], f"{item_label}.role"),
+            "depends_on": depends_on,
+            "direction_ids": _cov_id_list(mapping["direction_ids"], f"{item_label}.direction_ids", allowed=canonical),
+        }
+        groups[group_id] = group
+        by_path[leaf_path] = group
+    return groups, by_path
+
+
+def _cov_check_named_leaf(
+    leaf: dict[str, Any] | None,
+    required_by_path: dict[str, dict[str, Any]],
+    label: str,
+    *,
+    check_directions: bool,
+) -> None:
+    if leaf is None:
+        return
+    declared = required_by_path.get(leaf["path"])
+    if declared is None:
+        raise ValueError(f"{label}.path must appear in required_leaves: {leaf['path']}")
+    fields = ("agent_id", "agent_version", "role", *("direction_ids",) * check_directions)
+    for field in fields:
+        if declared[field] != leaf[field]:
+            raise ValueError(f"{label}.{field} does not match required_leaves[{leaf['path']!r}]")
+
+
+def _cov_check_graph_and_directions(
+    label: str,
+    kind: str,
+    active: int,
+    min_specialists: int,
+    probe: dict[str, Any] | None,
+    review: dict[str, Any] | None,
+    required_by_path: dict[str, dict[str, Any]],
+    groups: dict[str, dict[str, Any]],
+    groups_by_path: dict[str, dict[str, Any]],
+    canonical: set[str],
+) -> None:
+    all_deps: dict[str, list[str]] = {
+        **{path: item["depends_on"] for path, item in required_by_path.items()},
+        **{path: item["depends_on"] for path, item in groups_by_path.items()},
+    }
+    for path, deps in all_deps.items():
+        unknown_deps = sorted(set(deps) - all_deps.keys())
+        if unknown_deps:
+            raise ValueError(f"{label} leaf {path} depends on undeclared leaf(s): {unknown_deps}")
+    try:
+        TopologicalSorter(all_deps).prepare()
+    except CycleError as error:
+        raise ValueError(f"{label} contains a leaf dependency cycle: {error.args[1]}") from error
+
+    if kind == "generic-base":
+        if active != 0 or min_specialists != 0 or groups:
+            raise ValueError(f"{label} generic-base requires active_specialist_leaves=0, min_specialists=0, empty groups")
+        return
+
+    if active < 1 or not 1 <= min_specialists <= active:
+        raise ValueError(f"{label} specialist-fanout requires 1 <= min_specialists <= active_specialist_leaves")
+    seen: set[str] = set()
+    owners: list[tuple[str, list[str]]] = []
+    if probe is not None:
+        owners.append(("probe_leaf", probe["direction_ids"]))
+    for group_id, group in groups.items():
+        if not group["direction_ids"]:
+            raise ValueError(f"{label}.optional_domain_groups.{group_id}.direction_ids must be non-empty")
+        owners.append((f"optional_domain_groups.{group_id}", group["direction_ids"]))
+    if review is not None:
+        owners.append(("review_leaf", review["direction_ids"]))
+    for owner_name, direction_ids in owners:
+        for direction in direction_ids:
+            if direction in seen:
+                raise ValueError(f"{label} assigns canonical direction {direction!r} more than once (at {owner_name})")
+            seen.add(direction)
+    if seen != canonical:
+        raise ValueError(f"{label} does not cover all canonical_directions 1-to-1; missing={sorted(canonical - seen)}")
+
+
+def _validate_preset_coverage(
+    identity: str,
+    raw: object,
+    *,
+    known_presets: set[str] | None = None,
+) -> dict[str, Any]:
+    label = f"Preset {identity!r} coverage"
+    doc = _cov_exact_mapping(raw, _COVERAGE_KEYS, label)
+    kind = doc["kind"]
+    if not isinstance(kind, str) or kind not in _COVERAGE_KINDS:
+        raise ValueError(f"{label}.kind must be one of {sorted(_COVERAGE_KINDS)}: {kind!r}")
+    active = _cov_nonneg_int(doc["active_specialist_leaves"], f"{label}.active_specialist_leaves")
+    min_specialists = _cov_nonneg_int(doc["min_specialists"], f"{label}.min_specialists")
+    rec_raw = doc["recommended_preset"]
+    recommended = None if rec_raw is None else _cov_id(rec_raw, f"{label}.recommended_preset")
+    if recommended is not None and known_presets is not None and recommended not in known_presets:
+        raise ValueError(f"{label}.recommended_preset references unknown preset: {recommended!r}")
+    canonical = _cov_id_list(
+        doc["canonical_directions"], f"{label}.canonical_directions", allow_empty=False, require_sorted=True
+    )
+    canonical_set = set(canonical)
+    probe = _cov_optional_leaf(doc["probe_leaf"], f"{label}.probe_leaf", with_directions=True, canonical=canonical_set)
+    design = _cov_optional_leaf(doc["design_leaf"], f"{label}.design_leaf", with_directions=False, canonical=canonical_set)
+    review = _cov_optional_leaf(doc["review_leaf"], f"{label}.review_leaf", with_directions=True, canonical=canonical_set)
+    required_leaves, required_by_path = _cov_required_leaves(
+        doc["required_leaves"], f"{label}.required_leaves", canonical_set
+    )
+    groups, groups_by_path = _cov_optional_groups(
+        doc["optional_domain_groups"], f"{label}.optional_domain_groups", canonical_set, set(required_by_path)
+    )
+    if active != len(groups):
+        raise ValueError(f"{label}.active_specialist_leaves ({active}) must equal optional_domain_groups count ({len(groups)})")
+    _cov_check_named_leaf(probe, required_by_path, f"{label}.probe_leaf", check_directions=True)
+    _cov_check_named_leaf(design, required_by_path, f"{label}.design_leaf", check_directions=False)
+    _cov_check_named_leaf(review, required_by_path, f"{label}.review_leaf", check_directions=True)
+    _cov_check_graph_and_directions(
+        label, kind, active, min_specialists, probe, review, required_by_path, groups, groups_by_path, canonical_set
+    )
+    return {
+        "kind": kind,
+        "active_specialist_leaves": active,
+        "min_specialists": min_specialists,
+        "recommended_preset": recommended,
+        "probe_leaf": probe,
+        "design_leaf": design,
+        "review_leaf": review,
+        "required_leaves": required_leaves,
+        "optional_domain_groups": groups,
+        "canonical_directions": canonical,
+    }
+
+
 def _preset_catalog() -> dict:
     catalog = definition_bundles.read_json(_PRESETS / "presets.json")
     version = catalog.get("schema_version") if isinstance(catalog, dict) else None
@@ -74,11 +373,83 @@ def _preset_catalog() -> dict:
 
 def presets() -> list[dict]:
     """List shipped recipes without creating State or probing execution tools."""
-    return [{"id": identity, "description": entry["description"], "runtime": entry["runtime"],
-             "root": _reference(inspect_bundle(_PRESETS / "workflows" / entry["root"]), "workflow"),
-             **({"starter": _reference(inspect_bundle(_PRESETS / "workflows" / entry["starter_root"]), "workflow")}
-                if "starter_root" in entry else {})}
-            for identity, entry in _preset_catalog().items()]
+    catalog = _preset_catalog()
+    known = set(catalog)
+    items: list[dict] = []
+    for identity, entry in catalog.items():
+        item: dict[str, Any] = {
+            "id": identity,
+            "description": entry["description"],
+            "runtime": entry["runtime"],
+            "root": _reference(inspect_bundle(_PRESETS / "workflows" / entry["root"]), "workflow"),
+        }
+        if "starter_root" in entry:
+            item["starter"] = _reference(inspect_bundle(_PRESETS / "workflows" / entry["starter_root"]), "workflow")
+        if "coverage" in entry:
+            item["coverage"] = _validate_preset_coverage(identity, entry["coverage"], known_presets=known)
+        items.append(item)
+    return items
+
+
+def preset_coverage(identity: str) -> dict | None:
+    """Return a validated copy of a bundled preset's declared coverage contract, if any."""
+    if not isinstance(identity, str) or not identity:
+        return None
+    catalog = _preset_catalog()
+    entry = catalog.get(identity)
+    if not isinstance(entry, dict) or "coverage" not in entry:
+        return None
+    return _validate_preset_coverage(identity, entry["coverage"], known_presets=set(catalog))
+
+
+def presets_by_id() -> dict[str, dict]:
+    """Index the shipped catalog and reject an ambiguous preset name."""
+    entries = presets()
+    catalog = {item["id"]: item for item in entries}
+    if len(catalog) != len(entries):
+        raise ValueError("Bundled workflow catalog contains duplicate preset IDs")
+    return catalog
+
+
+def _coverage_root_identity(root: object) -> tuple[str, str, str]:
+    if not isinstance(root, dict) or root.get("kind") not in (None, "workflow"):
+        raise ValueError("Preset coverage requires a workflow root reference")
+    identity = _cov_id(root.get("id"), "Workflow root ID")
+    version = _cov_version(root.get("version"), "Workflow root version")
+    digest = root.get("digest")
+    if not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None:
+        raise ValueError("Workflow root digest must be a lowercase SHA-256")
+    return identity, version, digest
+
+
+def preset_coverage_for_root(
+    root: dict, *, preset_id: str | None = None, catalog: dict[str, dict] | None = None,
+) -> dict | None:
+    """Bind shipped coverage to the exact compiled workflow root."""
+    identity = _coverage_root_identity(root)
+    catalog = presets_by_id() if catalog is None else catalog
+    if not isinstance(catalog, dict) or any(not isinstance(item, dict) for item in catalog.values()):
+        raise ValueError("Invalid bundled workflow catalog snapshot")
+    if preset_id is not None:
+        _cov_id(preset_id, "Preset ID")
+        item = catalog.get(preset_id)
+        if item is None or _coverage_root_identity(item.get("root")) != identity:
+            raise ValueError(f"Preset {preset_id!r} differs from the frozen workflow root")
+        return _copy_root_coverage(item)
+    matches = [
+        item for item in catalog.values()
+        if item.get("coverage") is not None and _coverage_root_identity(item.get("root")) == identity
+    ]
+    if len(matches) > 1:
+        raise ValueError("Multiple presets declare coverage for the frozen workflow root")
+    return _copy_root_coverage(matches[0]) if matches else None
+
+
+def _copy_root_coverage(preset: dict) -> dict | None:
+    coverage = preset.get("coverage")
+    if coverage is not None and not isinstance(coverage, dict):
+        raise ValueError("Preset coverage must be a mapping")
+    return deepcopy(coverage)
 
 
 def install_preset(state: State, identity: str) -> dict:

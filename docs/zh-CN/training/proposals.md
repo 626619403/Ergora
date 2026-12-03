@@ -72,7 +72,7 @@ JSON 输入输出与采用流程见[Skill 评价](../improvement/skills-and-eval
 
 ## 可选实验专家提案
 
-`ergora workflow install-preset training-optimization` 会导入当前公共根 `ergora-training-proposal@4.2.18`，涵盖源码映射、跨领域实验设计、纯性能诊断、算子实现方案评估与独立测量审查。五个叶节点均继承库/环境选择策略、面向已指派执行专家的[委派执行策略](../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision)以及原证据合同。实验设计（`ergora-experiment-designer`）与测量审查（`ergora-measurement-reviewer`）默认使用 `antigravity-cli` `gemini-4-neon-xhigh`（`effort: xhigh`），源码映射、性能诊断与算子规划继续使用 Codex `gpt-6.2-sol`（诊断与算子规划为 `max`，源码映射为 `high`）。选定方向专家会作为该公共根的实际结构后代进入完整优化流程。它们协助操作者填写原工作负载、基线与实验合同，既不执行搜索，也不授予采用权限；真实 CPU/GPU 执行仍归原 runner 与证据门禁负责。
+`ergora workflow install-preset training-optimization` 会导入当前公共根 `ergora-training-proposal@4.2.19`，涵盖源码映射、跨领域实验设计、纯性能诊断、算子实现方案评估与独立测量审查。五个叶节点均继承库/环境选择策略、面向已指派执行专家的[委派执行策略](../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision)以及原证据合同。实验设计（`ergora-experiment-designer`）与测量审查（`ergora-measurement-reviewer`）默认使用 `antigravity-cli` `gemini-4-neon-xhigh`（`effort: xhigh`），源码映射、性能诊断与算子规划继续使用 Codex `gpt-6.2-sol`（诊断与算子规划为 `max`，源码映射为 `high`）。选定方向专家会作为该公共根的实际结构后代进入完整优化流程。它们协助操作者填写原工作负载、基线与实验合同，既不执行搜索，也不授予采用权限；真实 CPU/GPU 执行仍归原 runner 与证据门禁负责。
 
 | 叶节点路径 | 主要职责与必需材料 | 结果边界 |
 | --- | --- | --- |
@@ -84,6 +84,8 @@ JSON 输入输出与采用流程见[Skill 评价](../improvement/skills-and-eval
 请先为该精确根生成授权文件与完整清单，再通过[单叶调用](../definitions/workflows/leaf-calls.md#调用准备好的叶)准备叶输入。带有 Skill 附件时，须在 Linux/WSL2 上选择 `task-mcp` 并确保完整冻结资源被实际读取。单次 `run-input` 不会执行图中的前驱节点。操作者须显式将完整设计与剖析原件及摘要交给算子评估，再把全部相关输入与实际实验材料交给测量审查。缺失的报告、硬件或实验数据保持未核验状态；占位数字绝不计作测量。请按实际叶路径记录后端覆盖原因；测量审查默认优先使用不同于执行端的后端，若不可用则显式记录经授权的同后端回退。
 
 公共设计与测量审查保留其全局职责；十九个方法专家角色覆盖十六个优化方向和三个证据支持角色。性能剖析与性能诊断复用 `performance-analyst`；算子专题复用 `kernel-designer`。方向知识与原生执行能力分开集成。安装当前提案不会集成完整的内部 Forge/KDA 工作流或任意外部 MCP。真实实验继续沿用原清单、可信 runner、独立评估与精确证据 SHA 批准。
+
+如需在不改动五叶 `training-optimization` 历史版本的前提下直接运行多领域专家并发筛选，可安装 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.0`）。该七叶四级只读 DAG 先执行 `root/probe/inventory`（`ergora-runtime-probe-analyst@1.0.0`，前缀 `R1..Rn` / `F1..Fn`，覆盖 `profiling`、`performance-diagnosis`、`memory-snapshot`、`sequence-packing`），再并行扇出至四个领域筛选叶（`root/specialists/kernels-compile` `K1..Kn`、`root/specialists/moe-comm` `C1..Cn`、`root/specialists/parallel-memory` `P1..Pn` 与 `root/specialists/pipeline-schedule` `S1..Sn`），随后由 `root/design/synthesize`（`ergora-experiment-designer@2.1.3`，`D1..Dn`）完成跨域综合，最后由 `root/measurement/review`（`ergora-measurement-reviewer@2.0.4`，`M1..Mn`，覆盖 `model-verification` 与 `cluster-resiliency`）完成独立审查。全部十九个规范方向在该预设经类型校验的 `coverage` 契约（`ergora workflow presets`）中实现 1 对 1 无损映射，并内置紧凑自包含 `text-only` Skill、无权限副作用的 `advisory_blocker_handoffs`（`authority_effect: "none"`）、内环三类语义原信息合同与外环毕业门禁。
 
 ## 源码锚定流图
 
@@ -112,7 +114,7 @@ ergora workflow install-preset training-optimization
 ergora workflow show WORKFLOW_ID WORKFLOW_VERSION --material
 ```
 
-将安装返回的 `root.id` 和 `root.version` 填入 `WORKFLOW_ID` 与 `WORKFLOW_VERSION`。当前 `ergora-training-proposal@4.2.18` 根将流图与四位跨领域专家组合在一起，其 Skill 负责证据、方向与库/环境选择。进行完整专题优化时，先修订该根以将精确的选定方向工作流纳入后代，再冻结清单。该图向设计节点提供原任务，向剖析节点提供原任务连同经核验的 `FlowMap` 及其原生产者。选定 MoE 组合示例提供了当前的 18 叶原生开发图及其固定正式根（`ergora-selected-moe-development@1.1.15`）。[选定 MoE 示例](../../../examples/composition/optimization-selected-moe/README.md) · [发布身份](../../../examples/composition/optimization-selected-moe/publication.json)
+将安装返回的 `root.id` 和 `root.version` 填入 `WORKFLOW_ID` 与 `WORKFLOW_VERSION`。当前 `ergora-training-proposal@4.2.19` 根将流图与四位跨领域专家组合在一起，其 Skill 负责证据、方向与库/环境选择。进行完整专题优化时，先修订该根以将精确的选定方向工作流纳入后代，再冻结清单。该图向设计节点提供原任务，向剖析节点提供原任务连同经核验的 `FlowMap` 及其原生产者。选定 MoE 组合示例提供了当前的 18 叶原生开发图及其固定正式根（`ergora-selected-moe-development@1.1.15`）。[选定 MoE 示例](../../../examples/composition/optimization-selected-moe/README.md) · [发布身份](../../../examples/composition/optimization-selected-moe/publication.json)
 
 ```mermaid
 flowchart LR
@@ -163,7 +165,7 @@ ergora workflow run-input my-project ./flow-input \
 
 [CPU 去冗余任务](../../../examples/training/host-redundancy.md)用于演示算子专家显式得出“无需算子修改”的结论；[条件算子设计任务](../../../examples/training/kernel-hypothesis.md)演示在显式诊断假设下进行候选设计。两者均为编写的提案练习，不提供任何实际训练、trace、质量或收益证据，测量审查必须如实保留这些缺口。调用其他叶节点时请使用上表路径，并传入补齐了缺失原件的新任务，不要把仅含初始源码的输入当作完整交接。
 
-在默认内置根 `ergora-training-proposal@4.2.18` 中，方向选择不跳过算子评估（且经证据支撑的“无需算子修改”结论本身合法）。由于完整的 `ergora-kernel-designer` 评估以最高推理档位和完整算子契约串行位于关键路径上，当本轮仅调整并行度、通信顺序、重计算或框架配置而不改算子时，可通过对应方向的专题预设，或在显式修订后的工作流定义中采用轻量快退 / `choose-agent` 条件分支避免空转，而将完整的 `ergora-kernel-designer` 审查集中用于自定义算子、融合、layout/dtype/CUDA Graph 变更或 NCU/NSYS 指向的算子瓶颈。实际干预可能涉及去冗余/依赖、显存、并行、通信、调度或算子；根 Skill 列出了现有方向预设的适用问题。请显式安装、冻结并调用所选子模板，返回完整结果。该根不会动态运行或挂载全部方向。原合同继续保留真实实验、取消、未知恢复、配对比较、独立质量与 owner 采用流程。本配方尚未实现自动分支、连续周期或跨轮预算。
+在默认内置根 `ergora-training-proposal@4.2.19` 中，方向选择不跳过算子评估（且经证据支撑的“无需算子修改”结论本身合法）。由于完整的 `ergora-kernel-designer` 评估以最高推理档位和完整算子契约串行位于关键路径上，当本轮仅调整并行度、通信顺序、重计算或框架配置而不改算子时，可通过对应方向的专题预设，或在显式修订后的工作流定义中采用轻量快退 / `choose-agent` 条件分支避免空转，而将完整的 `ergora-kernel-designer` 审查集中用于自定义算子、融合、layout/dtype/CUDA Graph 变更或 NCU/NSYS 指向的算子瓶颈。实际干预可能涉及去冗余/依赖、显存、并行、通信、调度或算子；根 Skill 列出了现有方向预设的适用问题。请显式安装、冻结并调用所选子模板，返回完整结果。该根不会动态运行或挂载全部方向。原合同继续保留真实实验、取消、未知恢复、配对比较、独立质量与 owner 采用流程。本配方尚未实现自动分支、连续周期或跨轮预算。
 
 ## 跨轮证据节奏与三平面闭环
 

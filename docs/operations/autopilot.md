@@ -10,8 +10,21 @@ Write a minimal config file (YAML, TOML, or JSON):
 
 ```yaml
 project: demo-opt
-workflow: training-optimization
+workflow: training-optimization-specialists
 goal: Profile forward-pass bottlenecks and propose a paired A/B plan
+budget:
+  wall_seconds: 1800
+```
+
+Choose `training-optimization-specialists` (`ergora-training-specialist-proposal@1.0.0`, `coverage.kind: "specialist-fanout"`, `active_specialist_leaves: 4`) for exploratory free-text goals and parallel multi-domain screening across all nineteen canonical directions; choose the five-leaf generic base `training-optimization` (`ergora-training-proposal@4.2.19`, `coverage.kind: "generic-base"`, `active_specialist_leaves: 0`) when supplying the exact candidate request identity (`inputs.extra.baseline.raw_sha256` and `inputs.extra.source.source_sha256`, 64-character lowercase hex) required by its declared `required_flow_map` gate (omitting them reports an incompatibility diagnostic in `run.admission` and guides operators to `training-optimization-specialists`). Inspect exact preset roots and declared `coverage` contracts offline with `ergora workflow presets`.
+
+To focus on a known bottleneck subset instead of running all four domain groups (the default when `specialist_groups` is omitted), set top-level `specialist_groups`, optionally paired with `inputs.source_excerpts` and `inputs.carryover_blockers`:
+
+```yaml
+project: demo-opt
+workflow: training-optimization-specialists
+specialist_groups: [kernels-compile, parallel-memory]
+goal: Eliminate recompilation churn and reclaim activation memory headroom
 budget:
   wall_seconds: 1800
 ```
@@ -58,8 +71,8 @@ To pause at any intermediate DAG node (before, after, or both), configure `human
 
 ```yaml
 project: demo-opt
-workflow: training-optimization
-goal: Profile and review kernel candidates
+workflow: training-optimization-specialists
+goal: Profile and review optimization candidates
 mode: text-only
 budget:
   wall_seconds: 1800
@@ -69,10 +82,10 @@ budget:
   max_rounds: 3
   checkpoint_ttl_seconds: 3600
 human_gates:
-  - kernel/assess
+  - design/synthesize
   - final_accept
 checkpoints:
-  analysis/profile:
+  probe/inventory:
     mode: human
     when: after
 inputs:
@@ -80,7 +93,7 @@ inputs:
     - docs/perf-notes.md
 ```
 
-Target names match either a full leaf path (`root/kernel/assess`), a unique suffix (`kernel/assess`), or `final_accept`.
+Target names match either a full leaf path (`root/design/synthesize`), a unique suffix (`design/synthesize`), or `final_accept`.
 
 This example uses each leaf's definition-selected backend, model, and effort. If Codex leaves need a custom inference provider, set `routing.codex_config` to the Codex TOML path. This supplies inference fields to Codex leaves while the workflow still determines backend selection and tool permissions. Create `docs/perf-notes.md` in the registered checkout or replace it with an existing repository-relative file. [Codex inference settings](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf)
 
@@ -105,8 +118,8 @@ ergora workflow autopilot decide RUN_ID revise --decision-id DECISION_ID --note 
 ergora workflow autopilot decide RUN_ID abort --note "Switching workload"
 
 # Dynamically add or remove a checkpoint under the original run identity
-ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode human --when before
-ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode auto
+ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode human --when before
+ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode auto
 
 # Continue a run launched with --no-advance, or halt any active/paused run immediately
 ergora workflow autopilot advance RUN_ID --stream

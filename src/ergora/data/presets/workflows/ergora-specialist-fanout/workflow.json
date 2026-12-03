@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "id": "ergora-specialist-fanout",
+  "version": "1.0.0",
+  "description": "Parallel four-domain readonly screening fanout over kernels/compile, MoE/comm, parallel/memory, and pipeline/schedule.",
+  "resources": [
+    {
+      "id": "ergora-specialist-fanout-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "90b7bbe04f82f27e65f7e6f35c45c20126b68e9bee0cc63400b39aff91f8d5d3"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task",
+    "probe"
+  ],
+  "outputs": {
+    "result": {
+      "node": "gather",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "kernels-compile",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-domain-kernels-compile-analyst",
+        "version": "1.0.0",
+        "digest": "d94899d9511f4dfcc30d02c16c9dfac39861f6f6738f64bf023e98f18b5c17c7"
+      },
+      "role": "kernel-tuner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "probe": {
+              "input": "probe"
+            }
+          }
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "moe-comm",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-domain-moe-comm-analyst",
+        "version": "1.0.0",
+        "digest": "37cd1f26e04387d5adc2da2322655202888f7d0c89f4b86f17df4d044623c70e"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "probe": {
+              "input": "probe"
+            }
+          }
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "parallel-memory",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-domain-parallel-memory-analyst",
+        "version": "1.0.0",
+        "digest": "3f3f5e8f24251c95414ad1f4f01223a0e643cce46782400c5ee12667e41f1f9f"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "probe": {
+              "input": "probe"
+            }
+          }
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "pipeline-schedule",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-domain-pipeline-schedule-analyst",
+        "version": "1.0.0",
+        "digest": "e3bf0838fd27be331b8849e7413f72f4b7d218fdbe776331518690812bc92c96"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "probe": {
+              "input": "probe"
+            }
+          }
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    },
+    {
+      "id": "gather",
+      "join": "all",
+      "depends_on": [
+        "kernels-compile",
+        "moe-comm",
+        "parallel-memory",
+        "pipeline-schedule"
+      ]
+    }
+  ]
+}

@@ -38,7 +38,11 @@ from ergora.interfaces.animations import (
     render_frame,
     select_animation,
 )
-from ergora.interfaces.autopilot_cli import AdmissionFormatLimits, format_admission_lines
+from ergora.interfaces.autopilot_cli import (
+    AdmissionFormatLimits,
+    format_admission_lines,
+    format_advisory_blocker_lines,
+)
 from ergora.interfaces.brand import (
     BRAND_NAME,
     GLYPH_INLINE_ASCII,
@@ -296,6 +300,9 @@ def _snapshot_from_run_and_events(
     live_extra = max((item["elapsed_seconds"] for item in active_leaves), default=0.0)
     completed = sum(1 for item in run["node_states"].values() if item.get("status") == "completed")
     raw_admission = run.get("admission")
+    raw_blockers = run.get("advisory_blocker_handoffs")
+    raw_report = run.get("acceptance_report")
+    report_trust = raw_report.get("evidence_trust") if isinstance(raw_report, dict) else None
     return {
         "run_id": run["run_id"],
         "workflow": run["workflow"]["preset"] or run["workflow"]["id"],
@@ -311,6 +318,8 @@ def _snapshot_from_run_and_events(
         "elapsed_seconds": round(base_elapsed + live_extra, 1),
         "pending_checkpoint": _checkpoint_badge_from_run(run),
         "admission": raw_admission if isinstance(raw_admission, dict) else None,
+        "advisory_blocker_handoffs": list(raw_blockers) if isinstance(raw_blockers, list) else [],
+        "evidence_trust": report_trust if isinstance(report_trust, dict) else None,
         "recent_events": recent_events,
         "latest_event_seq": int(events_doc["latest_seq"]),
     }
@@ -380,6 +389,13 @@ def _format_autopilot_panel_text(snapshot: dict[str, Any] | None, *, events_limi
     admission_lines = format_admission_lines(snapshot.get("admission"), indent="  ", limits=_TUI_ADMISSION_LIMITS)
     if admission_lines:
         lines.extend(admission_lines)
+    blocker_lines = format_advisory_blocker_lines(
+        snapshot.get("advisory_blocker_handoffs"),
+        indent="  ",
+        max_items=4,
+    )
+    if blocker_lines:
+        lines.extend(blocker_lines)
     events = (snapshot.get("recent_events") or [])[-events_limit:]
     if events:
         lines.append(f"  Recent events (latest seq #{snapshot['latest_event_seq']}):")

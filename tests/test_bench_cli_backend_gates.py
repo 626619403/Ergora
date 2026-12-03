@@ -44,7 +44,7 @@ def test_antigravity_restricted_command_checks_complete_utf8_prompt_before_setup
 
     def prepare_readonly(self, request, argv):
         readonly_calls.append(request)
-        return argv
+        return argv, ""
 
     monkeypatch.setattr(antigravity.AntigravityBackend, "_prepare_readonly_tools", prepare_readonly)
     if size > 190_000:
@@ -804,6 +804,168 @@ def test_antigravity_readonly_tools_stream_audit_allows_readonly_and_rejects_dis
             adapter.validate_native_completion(out, req)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity restricted modes require Linux or WSL2")
+def test_readonly_evidence_files_reject_unsupported_modes_and_unsafe_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        landlock, "probe_landlock",
+        lambda: landlock.LandlockProbe(True, 1, "linux", "x86_64", 0x1FFF, "simulated abi v1"),
+    )
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    output = tmp_path / "output"
+    manifest = ("manifest.json", b"{}")
+    for backend, mode in (("codex", "text-only"), ("antigravity-cli", "native"), ("antigravity-cli", "text-only")):
+        with pytest.raises(ValueError, match="require antigravity-cli in readonly-tools mode"):
+            agents.invoke({"tool": backend}, "reviewer", "Inspect.", cwd, output, 10,
+                          mode=mode, readonly_evidence_files=(manifest,))
+
+    for files, error in (
+        ((("segment.txt", b"body"),), "require manifest.json"),
+        ((manifest, manifest), "filenames must be unique"),
+        ((manifest, ("../outside.txt", b"body")), "ordinary filename"),
+        ((manifest, ("fake\\segment.txt", b"body")), "ordinary filename"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            agents.invoke({"tool": "antigravity-cli"}, "reviewer", "Inspect.", cwd, output, 10,
+                          mode="readonly-tools", readonly_evidence_files=files)
+    assert list(tmp_path.iterdir()) == [cwd]
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not landlock.probe_landlock().supported,
+    reason="Requires Linux kernel with Landlock LSM",
+)
+def test_antigravity_readonly_evidence_uses_sealed_sibling_and_preserves_frozen_prompt(tmp_path, monkeypatch):
+    home = tmp_path / "source-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    (cwd / "source.txt").write_bytes(b"registered workspace")
+    decoy = tmp_path / "outside.txt"
+    decoy.write_bytes(b"outside evidence grant")
+    fake_agy = tmp_path / "read-evidence"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, re, sys\n"
+        "from pathlib import Path\n"
+        "content = json.loads(sys.stdin.readline())['message']['content']\n"
+        "notice, _, prompt = content.partition('\\n\\n')\n"
+        "assert prompt == 'Inspect. 证据。'\n"
+        "match = re.search(r'with read_file at (.+?)\\. Use it', notice)\n"
+        "manifest = Path(json.loads(match[1]))\n"
+        "evidence = manifest.parent\n"
+        "runtime = Path.home().parent\n"
+        "assert runtime.name == 'runtime' and evidence.name == 'evidence' and runtime.parent == evidence.parent\n"
+        "assert (evidence.stat().st_mode & 0o777) == 0o500\n"
+        "item = evidence / json.loads(manifest.read_bytes())['file']\n"
+        "assert (item.stat().st_mode & 0o777) == 0o444\n"
+        "assert item.read_bytes() == '原证据\\r\\n'.encode()\n"
+        "assert (Path.cwd() / 'source.txt').read_bytes() == b'registered workspace'\n"
+        "assert os.environ['TMPDIR'] == str(runtime / 'tmp')\n"
+        "def denied(action):\n"
+        "    try:\n"
+        "        action()\n"
+        "    except PermissionError:\n"
+        "        return True\n"
+        "    return False\n"
+        "assert denied(lambda: item.write_bytes(b'overwrite'))\n"
+        "assert denied(lambda: (evidence / 'new').write_bytes(b'new'))\n"
+        "assert denied(lambda: (evidence.parent / 'new').write_bytes(b'new'))\n"
+        f"assert denied(lambda: Path({str(decoy)!r}).read_bytes())\n"
+        "cid = 'sealed-evidence-test'\n"
+        "print(json.dumps({'event':'init','conversation_id':cid,'init':{'cwd':str(Path.cwd())}}))\n"
+        "print(json.dumps({'event':'step_update','step_update':{'conversation_id':cid,'step_type':'tool','tool_name':'read_file','state':'DONE'}}))\n"
+        "print(json.dumps({'event':'result','result':{'conversation_id':cid,'status':'SUCCESS','num_turns':1,'response':'verified'}}))\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o700)
+    binding = {"tool": "antigravity-cli", "executable": str(fake_agy)}
+    output = tmp_path / "output"
+    prompt = "Inspect. 证据。"
+    files = (("manifest.json", b'{"file":"segment.txt"}'), ("segment.txt", "原证据\r\n".encode()))
+    result = agents.invoke(binding, "reviewer", prompt, cwd, output, 10,
+                           mode="readonly-tools", readonly_evidence_files=files)
+    assert result["status"] == "succeeded", (output / "stderr.txt").read_text()
+    protocol = output.with_name("output.protocol")
+    policy = json.loads((protocol / "landlock-readonly.json").read_text())
+    runtime = Path(policy["workspace"])
+    evidence = runtime.with_name("evidence")
+    assert not runtime.parent.exists()
+    assert str(evidence) in policy["readonly_paths"] and str(runtime) in policy["writable_paths"]
+    assert str(runtime.parent) not in policy["writable_paths"]
+    assert (protocol / "prompt.txt").read_bytes() == prompt.encode()
+    assert not (protocol / "segment.txt").exists()
+    assert decoy.read_bytes() == b"outside evidence grant"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity readonly-tools requires Linux or WSL2")
+def test_antigravity_readonly_evidence_cleanup_recovers_only_its_original_scratch(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        landlock, "probe_landlock",
+        lambda: landlock.LandlockProbe(True, 1, "linux", "x86_64", 0x1FFF, "simulated abi v1"),
+    )
+    host_home = tmp_path / "home"
+    host_home.mkdir()
+    monkeypatch.setenv("HOME", str(host_home))
+    cwd = tmp_path / "checkout"
+    cwd.mkdir()
+    protocol = tmp_path / "protocol"
+    foreign_protocol = tmp_path / "foreign-protocol"
+    ordinary_protocol = tmp_path / "ordinary-protocol"
+    protocol.mkdir()
+    foreign_protocol.mkdir()
+    ordinary_protocol.mkdir()
+    binding = {"tool": "antigravity-cli", "executable": sys.executable}
+    files = (("manifest.json", b"{}"),)
+    request = Invocation("reviewer", "Inspect.", cwd, protocol, 10, None,
+                         mode="readonly-tools", readonly_evidence_files=files)
+    foreign_request = Invocation("reviewer", "Inspect.", cwd, foreign_protocol, 10, None,
+                                 mode="readonly-tools", readonly_evidence_files=files)
+    ordinary_request = Invocation("reviewer", "Inspect.", cwd, ordinary_protocol, 10, None, mode="readonly-tools")
+    original = agent_backends.for_binding(binding)
+    recovered = agent_backends.for_binding(binding)
+    policy_path = protocol / "landlock-readonly.json"
+    stage_evidence = antigravity._stage_readonly_evidence
+
+    def stage_after_publishing_cleanup_locator(evidence, staged_files):
+        saved_runtime = Path(json.loads(policy_path.read_bytes())["workspace"])
+        assert saved_runtime.parent == evidence.parent
+        stage_evidence(evidence, staged_files)
+
+    with monkeypatch.context() as staging:
+        staging.setattr(antigravity, "_stage_readonly_evidence", stage_after_publishing_cleanup_locator)
+        original.command(request)
+    original.command(foreign_request)
+    original.command(ordinary_request)
+    original_bytes = policy_path.read_bytes()
+    owned = Path(json.loads(original_bytes)["workspace"]).parent
+    foreign_bytes = (foreign_protocol / "landlock-readonly.json").read_bytes()
+    foreign = Path(json.loads(foreign_bytes)["workspace"]).parent
+    ordinary_bytes = (ordinary_protocol / "landlock-readonly.json").read_bytes()
+    ordinary = Path(json.loads(ordinary_bytes)["workspace"])
+    outside = tmp_path / owned.name
+    outside.mkdir()
+    (outside / "runtime").mkdir()
+    try:
+        for unowned in (ordinary_bytes, foreign_bytes, json.dumps({"workspace": str(foreign)}).encode(),
+                        json.dumps({"workspace": str(outside / "runtime")}).encode()):
+            policy_path.write_bytes(unowned)
+            recovered.cleanup_invocation(request)
+            assert (foreign / "evidence" / "manifest.json").read_bytes() == b"{}"
+            assert owned.exists() and outside.exists() and ordinary.exists()
+        policy_path.write_bytes(original_bytes)
+        recovered.cleanup_invocation(request)
+        assert not owned.exists()
+        assert foreign.exists() and outside.exists() and ordinary.exists()
+    finally:
+        policy_path.write_bytes(original_bytes)
+        original.cleanup_invocation(request)
+        original.cleanup_invocation(foreign_request)
+        original.cleanup_invocation(ordinary_request)
+    assert not foreign.exists()
+
+
 @pytest.mark.skipif(
     sys.platform != "linux" or not landlock.probe_landlock().supported,
     reason="Requires Linux kernel with Landlock LSM",
@@ -1028,11 +1190,14 @@ def test_antigravity_readonly_tools_host_cleanup_covers_failed_timeout_and_stop(
 
     # 3. Ordinary timeout with 0o000 scratch root, 0o000 subdir, and 0o500 dir containing external symlink
     #    cleans up scratch completely without mutating scratch.parent (custom_tmp) or external_target permissions.
-    out_timeout = tmp_path / "run-timeout"
-    doc_timeout = agents.invoke(binding, "reviewer", "TIMEOUT", ws, out_timeout, 1, mode="readonly-tools")
-    assert doc_timeout["status"] == "timed_out"
-    saved_timeout = json.loads((out_timeout.with_name(out_timeout.name + ".protocol") / "landlock-readonly.json").read_text(encoding="utf-8"))
-    assert not Path(saved_timeout["workspace"]).exists()
+    for files in ((), (("manifest.json", b"{}"),)):
+        out_timeout = tmp_path / ("run-timeout-evidence" if files else "run-timeout")
+        doc_timeout = agents.invoke(binding, "reviewer", "TIMEOUT", ws, out_timeout, 1,
+                                    mode="readonly-tools", readonly_evidence_files=files)
+        assert doc_timeout["status"] == "timed_out"
+        policy = out_timeout.with_name(out_timeout.name + ".protocol") / "landlock-readonly.json"
+        runtime = Path(json.loads(policy.read_text(encoding="utf-8"))["workspace"])
+        assert not (runtime.parent if files else runtime).exists()
     assert (custom_tmp.stat().st_mode & 0o7777) == 0o755
     assert external_target.read_text(encoding="utf-8") == "must-stay-intact\n"
     assert (external_target.stat().st_mode & 0o7777) == 0o600
@@ -1060,7 +1225,7 @@ def test_antigravity_readonly_tools_host_cleanup_covers_failed_timeout_and_stop(
     saved_stop = json.loads((out_stop.with_name(out_stop.name + ".protocol") / "landlock-readonly.json").read_text(encoding="utf-8"))
     assert not Path(saved_stop["workspace"]).exists()
 
-    # 5. Pre-spawn STOP cleans up scratch even before processes.run spawns the child.
+    # 5. Pre-spawn STOP also removes staged evidence before the native process starts.
     out_prespawn = tmp_path / "run-prespawn-stop"
     doc_prespawn = agents.invoke(
         binding,
@@ -1071,10 +1236,12 @@ def test_antigravity_readonly_tools_host_cleanup_covers_failed_timeout_and_stop(
         15,
         mode="readonly-tools",
         stop_requested=lambda: True,
+        readonly_evidence_files=(("manifest.json", b"{}"),),
     )
     assert doc_prespawn["status"] == "cancelled"
     saved_prespawn = json.loads((out_prespawn.with_name(out_prespawn.name + ".protocol") / "landlock-readonly.json").read_text(encoding="utf-8"))
-    assert not Path(saved_prespawn["workspace"]).exists()
+    runtime = Path(saved_prespawn["workspace"])
+    assert runtime.name == "runtime" and not runtime.parent.exists()
 
     # Original host auth token remains intact with original 0o600 permissions throughout all lifecycle paths.
     assert host_token.read_text(encoding="utf-8") == "synthetic-oauth-token\n"

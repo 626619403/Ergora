@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ergora.autopilot import _checkpoints, _dispatch, _events, _store
+import ergora.agents.graphs as agent_graphs
+from ergora.autopilot import _checkpoints, _dispatch, _events, _store, profiles
 from ergora.autopilot._types import (
     MAX_SUMMARY_CHARS,
     SUPPORTED_INSTANCE_KINDS,
@@ -22,6 +23,7 @@ from ergora.autopilot._types import (
     measure_tick,
 )
 from ergora.definitions.graph_contracts import fixed_check_review
+from ergora.definitions.workflows import PromptCapacityError
 from ergora.storage.state import State, now
 
 
@@ -114,6 +116,8 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
     agent_items = [item for item in instances if item.get("kind") == "agent"]
     if not agent_items:
         raise ValueError("Resolved workflow contains no executable agent leaves")
+    by_path = {str(item["path"]): item for item in instances}
+    canonical_producers = agent_graphs.flow_map_producers(by_path)
     agent_order = {str(item["path"]): idx for idx, item in enumerate(agent_items)}
     resolved_deps = _resolve_leaf_dependencies(instances, agent_order)
     leaves: list[dict[str, Any]] = []
@@ -121,7 +125,7 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
         perms = item["permissions"]
         readonly_safe = not (perms.get("write") or perms.get("shell") or perms.get("network"))
         path = str(item["path"])
-        leaves.append({
+        entry: dict[str, Any] = {
             "path": path,
             "short_path": path.removeprefix("root/"),
             "role": str(item["role"]),
@@ -129,7 +133,11 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
             "depends_on": resolved_deps.get(path, []),
             "readonly_safe": readonly_safe,
             "permissions": dict(perms),
-        })
+        }
+        if isinstance(item.get("required_flow_map"), str) and item["required_flow_map"]:
+            entry["required_flow_map"] = item["required_flow_map"]
+            entry["flow_map_producer"] = canonical_producers.get(path)
+        leaves.append(entry)
     return leaves
 
 
@@ -332,8 +340,27 @@ def _inspect_reconcile_entry(
     return outcome
 
 
+def _merge_advisory_blockers(ctx: ExecContext, run: dict[str, Any], leaf: dict[str, Any]) -> None:
+    nstate = run["node_states"][leaf["path"]]
+    extracted = _dispatch.extract_advisory_blockers_for_leaf(ctx.state, run, leaf, nstate)
+    if not extracted:
+        return
+    existing = run.setdefault("advisory_blocker_handoffs", [])
+    if not isinstance(existing, list):
+        existing = []
+        run["advisory_blocker_handoffs"] = existing
+    seen_ids = {str(item.get("id")) for item in existing if isinstance(item, dict)}
+    for item in extracted:
+        if len(existing) >= profiles.MAX_CARRYOVER_BLOCKERS:
+            break
+        if item["id"] not in seen_ids:
+            seen_ids.add(item["id"])
+            existing.append(item)
+
+
 def _commit_promoted_leaf(ctx: ExecContext, run: dict[str, Any], leaf: dict[str, Any], outcome: LeafOutcome) -> None:
     _apply_observed_leaf_result(run, leaf["path"], outcome)
+    _merge_advisory_blockers(ctx, run, leaf)
     nstate = run["node_states"][leaf["path"]]
     _events.append_event(
         ctx.run_dir,
@@ -458,6 +485,7 @@ def commit_single_leaf_in_batch_locked(
     _store.set_in_flight_leaves(run, remaining_in_flight)
     if outcome.status == "succeeded":
         _apply_observed_leaf_result(run, leaf["path"], outcome)
+        _merge_advisory_blockers(ctx, run, leaf)
         _events.append_event(
             ctx.run_dir,
             "leaf_completed",
@@ -525,6 +553,16 @@ class _BackfillRejection:
     status: str
     error: str
     timeout_reason: str | None = None
+    flow_map_block: dict[str, Any] | None = None
+
+
+def _flow_map_block_record(error: BaseException) -> dict[str, Any] | None:
+    if not isinstance(error, agent_graphs.FlowMapBlocked):
+        return None
+    raw_reason = getattr(error, "reason", None)
+    reason = str(raw_reason) if isinstance(raw_reason, str) and raw_reason else str(error)
+    producer = dict(error.producer) if isinstance(error.producer, dict) else None
+    return {"reason": reason, "producer": producer}
 
 
 @dataclass(frozen=True)
@@ -569,6 +607,8 @@ def _record_pre_dispatch_failure_locked(
     nstate["status"] = "failed"
     nstate["summary"] = err
     nstate["timeout_reason"] = rejection.timeout_reason
+    if rejection.flow_map_block is not None:
+        nstate["flow_map_block"] = dict(rejection.flow_map_block)
     run["status"] = "failed"
     run["stop_reason"] = f"Leaf {leaf['short_path']} {rejection.status}: {err}"
     run["finished_at"] = now()
@@ -581,6 +621,8 @@ def _record_pre_dispatch_failure_locked(
     }
     if rejection.timeout_reason is not None:
         event_details["timeout_reason"] = rejection.timeout_reason
+    if rejection.flow_map_block is not None:
+        event_details["flow_map_block"] = dict(rejection.flow_map_block)
     _events.append_event(ctx.run_dir, "leaf_failed", event_details, on_event=ctx.on_event)
     return _store.save_run_state(ctx.run_dir, run)
 
@@ -817,7 +859,12 @@ def _prepare_backfill_tickets_locked(
             tickets=[],
             draining=True,
             abort_active=True,
-            rejection=_BackfillRejection(leaf=rejected, status="failed", error=err_text),
+            rejection=_BackfillRejection(
+                leaf=rejected,
+                status="failed",
+                error=err_text,
+                flow_map_block=_flow_map_block_record(error),
+            ),
         )
     if tickets is None:
         return _BackfillDecision(
@@ -865,6 +912,36 @@ def _record_budget_exhausted_locked(ctx: ExecContext, run: dict[str, Any], leaf:
     )
 
 
+def _prepare_wave_tickets_locked(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    run_id: str,
+    batch_leaves: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[DispatchTicket]]:
+    try:
+        tickets = _dispatch.prepare_tickets_locked(ctx, run, batch_leaves)
+    except (agent_graphs.FlowMapBlocked, PromptCapacityError) as error:
+        err_text = str(error)
+        rejected = _match_rejected_leaf(batch_leaves, err_text)
+        return (
+            _record_pre_dispatch_failure_locked(
+                ctx,
+                run,
+                _BackfillRejection(
+                    leaf=rejected,
+                    status="failed",
+                    error=err_text,
+                    flow_map_block=_flow_map_block_record(error),
+                ),
+            ),
+            [],
+        )
+    if tickets is None:
+        return _record_budget_exhausted_locked(ctx, run, batch_leaves[0]), []
+    _, latest = _store.load_run_state(ctx.state, run_id)
+    return latest, tickets
+
+
 def _prepare_next_wave(
     ctx: ExecContext,
     run: dict[str, Any],
@@ -885,11 +962,7 @@ def _prepare_next_wave(
     batch_leaves, paused = _select_unblocked_batch(ctx, run, ready_leaves, cap)
     if paused:
         return _store.save_run_state(ctx.run_dir, run), []
-    tickets = _dispatch.prepare_tickets_locked(ctx, run, batch_leaves)
-    if tickets is None:
-        return _record_budget_exhausted_locked(ctx, run, batch_leaves[0]), []
-    _, latest = _store.load_run_state(ctx.state, run_id)
-    return latest, tickets
+    return _prepare_wave_tickets_locked(ctx, run, run_id, batch_leaves)
 
 
 def _advance_running_dag(
@@ -904,7 +977,7 @@ def _advance_running_dag(
     while run["status"] == "running":
         cursor = _checkpoints.sync_cursor(run)
         if cursor >= len(run["leaves"]):
-            if not _checkpoints.finish_round_or_loop(ctx.run_dir, run, ctx.clock, on_event=ctx.on_event):
+            if not _checkpoints.finish_round_or_loop(ctx, run):
                 return _store.save_run_state(ctx.run_dir, run), []
             _store.save_run_state(ctx.run_dir, run)
             continue

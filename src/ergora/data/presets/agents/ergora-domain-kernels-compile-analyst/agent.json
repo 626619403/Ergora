@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-domain-kernels-compile-analyst",
+  "version": "1.0.0",
+  "description": "Screen kernel/attention operators, CUDA graphs, compilation dispatch, and policy-gated low precision from probe evidence.",
+  "roles": [
+    "kernel-tuner",
+    "planner"
+  ],
+  "specialties": [
+    "kernel-and-attention-audit",
+    "cuda-graphs-capture-replay",
+    "policy-gated-low-precision",
+    "compile-and-dispatch-guards"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-domain-kernels-compile-analyst-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "5168c6cbf9d7149ebf71ff1aca41fc185b4b755acc011521fa80bdf717039899"
+    },
+    {
+      "id": "ergora-domain-kernels-compile-analyst-skill",
+      "kind": "skill",
+      "path": "skills/ergora-domain-kernels-compile-analyst",
+      "digest": "39007c9789feccbc67febf41124658a627dacfecb9585c9f4e0d437d86541149"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

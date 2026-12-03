@@ -29,6 +29,7 @@ FINAL_ACCEPT_GATE = "final_accept"
 MAX_CONFIG_BYTES = 262_144
 MAX_EXTRA_BYTES = 65_536
 MAX_CONTEXT_FILES = 32
+MAX_CARRYOVER_BLOCKERS = 32
 VALID_MODES = frozenset({"text-only", "task-mcp", "readonly-tools"})
 VALID_GATE_MODES = frozenset({"auto", "human"})
 VALID_CHECKPOINT_WHEN = frozenset({"before", "after", "both"})
@@ -47,6 +48,7 @@ GEMINI_REVIEW_DEFAULT_EFFORT = "xhigh"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _NODE_TARGET_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _ACRONYM_BOUNDARY_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -89,6 +91,7 @@ _TOP_LEVEL_KEYS = frozenset({
     "project",
     "workflow",
     "workflow_version",
+    "specialist_groups",
     "goal",
     "mode",
     "budget",
@@ -121,7 +124,18 @@ _ROUTING_KEYS = frozenset({
     "allow_provider_switch",
     "backend_reason",
 })
-_INPUT_KEYS = frozenset({"task_text", "task_file", "context_files", "extra"})
+_INPUT_KEYS = frozenset({"task_text", "task_file", "context_files", "source_excerpts", "carryover_blockers", "extra"})
+_SOURCE_EXCERPT_KEYS = frozenset({"path", "start_line", "end_line", "source_commit"})
+_CARRYOVER_BLOCKER_KEYS = frozenset({
+    "producer_leaf",
+    "attempt",
+    "round",
+    "blocker",
+    "suggested_direction",
+    "needed_result",
+    "evidence_ref",
+    "authority_effect",
+})
 _CHECKPOINT_SPEC_KEYS = frozenset({"mode", "when"})
 
 
@@ -505,6 +519,103 @@ def _normalize_checkpoints(
     return result, effective_auto_accept
 
 
+def _normalize_specialist_groups(raw: Any) -> list[str] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("specialist_groups must be a non-empty list of domain group IDs")
+    if len(raw) > MAX_CONTEXT_FILES:
+        raise ValueError(f"specialist_groups cannot exceed {MAX_CONTEXT_FILES} entries")
+    seen: set[str] = set()
+    groups: list[str] = []
+    for entry in raw:
+        group_id = _optional_str(entry, "specialist_groups[]", max_len=64)
+        if group_id is None or _NAME_RE.fullmatch(group_id) is None:
+            raise ValueError(f"Invalid specialist_groups entry: {entry!r}")
+        if group_id in seen:
+            raise ValueError(f"Duplicate specialist_groups entry: {group_id}")
+        seen.add(group_id)
+        groups.append(group_id)
+    return groups
+
+
+def _normalize_source_excerpt(entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise ValueError("inputs.source_excerpts[] entries must be mappings")
+    _check_allowed_keys(entry, _SOURCE_EXCERPT_KEYS, "inputs.source_excerpts[]")
+    raw_path = _optional_str(entry.get("path"), "inputs.source_excerpts[].path", max_len=1024)
+    if raw_path is None:
+        raise ValueError("inputs.source_excerpts[].path is required")
+    rel_path = relative_input_path(raw_path)
+    start_line = _require_int_range(entry.get("start_line"), "inputs.source_excerpts[].start_line", 1, 1_000_000)
+    end_line = _require_int_range(entry.get("end_line"), "inputs.source_excerpts[].end_line", start_line, 1_000_000)
+    source_commit = _optional_str(entry.get("source_commit"), "inputs.source_excerpts[].source_commit", max_len=64)
+    if source_commit is not None and _COMMIT_SHA_RE.fullmatch(source_commit) is None:
+        raise ValueError(
+            "inputs.source_excerpts[].source_commit must be a 40- or 64-character lowercase hexadecimal Git commit SHA"
+        )
+    normalized: dict[str, Any] = {"path": rel_path, "start_line": start_line, "end_line": end_line}
+    if source_commit is not None:
+        normalized["source_commit"] = source_commit
+    return normalized
+
+
+def _normalize_source_excerpts(raw: Any, context_file_count: int) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("inputs.source_excerpts must be a list of source excerpt descriptors")
+    if context_file_count + len(raw) > MAX_CONTEXT_FILES:
+        raise ValueError(f"Combined inputs.context_files and inputs.source_excerpts exceed {MAX_CONTEXT_FILES} entries")
+    return [_normalize_source_excerpt(entry) for entry in raw]
+
+
+def _normalize_carryover_blocker(entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise ValueError("inputs.carryover_blockers[] entries must be mappings")
+    _check_allowed_keys(entry, _CARRYOVER_BLOCKER_KEYS, "inputs.carryover_blockers[]")
+    effect = entry.get("authority_effect", "none")
+    if effect != "none":
+        raise ValueError("inputs.carryover_blockers[].authority_effect must be 'none'")
+    producer = validate_checkpoint_target(_require_str(entry.get("producer_leaf"), "inputs.carryover_blockers[].producer_leaf", max_len=256))
+    attempt = _require_int_range(entry.get("attempt"), "inputs.carryover_blockers[].attempt", 1, 10_000)
+    round_num = _require_int_range(entry.get("round"), "inputs.carryover_blockers[].round", 1, 1000)
+    blocker = _require_str(entry.get("blocker"), "inputs.carryover_blockers[].blocker", max_len=512)
+    direction = _require_str(entry.get("suggested_direction"), "inputs.carryover_blockers[].suggested_direction", max_len=256)
+    needed = _optional_str(entry.get("needed_result"), "inputs.carryover_blockers[].needed_result", max_len=512, allow_newlines=True)
+    evidence_ref = _require_str(entry.get("evidence_ref"), "inputs.carryover_blockers[].evidence_ref", max_len=256)
+    return {
+        "producer_leaf": producer,
+        "attempt": attempt,
+        "round": round_num,
+        "blocker": blocker,
+        "suggested_direction": direction,
+        "needed_result": needed,
+        "evidence_ref": evidence_ref,
+        "authority_effect": "none",
+    }
+
+
+def _normalize_carryover_blockers(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_CARRYOVER_BLOCKERS:
+        raise ValueError(f"inputs.carryover_blockers must be a list of at most {MAX_CARRYOVER_BLOCKERS} items")
+    return [_normalize_carryover_blocker(entry) for entry in raw]
+
+
+def _normalize_context_files(raw: Any) -> list[str]:
+    if not isinstance(raw, list) or len(raw) > MAX_CONTEXT_FILES:
+        raise ValueError(f"inputs.context_files must be a list of at most {MAX_CONTEXT_FILES} paths")
+    context_files: list[str] = []
+    for item in raw:
+        text = _optional_str(item, "inputs.context_files[]", max_len=1024)
+        if text is None:
+            raise ValueError("inputs.context_files cannot contain null entries")
+        context_files.append(relative_input_path(text))
+    return context_files
+
+
 def _normalize_inputs(raw: Any) -> dict[str, Any]:
     if raw is None:
         return {"task_text": None, "task_file": None, "context_files": [], "extra": {}}
@@ -514,15 +625,9 @@ def _normalize_inputs(raw: Any) -> dict[str, Any]:
     task_file = _optional_str(raw.get("task_file"), "inputs.task_file", max_len=1024)
     if task_file is not None:
         task_file = relative_input_path(task_file)
-    context_raw = raw.get("context_files", [])
-    if not isinstance(context_raw, list) or len(context_raw) > MAX_CONTEXT_FILES:
-        raise ValueError(f"inputs.context_files must be a list of at most {MAX_CONTEXT_FILES} paths")
-    context_files: list[str] = []
-    for item in context_raw:
-        text = _optional_str(item, "inputs.context_files[]", max_len=1024)
-        if text is None:
-            raise ValueError("inputs.context_files cannot contain null entries")
-        context_files.append(relative_input_path(text))
+    context_files = _normalize_context_files(raw.get("context_files", []))
+    source_excerpts = _normalize_source_excerpts(raw.get("source_excerpts"), len(context_files))
+    carryover_blockers = _normalize_carryover_blockers(raw.get("carryover_blockers"))
     extra_raw = raw.get("extra", {})
     if not isinstance(extra_raw, dict):
         raise ValueError("inputs.extra must be a mapping")
@@ -532,21 +637,20 @@ def _normalize_inputs(raw: Any) -> dict[str, Any]:
         raise ValueError(f"inputs.extra must contain finite JSON values: {error}") from error
     if len(encoded_extra) > MAX_EXTRA_BYTES:
         raise ValueError(f"inputs.extra exceeds serialized limit of {MAX_EXTRA_BYTES} bytes")
-    return {
+    result: dict[str, Any] = {
         "task_text": _optional_str(raw.get("task_text"), "inputs.task_text", max_len=65_536, allow_newlines=True),
         "task_file": task_file,
         "context_files": context_files,
         "extra": extra_raw,
     }
+    if source_excerpts:
+        result["source_excerpts"] = source_excerpts
+    if carryover_blockers:
+        result["carryover_blockers"] = carryover_blockers
+    return result
 
 
-def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict[str, Any]:
-    """Validate and canonicalize an Autopilot configuration mapping."""
-    if not isinstance(raw, dict):
-        raise ValueError("Autopilot configuration must be a mapping")
-    check_document_tree(raw, "Autopilot config")
-    _validate_finite_json_tree(raw, "config")
-    _check_allowed_keys(raw, _TOP_LEVEL_KEYS, "Autopilot config")
+def _validate_config_header(raw: dict[str, Any]) -> tuple[str | None, str, str, str, str]:
     schema_version = raw.get("schema_version", 1)
     if type(schema_version) is not int or schema_version != 1:
         raise ValueError("Autopilot config schema_version must be 1")
@@ -564,6 +668,18 @@ def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict
     default_gate = _optional_str(raw.get("default_gate"), "default_gate", max_len=16) or "auto"
     if default_gate not in VALID_GATE_MODES:
         raise ValueError("default_gate must be 'auto' or 'human'")
+    return validated_name, project, workflow, mode, default_gate
+
+
+def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict[str, Any]:
+    """Validate and canonicalize an Autopilot configuration mapping."""
+    if not isinstance(raw, dict):
+        raise ValueError("Autopilot configuration must be a mapping")
+    check_document_tree(raw, "Autopilot config")
+    _validate_finite_json_tree(raw, "config")
+    _check_allowed_keys(raw, _TOP_LEVEL_KEYS, "Autopilot config")
+    validated_name, project, workflow, mode, default_gate = _validate_config_header(raw)
+    specialist_groups = _normalize_specialist_groups(raw.get("specialist_groups"))
     auto_accept_explicit = "auto_accept" in raw
     auto_accept = _require_bool(raw.get("auto_accept", False), "auto_accept")
     checkpoints, effective_auto_accept = _normalize_checkpoints(
@@ -576,7 +692,7 @@ def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict
     inputs = _normalize_inputs(raw.get("inputs"))
     if require_goal and goal is None and inputs["task_text"] is None and inputs["task_file"] is None:
         raise ValueError("Autopilot run requires a goal, inputs.task_text, or inputs.task_file")
-    return {
+    result: dict[str, Any] = {
         "schema_version": 1,
         "name": validated_name,
         "description": _optional_str(raw.get("description"), "description", max_len=512),
@@ -592,6 +708,9 @@ def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict
         "checkpoints": checkpoints,
         "inputs": inputs,
     }
+    if specialist_groups is not None:
+        result["specialist_groups"] = specialist_groups
+    return result
 
 
 def parse_config_bytes(raw: bytes, suffix: str, *, require_goal: bool = False) -> dict[str, Any]:
@@ -767,6 +886,8 @@ def export_profile_yaml(profile: dict[str, Any]) -> str:
     }
     if normalized["workflow_version"]:
         clean["workflow_version"] = normalized["workflow_version"]
+    if normalized.get("specialist_groups"):
+        clean["specialist_groups"] = list(normalized["specialist_groups"])
     if normalized["name"]:
         clean["name"] = normalized["name"]
     if normalized["description"]:

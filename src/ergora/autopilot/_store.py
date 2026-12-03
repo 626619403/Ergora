@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ergora.autopilot import profiles
 from ergora.autopilot._types import (
     MAX_CONTEXT_FILE_BYTES,
+    MAX_EVIDENCE_FILE_BYTES,
+    MAX_EVIDENCE_FILES,
     MAX_RUN_STATE_BYTES,
     MAX_TOTAL_CONTEXT_BYTES,
     RUN_ID_RE,
@@ -25,7 +29,14 @@ from ergora.storage.assets import (
     relative_input_path,
     write_atomic_bytes,
 )
+from ergora.storage.git import GitMaterials
 from ergora.storage.state import State, file_lock, now
+
+EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION = "operator_attestation"
+EVIDENCE_TRUST_LEVEL_MISSING = "missing"
+REVIEW_STAGE_MEASURED_ADOPTION = "measured-adoption"
+MEASURED_ADOPTION_STATUS_MISSING = "missing_evidence"
+MEASURED_ADOPTION_STATUS_UNAVAILABLE = "unavailable_requires_trusted_readback"
 
 
 def validate_run_id(run_id: str) -> str:
@@ -149,12 +160,162 @@ def allocate_input_dir(directory: Path, run: dict[str, Any], leaf: dict[str, Any
         seq += 1
 
 
-def read_repo_text(path_text: str, project_repo: Path, label: str) -> tuple[str, str, int]:
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+
+
+@dataclass(frozen=True)
+class AdmissionSections:
+    """Optional frozen admission metadata collected during Autopilot start."""
+
+    workspace_requested: bool
+    diagnostics: list[dict[str, str]] = field(default_factory=list)
+    coverage: dict[str, Any] | None = None
+    flow_map_requirements: list[dict[str, Any]] | None = None
+    evidence_trust: dict[str, Any] | None = None
+    prompt_budgets: dict[str, dict[str, int]] | None = None
+
+
+def build_advisory_blocker_item(
+    *,
+    producer_leaf: str,
+    attempt: int,
+    round_num: int,
+    payload: dict[str, Any],
+    source: str,
+) -> dict[str, Any]:
+    """Build a canonical read-only advisory blocker handoff item with forced authority_effect='none'."""
+    blocker = str(payload["blocker"]).strip()[:512]
+    direction = str(payload["suggested_direction"]).strip()[:256]
+    raw_needed = payload.get("needed_result")
+    needed = str(raw_needed).strip()[:512] if isinstance(raw_needed, str) and raw_needed.strip() else None
+    evidence_ref = str(payload["evidence_ref"]).strip()[:256]
+    identity = {
+        "producer_leaf": producer_leaf,
+        "attempt": attempt,
+        "round": round_num,
+        "blocker": blocker,
+        "suggested_direction": direction,
+        "needed_result": needed,
+        "evidence_ref": evidence_ref,
+    }
+    return {
+        "id": canonical_sha256(identity)[:12],
+        **identity,
+        "authority_effect": "none",
+        "source": source,
+    }
+
+
+def _resolve_git_commit(materials: GitMaterials, ref: str, *, label: str) -> str:
+    try:
+        raw = materials.read("rev-parse", "--verify", f"{ref}^{{commit}}", limit=128)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{label} failed to resolve Git commit {ref!r}: {error}") from error
+    commit = raw.decode("ascii", errors="replace").strip().lower()
+    if _COMMIT_SHA_RE.fullmatch(commit) is None:
+        raise ValueError(f"{label} requires a valid Git commit SHA for {ref!r}")
+    if ref != "HEAD" and not commit.startswith(ref.lower()):
+        raise ValueError(f"{label} commit {ref!r} did not resolve to matching commit SHA {commit[:12]}")
+    return commit
+
+
+def _read_committed_blob(
+    materials: GitMaterials,
+    commit: str,
+    rel: str,
+) -> tuple[str, str]:
+    try:
+        loaded = materials.repository_sources({"target": commit}, [rel], authorize=lambda path: path == rel)
+    except UnicodeDecodeError as error:
+        raise ValueError(f"inputs.source_excerpts[{rel}] must be UTF-8 text") from error
+    except ValueError as error:
+        raise ValueError(f"inputs.source_excerpts[{rel}] at commit {commit[:12]}: {error}") from error
+    files = loaded["target"]["files"]
+    if rel not in files:
+        raise ValueError(f"inputs.source_excerpts[{rel}] does not exist as an ordinary file at commit {commit[:12]}")
+    blob = loaded["blobs"][files[rel]["git_object"]]
+    full_text = str(blob["text"])
+    if len(full_text.encode("utf-8")) > MAX_CONTEXT_FILE_BYTES:
+        raise ValueError(f"inputs.source_excerpts[{rel}] exceeds {MAX_CONTEXT_FILE_BYTES} byte limit")
+    return full_text, str(blob["sha256"])
+
+
+def _snapshot_source_excerpt(
+    entry: dict[str, Any],
+    materials: GitMaterials,
+    head_commit: str | None,
+) -> tuple[dict[str, Any], int]:
+    rel = relative_input_path(entry["path"])
+    explicit_commit = entry.get("source_commit")
+    if explicit_commit is not None:
+        pinned_commit = _resolve_git_commit(materials, str(explicit_commit), label=f"inputs.source_excerpts[{rel}]")
+    else:
+        assert head_commit is not None
+        pinned_commit = head_commit
+    start_line = entry.get("start_line")
+    end_line = entry.get("end_line")
+    if type(start_line) is not int or type(end_line) is not int or start_line < 1 or end_line < start_line:
+        raise ValueError(f"inputs.source_excerpts[{rel}] requires integer 1 <= start_line <= end_line")
+    full_text, file_sha256 = _read_committed_blob(materials, pinned_commit, rel)
+    # Git source line numbers are based on physical LF (including CRLF) boundaries.
+    *terminated, final = full_text.split("\n")
+    all_lines = [line.removesuffix("\r") for line in terminated]
+    if final:
+        all_lines.append(final)
+    if end_line > len(all_lines):
+        raise ValueError(
+            f"inputs.source_excerpts[{rel}] line range L{start_line}-L{end_line} exceeds file line count ({len(all_lines)})"
+        )
+    selected = all_lines[start_line - 1 : end_line]
+    excerpt_text = "\n".join(selected)
+    numbered_bytes = sum(
+        len(f"{lineno}| {line}\n".encode())
+        for lineno, line in enumerate(selected, start=start_line)
+    )
+    snapshot = {
+        "path": rel,
+        "source_commit": pinned_commit,
+        "file_sha256": file_sha256,
+        "start_line": start_line,
+        "end_line": end_line,
+        "text": excerpt_text,
+    }
+    return snapshot, numbered_bytes
+
+
+def _snapshot_source_excerpts(
+    entries: list[dict[str, Any]],
+    repo: Path,
+    total_bytes: int,
+) -> tuple[list[dict[str, Any]], int]:
+    if not entries:
+        return [], total_bytes
+    materials = GitMaterials(repo, max_bytes=MAX_CONTEXT_FILE_BYTES + 256)
+    head_commit = (
+        _resolve_git_commit(materials, "HEAD", label="inputs.source_excerpts")
+        if any(entry.get("source_commit") is None for entry in entries)
+        else None
+    )
+    snapshots: list[dict[str, Any]] = []
+    for entry in entries:
+        snapshot, size = _snapshot_source_excerpt(entry, materials, head_commit)
+        total_bytes += size
+        if total_bytes > MAX_TOTAL_CONTEXT_BYTES:
+            raise ValueError(
+                f"Combined task_file, context_files, source_excerpts and --evidence-file exceed {MAX_TOTAL_CONTEXT_BYTES} byte limit"
+            )
+        snapshots.append(snapshot)
+    return snapshots, total_bytes
+
+
+def read_repo_text(
+    path_text: str, project_repo: Path, label: str, *, preserve_bom: bool = False,
+) -> tuple[str, str, int]:
     rel = relative_input_path(path_text)
     candidate = project_repo / rel
     check_input_path(candidate, project_repo)
     raw = read_regular_bytes(candidate, max_bytes=MAX_CONTEXT_FILE_BYTES)
-    text = raw.decode("utf-8-sig")
+    text = raw.decode("utf-8" if preserve_bom else "utf-8-sig")
     if "\x00" in text:
         raise ValueError(f"{label} must be UTF-8 text without NUL bytes: {rel}")
     return rel, text, len(raw)
@@ -178,8 +339,14 @@ def snapshot_initial_context(
 ) -> dict[str, Any]:
     repo = Path(str(project["repo"])).resolve(strict=True)
     inputs = config["inputs"]
-    if len(inputs["context_files"]) + len(evidence_files) > profiles.MAX_CONTEXT_FILES:
-        raise ValueError(f"Combined context_files and --evidence-file exceed {profiles.MAX_CONTEXT_FILES} files")
+    source_excerpt_specs: list[dict[str, Any]] = list(inputs.get("source_excerpts") or ())
+    if len(inputs["context_files"]) + len(source_excerpt_specs) + len(evidence_files) > profiles.MAX_CONTEXT_FILES:
+        label = (
+            "Combined context_files, source_excerpts and --evidence-file"
+            if source_excerpt_specs
+            else "Combined context_files and --evidence-file"
+        )
+        raise ValueError(f"{label} exceed {profiles.MAX_CONTEXT_FILES} files")
     total_bytes = 0
     task_file_snapshot: dict[str, str] | None = None
     if inputs["task_file"]:
@@ -188,18 +355,21 @@ def snapshot_initial_context(
         task_file_snapshot = {"source": rel, "text": text}
     context_snapshots: list[dict[str, str]] = []
     for entry in inputs["context_files"]:
-        rel, text, size = read_repo_text(entry, repo, "inputs.context_files")
+        rel, text, size = read_repo_text(entry, repo, "inputs.context_files", preserve_bom=True)
         total_bytes += size
         if total_bytes > MAX_TOTAL_CONTEXT_BYTES:
             raise ValueError(f"Combined task_file and context_files exceed {MAX_TOTAL_CONTEXT_BYTES} byte limit")
         context_snapshots.append({"source": rel, "text": text})
-    context = {
+    excerpt_snapshots, total_bytes = _snapshot_source_excerpts(source_excerpt_specs, repo, total_bytes)
+    context: dict[str, Any] = {
         "goal": config["goal"],
         "task_text": inputs["task_text"],
         "task_file": task_file_snapshot,
         "context_files": context_snapshots,
         "extra": inputs["extra"],
     }
+    if excerpt_snapshots:
+        context["source_excerpts"] = excerpt_snapshots
     evidence_snapshots = []
     for path in evidence_files:
         snapshot = _snapshot_evidence_file(path)
@@ -214,27 +384,135 @@ def snapshot_initial_context(
     return context
 
 
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def _is_evidence_digest_entry(entry: object) -> bool:
+    if not isinstance(entry, dict) or set(entry) != {"name", "sha256", "bytes"}:
+        return False
+    name, size = entry["name"], entry["bytes"]
+    return (
+        isinstance(name, str) and "\x00" not in name and 0 < len(name.strip()) <= 256
+        and _is_sha256(entry["sha256"])
+        and type(size) is int and 0 <= size <= MAX_EVIDENCE_FILE_BYTES
+    )
+
+
+def _is_frozen_evidence_file(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    name, size, text = item.get("name"), item.get("size"), item.get("text")
+    if (
+        not isinstance(name, str) or "\x00" in name or not 0 < len(name.strip()) <= 256
+        or type(size) is not int or not 0 < size <= MAX_CONTEXT_FILE_BYTES
+        or not isinstance(text, str) or not 0 < len(text) <= size or "\x00" in text
+        or not _is_sha256(item.get("sha256"))
+    ):
+        return False
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return len(raw) == size and hashlib.sha256(raw).hexdigest() == item["sha256"]
+
+
+def _has_frozen_evidence_material(initial_context: dict, extra: dict) -> bool:
+    files = initial_context.get("evidence_files")
+    if (
+        isinstance(files, list) and 1 <= len(files) <= MAX_EVIDENCE_FILES
+        and all(_is_frozen_evidence_file(item) for item in files)
+    ):
+        return True
+    digests = extra.get("evidence_digests")
+    return (
+        _is_sha256(extra.get("evidence_sha256"))
+        and isinstance(digests, list) and 1 <= len(digests) <= MAX_EVIDENCE_FILES
+        and all(_is_evidence_digest_entry(entry) for entry in digests)
+    )
+
+
+def evaluate_evidence_trust(initial_context: dict[str, Any]) -> dict[str, Any] | None:
+    """Classify frozen material for a measured-adoption review."""
+    extra = initial_context.get("extra")
+    if not isinstance(extra, dict) or extra.get("review_stage") != REVIEW_STAGE_MEASURED_ADOPTION:
+        return None
+    report = {
+        "review_stage": REVIEW_STAGE_MEASURED_ADOPTION,
+        "verified_by_training_readback": False,
+        "measured_adoption_eligible": False,
+    }
+    if not _has_frozen_evidence_material(initial_context, extra):
+        return {
+            **report,
+            "tier": 1,
+            "evidence_trust_level": EVIDENCE_TRUST_LEVEL_MISSING,
+            "measured_adoption_status": MEASURED_ADOPTION_STATUS_MISSING,
+            "reason": (
+                "Missing frozen execution evidence material (--evidence-file or verified "
+                "evidence_sha256 and evidence_digests)."
+            ),
+        }
+    return {
+        **report,
+        "tier": 2,
+        "evidence_trust_level": EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION,
+        "measured_adoption_status": MEASURED_ADOPTION_STATUS_UNAVAILABLE,
+        "reason": (
+            "SHA-256 verifies submitted file integrity only; review may evaluate method and reported "
+            "metrics under operator_attestation, while trusted measured-adoption acceptance is "
+            "unavailable until verified training runner/quality readback and live acceptance "
+            "authority are wired from the training owner."
+        ),
+    }
+
+
+def evaluate_run_evidence_trust(run: dict[str, Any]) -> dict[str, Any] | None:
+    """Recompute the gate and refuse a missing measured stage in the frozen context."""
+    context = run.get("initial_context")
+    trust = evaluate_evidence_trust(context if isinstance(context, dict) else {})
+    if trust is not None:
+        return trust
+    config = run.get("config")
+    inputs = config.get("inputs") if isinstance(config, dict) else None
+    extra = inputs.get("extra") if isinstance(inputs, dict) else None
+    admission = run.get("admission")
+    declared_trust = admission.get("evidence_trust") if isinstance(admission, dict) else None
+    if any(
+        isinstance(item, dict) and item.get("review_stage") == REVIEW_STAGE_MEASURED_ADOPTION
+        for item in (extra, declared_trust, run.get("acceptance_report"))
+    ):
+        raise ValueError("Frozen run inputs disagree on the measured-adoption review stage")
+    return None
+
+
 def admission_report(
     config: dict[str, Any],
     initial_context: dict[str, Any],
     routes: list[dict[str, Any]],
-    *,
-    workspace_requested: bool,
-    route_diagnostics: list[dict[str, str]] | None = None,
+    sections: AdmissionSections,
 ) -> dict[str, Any]:
-    """Describe the selected routes and the material already frozen for the run."""
+    """Describe the selected routes, layout coverage, trust boundary, and frozen materials."""
     mode = config["mode"]
     task_snapshot = initial_context["task_file"]
     files = [item["source"] for item in initial_context["context_files"]]
+    excerpts = initial_context.get("source_excerpts", [])
     evidence = initial_context.get("evidence_files", [])
-    diagnostics = list(route_diagnostics or [])
-    if mode == "text-only" and workspace_requested and task_snapshot is None and not files and not evidence:
+    diagnostics = list(sections.diagnostics)
+    if (
+        mode == "text-only"
+        and sections.workspace_requested
+        and task_snapshot is None
+        and not files
+        and not excerpts
+        and not evidence
+    ):
         diagnostics.append({
             "code": "workspace_context_unavailable",
             "severity": "info",
-            "message": "Text-only uses the frozen prompt. Add inputs.task_file, inputs.context_files or --evidence-file for source evidence.",
+            "message": "Text-only uses the frozen prompt. Add inputs.task_file, inputs.context_files, inputs.source_excerpts or --evidence-file for source evidence.",
         })
-    context = {
+    context: dict[str, Any] = {
         "access": {
             "text-only": "frozen-prompt",
             "task-mcp": "frozen-resources",
@@ -244,14 +522,28 @@ def admission_report(
         "task_file": task_snapshot["source"] if task_snapshot else None,
         "context_files": files,
     }
+    if excerpts:
+        context["source_excerpts"] = [
+            {key: item[key] for key in ("path", "source_commit", "file_sha256", "start_line", "end_line")}
+            for item in excerpts
+        ]
     if evidence:
         context["evidence_files"] = [{key: item[key] for key in ("name", "sha256", "size")} for item in evidence]
-    return {
+    report: dict[str, Any] = {
         "mode": mode,
         "context": context,
         "routes": routes,
         "diagnostics": diagnostics,
     }
+    if sections.coverage is not None:
+        report["coverage"] = sections.coverage
+    if sections.flow_map_requirements is not None:
+        report["flow_map_requirements"] = sections.flow_map_requirements
+    if sections.evidence_trust is not None:
+        report["evidence_trust"] = sections.evidence_trust
+    if sections.prompt_budgets is not None:
+        report["prompt_budgets"] = sections.prompt_budgets
+    return report
 
 
 def initial_node_states(leaves: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -286,6 +578,8 @@ def reset_node_outcome(nstate: dict[str, Any]) -> None:
     nstate["timeout_reason"] = None
     nstate["elapsed_seconds"] = None
     nstate["completed_round"] = 0
+    nstate.pop("last_task_sha256", None)
+    nstate.pop("flow_map_block", None)
 
 
 def active_in_flight_list(run: dict[str, Any]) -> list[dict[str, Any]]:

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-runtime-probe-analyst",
+  "version": "1.0.0",
+  "description": "Inventory runtime traces, memory snapshots, sequence packing, source flow, and requested-versus-effective configuration.",
+  "roles": [
+    "performance-analyst",
+    "inspector"
+  ],
+  "specialties": [
+    "runtime-probe-inventory",
+    "critical-path-diagnosis",
+    "memory-snapshot-analysis",
+    "sequence-packing-audit"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  },
+  "resources": [
+    {
+      "id": "ergora-runtime-probe-analyst-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "836bb1c0a4c77d82b31ba88cdf196922adc22b2f9b52f30f68e0db1de1565c71"
+    },
+    {
+      "id": "ergora-runtime-probe-analyst-skill",
+      "kind": "skill",
+      "path": "skills/ergora-runtime-probe-analyst",
+      "digest": "a52fc9fc4e7d78f8647aac9065d1a6c47b4e776c0d28ba26fff19c10ab8eb7fa"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  }
+}

@@ -9,6 +9,8 @@ from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.runtime import processes
 
+ReadonlyEvidenceFiles = tuple[tuple[str, bytes], ...]
+
 
 def restricted_policy(mode: str, native_tools: list[str], credentials: str, sandbox: dict) -> dict:
     task = mode == "task-mcp"
@@ -48,6 +50,7 @@ class Invocation:
     mode: str = "native"
     task_mcp: dict | None = None
     session: dict | None = None
+    readonly_evidence_files: ReadonlyEvidenceFiles = ()
 
 
 class AgentBackend(ABC):
@@ -84,6 +87,13 @@ class AgentBackend(ABC):
     def check_prompt_size(self, mode: str, prompt_bytes: int) -> None:
         """Check the complete compiled UTF-8 length against the selected mode's transport limit."""
         return None
+
+    def check_readonly_evidence_files(self, mode: str, files: ReadonlyEvidenceFiles) -> None:
+        """Require an explicit backend and mode with a per-call read-only evidence transport."""
+        if type(files) is not tuple:
+            raise ValueError("Read-only evidence files require an immutable tuple")
+        if files:
+            raise ValueError("Read-only evidence files require antigravity-cli in readonly-tools mode")
 
     def composition_policy(self, mode: str) -> dict:
         """Describe an admitted restricted mode; declaring its name is insufficient."""

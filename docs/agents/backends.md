@@ -144,6 +144,21 @@ For standalone calls, `text-only` installs an isolated `PreToolUse` deny hook an
 
 Antigravity CLI 1.5.22 truncates wrapped user text at 192,000 UTF-8 bytes. Ergora limits the compiled prompt to 190,000 bytes in `text-only` and `readonly-tools`. It reports the actual size when the prompt exceeds the limit. Shorten optional context and prepare the input again, or explicitly select another approved backend. With a workspace read grant, `readonly-tools` can inspect large files in the registered checkout on demand.
 
+For an independent review, select an original composition run from the same project. Prepare a reviewer leaf that permits Antigravity and has an explicit `workspace` read grant. In `original-run.json`, check that `run.status` is `succeeded`. Check that `result.document.artifacts.response` contains readable text. Use `run.id`, `input.digest`, and `result.sha256` for `RUN_ID`, `INPUT_SHA256`, and `RESULT_SHA256`, respectively.
+
+```bash
+ergora run graph leaf my-project RUN_ID > ./original-run.json
+
+ergora workflow check-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools \
+  --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256 &&
+ergora workflow run-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools \
+  --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256
+```
+
+Ergora checks the original input, prompt, and result before it starts the reviewer. The reviewer reads the response through a read-only manifest and parts of at most 40,000 UTF-8 bytes and 500 lines each. The review is advisory. The call records `formal_execution_authorized: false`.
+
 DeepSeek uses the configured default model and the headless profile with the native `workspace-write` preset. Ergora supplies the task on stdin and uses a final CLI overlay to select a fresh session and JSON output. The shipped DeepSeek Harness CLI 0.2.2-rc.2 headless profile resolves API keys from the launch environment, the working directory's `.env`, then `DSH_HOME/.env`. Using GUI-managed keys or sign-ins requires explicitly enabling their providers in native configuration. [DeepSeek headless credentials](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.2/packages/bundle/headless/README.md#credentials)
 
 Both adapters run one native implementer request in a trusted workspace. Use a separate worktree for each concurrent implementation task. Ergora checks the working directory, native identity and successful completion, then validates the stage schema when present. The run retains raw stdout and stderr. `ergora tools check PROJECT --probe` can check the executable version and reports authentication as `not_checked`. The [DeepSeek Harness SDK adapter](deepseek-harness.md) remains available for restricted leaves.

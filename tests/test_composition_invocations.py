@@ -3799,6 +3799,80 @@ def test_antigravity_prepared_leaf_rejects_oversize_prompt_before_creating_run(p
     assert workflows.inspect_input(source)["digest"] == long["digest"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity readonly-tools requires Linux or WSL2")
+def test_readonly_review_binds_original_evidence_and_preserves_complete_utf8(prepared, tmp_path, monkeypatch, capsys):
+    from ergora.runtime import landlock
+
+    state, _, source = prepared(permission=("read", ["workspace", "definitions"]))
+    response = "x\r\n" * 1200 + "原始材料😀" * 18_000 + "end\n"
+    original_json = tmp_path / "producer-result.json"
+    original_json.write_text(json.dumps({"summary": "Measured output", "decision": "approve",
+                                         "artifacts": {"response": response}}, ensure_ascii=False), encoding="utf-8")
+    copy = tmp_path / "producer.py"
+    copy.write_text("from pathlib import Path\nimport sys\nPath(sys.argv[2]).write_bytes(Path(sys.argv[1]).read_bytes())\n",
+                    encoding="utf-8")
+    original_command = agent_backends.CodexBackend.command
+
+    def producer(backend, request):
+        argv, prompt = original_command(backend, request)
+        output = argv[argv.index("--output-last-message") + 1]
+        return [sys.executable, str(copy), str(original_json), output], prompt
+
+    monkeypatch.setattr(agent_backends.CodexBackend, "command", producer)
+    original = agent_runs.run_input(state, "demo", source)
+    assert original["status"] == "succeeded"
+    reference = agent_runs.OriginalEvidenceRef(original["id"], original["input_digest"], original["result_sha256"])
+    monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(
+        True, 1, "linux", "x86_64", 0x1FFF, "simulated abi v1"))
+
+    selected = {"mode": "readonly-tools", "backend": "antigravity-cli", "readonly_evidence": (reference,)}
+    cli = ["--home", str(state.root), "workflow"]
+    inputs = ["demo", str(source), "--mode", "readonly-tools", "--backend", "antigravity-cli",
+              "--original-evidence", reference.run_id, reference.input_digest, reference.result_sha256]
+    capsys.readouterr()
+    assert main([*cli, "check-input", *inputs]) == 0
+    admitted = json.loads(capsys.readouterr().out)
+    forwarded = []
+
+    def receiver(*args, readonly_evidence_files, **kwargs):
+        forwarded.extend(readonly_evidence_files)
+        return {"status": "succeeded", "returncode": 0}
+
+    monkeypatch.setattr(agents, "invoke", receiver)
+    assert main([*cli, "run-input", *inputs]) == 0
+    run = json.loads(capsys.readouterr().out)
+    assert run["status"] == "succeeded"
+    assert run["readonly_evidence"] == admitted["readonly_evidence"]
+    files = dict(forwarded)
+    manifest = json.loads(files.pop("manifest.json"))
+    assert hashlib.sha256(dict(forwarded)["manifest.json"]).hexdigest() == run["readonly_evidence"]["manifest_sha256"]
+    producer_record, = manifest["sources"]
+    assert producer_record["run_id"] == reference.run_id
+    assert producer_record["input_digest"] == reference.input_digest
+    assert producer_record["result_sha256"] == reference.result_sha256
+    raw = b"".join(files[part["name"]] for part in producer_record["parts"])
+    assert raw == response.encode("utf-8")
+    assert len(raw) > 200_000
+    assert producer_record["response_sha256"] == hashlib.sha256(raw).hexdigest()
+    offset = 0
+    for part in producer_record["parts"]:
+        chunk = files[part["name"]]
+        assert chunk.decode("utf-8")
+        assert part["offset"] == offset and part["size"] == len(chunk)
+        assert part["sha256"] == hashlib.sha256(chunk).hexdigest()
+        assert len(chunk) <= 40_000 and chunk.count(b"\n") <= 500
+        offset += len(chunk)
+
+    with pytest.raises(ValueError, match="Antigravity reviewer in readonly-tools mode"):
+        agent_runs.check_input(state, "demo", source, readonly_evidence=(reference,))
+    count = len(agent_runs.runs(state, "demo"))
+    original_result = state.root / "runs" / original["id"] / "result.json"
+    original_result.write_bytes(original_result.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="did not verify its selected input and result"):
+        agent_runs.run_input(state, "demo", source, **selected)
+    assert len(agent_runs.runs(state, "demo")) == count
+
+
 def test_historical_input_does_not_bypass_current_admission_when_overriding_backend(prepared, monkeypatch):
     state, _, source = prepared()
     def reject(*args, **kwargs):
@@ -4003,7 +4077,7 @@ def test_unsuccessful_calls_are_visible_in_cli_and_durable_record(prepared, monk
 
 @pytest.mark.parametrize('case', ['success', 'missing', 'omitted', 'null-response', 'baseline', 'source',
                                   'lone-surrogate', 'identity-newline', 'source-newline',
-                                  'oversize', 'oversize-prompt', 'oversize-measurement',
+                                  'oversize', 'oversize-prompt', 'oversize-measurement', 'backend-oversize-measurement',
                                   'missing-profile-result', 'mismatched-profile-result', 'mismatched-kernel-result',
                                   'stop-profile-result',
                                   pytest.param('resume-success', marks=pytest.mark.skipif(
@@ -4087,6 +4161,8 @@ elif stage == 'measurement':
     value['decision'] = 'request-changes'
 elif case == 'oversize-measurement' and stage in ('profile', 'kernel'):
     value['artifacts']['response'] = stage[0] * 255000
+elif case == 'backend-oversize-measurement' and stage in ('profile', 'kernel'):
+    value['artifacts']['response'] = stage[0] * 100000
 if proto == 'agy':
     cid = 'conv-' + stage
     print(json.dumps({'event': 'init', 'conversation_id': cid, 'init': {'cwd': target}}))
@@ -4307,9 +4383,13 @@ else:
                 assert attempt['original_run']['result']['state'] == state_expected
         assert forbidden.isdisjoint(leaves)
         assert len(list(destination.glob('input-*'))) == len(leaves)
-    elif case == 'oversize-measurement':
+    elif case in ('oversize-measurement', 'backend-oversize-measurement'):
         assert receipt['status'] == 'failed' and 'outputs' not in receipt
-        assert receipt['error'] == 'Complete workflow data exceeds 500000 bytes'
+        if case == 'oversize-measurement':
+            assert receipt['error'] == 'Complete workflow data exceeds 500000 bytes'
+        else:
+            assert 'Antigravity text-only compiled prompt' in receipt['error']
+            assert '190,000-byte limit' in receipt['error']
         assert set(leaves) == {'root/flow/map', 'root/analysis/design', 'root/analysis/profile', 'root/kernel/assess'}
         assert all(leaf['status'] == 'succeeded' for leaf in leaves.values())
         assert len(list(destination.glob('input-*'))) == len(leaves)

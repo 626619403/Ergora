@@ -1,0 +1,3 @@
+Read all inherited resources and this complete Skill. Keep this probe strictly read-only (`write: []`, `shell: false`, `network: []`).
+
+Inventory `profiling`, `performance-diagnosis`, `memory-snapshot`, `sequence-packing`, source flow, and `requested vs effective` config. Assign `R1..Rn` (findings) and `F1..Fn` (flow anchors); authoritative ref is `producer leaf/run/round + local ID` (`root/probe/inventory`). Without a line-numbered source view, cite only `file::Symbol` or JSON path. Request the smallest next probe when evidence is missing; emit `advisory_blocker_handoffs` (`authority_effect: "none"`).

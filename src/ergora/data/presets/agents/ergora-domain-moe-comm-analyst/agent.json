@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ergora-domain-moe-comm-analyst",
+  "version": "1.0.0",
+  "description": "Screen MoE dispatchers, MoE communication overlap, and TP/DP/PP communication overlap from probe evidence.",
+  "roles": [
+    "performance-analyst",
+    "planner"
+  ],
+  "specialties": [
+    "moe-dispatcher-selection",
+    "moe-communication-overlap",
+    "tp-dp-pp-overlap",
+    "multi-rank-collective-boundaries"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  },
+  "resources": [
+    {
+      "id": "ergora-domain-moe-comm-analyst-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "23b90a7a2b232c8b4ecb64bf348356623005f97ea0991898a2ee38da4a4f7ad7"
+    },
+    {
+      "id": "ergora-domain-moe-comm-analyst-skill",
+      "kind": "skill",
+      "path": "skills/ergora-domain-moe-comm-analyst",
+      "digest": "984e7d5fc149325d4cefca8d13a09f3c81a26e2cfd76816e4871ffeea990b836"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "max"
+  }
+}

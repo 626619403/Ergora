@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 import time
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import ergora.agents.backends as agent_backends
+import ergora.agents.graphs as agent_graphs
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
 from ergora.autopilot import _events, _store, profiles
@@ -29,8 +31,17 @@ from ergora.autopilot._types import (
     measure_tick,
 )
 from ergora.configuration import routing as model_routing
-from ergora.storage.assets import canonical_sha256
+from ergora.storage.assets import canonical_sha256, parse_json
 from ergora.storage.state import State, now
+
+_SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
+_ADVISORY_BLOCK_RE = re.compile(
+    r"```(advisory[-_]?blocker[-_]?handoffs|blocker[-_]?handoffs|json)[ \t]*\r?\n(.*?)```",
+    re.IGNORECASE | re.DOTALL,
+)
+_MAX_ADVISORY_BLOCK_BYTES = 16_384
+_MAX_ADVISORY_ITEMS_PER_LEAF = 16
+_OPERATOR_TASK_LABEL = "Operator supplied task (workflow ports have not been executed):"
 
 
 @dataclass(frozen=True)
@@ -65,9 +76,9 @@ def _response_text(document: dict[str, Any]) -> str | None:
     return response if isinstance(response, str) and response.strip() not in ("", "null") else None
 
 
-def _original_upstream_document(
+def _original_upstream_evidence(
     state: State, run: dict[str, Any], leaf: dict[str, Any], nstate: dict[str, Any], consumer: str,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str | None]:
     run_id = nstate.get("last_run_id")
     input_digest = nstate.get("last_input_digest")
     result_digest = nstate.get("output_sha256")
@@ -94,45 +105,323 @@ def _original_upstream_document(
             or request.get("preview_sha256") != run["preview_sha256"]
             or observed["result"].get("sha256") != result_digest):
         raise ValueError(f"{detail}: original leaf, input or result does not match its completion")
+    raw_task_sha = request.get("task_sha256")
+    task_sha = raw_task_sha if isinstance(raw_task_sha, str) and raw_task_sha else None
+    return document, task_sha
+
+
+def _original_upstream_document(
+    state: State, run: dict[str, Any], leaf: dict[str, Any], nstate: dict[str, Any], consumer: str,
+) -> dict[str, Any]:
+    document, _ = _original_upstream_evidence(state, run, leaf, nstate, consumer)
     return document
 
 
-def format_upstream_evidence(state: State, run: dict[str, Any], leaf: dict[str, Any]) -> list[str]:
-    dependencies = leaf.get("depends_on", ())
+def extract_flow_map_identities(initial_context: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """Extract canonical original baseline/source SHA identities required by ``required_flow_map``."""
+    extra = initial_context.get("extra") if isinstance(initial_context, dict) else None
+    if not isinstance(extra, dict):
+        return None, "missing-original-identities"
+    baseline = extra.get("baseline")
+    source = extra.get("source")
+    if not isinstance(baseline, dict) or not isinstance(source, dict):
+        return None, "missing-original-identities"
+    raw_sha = baseline.get("raw_sha256")
+    source_sha = source.get("source_sha256")
+    if (
+        not isinstance(raw_sha, str)
+        or _SHA256_HEX_RE.fullmatch(raw_sha) is None
+        or not isinstance(source_sha, str)
+        or _SHA256_HEX_RE.fullmatch(source_sha) is None
+    ):
+        return None, "missing-original-identities"
+    return {"baseline": dict(baseline), "source": dict(source)}, None
+
+
+class FlowMapBlockError(agent_graphs.FlowMapBlocked):
+    """Autopilot pre-dispatch FlowMap block preserving canonical reason and producer metadata."""
+
+    def __init__(self, message: str, *, reason: str, producer: dict[str, Any] | None = None) -> None:
+        super().__init__(message, producer)
+        self.reason = reason
+
+
+def _validate_required_flow_map_response(
+    run: dict[str, Any],
+    leaf: dict[str, Any],
+    producer_leaf: dict[str, Any],
+    nstate: dict[str, Any],
+    verified_payload: tuple[dict[str, Any], str | None],
+) -> None:
+    document, producer_task_sha256 = verified_payload
+    producer = {
+        "instance": producer_leaf["path"],
+        "run_id": str(nstate.get("last_run_id") or ""),
+        "input_digest": str(nstate.get("last_input_digest") or ""),
+        "result_sha256": str(nstate.get("output_sha256") or ""),
+    }
+    expected_task_sha256 = str(nstate.get("last_task_sha256") or "")
+    initial_context = run.get("initial_context")
+    original: Any = initial_context.get("extra") if isinstance(initial_context, dict) else None
+    try:
+        agent_graphs.validate_flow_map_payload(
+            original,
+            document,
+            expected_task_sha256=expected_task_sha256,
+            producer_task_sha256=producer_task_sha256,
+            producer=producer,
+        )
+    except agent_graphs.FlowMapBlocked as error:
+        reason = str(error)
+        run_label = producer["run_id"] or "custom-runner"
+        raise FlowMapBlockError(
+            f"Autopilot leaf {leaf['path']} FlowMap check blocked ({reason}) "
+            f"from {producer_leaf['path']} (Run {run_label})",
+            reason=reason,
+            producer=producer,
+        ) from error
+
+
+def _check_required_flow_map_producer(run: dict[str, Any], leaf: dict[str, Any], by_path: dict[str, dict[str, Any]]) -> str | None:
+    port = leaf.get("required_flow_map")
+    if not isinstance(port, str) or not port:
+        return None
+    producer = leaf.get("flow_map_producer")
+    dependencies = set(leaf.get("depends_on") or ())
+    if not isinstance(producer, str) or producer not in by_path or producer not in dependencies:
+        raise FlowMapBlockError(
+            f"Autopilot leaf {leaf['path']} requires FlowMap port {port!r}, "
+            "but no upstream FlowMap producer leaf exists in its depends_on graph",
+            reason="unverified-producer",
+            producer=None,
+        )
+    pstate = run["node_states"].get(producer)
+    if pstate is None or pstate.get("status") != "completed":
+        raise FlowMapBlockError(
+            f"Autopilot leaf {leaf['path']} requires completed FlowMap producer {producer}",
+            reason="unverified-producer",
+            producer=None,
+        )
+    return producer
+
+
+def _selected_route(run: dict[str, Any], path: str) -> dict[str, Any] | None:
+    routes = (run.get("admission") or {}).get("routes", ())
+    return next((route for route in routes if isinstance(route, dict) and route.get("path") == path), None)
+
+
+def _effective_compiled_limit(run: dict[str, Any], path: str) -> int:
+    config_limit = int(run["config"]["budget"]["max_prompt_bytes"])
+    selected = _selected_route(run, path)
+    if selected is None:
+        return config_limit
+    adapter = agent_backends.for_binding({"tool": selected["tool"]})
+    mode = str(selected["mode"])
+    try:
+        adapter.check_prompt_size(mode, config_limit)
+        return config_limit
+    except ValueError:
+        pass
+    low, high = 1, config_limit - 1
+    best = 0
+    while low <= high:
+        mid = (low + high) // 2
+        try:
+            adapter.check_prompt_size(mode, mid)
+            best = mid
+            low = mid + 1
+        except ValueError:
+            high = mid - 1
+    return best
+
+
+def _compiled_prompt_bytes(composition: dict[str, Any], path: str, task: bytes) -> int:
+    selected = next(
+        (item for item in composition["instances"] if item.get("path") == path and item.get("kind") == "agent"),
+        None,
+    )
+    if selected is None:
+        raise ValueError(f"Select an Agent leaf instance: {path}")
+    text = task.decode("utf-8-sig")
+    return len((f"{selected['prompt']}\n\n{_OPERATOR_TASK_LABEL}\n{text}").encode())
+
+
+def _backend_overflow_detail(run: dict[str, Any], path: str, compiled_bytes: int) -> str:
+    selected = _selected_route(run, path)
+    if selected is None:
+        return ""
+    adapter = agent_backends.for_binding({"tool": selected["tool"]})
+    try:
+        adapter.check_prompt_size(str(selected["mode"]), compiled_bytes)
+    except ValueError as error:
+        return f" ({error})"
+    return ""
+
+
+def compute_leaf_prompt_budget(
+    run: dict[str, Any],
+    composition: dict[str, Any],
+    leaf: dict[str, Any],
+) -> dict[str, int]:
+    """Compute exact compiled prompt byte headroom available for upstream evidence on one leaf."""
+    config_limit = int(run["config"]["budget"]["max_prompt_bytes"])
+    effective_limit = _effective_compiled_limit(run, leaf["path"])
+    base_bytes = _compiled_prompt_bytes(composition, leaf["path"], build_leaf_task(run, leaf))
+    return {
+        "config_limit_bytes": config_limit,
+        "effective_limit_bytes": effective_limit,
+        "base_compiled_bytes": base_bytes,
+        "remaining_upstream_bytes": max(0, effective_limit - base_bytes),
+    }
+
+
+def compute_initial_prompt_budgets(
+    run: dict[str, Any],
+    composition: dict[str, Any],
+) -> dict[str, dict[str, int]]:
+    """Compute dynamic compiled-byte upstream budgets for every admitted read-only leaf."""
+    return {
+        leaf["path"]: compute_leaf_prompt_budget(run, composition, leaf)
+        for leaf in run["leaves"]
+        if leaf["readonly_safe"]
+    }
+
+
+def _render_single_upstream_entry(
+    state: State,
+    run: dict[str, Any],
+    leaf: dict[str, Any],
+    producer_leaf: dict[str, Any],
+    required_flow_producer: str | None,
+) -> tuple[list[str], Any]:
+    path = producer_leaf["path"]
+    nstate = run["node_states"][path]
+    run_id = nstate.get("last_run_id")
+    if nstate.get("used_custom_runner") is True:
+        if required_flow_producer == path:
+            _validate_required_flow_map_response(run, leaf, producer_leaf, nstate, ({}, None))
+        evidence = [
+            f"- {path} [custom runner attempt={run_id}]",
+            f"  Unverified Custom Runner Summary: {nstate.get('summary') or '(no summary)'}",
+        ]
+        excerpt = nstate.get("response_excerpt")
+        if isinstance(excerpt, str) and excerpt.strip() not in ("", "null"):
+            evidence.extend(["  Unverified Custom Runner Response Excerpt:", excerpt])
+        return evidence, run_id
+    document, producer_task_sha256 = _original_upstream_evidence(state, run, producer_leaf, nstate, leaf["path"])
+    if required_flow_producer == path:
+        _validate_required_flow_map_response(run, leaf, producer_leaf, nstate, (document, producer_task_sha256))
+    summary, verdict, _ = extract_structured_fields(document, producer_leaf["role"])
+    verdict_text = f" verdict={verdict}" if verdict is not None else ""
+    evidence = [
+        f"- {path} [run={run_id} input_sha256={nstate['last_input_digest']} "
+        f"result_sha256={nstate['output_sha256']}{verdict_text}]",
+        f"  Verified Summary: {summary or '(no summary)'}",
+    ]
+    response = _response_text(document)
+    if response is None:
+        evidence.append("  Structured Response Unavailable (original result has no response body).")
+    else:
+        evidence.extend(["  Verified Response (artifacts.response):", response, "  End Verified Response"])
+    return evidence, run_id
+
+
+def _check_upstream_byte_quota(
+    run: dict[str, Any],
+    leaf: dict[str, Any],
+    lines: list[str],
+    producer_info: tuple[str, Any],
+    composition: dict[str, Any] | None,
+) -> None:
+    producer_path, run_id = producer_info
+    effective_limit = _effective_compiled_limit(run, leaf["path"])
+    if composition is not None:
+        task_bytes = build_leaf_task(run, leaf, upstream=lines)
+        actual_bytes = _compiled_prompt_bytes(composition, leaf["path"], task_bytes)
+    else:
+        actual_bytes = sum(len(line.encode("utf-8")) + 1 for line in lines)
+    if actual_bytes > effective_limit:
+        shortfall = actual_bytes - effective_limit
+        backend_detail = _backend_overflow_detail(run, leaf["path"], actual_bytes)
+        raise workflow_definitions.PromptCapacityError(
+            f"Autopilot leaf {leaf['path']} cannot fit its complete prompt and exceeds its {effective_limit} byte "
+            f"prompt limit with upstream evidence from {producer_path} (Run {run_id}): "
+            f"compiled {actual_bytes} UTF-8 bytes > {effective_limit} limit (shortfall {shortfall} bytes){backend_detail}"
+        )
+
+
+def format_upstream_evidence(
+    state: State,
+    run: dict[str, Any],
+    leaf: dict[str, Any],
+    *,
+    composition: dict[str, Any] | None = None,
+) -> list[str]:
+    by_path = {item["path"]: item for item in run["leaves"]}
+    required_flow_producer = _check_required_flow_map_producer(run, leaf, by_path)
+    dependencies = list(leaf.get("depends_on", ()))
+    if required_flow_producer is not None and required_flow_producer not in dependencies:
+        raise FlowMapBlockError(
+            f"Autopilot leaf {leaf['path']} omits required FlowMap producer {required_flow_producer} from depends_on",
+            reason="unverified-producer",
+            producer=None,
+        )
     if not dependencies:
         return []
-    by_path = {item["path"]: item for item in run["leaves"]}
     lines = ["", "Completed Upstream Evidence:"]
-    limit = run["config"]["budget"]["max_prompt_bytes"]
-    remaining = limit
+    validated_flow_map = False
     for path in dependencies:
         nstate = run["node_states"].get(path)
         if path not in by_path or nstate is None or nstate["status"] != "completed":
             raise ValueError(f"Autopilot leaf {leaf['path']} has no completed upstream evidence from {path}")
-        run_id = nstate.get("last_run_id")
-        if nstate.get("used_custom_runner") is True:
-            evidence = [f"- {path} [custom runner attempt={run_id}]",
-                        f"  Unverified Custom Runner Summary: {nstate.get('summary') or '(no summary)'}"]
-            excerpt = nstate.get("response_excerpt")
-            if isinstance(excerpt, str) and excerpt.strip() not in ("", "null"):
-                evidence.extend(["  Unverified Custom Runner Response Excerpt:", excerpt])
-        else:
-            document = _original_upstream_document(state, run, by_path[path], nstate, leaf["path"])
-            summary, verdict, _ = extract_structured_fields(document, by_path[path]["role"])
-            verdict_text = f" verdict={verdict}" if verdict is not None else ""
-            evidence = [f"- {path} [run={run_id} input_sha256={nstate['last_input_digest']} "
-                        f"result_sha256={nstate['output_sha256']}{verdict_text}]",
-                        f"  Verified Summary: {summary or '(no summary)'}"]
-            response = _response_text(document)
-            if response is None:
-                evidence.append("  Structured Response Unavailable (original result has no response body).")
-            else:
-                evidence.extend(["  Verified Response (artifacts.response):", response, "  End Verified Response"])
-        remaining -= sum(len(line.encode("utf-8")) + 1 for line in evidence)
-        if remaining < 0:
-            raise ValueError(f"Autopilot leaf {leaf['path']} exceeds its {limit} byte prompt limit with upstream "
-                             f"evidence from {path} (Run {run_id})")
+        evidence, run_id = _render_single_upstream_entry(
+            state,
+            run,
+            leaf,
+            by_path[path],
+            required_flow_producer,
+        )
+        if required_flow_producer == path:
+            validated_flow_map = True
         lines.extend(evidence)
+        _check_upstream_byte_quota(run, leaf, lines, (path, run_id), composition)
+    if required_flow_producer is not None and not validated_flow_map:
+        raise FlowMapBlockError(
+            f"Autopilot leaf {leaf['path']} did not verify required FlowMap producer {required_flow_producer}",
+            reason="unverified-producer",
+            producer=None,
+        )
+    return lines
+
+
+def _render_source_excerpt_lines(excerpts: list[dict[str, Any]]) -> list[str]:
+    lines: list[str] = []
+    for item in excerpts:
+        start = int(item["start_line"])
+        end = int(item["end_line"])
+        numbered = [f"{lineno}| {line}" for lineno, line in enumerate(str(item["text"]).split("\n"), start=start)]
+        lines.extend([
+            "",
+            f"Source Excerpt ({item['path']} L{start}-L{end}):",
+            f"Source-Commit: {item['source_commit']}",
+            f"File-SHA-256: {item['file_sha256']}",
+            *numbered,
+            "End Source Excerpt",
+        ])
+    return lines
+
+
+def _render_advisory_blocker_lines(blockers: list[dict[str, Any]]) -> list[str]:
+    if not blockers:
+        return []
+    lines = ["", "Advisory Blocker Handoffs (read-only; authority_effect=none):"]
+    for item in blockers:
+        needed = f" | needed={item['needed_result']}" if item.get("needed_result") else ""
+        lines.append(
+            f"- [{item.get('source', 'current_round')} r{item['round']} a{item['attempt']}] "
+            f"{item['producer_leaf']} -> {item['suggested_direction']}: {item['blocker']}"
+            f"{needed} (evidence_ref={item['evidence_ref']}, authority_effect=none)"
+        )
     return lines
 
 
@@ -151,6 +440,7 @@ def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list
         lines.extend(["", f"Task File ({ctx['task_file']['source']}):", ctx["task_file"]["text"]])
     for item in ctx["context_files"]:
         lines.extend(["", f"Context File ({item['source']}):", item["text"]])
+    lines.extend(_render_source_excerpt_lines(list(ctx.get("source_excerpts") or ())))
     if ctx["extra"]:
         lines.extend(["", "Structured Parameters:", json.dumps(ctx["extra"], sort_keys=True, ensure_ascii=False)])
     for item in ctx.get("evidence_files", ()):
@@ -158,10 +448,92 @@ def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list
                       item["text"], "End Operator Evidence"])
     if upstream is not None:
         lines.extend(upstream)
+    lines.extend(_render_advisory_blocker_lines(list(run.get("advisory_blocker_handoffs") or ())))
     if run["feedback_notes"]:
         lines.extend(["", "Feedback & Revision Notes:"])
         lines.extend(f"- [round {note['round']} / {note['source']}] {note['note']}" for note in run["feedback_notes"])
-    return ("\n".join(lines).strip() + "\n").encode("utf-8")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _extract_advisory_candidates_from_text(text: str | None) -> list[dict[str, Any]]:
+    if not isinstance(text, str) or not text.strip():
+        return []
+    candidates: list[dict[str, Any]] = []
+    for match in _ADVISORY_BLOCK_RE.finditer(text):
+        fence_tag = match.group(1).lower()
+        raw_block = match.group(2).strip()
+        if not raw_block or len(raw_block.encode("utf-8")) > _MAX_ADVISORY_BLOCK_BYTES:
+            continue
+        try:
+            parsed = parse_json(raw_block, "Advisory blocker handoffs", finite=True, bounded=True)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(parsed, list) and fence_tag != "json":
+            candidates.extend(item for item in parsed if isinstance(item, dict))
+        elif isinstance(parsed, dict):
+            nested = parsed.get("advisory_blocker_handoffs") or parsed.get("blocker_handoffs")
+            if isinstance(nested, list):
+                candidates.extend(item for item in nested if isinstance(item, dict))
+    return candidates
+
+
+def _normalize_extracted_advisory_items(
+    raw_items: list[dict[str, Any]],
+    producer_leaf: str,
+    attempt: int,
+    round_num: int,
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in raw_items:
+        if len(result) >= _MAX_ADVISORY_ITEMS_PER_LEAF:
+            break
+        if not all(
+            isinstance(raw.get(key), str) and raw[key].strip()
+            for key in ("blocker", "suggested_direction", "evidence_ref")
+        ):
+            continue
+        if any(
+            isinstance(raw.get(key), str) and "\x00" in raw[key]
+            for key in ("blocker", "suggested_direction", "needed_result", "evidence_ref")
+        ):
+            continue
+        item = _store.build_advisory_blocker_item(
+            producer_leaf=producer_leaf,
+            attempt=attempt,
+            round_num=round_num,
+            payload=raw,
+            source="current_round",
+        )
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            result.append(item)
+    return result
+
+
+def extract_advisory_blockers_for_leaf(
+    state: State,
+    run: dict[str, Any],
+    leaf: dict[str, Any],
+    nstate: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Safely project optional read-only advisory blocker handoffs from a completed leaf result."""
+    raw_items: list[dict[str, Any]] = []
+    if nstate.get("used_custom_runner") is True:
+        raw_items.extend(_extract_advisory_candidates_from_text(nstate.get("response_excerpt")))
+    else:
+        try:
+            document = _original_upstream_document(state, run, leaf, nstate, leaf["path"])
+        except (OSError, ValueError):
+            return []
+        direct = document.get("advisory_blocker_handoffs") or document.get("blocker_handoffs")
+        if isinstance(direct, list):
+            raw_items.extend(item for item in direct if isinstance(item, dict))
+        raw_items.extend(_extract_advisory_candidates_from_text(_response_text(document)))
+    if not raw_items:
+        return []
+    attempt = max(1, int(nstate.get("attempts") or 1))
+    return _normalize_extracted_advisory_items(raw_items, leaf["path"], attempt, int(run["round"]))
 
 
 def routing_for_leaf(routing: dict[str, Any], role: str) -> dict[str, Any]:
@@ -585,16 +957,26 @@ def _compile_leaf_tasks(
 ) -> list[tuple[dict[str, Any], bytes]]:
     tasks: list[tuple[dict[str, Any], bytes]] = []
     for leaf in leaves:
-        task = build_leaf_task(run, leaf, upstream=format_upstream_evidence(ctx.state, run, leaf))
+        task = build_leaf_task(
+            run,
+            leaf,
+            upstream=format_upstream_evidence(ctx.state, run, leaf, composition=composition),
+        )
         try:
             _check_compiled_prompt_capacity(run, composition, leaf["path"], task, limit)
         except workflow_definitions.PromptCapacityError as error:
+            actual_bytes = _compiled_prompt_bytes(composition, leaf["path"], task)
+            eff_limit = _effective_compiled_limit(run, leaf["path"])
+            shortfall = max(0, actual_bytes - eff_limit)
             sources = ", ".join(
                 f"{path} (Run {run['node_states'][path]['last_run_id']})"
                 for path in leaf.get("depends_on", ())
             )
             detail = f" including upstream evidence from {sources}" if sources else ""
-            raise ValueError(f"Autopilot leaf {leaf['path']} cannot fit its complete prompt{detail}: {error}") from error
+            raise workflow_definitions.PromptCapacityError(
+                f"Autopilot leaf {leaf['path']} cannot fit its complete prompt{detail} "
+                f"(compiled {actual_bytes} UTF-8 bytes > {eff_limit} limit, shortfall {shortfall} bytes): {error}"
+            ) from error
         tasks.append((leaf, task))
     return tasks
 
@@ -673,6 +1055,7 @@ def _book_prepared_tickets(
         nstate["attempts"] = int(nstate["attempts"]) + 1
         nstate["last_run_id"] = agent_run_id
         nstate["last_input_digest"] = str(prepared["digest"])
+        nstate["last_task_sha256"] = str(prepared["request"]["task_sha256"])
         nstate["used_custom_runner"] = used_custom_runner
         nstate["timeout_reason"] = None
         in_flight_entries.append({
@@ -732,6 +1115,22 @@ def _book_prepared_tickets(
     return tickets
 
 
+def _verify_frozen_flow_map_bindings(composition: dict[str, Any], leaves: list[dict[str, Any]]) -> None:
+    """Match saved FlowMap declarations to the verified manifest before dispatch."""
+    nodes = {node["path"]: node for node in composition["instances"]}
+    producers = agent_graphs.flow_map_producers(nodes)
+    for leaf in leaves:
+        path = leaf["path"]
+        frozen_port = nodes[path].get("required_flow_map")
+        frozen_producer = producers.get(path)
+        if (leaf.get("required_flow_map"), leaf.get("flow_map_producer")) != (frozen_port, frozen_producer):
+            raise FlowMapBlockError(
+                f"Autopilot leaf {path} FlowMap binding differs from the frozen manifest "
+                f"(expected port {frozen_port!r}, producer {frozen_producer!r})",
+                reason="unverified-producer",
+            )
+
+
 def prepare_tickets_locked(
     ctx: ExecContext,
     run: dict[str, Any],
@@ -750,8 +1149,10 @@ def prepare_tickets_locked(
     manifest = workflow_definitions.inspect_manifest(manifest_dir, material=True)
     if manifest["digest"] != run["manifest_digest"]:
         raise ValueError("Frozen Autopilot manifest differs from the original admission")
+    composition = manifest["composition"]
+    _verify_frozen_flow_map_bindings(composition, leaves)
     limit = int(run["config"]["budget"]["max_prompt_bytes"])
-    tasks = _compile_leaf_tasks(ctx, run, leaves, manifest["composition"], limit)
+    tasks = _compile_leaf_tasks(ctx, run, leaves, composition, limit)
     staged = _stage_prepared_inputs(ctx, run, tasks, window_started)
     if staged is None:
         return None

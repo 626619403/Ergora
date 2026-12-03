@@ -356,7 +356,7 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
 
     accept_run = engine.start_run(
         state,
-        raw_config={"project": "demo", "workflow": "training-optimization", "goal": "Final acceptance test"},
+        raw_config={"project": "demo", "workflow": "optimization-low-precision", "goal": "Final acceptance test"},
         options=engine.StartOptions(leaf_runner=fake_runner),
     )
     assert accept_run["status"] == "awaiting_acceptance"
@@ -1483,3 +1483,189 @@ console.log(JSON.stringify({{
     assert res["legacyHasAdmission"] is False
     assert res["tones"] == {"info": "gray", "warning": "amber", "error": "red", "unknown": "gray"}
     assert all(req.startswith("GET ") for req in res["fetchedUrls"])
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="Node.js is required to execute console JS Wave-7 admission/blocker tests")
+def test_w7_console_renders_coverage_excerpts_flowmap_trust_and_advisory_blockers():
+    """Verify Wave-7 read-only rendering of coverage, source_excerpts, flow_map_requirements, evidence_trust, and advisory blockers."""
+    console_uri = CONSOLE_DIR.resolve().as_uri()
+    script = f"""
+class FakeNode {{
+  constructor(tag, text = '') {{
+    this.tagName = tag.toUpperCase();
+    this.className = '';
+    this.attrs = new Map();
+    this.children = [];
+    this._text = text;
+    this.style = {{}};
+  }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  addEventListener() {{}}
+  append(...items) {{
+    for (const item of items) {{
+      if (item == null) continue;
+      if (typeof item === 'string') this.children.push(new FakeNode('#text', item));
+      else this.children.push(item);
+    }}
+  }}
+  replaceChildren(...items) {{ this.children = []; this.append(...items); }}
+  get textContent() {{
+    return this.tagName === '#TEXT' ? this._text : this.children.map((c) => c.textContent).join('');
+  }}
+  set textContent(v) {{ this._text = String(v ?? ''); this.children = []; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const visit = (node) => {{
+      if (node.tagName === '#TEXT') return;
+      if (sel.startsWith('[') && sel.endsWith(']')) {{
+        const inner = sel.slice(1, -1);
+        const eq = inner.indexOf('=');
+        const attr = eq >= 0 ? inner.slice(0, eq) : inner;
+        const val = eq >= 0 ? inner.slice(eq + 1).replace(/^"|"$/g, '') : null;
+        if (node.attrs.has(attr) && (val === null || node.attrs.get(attr) === val)) out.push(node);
+      }} else if (node.tagName.toLowerCase() === sel.toLowerCase()) {{
+        out.push(node);
+      }}
+      for (const child of node.children) visit(child);
+    }};
+    for (const child of this.children) visit(child);
+    return out;
+  }}
+  querySelector(sel) {{ return this.querySelectorAll(sel)[0] ?? null; }}
+}}
+globalThis.Node = FakeNode;
+globalThis.document = {{
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => new FakeNode('#text', text),
+}};
+globalThis.sessionStorage = {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }};
+globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }};
+const ap = await import("{console_uri}/autopilot.js");
+
+const w7Run = {{
+  run_id: 'w7w7w7w7w7w7',
+  status: 'awaiting_acceptance',
+  round: 1,
+  admission: {{
+    mode: 'text-only',
+    context: {{
+      access: 'frozen-prompt',
+      task_text_provided: true,
+      context_files: [],
+      source_excerpts: [
+        {{
+          path: 'src/<img src=x onerror=alert(1)>.py',
+          start_line: 10,
+          end_line: 25,
+          source_commit: 'abcdef0123456789abcdef0123456789abcdef01',
+          file_sha256: '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+        }},
+      ],
+    }},
+    coverage: {{
+      coverage_status: 'specialist-subset',
+      active_specialist_leaves: 2,
+      total_available_specialists: 4,
+      selected_groups: ['kernels-compile', 'moe-comm'],
+      skipped_groups: ['parallel-memory', 'pipeline-schedule'],
+      recommended_preset: null,
+    }},
+    flow_map_requirements: [
+      {{
+        leaf: 'root/analysis/profile',
+        short_leaf: 'analysis/profile',
+        port: 'flow',
+        producer: 'root/flow/map',
+        compatible: false,
+        reason: 'missing-original-identities',
+      }},
+    ],
+    evidence_trust: {{
+      review_stage: 'measured-adoption',
+      evidence_trust_level: 'operator_attestation',
+      measured_adoption_eligible: false,
+      measured_adoption_status: 'unavailable_requires_trusted_readback',
+    }},
+    routes: [],
+    diagnostics: [],
+  }},
+  advisory_blocker_handoffs: [
+    {{
+      id: 'blk001',
+      producer_leaf: 'root/probe/inventory',
+      attempt: 1,
+      round: 1,
+      blocker: 'AllReduce stalls <script>alert(9)</script>',
+      suggested_direction: 'moe-overlap',
+      needed_result: 'Overlap timeline trace',
+      evidence_ref: 'trace.json#L8',
+      authority_effect: 'none',
+      source: 'current_round',
+    }},
+  ],
+  pending_decision: {{
+    decision_id: 'dec-w7-1',
+    kind: 'final_acceptance',
+    short_node: 'final_accept',
+    phase: 'after',
+    options: ['revise', 'stop'],
+  }},
+  acceptance_report: {{
+    all_reviews_approved: true,
+    measured_adoption_eligible: false,
+    measured_adoption_status: 'unavailable_requires_trusted_readback',
+    evidence_trust_level: 'operator_attestation',
+    leaf_results: [],
+  }},
+}};
+
+const admCard = ap.renderAdmissionSection(w7Run);
+const blkCard = ap.renderAdvisoryBlockersSection(w7Run);
+const legacyBlkNull = ap.renderAdvisoryBlockersSection({{ run_id: 'legacy' }}) === null;
+const emptyBlkNull = ap.renderAdvisoryBlockersSection({{ advisory_blocker_handoffs: [] }}) === null;
+
+console.log(JSON.stringify({{
+  admText: admCard ? admCard.textContent : '',
+  hasCoverage: admCard?.querySelector('[data-autopilot-admission-coverage]') !== null,
+  hasExcerpts: admCard?.querySelector('[data-autopilot-admission-source-excerpts]') !== null,
+  hasFlowMap: admCard?.querySelector('[data-autopilot-admission-flow-map]') !== null,
+  hasTrust: admCard?.querySelector('[data-autopilot-admission-evidence-trust]') !== null,
+  admInteractive: admCard ? admCard.querySelectorAll('button').length + admCard.querySelectorAll('input').length : -1,
+  admXss: admCard ? admCard.querySelectorAll('img').length + admCard.querySelectorAll('script').length : -1,
+  blkText: blkCard ? blkCard.textContent : '',
+  blkInteractive: blkCard ? blkCard.querySelectorAll('button').length + blkCard.querySelectorAll('input').length : -1,
+  blkXss: blkCard ? blkCard.querySelectorAll('img').length + blkCard.querySelectorAll('script').length : -1,
+  legacyBlkNull,
+  emptyBlkNull,
+}}));
+"""
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", script],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node W7 test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    res = json.loads([line for line in proc.stdout.splitlines() if line.strip()][-1])
+    assert res["hasCoverage"] is True
+    assert res["hasExcerpts"] is True
+    assert res["hasFlowMap"] is True
+    assert res["hasTrust"] is True
+    assert "specialist-subset" in res["admText"]
+    assert "2/4" in res["admText"]
+    assert "kernels-compile, moe-comm" in res["admText"]
+    assert "L10-L25" in res["admText"]
+    assert "missing-original-identities" in res["admText"]
+    assert "operator_attestation" in res["admText"]
+    assert "unavailable_requires_trusted_readback" in res["admText"]
+    assert res["admInteractive"] == 0
+    assert res["admXss"] == 0
+    assert "AllReduce stalls <script>alert(9)</script>" in res["blkText"]
+    assert "authority_effect: none" in res["blkText"]
+    assert res["blkInteractive"] == 0
+    assert res["blkXss"] == 0
+    assert res["legacyBlkNull"] is True
+    assert res["emptyBlkNull"] is True

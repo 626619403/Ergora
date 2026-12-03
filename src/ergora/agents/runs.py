@@ -13,7 +13,9 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
 from typing import Any, cast
@@ -48,6 +50,18 @@ _MAX_SESSION_TURNS = 10_000
 _PROCESS_START_FIELDS = frozenset({'process_start_receipt', 'process_start_sha256'})
 _RECALL_HEADING = '\n\nProject observations with provenance (verify their applicability):\n'
 _TEMPLATE_ROLE_HEADING = '\n\nTemplate role requirements (return exactly one matching JSON object):\n'
+# Leave room for agy's line labels within its measured 46,080-byte read limit.
+_READONLY_EVIDENCE_CHUNK_BYTES = 40_000
+_READONLY_EVIDENCE_CHUNK_LINES = 500
+
+
+@dataclass(frozen=True)
+class OriginalEvidenceRef:
+    """Select a completed composition leaf's exact input and result."""
+
+    run_id: str
+    input_digest: str
+    result_sha256: str
 
 
 def _record_pre_launch_stage_timing(
@@ -314,16 +328,85 @@ def preflight_graph_leaf(leaf, codex_config, *, binding=None, allow_provider_swi
     )
 
 
+def _readonly_evidence_chunks(raw: bytes) -> Iterator[bytes]:
+    offset = 0
+    while offset < len(raw):
+        end = min(offset + _READONLY_EVIDENCE_CHUNK_BYTES, len(raw))
+        newline = offset - 1
+        for _ in range(_READONLY_EVIDENCE_CHUNK_LINES):
+            newline = raw.find(b"\n", newline + 1, end)
+            if newline == -1:
+                break
+        if newline != -1:
+            end = newline + 1
+        while end < len(raw) and raw[end] & 0xC0 == 0x80:
+            end -= 1
+        yield raw[offset:end]
+        offset = end
+
+
+def _original_evidence_response(state: State, project_id: str, reference: OriginalEvidenceRef) -> bytes:
+    observed = inspect_run(state, project_id, reference.run_id)
+    original_input, original_result = observed["input"], observed["result"]
+    if (observed["run"]["status"] != "succeeded" or not observed["prompt"].get("input_compared")
+            or original_input.get("digest") != reference.input_digest
+            or not original_result.get("available")
+            or original_result.get("sha256") != reference.result_sha256):
+        raise ValueError(f"Original evidence run {reference.run_id} did not verify its selected input and result")
+    result = original_result.get("document")
+    artifacts = result.get("artifacts") if isinstance(result, dict) else None
+    response = artifacts.get("response") if isinstance(artifacts, dict) else None
+    if not isinstance(response, str) or response.strip() in ("", "null") or "\0" in response:
+        raise ValueError(f"Original evidence run {reference.run_id} has no readable response text")
+    return response.encode("utf-8")
+
+
+def _admit_readonly_evidence(
+    state: State, document: dict[str, Any], references: tuple[OriginalEvidenceRef, ...],
+) -> tuple[tuple[str, bytes], ...]:
+    if not references:
+        return ()
+    if (document["role"] != "reviewer" or document["binding"]["tool"] != "antigravity-cli"
+            or document["policy"]["mode"] != "readonly-tools"):
+        raise ValueError("Original evidence reads require an Antigravity reviewer in readonly-tools mode")
+    if len({reference.run_id for reference in references}) != len(references):
+        raise ValueError("Original evidence run IDs must be unique")
+    files: list[tuple[str, bytes]] = []
+    sources: list[dict[str, Any]] = []
+    for index, reference in enumerate(references, start=1):
+        raw = _original_evidence_response(state, document["project"], reference)
+        parts = []
+        offset = 0
+        for part, payload in enumerate(_readonly_evidence_chunks(raw), start=1):
+            name = f"source-{index}-part-{part}.txt"
+            files.append((name, payload))
+            parts.append({"name": name, "offset": offset, "size": len(payload),
+                          "sha256": hashlib.sha256(payload).hexdigest()})
+            offset += len(payload)
+        sources.append({"run_id": reference.run_id, "input_digest": reference.input_digest,
+                        "result_sha256": reference.result_sha256, "response_bytes": len(raw),
+                        "response_sha256": hashlib.sha256(raw).hexdigest(), "parts": parts})
+    manifest = {"schema_version": 1, "kind": "readonly-original-evidence", "project": document["project"],
+                "sources": sources}
+    payload = native_sources.encode(manifest)
+    if len(payload) > _READONLY_EVIDENCE_CHUNK_BYTES:
+        raise ValueError("Original evidence index exceeds the native read limit; select fewer results")
+    document["readonly_evidence"] = {**manifest, "manifest_sha256": hashlib.sha256(payload).hexdigest()}
+    return (("manifest.json", payload), *files)
+
+
 def check_input(state: State, project_id: str, source: Path, *, backend: str | None = None,
                 model: str | None = None, effort: str | None = None, reason: str | None = None,
                 mode: str = "text-only", codex_config: Path | None = None, input_digest: str | None = None,
                 use_project_bindings: bool = False, routing_profile: str | None = None,
-                allow_provider_switch: bool = False) -> dict:
+                allow_provider_switch: bool = False,
+                readonly_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> dict:
     """Current admission only: no model, server, run record or formal authorization."""
     _, document = _admit_input(state, project_id, source, backend=backend, model=model, effort=effort,
                                reason=reason, mode=mode, codex_config=codex_config, input_digest=input_digest,
                                use_project_bindings=use_project_bindings, routing_profile=routing_profile,
                                allow_provider_switch=allow_provider_switch)
+    _admit_readonly_evidence(state, document, readonly_evidence)
     return document
 
 
@@ -341,6 +424,7 @@ def run_input(state: State, project_id: str, source: Path, timeout: int | None =
               input_digest: str | None = None, stop_requested=None, remaining=None,
               record_lifecycle: bool = False, deadline: float | None = None, run_id: str | None = None,
               expected_revision: int | None = None, expected_workspace: dict | None = None,
+              readonly_evidence: tuple[OriginalEvidenceRef, ...] = (),
               _fixed_check_proof: dict | None = None, _allow_omitted_response: bool = False) -> dict:
     """Run a restricted leaf through explicit admission and retain its original authority."""
     limits = {"type": "integer", "minimum": 1, "maximum": 3600}
@@ -360,6 +444,7 @@ def run_input(state: State, project_id: str, source: Path, timeout: int | None =
         raise ValueError('Project revision changed before the workflow leaf was admitted')
     if expected_workspace is not None and document["policy"].get("workspace") != expected_workspace:
         raise ValueError("Registered checkout changed before the workflow leaf was admitted")
+    evidence_files = _admit_readonly_evidence(state, document, readonly_evidence)
     if run_id is not None:
         native_sources.session_id(run_id, 'Agent run ID')
         document['id'] = run_id
@@ -370,6 +455,7 @@ def run_input(state: State, project_id: str, source: Path, timeout: int | None =
         result_schema=result_schema, env=env, codex_bin=codex_bin, supervised=supervised,
         stop_requested=stop_requested, remaining=remaining, record_lifecycle=record_lifecycle, deadline=deadline,
         observe_direct_child_start=observe_direct_child_start, inactivity_timeout=inactivity_timeout,
+        readonly_evidence_files=evidence_files,
         **({'allow_omitted_response': True} if _allow_omitted_response else {}))
 
 
@@ -405,7 +491,7 @@ def run_workspace(state: State, project_id: str, source: Path, cwd: Path, author
 def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, result_schema, env,
                   codex_bin, supervised, workspace=None, stop_requested=None, remaining=None,
                   record_lifecycle=False, deadline=None, observe_direct_child_start=False,
-                  allow_omitted_response=False, inactivity_timeout=None):
+                  allow_omitted_response=False, inactivity_timeout=None, readonly_evidence_files=()):
     """One immutable snapshot, MCP lifecycle and native invocation evidence owner."""
     run_id = document.get("id") or uuid.uuid4().hex
     output = state.root / "runs" / run_id
@@ -485,6 +571,8 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
             invoke_kwargs['observe_direct_child_start'] = True
         if allow_omitted_response:
             invoke_kwargs['allow_omitted_response'] = True
+        if readonly_evidence_files:
+            invoke_kwargs['readonly_evidence_files'] = readonly_evidence_files
         if remaining is not None:
             parent_budget = remaining()
             timeout = parent_budget if timeout is None else min(timeout, parent_budget)

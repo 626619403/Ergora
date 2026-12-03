@@ -422,13 +422,15 @@ _FLOW_MAP_BLOCKS = {
 }
 
 
-class _FlowMapBlocked(ValueError):
-    def __init__(self, reason, producer=None):
+class FlowMapBlocked(ValueError):
+    """An original FlowMap cannot satisfy its consumer's declared input."""
+
+    def __init__(self, reason: str, producer: dict | None = None):
         super().__init__(reason)
         self.producer = producer
 
 
-def _flow_map_producers(nodes):
+def flow_map_producers(nodes: dict[str, dict]) -> dict[str, str]:
     """Resolve the original Agent behind each required named FlowMap port."""
     producers = {}
     for path, leaf in nodes.items():
@@ -457,37 +459,47 @@ def _flow_map_producers(nodes):
     return producers
 
 
-def _checked_flow_map_task(composition, path, original, result, task_sha256, producer, limit):
-    original_task = _bounded_json(original, limit)
-    if task_sha256 != hashlib.sha256(original_task).hexdigest():
-        raise _FlowMapBlocked('original-task-mismatch', producer)
+def validate_flow_map_payload(original: object, result: dict, *, expected_task_sha256: str,
+                              producer_task_sha256: str | None, producer: dict) -> dict:
+    """Validate the payload against a verified producer attempt and the frozen task."""
+    if not expected_task_sha256 or producer_task_sha256 != expected_task_sha256:
+        raise FlowMapBlocked('original-task-mismatch', producer)
     try:
         flow = bundles.parse_json(result['artifacts']['response'], 'Training FlowMap', finite=True, bounded=True)
     except (KeyError, TypeError, ValueError, RecursionError) as error:
-        raise _FlowMapBlocked('missing-flow-map', producer) from error
+        raise FlowMapBlocked('missing-flow-map', producer) from error
     try:
         contracts.validate(flow, _FLOW_MAP_SCHEMA, 'Training FlowMap')
     except (ValueError, RecursionError) as error:
-        raise _FlowMapBlocked('invalid-flow-map', producer) from error
+        raise FlowMapBlocked('invalid-flow-map', producer) from error
     baseline = original.get('baseline') if isinstance(original, dict) else None
     source = original.get('source') if isinstance(original, dict) else None
     if not isinstance(baseline, dict) or not isinstance(source, dict):
-        raise _FlowMapBlocked('missing-original-identities', producer)
+        raise FlowMapBlocked('missing-original-identities', producer)
     if baseline.get('raw_sha256') != flow['baseline_sha256']:
-        raise _FlowMapBlocked('baseline-mismatch', producer)
+        raise FlowMapBlocked('baseline-mismatch', producer)
     if source.get('source_sha256') != flow['source_sha256']:
-        raise _FlowMapBlocked('source-mismatch', producer)
+        raise FlowMapBlocked('source-mismatch', producer)
+    return flow
+
+
+def _checked_flow_map_task(composition, path, original, result, task_sha256, producer, limit):
+    original_task = _bounded_json(original, limit)
+    flow = validate_flow_map_payload(
+        original, result, expected_task_sha256=hashlib.sha256(original_task).hexdigest(),
+        producer_task_sha256=task_sha256, producer=producer,
+    )
     task = {'task': original, 'flow_map': flow, 'flow_map_producer': producer}
     try:
         bundles.check_document_tree(task, 'FlowMap profile input')
     except ValueError as error:
-        raise _FlowMapBlocked('oversize-flow-map', producer) from error
+        raise FlowMapBlocked('oversize-flow-map', producer) from error
     try:
         workflows.compile_input(composition, path, _bounded_json(task, limit), limit, input_origin='workflow-port')
     except workflows.PromptCapacityError as error:
-        raise _FlowMapBlocked('oversize-flow-map', producer) from error
+        raise FlowMapBlocked('oversize-flow-map', producer) from error
     except UnicodeEncodeError as error:
-        raise _FlowMapBlocked('invalid-flow-map', producer) from error
+        raise FlowMapBlocked('invalid-flow-map', producer) from error
     return task
 
 
@@ -585,7 +597,7 @@ class _GraphRun:
         self.branch_failures = set()
         self.unavailable_outputs = {}
         self.leaf_task_hashes = {}
-        self.flow_map_producers = _flow_map_producers(self.nodes)
+        self.flow_map_producers = flow_map_producers(self.nodes)
         self.flow_map_producer_paths = set(self.flow_map_producers.values())
         self.has_flow_map_gate = any('required_flow_map' in node for node in self.nodes.values())
         self.fixed_review = fixed_review
@@ -678,17 +690,26 @@ class _GraphRun:
             else:
                 self.publish_route_record(packaging.REQUEST, self.packaging_request)
         limit = self.receipt['max_prompt_bytes']
+        task_bytes = _bounded_json(task, limit)
+        request, _ = workflows.compile_input(self.composition, path, task_bytes, limit, input_origin='workflow-port')
+        mode = self.receipt.get('mode', 'text-only')
+        options = {}
+        _apply_leaf_binding_options(self.receipt, path, options)
+        runs.preflight_graph_leaf(
+            node, self.codex_config, binding=options.get('binding_override'),
+            allow_provider_switch=bool(options.get('allow_provider_switch')), mode=mode,
+            prompt_bytes=request['prompt_bytes'],
+        )
         source = self.directory / f"input-{len(self.receipt['leaves']) + 1}"
         if self.unreserved is None:
             prepared = workflows.prepare_input_from_manifest(self.directory/'manifest', path,
-                _bounded_json(task, limit), source, limit, input_origin='workflow-port',
+                task_bytes, source, limit, input_origin='workflow-port',
                 manifest_digest=self.receipt['manifest_digest'])
         else:
             prepared = self.recovery_input(source, path, task)
             if (path, prepared['digest']) != self.unreserved:
                 raise ValueError('Unreserved graph input changed before its original leaf was dispatched')
             self.unreserved = None
-        options = {}
         if self.fixed_review is not None:
             gate, = self.nodes[node['parent']]['depends_on']
             options['_fixed_check_proof'] = self.completed[gate]['result']
@@ -713,11 +734,10 @@ class _GraphRun:
         except BaseException:
             attempt['status'] = 'not_dispatched'
             raise
-        _apply_leaf_binding_options(self.receipt, path, options)
         if 'workspace' in self.receipt:
             options['expected_workspace'] = self.receipt['workspace']
         future = executor.submit(runs.run_input, self.state, self.project['id'], source, self.receipt['timeout'],
-            mode=self.receipt.get('mode', 'text-only'),
+            mode=mode,
             codex_config=self.codex_config, deadline=self.deadline, input_digest=prepared['digest'], run_id=attempt['run_id'],
             expected_revision=self.project['revision'], stop_requested=self.operation_stop, **options)
         self.running[future] = attempt
@@ -1162,13 +1182,13 @@ class _GraphRun:
     def flow_map_task(self, node, original, result):
         path = self.flow_map_producers.get(node['path'])
         if path is None or not isinstance(result, dict) or result.keys() != {path}:
-            raise _FlowMapBlocked('unverified-producer')
+            raise FlowMapBlocked('unverified-producer')
         produced = result[path]
         if not isinstance(produced, dict) or produced != self.completed.get(path):
-            raise _FlowMapBlocked('unverified-producer')
+            raise FlowMapBlocked('unverified-producer')
         attempt = next((row for row in self.receipt['leaves'] if row['instance'] == path), None)
         if attempt is None or attempt['status'] != 'succeeded' or attempt.get('result_sha256') is None:
-            raise _FlowMapBlocked('unverified-producer')
+            raise FlowMapBlocked('unverified-producer')
         producer = {key: attempt[key] for key in ('instance', 'run_id', 'input_digest', 'result_sha256')}
         return _checked_flow_map_task(self.composition, node['path'], original, produced['result'],
                                       self.leaf_task_hashes.get(path), producer, self.receipt['max_prompt_bytes'])
@@ -1358,7 +1378,7 @@ class _GraphRun:
                     path = gated['path']
                     try:
                         self.agent_task(gated, opened)
-                    except _FlowMapBlocked as error:
+                    except FlowMapBlocked as error:
                         self.record_flow_map_block(path, error, original=original_blocks.pop(path, None))
                         del pending[path]
                         break
@@ -1477,7 +1497,7 @@ class _GraphRun:
                 if node['kind'] == 'agent':
                     try:
                         task = self.agent_task(node, opened)
-                    except _FlowMapBlocked as error:
+                    except FlowMapBlocked as error:
                         self.record_flow_map_block(path, error)
                         self.save()
                     else:
@@ -2692,7 +2712,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
         raise ValueError('Successful graph receipt contains a required FlowMap block')
     attempts, choices, run_ids, remaining = {}, {}, set(), _RESULT_LIMIT
     nodes_by_path = {node['path']: node for node in nodes}
-    flow_producers = _flow_map_producers(nodes_by_path) if flow_blocks else {}
+    flow_producers = flow_map_producers(nodes_by_path) if flow_blocks else {}
     flow_producer_paths = set(flow_producers.values())
     flow_evidence = {}
     digest_contract = contracts.COMPOSITION_MANIFEST['$defs']['digest']
@@ -2814,7 +2834,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
                 try:
                     _checked_flow_map_task(composition, path, inputs[port], original_result, task_sha256,
                                            producer, receipt['max_prompt_bytes'])
-                except _FlowMapBlocked as error:
+                except FlowMapBlocked as error:
                     if str(error) != block['reason']:
                         raise ValueError('Saved FlowMap block differs from the original producer evidence') from error
                 else:

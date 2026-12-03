@@ -10,8 +10,21 @@
 
 ```yaml
 project: demo-opt
-workflow: training-optimization
+workflow: training-optimization-specialists
 goal: 分析前向计算瓶颈并提出配对 A/B 优化方案
+budget:
+  wall_seconds: 1800
+```
+
+当目标为自由文本探索或需要跨全部十九个规范方向开展并行多领域瓶颈初筛时，请选择 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.0`，`coverage.kind: "specialist-fanout"`，`active_specialist_leaves: 4`）；通用五叶基线 `training-optimization`（`ergora-training-proposal@4.2.19`，`coverage.kind: "generic-base"`，`active_specialist_leaves: 0`）保留原版本并执行其已声明的 `required_flow_map` 门禁，要求提供带候选请求身份的 `inputs.extra.baseline.raw_sha256` 与 `inputs.extra.source.source_sha256`（64 位小写 hex；未提供时在 `run.admission` 报不兼容并引导改用 `training-optimization-specialists`）。可通过 `ergora workflow presets` 离线查看精确根版本与经校验的 `coverage` 声明。
+
+如需针对已知瓶颈显式筛选领域子集，可配置顶层可选字段 `specialist_groups`（省略时默认运行全部 4 组），并可按需配合 `inputs.source_excerpts` 与 `inputs.carryover_blockers` 使用：
+
+```yaml
+project: demo-opt
+workflow: training-optimization-specialists
+specialist_groups: [kernels-compile, parallel-memory]
+goal: 消除重编译抖动并回收激活显存余量
 budget:
   wall_seconds: 1800
 ```
@@ -58,8 +71,8 @@ ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.j
 
 ```yaml
 project: demo-opt
-workflow: training-optimization
-goal: 分析瓶颈并评估算子优化方案
+workflow: training-optimization-specialists
+goal: 分析瓶颈并评估优化候选方案
 mode: text-only
 budget:
   wall_seconds: 1800
@@ -69,10 +82,10 @@ budget:
   max_rounds: 3
   checkpoint_ttl_seconds: 3600
 human_gates:
-  - kernel/assess
+  - design/synthesize
   - final_accept
 checkpoints:
-  analysis/profile:
+  probe/inventory:
     mode: human
     when: after
 inputs:
@@ -80,7 +93,7 @@ inputs:
     - docs/perf-notes.md
 ```
 
-节点目标支持完整路径（`root/kernel/assess`）、唯一后缀（`kernel/assess`）或 `final_accept`。
+节点目标支持完整路径（`root/design/synthesize`）、唯一后缀（`design/synthesize`）或 `final_accept`。
 
 示例沿用各叶定义中的后端、模型和推理强度。如果 Codex 叶需要自定义推理服务，请将 `routing.codex_config` 指向 Codex TOML 文件。该设置为 Codex 叶提供推理配置，后端选择和工具权限仍由工作流决定。在登记的工作区创建 `docs/perf-notes.md`，或将其替换为仓库内已有文件的相对路径。[Codex 推理设置](../definitions/workflows/leaf-calls.md#调用准备好的叶)
 
@@ -105,8 +118,8 @@ ergora workflow autopilot decide RUN_ID revise --decision-id DECISION_ID --note 
 ergora workflow autopilot decide RUN_ID abort --note "切换工作负载"
 
 # 在运行中按原运行身份动态插入或移除任意节点的检查点
-ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode human --when before
-ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode auto
+ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode human --when before
+ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode auto
 
 # 推进 --no-advance 启动的运行，或随时人工 STOP 任意未结束运行
 ergora workflow autopilot advance RUN_ID --stream

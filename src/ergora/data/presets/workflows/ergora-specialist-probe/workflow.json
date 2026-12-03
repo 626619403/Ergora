@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "ergora-specialist-probe",
+  "version": "1.0.0",
+  "description": "Readonly runtime probe and source-flow inventory covering profiling, performance diagnosis, memory snapshots, and sequence packing.",
+  "resources": [
+    {
+      "id": "ergora-specialist-probe-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "d0c19738dff1b42707d4e025599c905d49cb6e4863f8bcc70155a9d6661adfba"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "inventory",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "inventory",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-runtime-probe-analyst",
+        "version": "1.0.0",
+        "digest": "737639b6f7387131650f1a62b47a27b06b1efe7353893c759a98e1f3ba69389b"
+      },
+      "role": "performance-analyst",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    }
+  ]
+}

@@ -16,7 +16,8 @@ from typing import Any, TypeGuard
 
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import engine, profiles
+from ergora.autopilot import _store, engine, profiles
+from ergora.autopilot._types import MAX_EVIDENCE_FILE_BYTES, MAX_EVIDENCE_FILES
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -38,24 +39,34 @@ TRAINING_PREDECESSOR_STAGES = (
     "measurement/review",
 )
 
-EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION = "operator_attestation"
+EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION = _store.EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION
+EVIDENCE_TRUST_LEVEL_MISSING = _store.EVIDENCE_TRUST_LEVEL_MISSING
+REVIEW_STAGE_MEASURED_ADOPTION = _store.REVIEW_STAGE_MEASURED_ADOPTION
+MEASURED_ADOPTION_STATUS_MISSING = _store.MEASURED_ADOPTION_STATUS_MISSING
+MEASURED_ADOPTION_STATUS_UNAVAILABLE = _store.MEASURED_ADOPTION_STATUS_UNAVAILABLE
+evaluate_evidence_trust = _store.evaluate_evidence_trust
 OPERATOR_ATTESTATION_NOTE = (
     "Caller-supplied attestation; SHA-256 verifies file integrity only, not independent runner verification."
 )
 
 MAX_HANDOFF_BYTES = 2_097_152
-MAX_EVIDENCE_FILE_BYTES = 4 * 1024 * 1024
-MAX_EVIDENCE_FILES = 32
 MAX_EVIDENCE_PACKET_BYTES = 1_048_576
 MAX_METRICS_BYTES = 65_536
 MAX_METRICS_DEPTH = 56
 MAX_NOTES_CHARS = 8_192
 MAX_SUMMARY_CHARS = 8_192
 MAX_LEAF_RESULT_BYTES = 8_388_608
+MAX_LEAF_TASK_BYTES = 1_048_576
 
 _RUN_ID_RE = re.compile(r"^[a-f0-9]{12,64}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+_UPSTREAM_PRODUCER_LINE_RE = re.compile(
+    r"^- (?P<path>root(?:/[a-z0-9]+(?:-[a-z0-9]+)*)+) "
+    r"\[(?:run=[A-Za-z0-9][A-Za-z0-9_-]{0,63} input_sha256=[a-f0-9]{64} result_sha256=[a-f0-9]{64}"
+    r"(?: verdict=[a-z_-]+)?|custom runner attempt=[^\]]+)\]$"
+)
+_UPSTREAM_SUMMARY_PREFIXES = ("  Verified Summary: ", "  Unverified Custom Runner Summary: ")
 
 _REQUEST_CHANGES_TOKENS = frozenset(
     {
@@ -419,7 +430,124 @@ def _ensure_output_dir(output_dir: Path, handoffs_dir: Path, *, create: bool) ->
     return target
 
 
-def _verify_run_acceptance(run: dict[str, Any], safe_run_id: str) -> tuple[dict[str, Any], str]:
+_TRUST_REPORT_FIELDS = (
+    "review_stage",
+    "evidence_trust_level",
+    "verified_by_training_readback",
+    "measured_adoption_eligible",
+    "measured_adoption_status",
+)
+
+
+@dataclass(frozen=True)
+class _SpecialistSelection:
+    allowed_optional_paths: set[str]
+    required_paths: set[str]
+    min_specialists: int
+    selected_groups: set[str]
+    skipped_groups: set[str]
+    skipped_paths: set[str]
+
+
+@dataclass(frozen=True)
+class _VerifiedRunAcceptance:
+    report: dict[str, Any]
+    acceptance_source: str
+    evidence_trust: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class _LeafVerificationContext:
+    state: State
+    run: dict[str, Any]
+    evidence_trust: dict[str, Any] | None
+    skipped_paths: frozenset[str]
+
+
+def _trust_fields_match(candidate: dict[str, Any], expected: dict[str, Any]) -> bool:
+    for key in _TRUST_REPORT_FIELDS:
+        actual_val = candidate.get(key)
+        expected_val = expected.get(key)
+        if type(actual_val) is not type(expected_val) or actual_val != expected_val:
+            return False
+    return True
+
+
+def _verify_report_evidence_trust(
+    report: dict[str, Any],
+    recomputed_trust: dict[str, Any],
+    safe_run_id: str,
+) -> None:
+    for key in _TRUST_REPORT_FIELDS:
+        if key not in report:
+            continue
+        actual_val = report[key]
+        expected_val = recomputed_trust.get(key)
+        if type(actual_val) is not type(expected_val) or actual_val != expected_val:
+            raise ValueError(
+                f"Autopilot run {safe_run_id} acceptance_report.{key} contradicts recomputed evidence trust"
+            )
+    raw_nested_trust = report.get("evidence_trust")
+    if raw_nested_trust is not None and (
+        not isinstance(raw_nested_trust, dict) or not _trust_fields_match(raw_nested_trust, recomputed_trust)
+    ):
+        raise ValueError(
+            f"Autopilot run {safe_run_id} acceptance_report.evidence_trust contradicts recomputed evidence trust"
+        )
+
+
+def _verify_admission_evidence_trust(
+    run: dict[str, Any],
+    recomputed_trust: dict[str, Any] | None,
+    safe_run_id: str,
+) -> None:
+    raw_admission = run.get("admission")
+    if raw_admission is not None and not isinstance(raw_admission, dict):
+        raise ValueError(f"Autopilot run {safe_run_id} has malformed admission metadata")
+    raw_admission_trust = raw_admission.get("evidence_trust") if isinstance(raw_admission, dict) else None
+    if raw_admission_trust is None:
+        return
+    if recomputed_trust is None:
+        raise ValueError(
+            f"Autopilot run {safe_run_id} admission.evidence_trust is present without matching measured-adoption run context"
+        )
+    if not isinstance(raw_admission_trust, dict) or not _trust_fields_match(raw_admission_trust, recomputed_trust):
+        raise ValueError(
+            f"Autopilot run {safe_run_id} admission.evidence_trust contradicts recomputed evidence trust"
+        )
+
+
+def _verify_evidence_trust_for_handoff(
+    run: dict[str, Any],
+    report: dict[str, Any],
+    safe_run_id: str,
+) -> dict[str, Any] | None:
+    recomputed_trust = _store.evaluate_run_evidence_trust(run)
+    if recomputed_trust is None:
+        if any(key in report for key in (*_TRUST_REPORT_FIELDS, "evidence_trust")):
+            raise ValueError(
+                f"Autopilot run {safe_run_id} acceptance_report contains measured-adoption trust fields "
+                "without matching run context"
+            )
+        _verify_admission_evidence_trust(run, None, safe_run_id)
+        return None
+
+    if (
+        recomputed_trust.get("review_stage") == REVIEW_STAGE_MEASURED_ADOPTION
+        and recomputed_trust.get("measured_adoption_eligible") is not True
+    ):
+        raise ValueError(
+            f"Autopilot run {safe_run_id} is not eligible for measured-adoption execution handoff "
+            f"(evidence_trust_level={recomputed_trust.get('evidence_trust_level')!r}, "
+            f"measured_adoption_eligible={recomputed_trust.get('measured_adoption_eligible')!r})"
+        )
+
+    _verify_report_evidence_trust(report, recomputed_trust, safe_run_id)
+    _verify_admission_evidence_trust(run, recomputed_trust, safe_run_id)
+    return recomputed_trust
+
+
+def _verify_run_acceptance(run: dict[str, Any], safe_run_id: str) -> _VerifiedRunAcceptance:
     if not _is_exact_int(run.get("schema_version")) or run["schema_version"] != 1:
         raise ValueError(f"Autopilot run {safe_run_id} has unsupported schema_version")
     run_round = run.get("round")
@@ -473,19 +601,47 @@ def _verify_run_acceptance(run: dict[str, Any], safe_run_id: str) -> tuple[dict[
         raise ValueError(
             f"Autopilot run {safe_run_id} lacks verified final acceptance approval or auto-acceptance eligibility"
         )
-    return report, ("human_final_accept" if human_accepted else "auto_accept")
+    evidence_trust = _verify_evidence_trust_for_handoff(run, report, safe_run_id)
+    return _VerifiedRunAcceptance(
+        report=report,
+        acceptance_source="human_final_accept" if human_accepted else "auto_accept",
+        evidence_trust=evidence_trust,
+    )
 
 
-def _verify_manifest_on_disk(run_dir: Path, run: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _extract_verified_manifest_root(checked: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
+    manifest_doc = checked.get("manifest")
+    if (
+        not isinstance(manifest_doc, dict)
+        or checked.get("digest") != run.get("manifest_digest")
+        or manifest_doc.get("preview_sha256") != run.get("preview_sha256")
+    ):
+        raise ValueError(f"Autopilot run {run['run_id']} frozen manifest digest mismatch on disk")
+    manifest_root = manifest_doc.get("root")
+    if (
+        not isinstance(manifest_root, dict)
+        or not isinstance(manifest_root.get("id"), str)
+        or not isinstance(manifest_root.get("version"), str)
+        or not isinstance(manifest_root.get("digest"), str)
+    ):
+        raise ValueError(f"Autopilot run {run['run_id']} frozen manifest has malformed root reference")
+    run_wf = run.get("workflow")
+    if (
+        not isinstance(run_wf, dict)
+        or run_wf.get("id") != manifest_root["id"]
+        or run_wf.get("version") != manifest_root["version"]
+    ):
+        raise ValueError(f"Autopilot run {run['run_id']} workflow metadata differs from frozen manifest root")
+    return dict(manifest_root)
+
+
+def _verify_manifest_on_disk(run_dir: Path, run: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     manifest_dir = profiles.ensure_safe_dir(run_dir / "manifest", create=False, label="Autopilot manifest")
     _reject_symlink_chain(manifest_dir, "Autopilot manifest", include_self=True)
     if not manifest_dir.exists():
         raise ValueError(f"Autopilot run {run['run_id']} is missing its frozen manifest directory")
     checked = workflow_definitions.inspect_manifest(manifest_dir, material=True)
-    if checked.get("digest") != run.get("manifest_digest") or checked.get("manifest", {}).get(
-        "preview_sha256"
-    ) != run.get("preview_sha256"):
-        raise ValueError(f"Autopilot run {run['run_id']} frozen manifest digest mismatch on disk")
+    manifest_root = _extract_verified_manifest_root(checked, run)
     instances = (checked.get("composition") or {}).get("instances")
     if not isinstance(instances, list):
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest has malformed composition")
@@ -498,7 +654,7 @@ def _verify_manifest_on_disk(run_dir: Path, run: dict[str, Any]) -> dict[str, di
             manifest_agents[inst_path] = inst
     if not manifest_agents:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest contains no agent leaves")
-    return manifest_agents
+    return manifest_agents, manifest_root
 
 
 def _classify_verdict_token(raw_value: Any) -> str | None:
@@ -560,12 +716,121 @@ def _verify_result_file_on_disk(
     return raw, document
 
 
-def _verify_single_leaf_receipt(
+def _read_verified_leaf_task_text(
     state: State,
-    run: dict[str, Any],
+    agent_run_id: str,
+    expected_task_sha256: str,
+    leaf_path: str,
+) -> str:
+    runs_dir = state.root / "runs"
+    _reject_symlink_chain(runs_dir, "Agent runs storage", include_self=True)
+    input_dir = runs_dir / f"{agent_run_id}.input"
+    if input_dir.parent != runs_dir or not input_dir.exists() or is_link(input_dir) or not input_dir.is_dir():
+        raise ValueError(f"Leaf {leaf_path} frozen input directory is missing or symlinked: {agent_run_id}")
+    raw, _ = _read_verified_regular_file(
+        input_dir / "task.txt",
+        max_bytes=MAX_LEAF_TASK_BYTES,
+        label=f"Leaf {leaf_path} frozen task",
+    )
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if actual_sha != expected_task_sha256:
+        raise ValueError(
+            f"Leaf {leaf_path} frozen task SHA-256 mismatch on disk "
+            f"(expected {expected_task_sha256[:12]}, got {actual_sha[:12]})"
+        )
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"Leaf {leaf_path} frozen task is not valid UTF-8: {error}") from error
+
+
+def _task_lines(task_text: str) -> list[str]:
+    return task_text.replace("\r\n", "\n").removesuffix("\n").split("\n")
+
+
+def _extract_frozen_structured_parameters(task_text: str) -> list[dict[str, Any]]:
+    """Extract canonical single-line JSON Structured Parameters dicts from a verified frozen task.txt."""
+    lines = _task_lines(task_text)
+    blocks: list[dict[str, Any]] = []
+    for idx, line in enumerate(lines):
+        if line != "Structured Parameters:" or idx == 0 or lines[idx - 1] != "" or idx + 1 >= len(lines):
+            continue
+        if idx + 2 < len(lines) and lines[idx + 2] != "":
+            continue
+        payload = lines[idx + 1]
+        if not (payload.startswith("{") and payload.endswith("}")):
+            continue
+        try:
+            parsed = parse_json(payload, "Frozen leaf Structured Parameters", finite=True, bounded=True)
+        except (ValueError, json.JSONDecodeError, RecursionError):
+            continue
+        if isinstance(parsed, dict):
+            blocks.append(parsed)
+    return blocks
+
+
+def _extract_upstream_evidence_producers(task_text: str) -> set[str]:
+    """Extract producer leaf paths from Completed Upstream Evidence headers in a verified frozen task.txt."""
+    lines = _task_lines(task_text)
+    producers: set[str] = set()
+    in_upstream = False
+    for idx, line in enumerate(lines):
+        if not in_upstream:
+            if (
+                line == "Completed Upstream Evidence:"
+                and idx > 0
+                and lines[idx - 1] == ""
+                and idx + 2 < len(lines)
+                and _UPSTREAM_PRODUCER_LINE_RE.fullmatch(lines[idx + 1]) is not None
+                and lines[idx + 2].startswith(_UPSTREAM_SUMMARY_PREFIXES)
+            ):
+                in_upstream = True
+            continue
+        match = _UPSTREAM_PRODUCER_LINE_RE.fullmatch(line)
+        if (
+            match is not None
+            and idx + 1 < len(lines)
+            and lines[idx + 1].startswith(_UPSTREAM_SUMMARY_PREFIXES)
+        ):
+            producers.add(match.group("path"))
+    return producers
+
+
+def _verify_frozen_leaf_task(
+    task_text: str,
+    leaf_path: str,
+    verify_ctx: _LeafVerificationContext,
+) -> None:
+    run_id = str(verify_ctx.run["run_id"])
+    has_measured_stage = any(
+        block.get("review_stage") == REVIEW_STAGE_MEASURED_ADOPTION
+        for block in _extract_frozen_structured_parameters(task_text)
+    )
+    if has_measured_stage and (
+        not isinstance(verify_ctx.evidence_trust, dict)
+        or verify_ctx.evidence_trust.get("review_stage") != REVIEW_STAGE_MEASURED_ADOPTION
+        or verify_ctx.evidence_trust.get("measured_adoption_eligible") is not True
+    ):
+        raise ValueError(
+            f"Autopilot run {run_id} frozen leaf {leaf_path} input declares "
+            f"review_stage={REVIEW_STAGE_MEASURED_ADOPTION!r} without verified eligible evidence trust"
+        )
+    if verify_ctx.skipped_paths:
+        referenced_skipped = sorted(_extract_upstream_evidence_producers(task_text) & verify_ctx.skipped_paths)
+        if referenced_skipped:
+            raise ValueError(
+                f"Autopilot run {run_id} frozen leaf {leaf_path} input references upstream evidence "
+                f"from leaf declared skipped: {', '.join(referenced_skipped)}"
+            )
+
+
+def _verify_single_leaf_receipt(
+    verify_ctx: _LeafVerificationContext,
     leaf: dict[str, Any],
     report_row: dict[str, Any],
 ) -> dict[str, Any]:
+    state = verify_ctx.state
+    run = verify_ctx.run
     leaf_path = str(leaf["path"])
     nstate = (run.get("node_states") or {}).get(leaf_path)
     if not isinstance(nstate, dict) or nstate.get("status") != "completed" or report_row.get("status") != "completed":
@@ -600,6 +865,7 @@ def _verify_single_leaf_receipt(
     input_req: dict[str, Any] = raw_req if isinstance(raw_req, dict) else {}
     if (
         run_meta.get("status") != "succeeded"
+        or run_meta.get("role") != str(leaf["role"])
         or run_meta.get("input_digest") != input_digest
         or run_meta.get("result_sha256") != expected_sha
         or not input_obs.get("available")
@@ -610,6 +876,10 @@ def _verify_single_leaf_receipt(
         or result_obs.get("sha256") != expected_sha
     ):
         raise ValueError(f"Leaf {leaf_path} failed independent agent_runs.inspect_run verification ({agent_run_id})")
+
+    expected_task_sha = _validate_sha256(input_req.get("task_sha256"), f"Leaf {leaf_path} task_sha256")
+    task_text = _read_verified_leaf_task_text(state, agent_run_id, expected_task_sha, leaf_path)
+    _verify_frozen_leaf_task(task_text, leaf_path, verify_ctx)
 
     raw_binding = run_meta.get("binding")
     binding: dict[str, Any] = raw_binding if isinstance(raw_binding, dict) else {}
@@ -632,10 +902,204 @@ def _verify_single_leaf_receipt(
     }
 
 
+def _authoritative_required_paths(
+    coverage: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+) -> set[str]:
+    required: set[str] = {
+        path for path, inst in manifest_agents.items() if inst.get("role") == "reviewer"
+    }
+    for entry in coverage.get("required_leaves") or ():
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            required.add(entry["path"])
+    for key in ("probe_leaf", "design_leaf", "review_leaf"):
+        entry = coverage.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            required.add(entry["path"])
+    return required
+
+
+def _authoritative_optional_groups(
+    coverage: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+    run_id: str,
+) -> tuple[dict[str, str], set[str], int]:
+    optional_groups = coverage.get("optional_domain_groups")
+    if not isinstance(optional_groups, dict) or not optional_groups:
+        raise ValueError(f"Autopilot run {run_id} authoritative coverage lacks optional_domain_groups")
+    min_specialists = coverage.get("min_specialists")
+    if not _is_exact_int(min_specialists) or not (1 <= min_specialists <= len(optional_groups)):
+        raise ValueError(f"Autopilot run {run_id} authoritative coverage has invalid min_specialists")
+    required_paths = _authoritative_required_paths(coverage, manifest_agents)
+    group_to_leaf: dict[str, str] = {}
+    for group_id, spec in optional_groups.items():
+        if not isinstance(group_id, str) or not isinstance(spec, dict) or not isinstance(spec.get("leaf_path"), str):
+            raise ValueError(f"Autopilot run {run_id} authoritative coverage has malformed optional group {group_id!r}")
+        leaf_path = spec["leaf_path"]
+        if leaf_path not in manifest_agents or leaf_path in required_paths:
+            raise ValueError(f"Autopilot run {run_id} authoritative optional group points to invalid leaf: {leaf_path!r}")
+        group_to_leaf[group_id] = leaf_path
+    return group_to_leaf, required_paths, min_specialists
+
+
+def _resolve_specialist_selection(
+    raw_groups: Any,
+    auth_coverage: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+    run_id: str,
+) -> _SpecialistSelection:
+    group_to_leaf, required_paths, min_specialists = _authoritative_optional_groups(
+        auth_coverage, manifest_agents, run_id
+    )
+    if not isinstance(raw_groups, list) or not raw_groups:
+        raise ValueError(f"Autopilot run {run_id} config.specialist_groups must be a non-empty list")
+    selected: set[str] = set()
+    for entry in raw_groups:
+        if not isinstance(entry, str) or entry not in group_to_leaf or entry in selected:
+            raise ValueError(
+                f"Autopilot run {run_id} config.specialist_groups contains invalid or duplicate group: {entry!r}"
+            )
+        selected.add(entry)
+    if len(selected) < min_specialists:
+        raise ValueError(
+            f"Autopilot run {run_id} selects {len(selected)} specialist group(s), "
+            f"below authoritative minimum {min_specialists}"
+        )
+    allowed_optional_paths = set(group_to_leaf.values())
+    skipped_groups = set(group_to_leaf) - selected
+    skipped_paths = {group_to_leaf[group] for group in skipped_groups}
+    if len(allowed_optional_paths - skipped_paths) < min_specialists:
+        raise ValueError(
+            f"Autopilot run {run_id} leaves fewer active specialists than authoritative minimum {min_specialists}"
+        )
+    return _SpecialistSelection(
+        allowed_optional_paths=allowed_optional_paths,
+        required_paths=required_paths,
+        min_specialists=min_specialists,
+        selected_groups=selected,
+        skipped_groups=skipped_groups,
+        skipped_paths=skipped_paths,
+    )
+
+
+def _validate_admission_group_list(raw: Any, expected: set[str], label: str, run_id: str) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+        raise ValueError(f"Autopilot run {run_id} admission.coverage.{label} must be a list of group IDs")
+    if len(set(raw)) != len(raw) or set(raw) != expected:
+        raise ValueError(f"Autopilot run {run_id} admission.coverage.{label} contradicts config.specialist_groups")
+
+
+def _verify_declared_skipped_list(
+    raw_skipped: Any,
+    selection: _SpecialistSelection,
+    manifest_agents: dict[str, dict[str, Any]],
+    run_id: str,
+) -> set[str]:
+    if not isinstance(raw_skipped, list):
+        raise ValueError(f"Autopilot run {run_id} declares malformed skipped_leaf_paths")
+    skipped: set[str] = set()
+    for item in raw_skipped:
+        if (
+            not isinstance(item, str)
+            or item not in manifest_agents
+            or item not in selection.allowed_optional_paths
+            or item in selection.required_paths
+            or manifest_agents[item].get("role") == "reviewer"
+        ):
+            raise ValueError(f"Autopilot run {run_id} declares invalid skipped specialist leaf: {item!r}")
+        if item in skipped:
+            raise ValueError(f"Autopilot run {run_id} declares duplicate skipped specialist leaf: {item!r}")
+        skipped.add(item)
+    return skipped
+
+
+def _verify_specialist_admission_projection(
+    admission_cov: dict[str, Any],
+    selection: _SpecialistSelection,
+    manifest_agents: dict[str, dict[str, Any]],
+    run_id: str,
+) -> None:
+    if admission_cov.get("kind") != "specialist-fanout":
+        raise ValueError(f"Autopilot run {run_id} admission.coverage.kind contradicts specialist-fanout config")
+    raw_skipped = admission_cov.get("skipped_leaf_paths")
+    if raw_skipped is not None:
+        declared_skipped = _verify_declared_skipped_list(raw_skipped, selection, manifest_agents, run_id)
+        if len(selection.allowed_optional_paths - declared_skipped) < selection.min_specialists:
+            raise ValueError(
+                f"Autopilot run {run_id} leaves fewer active specialists than authoritative minimum "
+                f"{selection.min_specialists}"
+            )
+        if declared_skipped != selection.skipped_paths:
+            raise ValueError(
+                f"Autopilot run {run_id} admission.coverage.skipped_leaf_paths contradicts config.specialist_groups"
+            )
+    _validate_admission_group_list(
+        admission_cov.get("selected_groups"), selection.selected_groups, "selected_groups", run_id
+    )
+    _validate_admission_group_list(
+        admission_cov.get("skipped_groups"), selection.skipped_groups, "skipped_groups", run_id
+    )
+
+
+def _declared_skipped_leaf_paths(
+    run: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+    manifest_root: dict[str, Any],
+) -> set[str]:
+    run_id = str(run["run_id"])
+    raw_config = run.get("config")
+    if not isinstance(raw_config, dict):
+        raise ValueError(f"Autopilot run {run_id} has missing or invalid config")
+    raw_groups = raw_config.get("specialist_groups")
+
+    admission = run.get("admission")
+    admission_cov = admission.get("coverage") if isinstance(admission, dict) else None
+    if admission_cov is not None and not isinstance(admission_cov, dict):
+        raise ValueError(f"Autopilot run {run_id} has malformed admission.coverage")
+    if (
+        isinstance(admission_cov, dict)
+        and admission_cov.get("root_digest") is not None
+        and admission_cov.get("root_digest") != manifest_root["digest"]
+    ):
+        raise ValueError(f"Autopilot run {run_id} admission.coverage.root_digest contradicts frozen manifest root")
+
+    if raw_groups is None:
+        raw_skipped = admission_cov.get("skipped_leaf_paths") if isinstance(admission_cov, dict) else None
+        raw_skipped_groups = admission_cov.get("skipped_groups") if isinstance(admission_cov, dict) else None
+        if raw_skipped is not None and raw_skipped != []:
+            raise ValueError(
+                f"Autopilot run {run_id} declares invalid skipped specialist leaf(s) without config.specialist_groups"
+            )
+        if raw_skipped_groups is not None and raw_skipped_groups != []:
+            raise ValueError(
+                f"Autopilot run {run_id} declares skipped_groups without config.specialist_groups"
+            )
+        return set()
+
+    workflow_meta = run.get("workflow")
+    declared_preset = workflow_meta.get("preset") if isinstance(workflow_meta, dict) else None
+    if declared_preset is not None and not isinstance(declared_preset, str):
+        raise ValueError(f"Autopilot run {run_id} has invalid workflow.preset metadata")
+    auth_coverage = workflow_definitions.preset_coverage_for_root(manifest_root, preset_id=declared_preset)
+    if not isinstance(auth_coverage, dict) or auth_coverage.get("kind") != "specialist-fanout":
+        raise ValueError(
+            f"Autopilot run {run_id} declares specialist_groups outside an authoritative specialist-fanout preset"
+        )
+
+    selection = _resolve_specialist_selection(raw_groups, auth_coverage, manifest_agents, run_id)
+    if isinstance(admission_cov, dict):
+        _verify_specialist_admission_projection(admission_cov, selection, manifest_agents, run_id)
+    return set(selection.skipped_paths)
+
+
 def _verify_manifest_leaf_binding(
     leaves: list[dict[str, Any]],
     manifest_agents: dict[str, dict[str, Any]],
     run_id: str,
+    *,
+    skipped_paths: set[str] | None = None,
 ) -> list[str]:
     expected_nodes: list[str] = []
     for leaf in leaves:
@@ -652,24 +1116,58 @@ def _verify_manifest_leaf_binding(
             or leaf.get("short_path") != leaf_path.removeprefix("root/")
         ):
             raise ValueError(f"Autopilot run {run_id} leaf {leaf_path} differs from frozen manifest instance")
-    if len(expected_nodes) != len(set(expected_nodes)):
+    node_set = set(expected_nodes)
+    if len(expected_nodes) != len(node_set):
         raise ValueError(f"Autopilot run {run_id} contains duplicate leaf paths")
-    if set(expected_nodes) != set(manifest_agents):
+    skipped = skipped_paths or set()
+    if node_set & skipped or (node_set | skipped) != set(manifest_agents):
         raise ValueError(f"Autopilot run {run_id} leaves do not match frozen manifest agent instances")
     return expected_nodes
+
+
+def _verify_reviewer_verdicts(
+    run_id: str,
+    report: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+    receipts: list[dict[str, Any]],
+) -> None:
+    manifest_reviewers = {path for path, inst in manifest_agents.items() if inst.get("role") == "reviewer"}
+    reviewer_receipts = [receipt for receipt in receipts if receipt["role"] == "reviewer"]
+    if manifest_reviewers and not reviewer_receipts:
+        raise ValueError(f"Autopilot run {run_id} has zero verified reviewer receipts for frozen manifest")
+    if {receipt["node"] for receipt in reviewer_receipts} != manifest_reviewers:
+        raise ValueError(f"Autopilot run {run_id} verified reviewer receipts do not match frozen manifest reviewers")
+    expected_reviews = [{"node": item["short_node"], "verdict": item["verdict"]} for item in reviewer_receipts]
+    expected_all_approved = all(item["verdict"] == "approve" for item in expected_reviews)
+    if (
+        type(report.get("all_reviews_approved")) is not bool
+        or report["all_reviews_approved"] is not expected_all_approved
+    ):
+        raise ValueError(
+            f"Autopilot run {run_id} acceptance_report.all_reviews_approved contradicts verified leaf verdicts"
+        )
+    if report.get("review_verdicts") != expected_reviews:
+        raise ValueError(
+            f"Autopilot run {run_id} acceptance_report.review_verdicts contradicts verified leaf verdicts"
+        )
 
 
 def _verify_all_leaf_receipts(
     state: State,
     run: dict[str, Any],
-    report: dict[str, Any],
+    acceptance: _VerifiedRunAcceptance,
     manifest_agents: dict[str, dict[str, Any]],
+    manifest_root: dict[str, Any],
 ) -> list[dict[str, Any]]:
+    report = acceptance.report
     leaves = run.get("leaves")
     report_rows = report.get("leaf_results")
     if not isinstance(leaves, list) or not leaves or not isinstance(report_rows, list):
         raise ValueError(f"Autopilot run {run['run_id']} has missing leaf receipts")
-    expected_nodes = _verify_manifest_leaf_binding(leaves, manifest_agents, str(run["run_id"]))
+    skipped_paths = _declared_skipped_leaf_paths(run, manifest_agents, manifest_root)
+    expected_nodes = _verify_manifest_leaf_binding(
+        leaves, manifest_agents, str(run["run_id"]), skipped_paths=skipped_paths
+    )
     row_by_node: dict[str, dict[str, Any]] = {}
     for row in report_rows:
         if not isinstance(row, dict) or not isinstance(row.get("node"), str) or row["node"] in row_by_node:
@@ -678,21 +1176,34 @@ def _verify_all_leaf_receipts(
     if set(row_by_node) != set(expected_nodes):
         raise ValueError(f"Autopilot run {run['run_id']} acceptance_report leaf set does not match workflow leaves")
 
-    receipts = [_verify_single_leaf_receipt(state, run, leaf, row_by_node[str(leaf["path"])]) for leaf in leaves]
-    expected_reviews = [{"node": r["short_node"], "verdict": r["verdict"]} for r in receipts if r["role"] == "reviewer"]
-    expected_all_approved = all(item["verdict"] == "approve" for item in expected_reviews)
-    if (
-        type(report.get("all_reviews_approved")) is not bool
-        or report["all_reviews_approved"] is not expected_all_approved
-    ):
-        raise ValueError(
-            f"Autopilot run {run['run_id']} acceptance_report.all_reviews_approved contradicts verified leaf verdicts"
-        )
-    if report.get("review_verdicts") != expected_reviews:
-        raise ValueError(
-            f"Autopilot run {run['run_id']} acceptance_report.review_verdicts contradicts verified leaf verdicts"
-        )
+    verify_ctx = _LeafVerificationContext(
+        state=state,
+        run=run,
+        evidence_trust=acceptance.evidence_trust,
+        skipped_paths=frozenset(skipped_paths),
+    )
+    receipts = [_verify_single_leaf_receipt(verify_ctx, leaf, row_by_node[str(leaf["path"])]) for leaf in leaves]
+    if skipped_paths and isinstance(run.get("node_states"), dict):
+        leaked_skipped = sorted(skipped_paths & set(run["node_states"]))
+        if leaked_skipped:
+            raise ValueError(
+                f"Autopilot run {run['run_id']} node_states contains leaf declared skipped: "
+                f"{', '.join(leaked_skipped)}"
+            )
+    _verify_reviewer_verdicts(str(run["run_id"]), report, manifest_agents, receipts)
     return receipts
+
+
+def _verify_live_run_for_handoff(
+    state: State,
+    run: dict[str, Any],
+    safe_run_id: str,
+) -> tuple[_VerifiedRunAcceptance, list[dict[str, Any]], str]:
+    run_dir = _run_dir(state, safe_run_id)
+    acceptance = _verify_run_acceptance(run, safe_run_id)
+    manifest_agents, manifest_root = _verify_manifest_on_disk(run_dir, run)
+    verified_receipts = _verify_all_leaf_receipts(state, run, acceptance, manifest_agents, manifest_root)
+    return acceptance, verified_receipts, canonical_sha256(verified_receipts)
 
 
 def _compact_receipt_ref(receipt: dict[str, Any]) -> dict[str, Any]:
@@ -940,11 +1451,9 @@ def export_execution_handoff(
     cleaned_notes = _validate_optional_text(notes, "notes", max_len=MAX_NOTES_CHARS)
 
     run = engine.inspect_run(state, safe_run_id)
-    run_dir = _run_dir(state, safe_run_id)
-    report, acceptance_source = _verify_run_acceptance(run, safe_run_id)
-    manifest_agents = _verify_manifest_on_disk(run_dir, run)
-    verified_receipts = _verify_all_leaf_receipts(state, run, report, manifest_agents)
-    receipts_sha256 = canonical_sha256(verified_receipts)
+    acceptance, verified_receipts, receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
+    report = acceptance.report
+    acceptance_source = acceptance.acceptance_source
 
     if safe_kind == "training-experiment":
         kind_payload = _build_training_experiment_payload(
@@ -1050,15 +1559,19 @@ def _read_handoff_record(path: Path, expected_run_id: str, expected_handoff_id: 
     return {**record, "path": str(path)}
 
 
-def _verify_handoff_matches_run(record: dict[str, Any], run: dict[str, Any]) -> None:
+def _verify_handoff_matches_run(
+    record: dict[str, Any],
+    run: dict[str, Any],
+    verified_receipts_sha256: str,
+) -> None:
     safe_run_id = str(run["run_id"])
-    _verify_run_acceptance(run, safe_run_id)
     if (
         record.get("project") != run.get("project")
         or record.get("manifest_digest") != run.get("manifest_digest")
         or record.get("preview_sha256") != run.get("preview_sha256")
         or record.get("run_state_sha256") != run.get("state_sha256")
         or record.get("round") != run.get("round")
+        or record.get("receipts_sha256") != verified_receipts_sha256
     ):
         raise ValueError(f"Autopilot handoff {record['handoff_id']} does not match live completed run {safe_run_id}")
 
@@ -1072,7 +1585,8 @@ def inspect_handoff(state: State, run_id: str, handoff_id: str) -> dict[str, Any
     if not path.exists() and not path.is_symlink():
         raise ValueError(f"Unknown Autopilot handoff: {safe_hid}")
     record = _read_handoff_record(path, safe_run_id, safe_hid)
-    _verify_handoff_matches_run(record, run)
+    _, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
+    _verify_handoff_matches_run(record, run, verified_receipts_sha256)
     return record
 
 
@@ -1084,12 +1598,15 @@ def list_handoffs(state: State, run_id: str) -> list[dict[str, Any]]:
     if not directory.exists():
         return []
     entries: list[dict[str, Any]] = []
+    verified_receipts_sha256: str | None = None
     for path in sorted(directory.iterdir()):
         if path.name.startswith(".") or path.name.startswith("evidence-") or path.suffix != ".json":
             continue
         handoff_id = _validate_handoff_id(path.stem)
         record = _read_handoff_record(path, safe_run_id, handoff_id)
-        _verify_handoff_matches_run(record, run)
+        if verified_receipts_sha256 is None:
+            _, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
+        _verify_handoff_matches_run(record, run, verified_receipts_sha256)
         entries.append(
             {
                 "handoff_id": record["handoff_id"],
@@ -1225,6 +1742,7 @@ def attach_execution_evidence(
         "handoff_sha256": handoff["handoff_sha256"],
         "evidence_id": evidence_id,
         "evidence_sha256": evidence_sha256,
+        "review_stage": REVIEW_STAGE_MEASURED_ADOPTION,
         "correctness_passed": submission.correctness_passed,
         "evidence_trust_level": EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION,
         "operator_attestation": operator_attestation,
@@ -1338,8 +1856,14 @@ def _validate_next_round_inputs(
         raise ValueError(f"Evidence packet next_round_inputs.context_files mismatch: {name}")
 
     extra = next_inputs.get("extra")
-    if not isinstance(extra, dict) or set(extra) != _EXPECTED_EXTRA_KEYS:
+    if not isinstance(extra, dict):
         raise ValueError(f"Evidence packet next_round_inputs.extra schema mismatch: {name}")
+    has_review_stage = "review_stage" in extra
+    allowed_extra_keys = _EXPECTED_EXTRA_KEYS | {"review_stage"} if has_review_stage else _EXPECTED_EXTRA_KEYS
+    if set(extra) != allowed_extra_keys:
+        raise ValueError(f"Evidence packet next_round_inputs.extra schema mismatch: {name}")
+    if has_review_stage and extra.get("review_stage") != REVIEW_STAGE_MEASURED_ADOPTION:
+        raise ValueError(f"Evidence packet next_round_inputs.extra review_stage mismatch: {name}")
     _validate_finite_json_mapping(
         extra,
         "next_round_inputs.extra",
@@ -1360,6 +1884,7 @@ def _validate_next_round_inputs(
         "summary": record["summary"],
         "metrics": record["metrics"],
         "evidence_digests": expected_digests,
+        **({"review_stage": REVIEW_STAGE_MEASURED_ADOPTION} if has_review_stage else {}),
     }
     if canonical_json_bytes(extra) != canonical_json_bytes(expected_extra):
         raise ValueError(f"Evidence packet next_round_inputs binding mismatch: {name}")

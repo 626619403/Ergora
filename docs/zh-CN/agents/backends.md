@@ -144,6 +144,21 @@ Antigravity 使用原生登录，可在绑定中设置可选的 `model` 和 `eff
 
 Antigravity CLI 1.5.22 会在封装后的用户正文达到 192,000 个 UTF-8 字节时截断。Ergora 在 `text-only` 和 `readonly-tools` 中将编译后的提示词限制为 190,000 字节，超限时报告实际大小。可以缩减可选上下文后重新准备输入，也可以显式选择其他已获准的后端。获得工作区读取权限后，`readonly-tools` 可以按需检查已登记工作区中的大文件。
 
+独立审查时，选择同一项目中的一个原组合运行。准备允许使用 Antigravity 且显式授予 `workspace` 读取权限的审查叶。在 `original-run.json` 中检查 `run.status` 为 `succeeded`。检查 `result.document.artifacts.response` 含有可读文本。将 `run.id`、`input.digest` 和 `result.sha256` 分别填入 `RUN_ID`、`INPUT_SHA256` 和 `RESULT_SHA256`。
+
+```bash
+ergora run graph leaf my-project RUN_ID > ./original-run.json
+
+ergora workflow check-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools \
+  --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256 &&
+ergora workflow run-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools \
+  --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256
+```
+
+Ergora 在启动审查者前检查原输入、提示词和结果。审查者通过只读清单读取响应分段。每段最多 40,000 个 UTF-8 字节和 500 行。审查结果仅供参考。调用记录中的 `formal_execution_authorized` 为 `false`。
+
 DeepSeek 使用原生配置的默认模型，通过 `headless` profile 和原生 `workspace-write` 预设运行。Ergora 从 stdin 提供任务，并用最终 CLI 叠加配置选择新会话与 JSON 输出。随附的 DeepSeek Harness CLI 0.2.2-rc.2 无头配置按启动环境变量、工作目录 `.env`、`DSH_HOME/.env` 的顺序解析 API key。使用 GUI 管理的密钥或登录状态需在原生配置中显式启用对应 provider。[DeepSeek 无头凭据](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.2/packages/bundle/headless/README.md#credentials)
 
 两个适配器均在受信任工作区中执行单次原生实现请求；并发实现任务请各自使用独立 worktree。Ergora 核对工作目录、原生标识与成功完成状态，并在存在阶段 schema 时校验结构化结果。运行记录保留原始 stdout 和 stderr。`ergora tools check PROJECT --probe` 可检查可执行文件版本，并将认证报告为 `not_checked`。受限只读叶继续支持 [DeepSeek Harness SDK 适配器](deepseek-harness.md)。
