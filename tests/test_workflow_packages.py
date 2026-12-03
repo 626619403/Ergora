@@ -1,5 +1,8 @@
+import base64
 import errno
+import hashlib
 import json
+import os
 import socket
 import stat
 import struct
@@ -13,7 +16,8 @@ from fixtures.workflow_support import child, definition, grant, write_bundle
 from ergora.definitions import packages, workflows
 from ergora.definitions.bundles import DefinitionLibrary
 from ergora.interfaces.cli import main
-from ergora.storage.assets import canonical_json_bytes
+from ergora.storage import assets
+from ergora.storage.assets import canonical_json_bytes, inventory_tree
 from ergora.storage.state import State
 
 
@@ -304,3 +308,85 @@ def test_sync_bounds_zip_container_and_expanded_content_separately(tmp_path, rep
     with pytest.raises(ValueError, match="archive exceeds 10 MB"):
         packages.sync(home, lock, source=source, check=True)
     assert not home.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink ancestor fixture")
+@pytest.mark.parametrize("use_pinned", [True, False])
+def test_inventory_tree_rejects_empty_and_nested_empty_directories_under_symlink_ancestor(
+    tmp_path, monkeypatch, use_pinned
+):
+    root = tmp_path.resolve()
+    real_root = root / "real"
+    empty = real_root / "empty"
+    nested = real_root / "outer" / "inner"
+    empty.mkdir(parents=True)
+    nested.mkdir(parents=True)
+    linked = root / "linked"
+    linked.symlink_to(real_root, target_is_directory=True)
+
+    if not use_pinned:
+        monkeypatch.setattr(assets, "_supports_pinned_open", lambda: False)
+
+    assert inventory_tree(empty, reject_symlink_ancestors=True)[1:] == ({}, [])
+    assert inventory_tree(real_root / "outer", reject_symlink_ancestors=True)[1:] == ({}, ["inner"])
+
+    for candidate in (linked / "empty", linked / "outer", linked / "outer" / "inner"):
+        with pytest.raises(ValueError, match="symlinks or reparse points"):
+            inventory_tree(candidate, reject_symlink_ancestors=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file mode bits")
+def test_inventory_tree_strict_derives_executable_bits_from_opened_fd(tmp_path, monkeypatch):
+    root = tmp_path.resolve() / "bundle"
+    root.mkdir()
+    script = root / "run.sh"
+    body = b"#!/bin/sh\necho ok\n"
+    script.write_bytes(body)
+    script.chmod(0o644)
+
+    real_open_regular_fd = assets._open_regular_fd
+    opened_paths: list[Path] = []
+
+    def chmod_before_open(path, reject_symlink_ancestors):
+        opened_paths.append(path)
+        if path == script:
+            # Change mode after inventory_tree's initial lstat() and before opening the descriptor.
+            script.chmod(0o755)
+        return real_open_regular_fd(path, reject_symlink_ancestors)
+
+    monkeypatch.setattr(assets, "_open_regular_fd", chmod_before_open)
+    _, files, _ = inventory_tree(root, reject_symlink_ancestors=True)
+    assert opened_paths == [script]
+    assert files["run.sh"] == {
+        "sha256": hashlib.sha256(body).hexdigest(),
+        "executable_bits": 0o111,
+    }
+
+
+@pytest.mark.parametrize("bad_bits", [0o4000, 0o2000, 0o1000, 0o066, -1, True, "0"])
+def test_restore_manifest_rejects_invalid_executable_bits(tmp_path, monkeypatch, bad_bits):
+    payload = base64.b64encode(b"{}").decode("ascii")
+    snapshot = {
+        "digest": "0" * 64,
+        "files": {
+            "manifest.json": {
+                "content_base64": payload,
+                "executable_bits": bad_bits,
+            }
+        },
+    }
+    destination = tmp_path / "restored"
+    chmod_calls: list[int] = []
+    real_chmod = Path.chmod
+
+    def spy_chmod(self, mode, *args, **kwargs):
+        chmod_calls.append(mode)
+        return real_chmod(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "chmod", spy_chmod)
+    with pytest.raises(ValueError, match="Invalid manifest executable bits"):
+        workflows.restore_manifest(snapshot, destination)
+
+    assert chmod_calls == []
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".composition-restore-*"))

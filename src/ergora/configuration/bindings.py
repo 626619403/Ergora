@@ -15,6 +15,8 @@ _TRACKER_APIS = {
 
 
 def _check_http_url(url_text: str, *, error_message: str, loopback_http_only: bool = False) -> None:
+    if not isinstance(url_text, str) or not url_text or re.search(r"[\s\x00-\x1f\x7f]", url_text):
+        raise ValueError(error_message)
     url = urlsplit(url_text)
     bad_scheme = url.scheme not in ("http", "https")
     if loopback_http_only and url.scheme == "http" and url.hostname not in ("127.0.0.1", "::1", "localhost"):

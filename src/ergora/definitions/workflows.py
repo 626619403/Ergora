@@ -1337,6 +1337,16 @@ def inspect_manifest(source: Path, *, material: bool = False, include_inventory:
     return _inspect_snapshot(source, leaf_input=False, material=material, include_inventory=include_inventory)
 
 
+def _validated_manifest_executable_bits(files: dict) -> dict[str, int]:
+    validated: dict[str, int] = {}
+    for name, item in files.items():
+        bits = item['executable_bits']
+        if type(bits) is not int or bits < 0 or (bits & ~0o111) != 0:
+            raise ValueError(f"Invalid manifest executable bits for {name}")
+        validated[name] = bits
+    return validated
+
+
 def restore_manifest(snapshot: dict, destination: Path, *, directories: list[str] | None = None) -> dict:
     """Publish a carried complete manifest atomically; never expose a partial tree."""
     destination = destination.expanduser().absolute()
@@ -1344,6 +1354,7 @@ def restore_manifest(snapshot: dict, destination: Path, *, directories: list[str
     if destination.exists() or destination.is_symlink():
         checked = inspect_manifest(destination, material=True, include_inventory=include_inventory)
     else:
+        executable_bits = _validated_manifest_executable_bits(snapshot['files'])
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='.composition-restore-', dir=destination.parent) as temporary:
             staged = Path(temporary) / 'manifest'
@@ -1356,7 +1367,7 @@ def restore_manifest(snapshot: dict, destination: Path, *, directories: list[str
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open('xb') as stream:
                     stream.write(base64.b64decode(item['content_base64'], validate=True))
-                path.chmod(0o600 | item['executable_bits'])
+                path.chmod(0o600 | executable_bits[name])
             checked = inspect_manifest(staged, material=True, include_inventory=include_inventory)
             if checked['digest'] != snapshot['digest'] or (include_inventory and checked['directories'] != directories):
                 raise ValueError('Frozen composition manifest changed')

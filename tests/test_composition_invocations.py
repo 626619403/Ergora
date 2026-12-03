@@ -3995,8 +3995,9 @@ def test_original_evidence_is_validated_offline_and_refused_by_cycle_analysis(pr
     reference = agent_runs.OriginalEvidenceRef("missing-run", "a" * 64, "b" * 64)
     task = b'{"kind":"analyst-test-packet"}'
     target = tmp_path / "analysis"
-    kwargs = {"original_evidence": (reference,)}
-    result = workflows.prepare_input_from_manifest(manifest, request["instance"], task, target, 30000, **kwargs)
+    result = workflows.prepare_input_from_manifest(
+        manifest, request["instance"], task, target, 30000, original_evidence=(reference,),
+    )
     assert result["request"]["original_evidence"][0]["run_id"] == "missing-run"
     with pytest.raises(ValueError, match="explicit workspace read grant"):
         agent_runs.check_input(state, "demo", target, backend="antigravity-cli", mode="readonly-tools")
@@ -4008,7 +4009,7 @@ def test_original_evidence_is_validated_offline_and_refused_by_cycle_analysis(pr
             original_evidence=(agent_runs.OriginalEvidenceRef("../escape", "a" * 64, "b" * 64),))
     with pytest.raises(ValueError, match="independent reviewer input"):
         workflows.compile_input(original["composition"], request["instance"], task, 30000,
-                                input_origin="workflow-port", **kwargs)
+                                input_origin="workflow-port", original_evidence=(reference,))
 
     authority = {"slot": {"authorization_sha256": "0" * 64, "ordinal": 0, "phase": "screen"}}
     monkeypatch.setattr(cycles, "validate_analysis_authority", lambda *_args, **_kwargs: authority)

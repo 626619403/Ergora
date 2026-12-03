@@ -2158,7 +2158,7 @@ def test_low_precision_proposal_pilot_preserves_conditional_proposal_readiness_v
 def test_low_precision_standalone_graph_preserves_original_task_and_envelopes_across_lossy_predecessors(
     tmp_path, monkeypatch
 ):
-    """W8-D47: standalone graph port resolution keeps original task & upstream envelopes even if predecessors omit them."""
+    """Standalone graph port resolution keeps original task and upstream envelopes even if predecessors omit them."""
     import threading
 
     import ergora.agents.graphs as graphs
@@ -2272,7 +2272,7 @@ def test_low_precision_standalone_graph_preserves_original_task_and_envelopes_ac
         120,
         backend_overrides={'*': {'tool': 'claude-code', 'model': 'claude-sonnet-4-6', 'effort': 'max'}},
         allow_provider_switch=True,
-        backend_reason='W8-D47 standalone graph port resolution regression test',
+        backend_reason='standalone graph port resolution regression test',
     )
     assert receipt['status'] == 'succeeded', receipt
 

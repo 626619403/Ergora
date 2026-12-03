@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import ergora.configuration.bindings as bindings
 import ergora.configuration.projects as projects
 import ergora.improvement.memory as memory
 from ergora.storage.state import State
@@ -151,6 +152,65 @@ def test_reme_rejects_cleartext_project_and_saved_mirror(memories, monkeypatch):
     assert row["revision"] == 1
 
 
+def _binding_with_url(layer: str, url: str) -> dict[str, str]:
+    if layer == "memory":
+        return {"tool": "reme", "endpoint": url}
+    if layer == "reviewer":
+        return {
+            "tool": "deepseek-harness",
+            "python": sys.executable,
+            "model": "deepseek-chat",
+            "base_url": url,
+            "api_key_env": "DEEPSEEK_API_KEY",
+        }
+    if layer == "tracker":
+        return {"tool": "github", "project": "octo/repo", "api_url": url}
+    raise AssertionError(f"Unexpected layer: {layer}")
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://reme.example.com/api\r\nX-Hdr: 1",
+        "https://reme.example.com/a b",
+        "https://reme.example.com/api\t1",
+        "https://reme.example.com/api\x00",
+        "https://reme.example.com/api\x1f",
+        "https://reme.example.com/api\x7f",
+        " https://reme.example.com/api",
+        "https://reme.example.com/api ",
+        "https://reme.example.com/api\u00a0",
+        "https://reme.example.com/api\u2028",
+        "https://reme.example.com/api\u2029",
+        "",
+    ],
+)
+def test_validate_reme_binding_rejects_url_whitespace_and_control_characters(bad_url):
+    with pytest.raises(ValueError, match="ReMe endpoint requires HTTPS"):
+        bindings.validate_binding("memory", _binding_with_url("memory", bad_url))
+
+
+@pytest.mark.parametrize(("layer", "suffix", "error"), [
+    ("reviewer", "\r\nnext", "DeepSeek base_url requires HTTP"),
+    ("tracker", "\x7f", "Tracker API requires HTTPS"),
+])
+def test_other_http_bindings_use_the_url_guard(layer, suffix, error):
+    with pytest.raises(ValueError, match=error):
+        bindings.validate_binding(layer, _binding_with_url(layer, "https://example.invalid/api" + suffix))
+
+
+@pytest.mark.parametrize("layer", ["memory", "reviewer", "tracker"])
+@pytest.mark.parametrize(
+    "valid_url",
+    [
+        "https://reme.example.com/api",
+        "http://127.0.0.1:8080/api",
+    ],
+)
+def test_validate_binding_accepts_valid_https_and_loopback_http_urls(layer, valid_url):
+    bindings.validate_binding(layer, _binding_with_url(layer, valid_url))
+
+
 def test_reme_protocol_sync_filters_scope_and_propagates_deletion(memories, monkeypatch):
     calls, files = [], {}
     fail = {"search": False, "redirect": True}
@@ -173,6 +233,7 @@ def test_reme_protocol_sync_filters_scope_and_propagates_deletion(memories, monk
             if self.headers.get("Authorization") != auth["expected"]:
                 result["success"] = False
             elif self.path == "/write" and fail["redirect"]:
+                assert isinstance(self.server, ThreadingHTTPServer)
                 self.send_response(302)
                 self.send_header("Location", f"http://localhost:{self.server.server_port}/write")
                 self.end_headers()
