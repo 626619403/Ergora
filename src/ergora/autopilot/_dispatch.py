@@ -1218,6 +1218,18 @@ def _dispatch_ticket(
     )
 
 
+def _mark_reserved_leaf(run: dict[str, Any], leaf: dict[str, Any], entry: dict[str, Any], task_sha: str) -> None:
+    _seal_completed_dependencies(run, leaf)
+    node = run["node_states"][leaf["path"]]
+    node["status"] = "dispatched"
+    node["attempts"] = int(node["attempts"]) + 1
+    node["last_run_id"] = entry["agent_run_id"]
+    node["last_input_digest"] = entry["input_digest"]
+    node["last_task_sha256"] = task_sha
+    node["used_custom_runner"] = entry["used_custom_runner"]
+    node["timeout_reason"] = None
+
+
 def _book_prepared_tickets(
     ctx: ExecContext,
     run: dict[str, Any],
@@ -1239,15 +1251,6 @@ def _book_prepared_tickets(
         reservation_deadline = booked_at + hard_timeout_seconds
         window_deadline = reservation_deadline if window_deadline is None else min(window_deadline, reservation_deadline)
     for leaf, input_dir, task_bytes, prepared, agent_run_id in prepared_items:
-        _seal_completed_dependencies(run, leaf)
-        nstate = run["node_states"][leaf["path"]]
-        nstate["status"] = "dispatched"
-        nstate["attempts"] = int(nstate["attempts"]) + 1
-        nstate["last_run_id"] = agent_run_id
-        nstate["last_input_digest"] = str(prepared["digest"])
-        nstate["last_task_sha256"] = str(prepared["request"]["task_sha256"])
-        nstate["used_custom_runner"] = used_custom_runner
-        nstate["timeout_reason"] = None
         in_flight_entries.append({
             "node": leaf["path"],
             "short_node": leaf["short_path"],
@@ -1267,6 +1270,7 @@ def _book_prepared_tickets(
             in_flight_entries[-1]["owner_clock"] = run["owner_clock"]
             in_flight_entries[-1]["booked_monotonic"] = booked_at
             in_flight_entries[-1]["task_sha256"] = prepared["request"]["task_sha256"]
+        _mark_reserved_leaf(run, leaf, in_flight_entries[-1], str(prepared["request"]["task_sha256"]))
         ticket_entry = {**in_flight_entries[-1], "remaining_seconds": remaining, "window_deadline": window_deadline}
         tickets.append(_dispatch_ticket(run, leaf, ticket_entry, task_bytes))
     merged_in_flight = _merge_in_flight_entries(run, in_flight_entries)
@@ -1368,6 +1372,27 @@ def _pending_budget_ticket(run: dict[str, Any], leaf: dict[str, Any], attempt: d
     return ticket
 
 
+def _verify_pending_projection(
+    run: dict[str, Any], leaves: list[dict[str, Any]], pending: _owner_receipts.PendingReservation,
+) -> None:
+    expected = {**run, "node_states": {path: dict(node) for path, node in run["node_states"].items()}}
+    input_seq = run["input_seq"]
+    for leaf, attempt in zip(leaves, pending.attempts, strict=True):
+        name = Path(attempt["input_dir"]).name
+        sequence = re.match(r"s([0-9]+)-r", name)
+        if sequence is None or int(sequence[1]) <= input_seq:
+            raise ValueError("Uncommitted Autopilot reservation differs from its original input order")
+        input_seq = int(sequence[1])
+        _mark_reserved_leaf(expected, leaf, attempt, attempt["task_sha256"])
+    expected["input_seq"] = input_seq
+    _store.set_in_flight_leaves(expected, pending.attempts)
+    if any(
+        pending.snapshot[key] != expected[key]
+        for key in ("cursor", "input_seq", "node_states", "in_flight", "in_flight_leaves")
+    ):
+        raise ValueError("Uncommitted Autopilot reservation changes state outside its original leaf batch")
+
+
 def _recover_reservation_locked(
     ctx: ExecContext, run: dict[str, Any], leaves: list[dict[str, Any]], pending: _owner_receipts.PendingReservation,
 ) -> list[DispatchTicket]:
@@ -1377,6 +1402,7 @@ def _recover_reservation_locked(
         _pending_ticket(ctx, run, leaf, attempt)
         for leaf, attempt in zip(leaves, pending.attempts, strict=True)
     ]
+    _verify_pending_projection(run, leaves, pending)
     verify_run_binding(ctx.state, run)
     _owner_receipts.require_clock(run.get("owner_clock"))
     if _store.read_stop_reason(ctx.run_dir, run) is not None:

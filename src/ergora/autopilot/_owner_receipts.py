@@ -8,6 +8,7 @@ import re
 import sys
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,9 @@ from ergora.storage.assets import (
 
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 _PROJECTION_NAME = re.compile(r"projection-[0-9]{8,}-[a-f0-9]{64}\.json")
-_MAX_STEP_BYTES = MAX_RUN_STATE_BYTES + 131_072
+_MAX_STEP_BYTES = 131_072
+_MAX_HISTORY_STEPS = 4096
+_MAX_HISTORY_BYTES = 16 * 1024 * 1024
 _HEAD = "head.json"
 SPECIALIST_PRESET = "training-optimization-specialists"
 _RESERVATION_FIELDS = frozenset({"updated_at", "state_sha256", "input_seq", "cursor", "node_states", "in_flight", "in_flight_leaves"})
@@ -139,16 +142,20 @@ def _read(control: Path, name: str, limit: int, *, durable: bool = False) -> tup
     return raw, value
 
 
-def _read_step(control: Path, sequence: int, digest: str, *, durable: bool = False) -> dict[str, Any]:
-    raw, step = _read(control, _step_name(sequence, digest), _MAX_STEP_BYTES, durable=durable)
+def _read_step(
+    control: Path, sequence: int, digest: str, *, durable: bool = False, byte_limit: int = _MAX_STEP_BYTES,
+) -> tuple[dict[str, Any], int]:
+    raw, step = _read(control, _step_name(sequence, digest), min(_MAX_STEP_BYTES, byte_limit), durable=durable)
+    fields = {"schema_version", "sequence", "previous_sha256", "change", "run_id", "round", "projection_sha256", "original"}
     if (
-        hashlib.sha256(raw).hexdigest() != digest or step.get("schema_version") != 2
-        or step.get("sequence") != sequence or step.get("run_id") != control.parent.name
-        or type(step.get("round")) is not int or step["round"] < 1 or not isinstance(step.get("original"), dict)
+        set(step) != fields or hashlib.sha256(raw).hexdigest() != digest or step["schema_version"] != 2
+        or type(step["sequence"]) is not int or step["sequence"] != sequence or step["run_id"] != control.parent.name
+        or type(step["round"]) is not int or step["round"] < 1 or not isinstance(step["original"], dict)
+        or not isinstance(step["change"], str)
     ):
         raise ValueError("Autopilot owner receipt differs from its committed identity")
     _address(sequence, step.get("projection_sha256"))
-    return step
+    return step, len(raw)
 
 
 def _read_head(control: Path) -> tuple[int, str]:
@@ -172,7 +179,7 @@ def current(control: Path) -> tuple[int, str, dict[str, Any]]:
     # A lockless reader may still have the previous head when the writer retires its projection.
     for _ in range(3):
         sequence, digest = _read_head(control)
-        step = _read_step(control, sequence, digest)
+        step, _ = _read_step(control, sequence, digest)
         try:
             projection = _read_projection(control, sequence, step)
         except (OSError, ValueError):
@@ -186,11 +193,17 @@ def current(control: Path) -> tuple[int, str, dict[str, Any]]:
 
 def history(control: Path) -> tuple[str, list[dict[str, Any]]]:
     sequence, head = _read_head(control)
-    step = _read_step(control, sequence, head)
+    if sequence > _MAX_HISTORY_STEPS:
+        raise ValueError("Autopilot owner history exceeds its step limit")
+    step, size = _read_step(control, sequence, head, byte_limit=_MAX_HISTORY_BYTES)
+    remaining_bytes = _MAX_HISTORY_BYTES - size
     receipts = [step]
     while sequence > 1:
         sequence, digest = _address(sequence - 1, step.get("previous_sha256"))
-        step = _read_step(control, sequence, digest)
+        if remaining_bytes <= 0:
+            raise ValueError("Autopilot owner history exceeds its byte limit")
+        step, size = _read_step(control, sequence, digest, byte_limit=remaining_bytes)
+        remaining_bytes -= size
         receipts.append(step)
     if step.get("previous_sha256") is not None or step.get("change") != "opening":
         raise ValueError("Autopilot owner receipt history has no original opening")
@@ -281,11 +294,34 @@ def _publish_head(control: Path, sequence: int, digest: str) -> None:
     write_atomic_bytes(control / _HEAD, canonical_json_bytes({"sequence": sequence, "sha256": digest}) + b"\n")
 
 
-def _pending_file(control: Path, sequence: int) -> Path | None:
-    for prefix in ("step", "projection"):
-        matching = next(control.glob(f"{prefix}-{sequence:08d}-*.json"), None)
-        if matching is not None:
-            return matching
+def _pending_transition(
+    control: Path, sequence: int, head: str,
+) -> tuple[str, dict[str, Any]] | None:
+    # The state lock protects this sequence. Only a head publication authorizes a send.
+    steps = list(islice(control.glob(f"step-{sequence:08d}-*.json"), 2))
+    projections = list(islice(control.glob(f"projection-{sequence:08d}-*.json"), 2))
+    if not steps and not projections:
+        return None
+    if not steps and len(projections) == 1:
+        if _PROJECTION_NAME.fullmatch(projections[0].name) is None:
+            raise ValueError("Invalid staged Autopilot owner projection")
+        projections[0].unlink()
+        fsync_directory(control)
+        return None
+    if len(steps) != 1 or len(projections) != 1:
+        raise ValueError("Uncommitted Autopilot work does not have one step and projection")
+    _, step_sha = _address(sequence, steps[0].stem.rsplit("-", 1)[-1])
+    step, _ = _read_step(control, sequence, step_sha)
+    if step["previous_sha256"] != head or projections[0].name != _projection_name(sequence, step["projection_sha256"]):
+        raise ValueError("Uncommitted Autopilot work does not follow its original head or projection")
+    if step.get("change") == "reservation":
+        return step_sha, step
+    if step.get("change") not in ("progress", "revision", "acceptance"):
+        raise ValueError("Invalid uncommitted Autopilot owner transition")
+    _read_projection(control, sequence, step)
+    steps[0].unlink()
+    projections[0].unlink()
+    fsync_directory(control)
     return None
 
 
@@ -315,8 +351,11 @@ def commit(control: Path, snapshot: dict[str, Any], *, opening: bool = False) ->
         committed_projection = _projection_name(previous, step["projection_sha256"])
     sequence = previous + 1
     change, original = _change(before, snapshot)
-    if _pending_file(control, sequence) is not None and snapshot["status"] not in ("stopped", "stopping"):
-        raise ValueError("An Autopilot owner step is uncommitted at the current head")
+    if snapshot["status"] not in ("stopped", "stopping"):
+        if sequence > _MAX_HISTORY_STEPS:
+            raise ValueError("Autopilot owner history exceeds its step limit")
+        if digest is not None and _pending_transition(control, sequence, digest) is not None:
+            raise ValueError("An Autopilot owner reservation is uncommitted at the current head")
     projection = canonical_json_bytes(snapshot) + b"\n"
     if len(projection) > MAX_RUN_STATE_BYTES:
         raise ValueError("Autopilot recovery projection exceeds its byte limit")
@@ -375,18 +414,17 @@ def pending_reservation(run_dir: Path, run: dict[str, Any]) -> PendingReservatio
         return None
     sequence, head, committed = current(control)
     next_sequence = sequence + 1
-    steps = list(control.glob(f"step-{next_sequence:08d}-*.json"))
-    projections = list(control.glob(f"projection-{next_sequence:08d}-*.json"))
-    if not steps and not projections:
+    transition = _pending_transition(control, next_sequence, head)
+    if transition is None:
         return None
+    step_sha, recorded = transition
     before = committed["snapshot"]
-    if len(steps) != 1 or len(projections) != 1 or before["in_flight_leaves"] or before["status"] != "running":
+    if before["in_flight_leaves"] or before["status"] != "running":
         raise ValueError("Uncommitted Autopilot work cannot be recovered as one original reservation batch")
-    _, step_sha = _address(next_sequence, steps[0].stem.rsplit("-", 1)[-1])
-    step = _read_step(control, next_sequence, step_sha, durable=True)
+    step, _ = _read_step(control, next_sequence, step_sha, durable=True)
+    if step != recorded:
+        raise ValueError("Uncommitted Autopilot reservation changed during recovery")
     projection_name = _projection_name(next_sequence, step["projection_sha256"])
-    if step["previous_sha256"] != head or step["change"] != "reservation" or projections[0].name != projection_name:
-        raise ValueError("Uncommitted Autopilot reservation does not follow its original head or projection")
     if run["state_sha256"] != before["state_sha256"]:
         raise ValueError("Autopilot state changed before the original reservation could be recovered")
     snapshot = _read_projection(control, next_sequence, step, durable=True)

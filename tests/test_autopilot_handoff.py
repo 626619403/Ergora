@@ -2162,7 +2162,7 @@ def test_owner_run_reservation_publication_cut_retains_original_and_stop(tmp_pat
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Original reservation recovery uses the Linux boot clock")
-@pytest.mark.parametrize("outcome", ["retry", "input-conflict", "native-conflict", "expired"])
+@pytest.mark.parametrize("outcome", ["retry", "input-conflict", "native-conflict", "projection-drift", "expired"])
 def test_owner_run_retries_only_the_unchanged_unsent_reservation(tmp_path, monkeypatch, capsys, outcome):
     state, _ = _make_project(tmp_path)
     prompt_log = _install_stub_backends(tmp_path, monkeypatch)
@@ -2219,6 +2219,17 @@ def test_owner_run_retries_only_the_unchanged_unsent_reservation(tmp_path, monke
             storage.mkdir(exist_ok=True)
             (storage / f"{attempt['agent_run_id']}.protocol").mkdir()
             error = "already has native Agent evidence"
+        elif outcome == "projection-drift":
+            read_pending = _owner_receipts.pending_reservation
+
+            def changed_cursor(selected_dir, selected_run):
+                pending = read_pending(selected_dir, selected_run)
+                assert pending is not None
+                pending.snapshot["cursor"] += 1
+                return pending
+
+            monkeypatch.setattr(_owner_receipts, "pending_reservation", changed_cursor)
+            error = "changes state outside its original leaf batch"
         else:
             monkeypatch.setattr(_dispatch, "measure_tick", lambda _clock: attempt["window_deadline"] + 1)
             error = "original Autopilot reservation deadline expired"
@@ -2260,3 +2271,49 @@ def test_owner_run_reader_retries_a_projection_retired_after_its_head_read(tmp_p
     assert recovered["checkpoints"]["root/probe/inventory"] == {"mode": "human", "when": "before"}
     assert _owner_receipts.current(control)[0] == previous_sequence + 1
     assert len(list(control.glob("projection-*.json"))) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Original owner publication uses a Linux clock")
+@pytest.mark.parametrize("cut", ["projection-only", "checkpoint"])
+def test_owner_run_resumes_from_committed_head_after_an_incomplete_transition(tmp_path, monkeypatch, capsys, cut):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+    run_id = admitted["run_id"]
+    run_dir, _ = _store.load_run_state(state, run_id)
+    control = run_dir / "owner-receipts"
+    start_sequence, start_sha, _ = _owner_receipts.current(control)
+    publish_original = _owner_receipts._publish_original
+
+    def checkpoint():
+        return engine.set_checkpoint(
+            state, run_id, "probe/inventory", mode="human", options=engine.CheckpointOptions(when="before"),
+        )
+
+    def fail_step(directory, name, body, limit):
+        if name.startswith("step-"):
+            raise OSError("interrupted owner transition")
+        publish_original(directory, name, body, limit)
+
+    def fail_head(*_args):
+        raise OSError("interrupted owner transition")
+
+    def advance():
+        return engine.advance_run(state, run_id)
+
+    with monkeypatch.context() as crash:
+        if cut == "projection-only":
+            crash.setattr(_owner_receipts, "_publish_original", fail_step)
+            action = advance
+        else:
+            crash.setattr(_owner_receipts, "_publish_head", fail_head)
+            action = checkpoint
+        with pytest.raises(OSError, match="interrupted owner transition"):
+            action()
+
+    assert _owner_receipts.current(control)[:2] == (start_sequence, start_sha)
+    assert not prompt_log.exists()
+    checkpoint()
+    assert _owner_receipts.current(control)[0] == start_sequence + 1
+    assert engine.advance_run(state, run_id)["pending_decision"]["short_node"] == "probe/inventory"
+    assert not prompt_log.exists()
