@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from fixtures.review_support import (
 
 import ergora.agents.backends as agent_backends
 import ergora.agents.invocation as agents
+import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.definitions.workflows as workflows
@@ -67,13 +69,56 @@ def test_review_hotspots_cli_reads_the_exact_packet(source, tmp_path, capsys):
     assert cli.main([*command, "0" * 64]) == 2
 
 
+def test_review_packet_scan_checks_at_most_two_directory_members(tmp_path, monkeypatch):
+    for name in ("packet.json", "extra", "another"):
+        (tmp_path / name).touch()
+    real_scan = os.scandir
+    seen = []
+
+    @contextmanager
+    def bounded_scan(directory):
+        with real_scan(directory) as entries:
+            def limited():
+                for index, entry in enumerate(entries):
+                    assert index < 2, "Packet membership check consumed a third entry"
+                    seen.append(entry.name)
+                    yield entry
+
+            yield limited()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(review_packets.os, "scandir", bounded_scan)
+        with pytest.raises(ValueError, match="exactly one ordinary packet.json"):
+            review_packets.read(tmp_path)
+    assert 1 <= len(seen) <= 2
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Replace the selected packet with a POSIX FIFO during open")
+def test_review_packet_reader_rejects_regular_file_replaced_by_fifo(tmp_path, monkeypatch):
+    packet = tmp_path / "packet.json"
+    packet.write_bytes(b"{}")
+    real_open = os.open
+
+    def replace_on_open(path, flags, *args, **kwargs):
+        if path == packet:
+            assert flags & os.O_NONBLOCK
+            packet.unlink()
+            os.mkfifo(packet)
+        return real_open(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", replace_on_open)
+        with pytest.raises(ValueError, match="regular file"):
+            review_packets.read(tmp_path)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Observe the real local process-group STOP on Linux")
 def test_review_hotspots_workflow_run_and_original_readback(source, restricted_input, tmp_path, monkeypatch, capsys):
     repository, _, options = source
     state, _, _ = restricted_input()
     packet = tmp_path / "packet"
     selected = review_packets.prepare(repository, destination=packet, **options)
-    request = {"directory": str(packet), "packet_sha256": selected["packet_sha256"]}
+    request = {"directory": str(packet) + "/.", "packet_sha256": selected["packet_sha256"]}
     original = (packet / "packet.json").read_bytes()
     assert cli.main(["run", "review", "hotspots", str(packet), "--sha256", selected["packet_sha256"]]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -105,11 +150,27 @@ def test_review_hotspots_workflow_run_and_original_readback(source, restricted_i
     assert not (state.root / "review-hotspots").exists()
     capsys.readouterr()
 
+    duplicate = {**draft, "id": "duplicate-hotspots", "inputs": ["request", "alias"],
+                 "nodes": [*draft["nodes"], {**draft["nodes"][0], "id": "again",
+                                            "inputs": {"request": {"input": "alias"}}}]}
+    workflows.revise(state, "structure-review", "1.0.0", base["digest"], duplicate, publish=True)
+    duplicate_manifest = tmp_path / "duplicate-manifest"
+    duplicate_frozen = workflows.prepare_manifest(state.root, duplicate["id"], duplicate["version"], grant, duplicate_manifest)
+    duplicates = tmp_path / "duplicates.json"
+    duplicates.write_text(json.dumps({"request": request, "alias": {**request, "directory": str(packet)}}), encoding="utf-8")
+    assert cli.main([*prefix, "workflow", "run", "demo", str(duplicate_manifest),
+                     "--manifest-digest", duplicate_frozen["digest"], "--max-prompt-bytes", "100000",
+                     "--inputs", str(duplicates), "--directory", str(blocked), *allow]) == 2
+    assert "only one instance" in capsys.readouterr().err
+    assert not blocked.exists() and not (state.root / "review-hotspots").exists()
+
     success = tmp_path / "success"
     assert cli.main([*dispatch, "--inputs", str(inputs), "--directory", str(success), *allow]) == 0
     run = json.loads(capsys.readouterr().out)
     assert run["outputs"]["report"] == report and not run["formal_execution_authorized"]
     assert not run["leaves"] and len(run["tool_runs"]) == 1
+    assert run["tool_runs"][0]["intent"]["directory"] == str(packet)
+    assert run["tool_runs"][0]["input_sha256"] == native_sources.sha(request)
 
     stopped = tmp_path / "stopped"
     original_popen = subprocess.Popen

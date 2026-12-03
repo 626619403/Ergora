@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions.bundles import parse_json, relative_path
-from ergora.storage.assets import is_link, publish_directory
+from ergora.storage.assets import is_link, publish_directory, read_regular_bytes
 from ergora.storage.git import GitMaterials, text_blob
 
 MAX_PACKET_BYTES = 10_000_000
@@ -205,15 +205,13 @@ def prepare(repository: Path, *, repository_id: str, base: str, head: str, requi
 def read(directory: Path, *, sha256: str | None = None) -> dict:
     """Verify complete material offline; does not authenticate its Git origin."""
     directory = directory.expanduser().absolute()
-    if is_link(directory) or not directory.is_dir() or {path.name for path in directory.iterdir()} != {"packet.json"}:
+    if is_link(directory) or not directory.is_dir():
         raise ValueError("Review directory must contain exactly one ordinary packet.json")
-    path = directory / "packet.json"
-    if is_link(path) or not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError("Review packet requires an ordinary file")
-    with path.open("rb") as stream:
-        encoded = stream.read(MAX_PACKET_BYTES + 1)
-    if len(encoded) > MAX_PACKET_BYTES:
-        raise ValueError("Complete review packet exceeds 10 MB")
+    with os.scandir(directory) as entries:
+        first = next(entries, None)
+        if first is None or first.name != "packet.json" or next(entries, None) is not None:
+            raise ValueError("Review directory must contain exactly one ordinary packet.json")
+    encoded = read_regular_bytes(directory / "packet.json", max_bytes=MAX_PACKET_BYTES)
     actual = hashlib.sha256(encoded).hexdigest()
     if sha256 is not None and sha256 != actual:
         raise ValueError("Review packet differs from expected SHA256")

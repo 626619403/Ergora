@@ -41,7 +41,7 @@ def main() -> None:
     sys.stdout.buffer.write((render(Path(sys.argv[1]), sha256=sys.argv[2]) + "\n").encode("utf-8"))
 
 
-def prepare(state, project, revision, request):
+def _selection(request):
     if (not isinstance(request, dict) or request.keys() != {"directory", "packet_sha256"}
             or not isinstance(request["directory"], str) or not isinstance(request["packet_sha256"], str)
             or re.fullmatch(r"[a-f0-9]{64}", request["packet_sha256"]) is None):
@@ -49,9 +49,17 @@ def prepare(state, project, revision, request):
     directory = Path(request["directory"])
     if not directory.is_absolute() or ".." in directory.parts:
         raise ValueError("Select an absolute review packet directory without traversal segments")
+    if sys.platform == "linux" and directory.anchor == "//":
+        directory = Path("/", *directory.parts[1:])
+    return {"directory": str(directory), "packet_sha256": request["packet_sha256"]}
+
+
+def prepare(state, project, revision, request):
+    selection = _selection(request)
+    directory = Path(selection["directory"])
     check_input_path(directory / "packet.json", directory)
-    material = packets.read(directory, sha256=request["packet_sha256"])
-    return {**request, "head": material["packet"]["repository"]["head"]}
+    material = packets.read(directory, sha256=selection["packet_sha256"])
+    return {**selection, "head": material["packet"]["repository"]["head"]}
 
 
 def _operation(state, operation_id):
@@ -96,7 +104,7 @@ def result(state, original):
 
 def observe(state, project, revision, request, intent, operation_id):
     operation = _operation(state, operation_id)
-    if request != {key: intent[key] for key in ("directory", "packet_sha256")}:
+    if _selection(request) != _selection({key: intent[key] for key in ("directory", "packet_sha256")}):
         raise ValueError("Saved hotspot intent differs from its original input")
     expected = _identity(project, revision, intent, operation_id)
     try:
