@@ -140,12 +140,19 @@ def test_pages_reassemble_exact_bytes_and_keep_complete_metadata(scoped):
 def test_standalone_scope_uses_verified_original_snapshot(scoped, tmp_path, monkeypatch, capsys):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
+    from mcp.types import CallToolResult, TextContent
 
     state, prepared, inline = scoped
     original = task_mcp.ResourceView.load(Path(inline["path"]), inline["sha256"])
     binary = next(uri for uri in original.contents if uri.endswith("/leaf.bin"))
     cross_block = {"path": binary, "offset": 65_530, "max_bytes": 20}
     expected = original.read(**cross_block)
+
+    def decode_text_result(result: CallToolResult) -> dict:
+        assert not result.is_error
+        block, = result.content
+        assert isinstance(block, TextContent)
+        return json.loads(block.text)
 
     async def read_native(config, stderr):
         async with (
@@ -156,19 +163,17 @@ def test_standalone_scope_uses_verified_original_snapshot(scoped, tmp_path, monk
             tools = await session.list_tools()
             assert sorted(tool.name for tool in tools.tools) == ["list", "read"]
             listing = await session.call_tool("list", {})
-            assert not listing.is_error
-            assert json.loads(listing.content[0].text) == original.list()
+            assert decode_text_result(listing) == original.list()
             assert (await session.call_tool("read", {"path": "workspace/README.md"})).is_error
             ranged = await session.call_tool("read", cross_block)
-            assert not ranged.is_error and json.loads(ranged.content[0].text) == expected
+            assert decode_text_result(ranged) == expected
             for entry in original.list()["files"]:
                 if entry["inlined_in_prompt"]:
                     continue
                 uri, offset = entry["uri"], 0
                 while offset is not None:
                     result = await session.call_tool("read", {"path": uri, "offset": offset})
-                    assert not result.is_error
-                    page = json.loads(result.content[0].text)
+                    page = decode_text_result(result)
                     assert page == original.read(uri, offset)
                     offset = page["next_offset"]
 
