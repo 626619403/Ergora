@@ -4,14 +4,20 @@ import sys
 from copy import deepcopy
 
 import pytest
+from jsonschema import Draft7Validator, Draft202012Validator, validators
+from jsonschema.exceptions import SchemaError
+from referencing import Registry, Resource
 
 import ergora.agents.invocation as agents
 import ergora.configuration.bindings as bindings
 import ergora.configuration.projects as projects
 import ergora.improvement.evaluation as evaluation
+import ergora.training.search as training_search
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.storage.state import State
+
+_DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 
 
 def test_shipped_schemas_are_valid_and_validation_does_not_supply_defaults():
@@ -23,6 +29,203 @@ def test_shipped_schemas_are_valid_and_validation_does_not_supply_defaults():
     before = deepcopy(binding)
     bindings.validate_binding("implementer", binding)
     assert binding == before and "step_limit" not in binding
+
+
+@pytest.mark.parametrize(
+    "pattern,matching,nonmatching",
+    [
+        (r"^[a-zA-Z0-9._-]+$", "run-1", "run-1\n"),
+        (r"^(a|b)$", "b", "b\n"),
+        (r"a$|^b", "b\n", "a\n"),
+        (r"cost\$", "a cost$ remains\n", "cost\n"),
+        (r"^\\$", "\\", "\\\n"),
+        (r"^\\\$$", "\\$", "\\$\n"),
+        (r"^[$]$", "$", "$\n"),
+        (r"^[\]$]+$", "]$", "]$\n"),
+        (r"^[^]$]+$", "abc", "a$b"),
+        (r"^[]$]+$", "]$", "]$\n"),
+        (r"^[\\$]+$", "\\$", "\\$\n"),
+        (r"(?m)^float32$", "header\nfloat32\n", "float32x\n"),
+        (r"(?m:^a$)\nb$", "a\nb", "a\nb\n"),
+        (r"(?m)^(?-m:a$)|^b$", "b\n", "a\n"),
+        ("(?x)^float32 # [ $\n$ # ]", "float32", "float32\n"),
+        ("(?x:^float32 # [ $\n)$", "float32", "float32\n"),
+        (r"(?x)^(?-x:#)[$#]\#$", "#$#", "#$#\n"),
+        (r"^(?# [ $)float32$", "float32", "float32\n"),
+    ],
+)
+def test_pattern_uses_ecma_end_anchor(pattern: str, matching: str, nonmatching: str):
+    schema = {"pattern": pattern}
+    validator = contracts.StrictValidator(schema)
+    assert validator.is_valid(matching)
+    assert validator.is_valid(42)
+    error, = validator.iter_errors(nonmatching)
+    assert error.message == f"{nonmatching!r} does not match {pattern!r}"
+    assert error.schema == schema == {"pattern": pattern}
+    assert error.validator_value == pattern
+
+
+def test_schema_rejects_non_string_pattern():
+    with pytest.raises(SchemaError):
+        contracts.StrictValidator.check_schema({"pattern": 42})
+
+
+@pytest.mark.parametrize("dialect", [_DRAFT_2020_12, _DRAFT_2020_12.replace("https:", "http:")])
+def test_nested_2020_12_schema_keeps_strict_validation(dialect: str):
+    schema = {"properties": {"config": {"$schema": dialect, "properties": {
+        "precision": {"pattern": "^float32$"}, "size": {"type": "number"},
+    }}}}
+    validator = contracts.StrictValidator(schema)
+    assert validator.is_valid({"config": {"precision": "float32", "size": 32}})
+    for key, value, expected_keyword in [("precision", "float32\n", "pattern"), ("size", float("inf"), "type")]:
+        error, = validator.iter_errors({"config": {key: value}})
+        assert list(error.path) == ["config", key]
+        assert error.validator == expected_keyword
+
+
+@pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef"])
+def test_external_2020_12_reference_keeps_strict_validation(keyword: str):
+    uri = "https://example.com/config"
+    target = {"$schema": _DRAFT_2020_12, "$id": uri, "$dynamicAnchor": "config", "properties": {
+        "precision": {"pattern": "^float32$"}, "size": {"type": "number"},
+    }}
+    registry = Registry().with_resource(uri, Resource.from_contents(target))
+    ref = uri if keyword == "$ref" else f"{uri}#config"
+    validator = contracts.StrictValidator({keyword: ref}, registry=registry)
+    assert validator.is_valid({"precision": "float32", "size": 32})
+    errors = list(validator.iter_errors({"precision": "float32\n", "size": float("inf")}))
+    assert {tuple(error.path): error.validator for error in errors} == {
+        ("precision",): "pattern", ("size",): "type",
+    }
+
+
+def test_strict_validator_preserves_other_dialects_and_stock_lookup():
+    schema = {"properties": {"value": {"$schema": Draft7Validator.META_SCHEMA["$id"], "type": "integer"}}}
+    assert contracts.StrictValidator(schema).is_valid({"value": 1.0})
+    assert validators.validator_for({"$schema": _DRAFT_2020_12}) is Draft202012Validator
+
+
+def test_training_search_rejects_final_newline_in_explicit_2020_12_subschema(search_request):
+    config = search_request["configuration"]
+    config["schema"]["properties"]["precision"] = {"$schema": _DRAFT_2020_12, "pattern": "^float32$"}
+    training_search._request(search_request)
+    config["template"]["precision"] = "float32\n"
+    with pytest.raises(ValueError, match=r"Complete candidate configuration at /precision: .* does not match"):
+        training_search._request(search_request)
+
+
+def test_pattern_properties_uses_ecma_end_anchor():
+    pattern = "^key$"
+    validator = contracts.StrictValidator({"patternProperties": {pattern: {"type": "integer"}}})
+    assert validator.is_valid({"key": 1, "key\n": "unmatched"})
+    error, = validator.iter_errors({"key": "wrong type"})
+    assert list(error.path) == ["key"]
+    assert list(error.schema_path) == ["patternProperties", pattern, "type"]
+
+
+@pytest.mark.parametrize("keyword", ["additionalProperties", "unevaluatedProperties"])
+def test_closed_properties_use_ecma_end_anchor(keyword: str):
+    pattern = "^key$"
+    schema = {"properties": {"fixed": True}, "patternProperties": {pattern: True}, keyword: False}
+    validator = contracts.StrictValidator(schema)
+    assert validator.is_valid({"key": 1, "fixed": None})
+    error, = validator.iter_errors({"key\n": 1})
+    assert error.validator == keyword
+    assert repr("key\n") in error.message
+    assert error.schema == schema
+    if keyword == "additionalProperties":
+        assert repr(pattern) in error.message
+
+
+@pytest.mark.parametrize("keyword", ["additionalProperties", "unevaluatedProperties"])
+def test_unmatched_properties_use_the_applicable_value_schema(keyword: str):
+    schema = {"patternProperties": {"^key$": {"type": "integer"}}, keyword: {"type": "boolean"}}
+    validator = contracts.StrictValidator(schema)
+    assert validator.is_valid({"key": 1, "key\n": True})
+    assert not validator.is_valid({"key": 1, "key\n": 2})
+    assert not validator.is_valid({"key": True})
+
+
+def test_unevaluated_properties_reports_each_invalid_key_once():
+    schema = {"unevaluatedProperties": {"required": ["first", "second"]}}
+    error, = contracts.StrictValidator(schema).iter_errors({"extra": {}})
+    assert error.validator == "unevaluatedProperties"
+    assert error.message == (
+        "Unevaluated properties are not valid under the given schema ('extra' was unevaluated and invalid)"
+    )
+
+
+def test_additional_properties_skips_explicit_and_pattern_matches():
+    schema = {
+        "properties": {"fixed": True},
+        "patternProperties": {"^key$": True},
+        "additionalProperties": {"$ref": "#/$defs/unused"},
+        "unevaluatedProperties": False,
+    }
+    assert contracts.StrictValidator(schema).is_valid({"fixed": 1, "key": 2})
+
+
+def test_ambiguous_one_of_leaves_properties_unevaluated():
+    schema = {"oneOf": [{"properties": {"first": True}}, {"properties": {"second": True}}],
+              "unevaluatedProperties": False}
+    errors = list(contracts.StrictValidator(schema).iter_errors({"first": 1, "second": 2}))
+    assert [error.validator for error in errors] == ["oneOf", "unevaluatedProperties"]
+    assert errors[1].message == "Unevaluated properties are not allowed ('first', 'second' were unexpected)"
+
+
+def test_referenced_unevaluated_properties_annotates_valid_keys():
+    schema = {"$defs": {"child": {"unevaluatedProperties": {"type": "integer"}}},
+              "$ref": "#/$defs/child", "unevaluatedProperties": False}
+    assert contracts.StrictValidator(schema).is_valid({"extra": 1})
+
+
+@pytest.mark.parametrize("applicator", ["allOf", "if"])
+def test_unevaluated_properties_resolve_refs_in_nested_id_scope(applicator: str):
+    branch = {"$id": "profiles/branch", "$ref": "fields"}
+    schema = {
+        "$id": "https://example.com/root",
+        "$defs": {"fields": {"$id": "profiles/fields", "patternProperties": {"^key$": True}}},
+        applicator: [branch] if applicator == "allOf" else branch,
+        "unevaluatedProperties": False,
+    }
+    validator = contracts.StrictValidator(schema)
+    assert validator.is_valid({"key": 1})
+    error, = validator.iter_errors({"key\n": 1})
+    assert error.validator == "unevaluatedProperties"
+
+
+@pytest.mark.parametrize(("keyword", "ref"), [("$ref", "#"), ("$dynamicRef", "#node")])
+def test_unevaluated_properties_stops_at_reference_cycles(keyword: str, ref: str):
+    schema = {"unevaluatedProperties": False, "$dynamicAnchor": "node", keyword: ref}
+    # Read the unevaluatedProperties result before jsonschema applies the reference itself.
+    error = next(contracts.StrictValidator(schema).iter_errors({"extra": 1}))
+    assert error.validator == "unevaluatedProperties"
+    assert error.message == "Unevaluated properties are not allowed ('extra' was unexpected)"
+
+
+def test_empty_pattern_counts_as_a_match_in_a_closed_object():
+    schema = {"patternProperties": {"": True}, "additionalProperties": False}
+    assert contracts.StrictValidator(schema).is_valid({"key\n": 1})
+
+
+@pytest.mark.parametrize("applicator", ["allOf", "anyOf", "oneOf", "dependentSchemas", "then", "else", "$ref", "$dynamicRef"])
+def test_unevaluated_properties_uses_ecma_end_anchor_in_applicators(applicator: str):
+    matching = {"patternProperties": {"^key$": True}}
+    applications = {
+        "allOf": {"allOf": [matching]},
+        "anyOf": {"anyOf": [matching, {"required": ["other"]}]},
+        "oneOf": {"oneOf": [matching, {"required": ["other"]}]},
+        "dependentSchemas": {"dependentSchemas": {"tag": matching}},
+        "then": {"if": {"required": ["tag"]}, "then": matching},
+        "else": {"if": {"required": ["other"]}, "else": matching},
+        "$ref": {"$defs": {"match": matching}, "$ref": "#/$defs/match"},
+        "$dynamicRef": {"$defs": {"match": {"$dynamicAnchor": "match", **matching}}, "$dynamicRef": "#match"},
+    }
+    schema = {"properties": {"tag": True}, "unevaluatedProperties": False, **applications[applicator]}
+    validator = contracts.StrictValidator(schema)
+    assert validator.is_valid({"tag": True, "key": 1})
+    error, = validator.iter_errors({"tag": True, "key\n": 1})
+    assert error.validator == "unevaluatedProperties"
 
 
 @pytest.mark.parametrize("value,accepted", [(1, True), (1000, True), (1.0, False), (True, False), (0, False),
