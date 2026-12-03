@@ -981,7 +981,9 @@ def list_runs(state: State, *, project_id: str | None = None) -> list[dict[str, 
         if RUN_ID_RE.fullmatch(child.name) is None:
             continue
         try:
-            if not child.is_dir() or is_link(child) or not (child / "state.json").exists():
+            if not child.is_dir() or is_link(child):
+                continue
+            if not (child / "state.json").exists() and not _owner_receipts.has_committed_head(child):
                 continue
             _, run = _store.load_run_state(state, child.name)
         except (OSError, ValueError):

@@ -1903,6 +1903,7 @@ def test_owner_run_reconciles_original_result_and_stops_after_clock_domain_chang
     assert inspect["node_states"][ticket.leaf["path"]]["status"] == "completed"
     assert inspect["node_states"][ticket.leaf["path"]]["last_run_id"] == ticket.agent_run_id
     assert prompt_log.read_bytes() == before
+    (run_dir / "owner-receipts" / ".pending-directory").mkdir()
     assert engine.stop_run(state, run_id)["status"] == "stopped"
 
 
@@ -2057,6 +2058,10 @@ def test_owner_run_binds_retained_revision_and_acceptance_after_projection_failu
     assert retained in receipts[-1]["original"]["selected"]
     assert all("snapshot" not in step for step in receipts)
     assert len(list(control.glob("projection-*.json"))) == 1
+
+    stop_before_view.unlink()
+    assert [item["run_id"] for item in engine.list_runs(state)] == [run_id]
+    assert engine.read_run_events(state, run_id)["events"]
 
     # A stale view and an unavailable progress journal do not change the committed selection.
     stop_before_view.write_bytes(previous_view)

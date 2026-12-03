@@ -13,7 +13,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from ergora.autopilot import profiles
+from ergora.autopilot import _owner_receipts, profiles
 from ergora.autopilot._types import (
     DEFAULT_EVENT_READ_LIMIT,
     MAX_EVENT_LINE_BYTES,
@@ -299,7 +299,7 @@ def read_run_events(
     runs_dir = profiles.ensure_safe_dir(root / "runs", create=False, label="Autopilot runs")
     run_dir = profiles.ensure_safe_dir(runs_dir / run_id, create=False, label="Autopilot run")
     state_path = run_dir / "state.json"
-    if not state_path.exists() and not state_path.is_symlink():
+    if not state_path.exists() and not state_path.is_symlink() and not _owner_receipts.has_committed_head(run_dir):
         raise ValueError(f"Unknown Autopilot run: {run_id}")
     recent = after_seq == 0
     selected: deque[dict[str, Any]] = deque(maxlen=limit)

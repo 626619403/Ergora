@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,9 +18,11 @@ from ergora.runtime import budget_clock
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
+    check_input_path,
     fsync_directory,
     is_link,
     parse_json,
+    read_regular_bytes,
     write_atomic_bytes,
 )
 
@@ -50,7 +53,15 @@ def directory(run_dir: Path) -> Path | None:
         return None
     if not selected.is_dir():
         raise ValueError("Autopilot owner receipts require an ordinary control directory")
-    return selected
+    return check_input_path(selected, run_dir)
+
+
+def has_committed_head(run_dir: Path) -> bool:
+    control = directory(run_dir)
+    if control is None or not (control / _HEAD).exists():
+        return False
+    _read_head(control)
+    return True
 
 
 def clock_domain() -> dict[str, Any]:
@@ -75,6 +86,7 @@ def clock_domain() -> dict[str, Any]:
 
 def admission_clock(home: Path) -> dict[str, Any]:
     clock = clock_domain()
+    check_input_path(home / "autopilot", home)
     for directory in (home, home / "autopilot", home / "autopilot" / "runs"):
         try:
             info = directory.lstat()
@@ -109,8 +121,18 @@ def _projection_name(sequence: int, digest: str) -> str:
     return f"projection-{sequence:08d}-{digest}.json"
 
 
+def _read_bytes(control: Path, name: str, limit: int, *, durable: bool = False) -> bytes:
+    path = control / name
+    if durable:
+        if sys.platform != "linux":
+            raise ValueError("Durable owner reservation confirmation requires Linux")
+        check_input_path(path, control)
+        return artifact(control, name, limit, confirm_durable=True)
+    return read_regular_bytes(path, max_bytes=limit, reject_symlink_ancestors=True)
+
+
 def _read(control: Path, name: str, limit: int, *, durable: bool = False) -> tuple[bytes, dict[str, Any]]:
-    raw = artifact(control, name, limit, confirm_durable=durable)
+    raw = _read_bytes(control, name, limit, durable=durable)
     value = parse_json(raw.decode("utf-8"), "Autopilot owner receipt", finite=True, bounded=True)
     if not isinstance(value, dict):
         raise ValueError("Invalid Autopilot owner receipt")
@@ -251,7 +273,7 @@ def _publish_original(control: Path, name: str, data: bytes, limit: int) -> None
     try:
         write_atomic_bytes(control / name, data, exclusive=True)
     except FileExistsError:
-        if artifact(control, name, limit, confirm_durable=True) != data:
+        if _read_bytes(control, name, limit, durable=True) != data:
             raise ValueError("Uncommitted Autopilot owner file differs from its original bytes") from None
 
 
@@ -272,10 +294,13 @@ def _retire_projections(control: Path, keep: str | None) -> None:
     for path in control.iterdir():
         # Interrupted atomic publication can also leave its staging link behind.
         if path.name != keep and (_PROJECTION_NAME.fullmatch(path.name) or path.name.startswith(".pending-")):
-            path.unlink()
-            retired = True
+            with suppress(FileNotFoundError, IsADirectoryError, PermissionError):
+                path.unlink()
+                retired = True
     if retired:
-        fsync_directory(control)
+        # Retirement can be retried. A published head cannot depend on dropping old projections.
+        with suppress(OSError):
+            fsync_directory(control)
 
 
 def commit(control: Path, snapshot: dict[str, Any], *, opening: bool = False) -> None:
