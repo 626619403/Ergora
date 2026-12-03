@@ -405,7 +405,7 @@ def stamp(event):
 
 stamp('started')
 if 'wait_for' in task:
-    end = time.monotonic() + 15
+    end = time.monotonic() + 30
     while not (witnesses / task['wait_for']).exists():
         if time.monotonic() >= end:
             sys.exit(8)
@@ -467,7 +467,7 @@ stamp('finished')
             if case == 'reservation-failure':
                 inputs['a']['trigger'] = 'failure'
         receipt = run_graph(state, 'demo', manifest, selected['digest'], inputs, directory, 50_000,
-                            5 if case == 'timed_out' else setup_timeout,
+                            (12 if os.name == 'nt' else 5) if case == 'timed_out' else setup_timeout,
                             stop_requested=lambda: (witnesses/'stop').exists())
         assert receipt == json.loads((directory/'run.json').read_bytes())
         assert len({leaf['run_id'] for leaf in receipt['leaves']}) == len(receipt['leaves'])

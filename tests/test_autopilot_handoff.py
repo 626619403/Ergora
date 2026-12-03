@@ -2714,6 +2714,7 @@ def test_owner_partial_revision_requires_an_original_target_reservation():
         _owner_receipts._original_reservations([revision], leaves)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends")
 def test_owner_handoff_rejects_an_automatic_acceptance_source(tmp_path, monkeypatch):
     state, _ = _make_project(tmp_path)
     _install_stub_backends(tmp_path, monkeypatch)
