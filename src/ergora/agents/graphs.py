@@ -17,7 +17,7 @@ from pathlib import Path
 from sqlite3 import Error as StateError
 from threading import Event
 
-from ergora.agents import backends, invocation, native_sources, runs
+from ergora.agents import backends, invocation, native_sources, runs, workflow_tools
 from ergora.agents import packaging_consultation as packaging
 from ergora.configuration import catalog as components
 from ergora.configuration import routing as model_routing
@@ -25,7 +25,6 @@ from ergora.configuration import validation as contracts
 from ergora.definitions import agents, bundles, workflows
 from ergora.definitions.graph_contracts import RouteBlocked, fixed_check_review
 from ergora.development import native as development_native
-from ergora.improvement import kernel
 from ergora.runtime import action_observations, budget_clock
 from ergora.storage.assets import is_link, publish_directory, write_atomic_bytes
 from ergora.storage.state import State, file_lock, resolve_home
@@ -44,7 +43,6 @@ _ROUTE_ACTIONS = ('follow-up', 'finish', 'select')
 _FIXED_READ_ATTEMPT = 'verification-attempt.json'
 _FIXED_READ_COMPLETE = 'verification-complete.json'
 _FIXED_OUTPUT_DIGESTS = ('receipt_sha256', 'fixed_results_sha256')
-_TOOL_ACTIONS = {'kernel.generate': (kernel.candidate_request, kernel.run_candidate, kernel.candidate_output, kernel.observe_candidate)}
 
 
 @dataclass(frozen=True)
@@ -1436,7 +1434,7 @@ class _GraphRun:
     def run_tool(self, node):
         path = node['path']
         binding = self.receipt['tool_bindings'][path]
-        _, execute, output, _ = _TOOL_ACTIONS[node['capability']]
+        tool = workflow_tools.resolve(node['capability'])
         remaining = self.deadline - time.monotonic()
         if remaining < 1:
             raise TimeoutError('Workflow budget exhausted before tool dispatch')
@@ -1444,12 +1442,12 @@ class _GraphRun:
         self.receipt.setdefault('tool_runs', []).append(record)
         self.save()
         self.check_active()
-        run = execute(self.state, self.project['id'], self.project['revision'], binding['intent'], record['operation_id'], remaining,
-                      lambda: self.operation_stop() or time.monotonic() >= self.deadline)
+        run = tool.run(self.state, self.project['id'], self.project['revision'], binding['intent'], record['operation_id'], remaining,
+                       lambda: self.operation_stop() or time.monotonic() >= self.deadline)
         record['status'] = run['status']
         self.save()
         self.check_active()
-        result = output(self.state, run)
+        result = tool.result(self.state, run)
         record['result_sha256'] = native_sources.sha(result)
         self.completed[path] = {'result': result}
 
@@ -1703,29 +1701,30 @@ def _root_input_port(node, nodes, port):
 
 
 def admit_tools(state, project, composition, inputs, allowed_tools):
-    """Bind each capability to one operator-selected native run before dispatch."""
+    """Bind each capability to its operator-selected source before dispatch."""
     nodes = {item['path']: item for item in composition['instances']}
-    bindings, campaigns = {}, set()
+    bindings, selections = {}, set()
     for path, node in nodes.items():
         if node['kind'] != 'tool':
             continue
         capability = node['capability']
-        if capability not in _TOOL_ACTIONS:
-            raise RouteBlocked(path, f'Unknown workflow tool capability: {capability}')
+        try:
+            tool = workflow_tools.resolve(capability)
+        except ValueError as error:
+            raise RouteBlocked(path, str(error)) from error
         if capability not in allowed_tools:
             raise RouteBlocked(path, f'Confirm tool execution with --allow-tool {capability}')
         port = _root_input_port(node, nodes, 'request')
         if port is None:
             raise RouteBlocked(path, 'Tool request must come from a selected root input')
-        prepare, _, _, _ = _TOOL_ACTIONS[capability]
         try:
-            intent = prepare(state, project['id'], project['revision'], inputs[port])
+            intent = tool.prepare(state, project['id'], project['revision'], inputs[port])
         except (OSError, ValueError) as error:
             raise RouteBlocked(path, str(error)) from error
-        identity = native_sources.sha(intent)
-        if identity in campaigns:
-            raise RouteBlocked(path, 'A native campaign can supply only one tool instance per workflow')
-        campaigns.add(identity)
+        identity = (capability, native_sources.sha(intent))
+        if identity in selections:
+            raise RouteBlocked(path, 'An original tool selection can supply only one instance per workflow')
+        selections.add(identity)
         bindings[path] = {'capability': capability, 'intent': intent, 'input_sha256': native_sources.sha(inputs[port])}
     return bindings
 
@@ -2639,8 +2638,7 @@ def _tool_observations(state, project, receipt, nodes):
         seen.add(path)
         node = by_path[path]
         capability = node['capability']
-        if capability not in _TOOL_ACTIONS:
-            raise ValueError(f'Unknown saved workflow tool capability: {capability}')
+        tool = workflow_tools.resolve(capability)
         port = _root_input_port(node, by_path, 'request')
         intent, operation_id = attempt.get('intent'), attempt.get('operation_id')
         if (port is None or not isinstance(intent, dict) or not isinstance(operation_id, str)
@@ -2649,12 +2647,11 @@ def _tool_observations(state, project, receipt, nodes):
                                       'input_sha256': native_sources.sha(receipt['inputs'][port])}
                 or attempt.get('input_sha256') != bindings[path]['input_sha256']):
             raise ValueError('Saved tool attempt differs from its original selection')
-        _, _, _, read = _TOOL_ACTIONS[capability]
-        original = read(state, project, receipt['project_revision'], receipt['inputs'][port], intent, operation_id)
-        candidate = original.pop('result', None)
+        original = tool.observe(state, project, receipt['project_revision'], receipt['inputs'][port], intent, operation_id)
+        result = original.pop('result', None)
         digest = attempt.get('result_sha256')
-        if candidate is not None:
-            original['candidate_evidence'] = {'status': 'corroborated' if native_sources.sha(candidate) == digest else 'mismatch'}
+        if result is not None:
+            original[tool.observation_field] = {'status': 'corroborated' if native_sources.sha(result) == digest else 'mismatch'}
         if receipt['status'] == 'succeeded' and (not digest or original['native_status'] != attempt.get('status')):
             raise ValueError('Successful workflow differs from the original terminal tool receipt')
         observed.append({**attempt, **original})

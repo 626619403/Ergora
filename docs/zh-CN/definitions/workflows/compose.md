@@ -53,6 +53,8 @@ ergora workflow run my-project ./complete-manifest --manifest-digest MANIFEST_DI
 
 在所选目录读取 `run.json` 可查看原 manifest、输入、已尝试 Agent run ID 与具名输出。用 `ergora run graph leaf` 读取每个原叶，包括失败或中断图中已完成的叶。整图最多保留 8 MiB 完整校验过的叶结果，最终输出上限也为 8 MiB；超过任一上限会使图失败，同时保留原叶记录。`ergora workflow run` 要求尚未使用的新目录；失败、取消或超时的图返回非零退出码。
 
+在图中读取 Python 评审热点时，声明能力为 `review.hotspots` 的 `tool` 节点，将其 `request` 端口绑定到根输入，并传入 `ergora run review prepare` 返回的绝对 `directory` 与 `packet_sha256`。启动 `workflow run` 时传入 `--allow-tool review.hotspots`。`result` 端口返回与 `ergora run review hotspots` 相同的有界报告，`authority_effect` 为 `none`。评审包移走后仍可用 `ergora run graph inspect` 核对原始已保存报告。工具节点走未启用 `--recoverable` 的独立图路径。 [ForgeKernel 能力](../../agents/forgekernel.md#在工作流中生成候选)
+
 ### 在声明的分支失败后继续独立工作
 
 仅使用 Agent、子工作流与 all-join 且不含 FlowMap 门控的独立 Workflow 根可包含以下声明。示例中根有直接 Agent `dependency`，以及依赖它的 all-join 输出 `review`；其余根输出 `structure` 为必需项。

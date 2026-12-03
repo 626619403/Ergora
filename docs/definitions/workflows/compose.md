@@ -53,6 +53,8 @@ The graph coordinator records each original Agent attempt and run ID in `run.jso
 
 Read `run.json` in the selected directory for the original manifest, inputs, attempted Agent run IDs and named outputs. Use `ergora run graph leaf` to read each original leaf, including completed leaves from a failed or interrupted graph. The graph retains up to 8 MiB of complete verified leaf results and caps its final output at 8 MiB. Exceeding either limit fails the graph with the original leaf records available. `ergora workflow run` takes an unused directory. A failed, cancelled or timed-out graph returns a nonzero exit code.
 
+To include the advisory Python hotspot report, declare a `tool` node with capability `review.hotspots` and bind its `request` port to a root input. Use the absolute directory and `packet_sha256` returned by `ergora run review prepare`. Pass `--allow-tool review.hotspots` to `workflow run`. The `result` port supplies the same bounded report as `ergora run review hotspots`. The report carries `authority_effect: none`. Use `ergora run graph inspect` to corroborate the original saved report, including when the packet has moved. Tool nodes require the standalone route without `--recoverable`. [ForgeKernel capability](../../agents/forgekernel.md#use-the-generator-in-a-workflow)
+
 ### Continue independent work after a declared failure
 
 A standalone Workflow root can include the following declaration when its graph uses only Agents, Workflows and all-joins without a FlowMap gate. In this example the root has a direct Agent named `dependency` and an existing `review` output from an all-join depending on it. The remaining root output `structure` is required.

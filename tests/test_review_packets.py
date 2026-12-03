@@ -5,6 +5,7 @@ import json
 import os
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +65,90 @@ def test_review_hotspots_cli_reads_the_exact_packet(source, tmp_path, capsys):
                for item in report["hotspots"])
     assert (packet / "packet.json").read_bytes() == original
     assert cli.main([*command, "0" * 64]) == 2
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Observe the real local process-group STOP on Linux")
+def test_review_hotspots_workflow_run_and_original_readback(source, restricted_input, tmp_path, monkeypatch, capsys):
+    repository, _, options = source
+    state, _, _ = restricted_input()
+    packet = tmp_path / "packet"
+    selected = review_packets.prepare(repository, destination=packet, **options)
+    request = {"directory": str(packet), "packet_sha256": selected["packet_sha256"]}
+    original = (packet / "packet.json").read_bytes()
+    assert cli.main(["run", "review", "hotspots", str(packet), "--sha256", selected["packet_sha256"]]) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    base = workflows.get(state, "structure-review", "1.0.0")
+    draft = {**base["definition"], "id": "hotspot-review", "inputs": ["request"],
+             "outputs": {"report": {"node": "hotspots", "output": "result"}},
+             "nodes": [{"id": "hotspots", "operation": "tool", "capability": "review.hotspots",
+                        "depends_on": [], "inputs": {"request": {"input": "request"}}}]}
+    workflows.revise(state, "structure-review", "1.0.0", base["digest"], draft, publish=True)
+    grant = {"schema_version": 1, "permissions": draft["permissions"], "limits": draft["limits"]}
+    manifest = tmp_path / "manifest"
+    frozen = workflows.prepare_manifest(state.root, draft["id"], draft["version"], grant, manifest)
+    prefix = ["--home", str(state.root)]
+    assert cli.main([*prefix, "tools", "show", "review-hotspots"]) == 0
+    catalog = json.loads(capsys.readouterr().out)
+    assert catalog["installed"] is True and catalog["workflow_nodes"][0]["capability"] == "review.hotspots"
+    inputs = tmp_path / "inputs.json"
+    invalid = tmp_path / "invalid.json"
+    inputs.write_text(json.dumps({"request": request}), encoding="utf-8")
+    invalid.write_text(json.dumps({"request": {**request, "packet_sha256": "0" * 64}}), encoding="utf-8")
+    dispatch = [*prefix, "workflow", "run", "demo", str(manifest), "--manifest-digest", frozen["digest"],
+                "--max-prompt-bytes", "100000"]
+    allow = ["--allow-tool", "review.hotspots"]
+    blocked = tmp_path / "blocked"
+    for path, extra in ((inputs, []), (invalid, allow), (inputs, [*allow, "--recoverable"])):
+        assert cli.main([*dispatch, "--inputs", str(path), "--directory", str(blocked), *extra]) == 2
+        assert not blocked.exists()
+    assert not (state.root / "review-hotspots").exists()
+    capsys.readouterr()
+
+    success = tmp_path / "success"
+    assert cli.main([*dispatch, "--inputs", str(inputs), "--directory", str(success), *allow]) == 0
+    run = json.loads(capsys.readouterr().out)
+    assert run["outputs"]["report"] == report and not run["formal_execution_authorized"]
+    assert not run["leaves"] and len(run["tool_runs"]) == 1
+
+    stopped = tmp_path / "stopped"
+    original_popen = subprocess.Popen
+    children = []
+
+    def stop_started_report(argv, *args, **kwargs):
+        attempt = json.loads((stopped / "run.json").read_bytes())["tool_runs"][0]
+        assert attempt["status"] == "attempted"
+        assert (state.root / "review-hotspots" / attempt["operation_id"] / "intent.json").is_file()
+        child = original_popen(argv, *args, **kwargs)
+        children.append(child)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return child
+
+    with monkeypatch.context() as patch:
+        patch.setattr(processes.subprocess, "Popen", stop_started_report)
+        assert cli.main([*dispatch, "--inputs", str(inputs), "--directory", str(stopped), *allow]) == 1
+    cancelled = json.loads(capsys.readouterr().out)
+    assert cancelled["status"] == "cancelled" and "outputs" not in cancelled
+    assert len(children) == 1 and children[0].returncode is not None
+    assert (packet / "packet.json").read_bytes() == original
+
+    # Cold observation uses the original report even with the selected packet offline.
+    (packet / "packet.json").unlink()
+    for target in (success, stopped):
+        assert cli.main([*prefix, "run", "graph", "inspect", "demo", str(target),
+                         "--manifest-digest", frozen["digest"]]) == 0
+        observed = json.loads(capsys.readouterr().out)["tool_runs"][0]
+        if target == success:
+            assert observed["result_evidence"] == {"status": "corroborated"}
+        else:
+            assert observed["native_status"] == "cancelled"
+    assert len(list((state.root / "review-hotspots").iterdir())) == 2
+    operation = state.root / "review-hotspots" / run["tool_runs"][0]["operation_id"]
+    (operation / "process" / "stdout.txt").write_text("{}", encoding="utf-8")
+    assert cli.main([*prefix, "run", "graph", "inspect", "demo", str(success),
+                     "--manifest-digest", frozen["digest"]]) == 0
+    changed = json.loads(capsys.readouterr().out)["tool_runs"][0]["result_evidence"]
+    assert changed["status"] == "unavailable" and "saved digest" in changed["reason"]
 
 
 @pytest.mark.parametrize("domain", ["pretraining", "posttraining"])

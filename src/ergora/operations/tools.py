@@ -19,6 +19,7 @@ import ergora.agents.invocation as agents
 import ergora.configuration.projects as projects
 import ergora.improvement.kernel as kernel
 import ergora.issues.backends as issue_backends
+from ergora.agents import workflow_tools
 from ergora.configuration import catalog as components
 from ergora.runtime import processes
 from ergora.storage.state import State
@@ -30,12 +31,21 @@ def installation_profiles() -> dict:
 
 def describe(tool: str) -> dict:
     if tool not in components.COMPONENTS:
-        raise ValueError(f"Unknown tool: {tool}")
+        nodes = workflow_tools.catalog_nodes().get(tool)
+        if nodes is None:
+            raise ValueError(f"Unknown tool: {tool}")
+        return _standalone_tool_entry(tool, nodes)
     return {"tool": tool, **deepcopy(components.COMPONENTS[tool])}
+
+
+def _standalone_tool_entry(tool: str, nodes: list[dict]) -> dict:
+    return {"tool": tool, "installed": True, "supported": True, "authentication": "not_applicable",
+            "operations": [node["capability"] for node in nodes], "workflow_nodes": nodes}
 
 
 def catalog() -> dict:
     result = {}
+    workflow_nodes = workflow_tools.catalog_nodes()
     for layer, choices in components.CATALOG.items():
         result[layer] = []
         for tool in choices:
@@ -61,11 +71,13 @@ def catalog() -> dict:
                      "requires": agents.ROLE_CAPABILITIES.get(layer, []),
                      "configuration": components.configuration(layer, tool, sys.platform),
                      "note": component["note"], "installation": component["installation"]}
-            if "workflow_nodes" in component:
-                entry["workflow_nodes"] = deepcopy(component["workflow_nodes"])
+            if tool in workflow_nodes:
+                entry["workflow_nodes"] = workflow_nodes[tool]
             if component["kind"] == "agent":
                 entry["invocation_modes"] = list(agent_backends.supported_modes(tool))
             result[layer].append(entry)
+    result["workflow"] = [_standalone_tool_entry(tool, nodes) for tool, nodes in workflow_nodes.items()
+                          if tool not in components.COMPONENTS]
     return deepcopy(result)
 
 

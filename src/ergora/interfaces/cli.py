@@ -1665,14 +1665,9 @@ def _handle_review(args) -> int:
     import ergora.development.review.packets as review_packets
 
     if args.operation == "hotspots":
-        from ergora.development.review import hotspots
+        from ergora.development.review.hotspot_tool import render
 
-        material = review_packets.read(args.directory, sha256=args.sha256)
-        identity = {"packet_sha256": material["packet_sha256"]}
-        # Reserve the identity field, its separator and a Windows CRLF from print.
-        budget = hotspots.DEFAULT_MAX_OUTPUT_BYTES - len(hotspots.format_hotspots_json(identity).encode("utf-8")) - 1
-        report = hotspots.analyze_review_packet(material["packet"], max_output_bytes=budget)
-        print(hotspots.format_hotspots_json({**report, **identity}))
+        print(render(args.directory, sha256=args.sha256))
         return 0
     if args.operation in ("prepare-input", "prepare-graph-task", "prepare-finding", "verify-input", "report"):
         return _handle_review_request(args)
