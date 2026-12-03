@@ -1086,7 +1086,9 @@ def _declared_skipped_leaf_paths(
     declared_preset = workflow_meta.get("preset") if isinstance(workflow_meta, dict) else None
     if declared_preset is not None and not isinstance(declared_preset, str):
         raise ValueError(f"Autopilot run {run_id} has invalid workflow.preset metadata")
-    auth_coverage = workflow_definitions.preset_coverage_for_root(manifest_root, preset_id=declared_preset)
+    auth_coverage = workflow_definitions.preset_coverage_for_root(
+        manifest_root, preset_id=declared_preset, include_historical=True,
+    )
     if not isinstance(auth_coverage, dict) or auth_coverage.get("kind") != "specialist-fanout":
         raise ValueError(
             f"Autopilot run {run_id} declares specialist_groups outside an authoritative specialist-fanout preset"

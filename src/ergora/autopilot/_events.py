@@ -24,6 +24,7 @@ from ergora.storage.assets import canonical_json_bytes, is_link, parse_json
 from ergora.storage.state import State, file_lock, now
 
 _TAIL_SCAN_BYTES = MAX_EVENT_LINE_BYTES + 4096
+_RECENT_EVENT_BYTES = 524_288
 _ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ANSI_ESC_RE = re.compile(r"\x1b[@-Z\\-_]")
@@ -77,7 +78,7 @@ def _iter_bounded_lines(stream: Any) -> Iterator[bytes | None]:
         yield None
 
 
-def _parse_event_line(raw_line: bytes | None, fallback_seq: int) -> dict[str, Any] | None:
+def _parse_event_line(raw_line: bytes | None, fallback_seq: int | None = None) -> dict[str, Any] | None:
     if raw_line is None:
         return None
     stripped = raw_line.strip()
@@ -90,7 +91,7 @@ def _parse_event_line(raw_line: bytes | None, fallback_seq: int) -> dict[str, An
     if not isinstance(parsed, dict) or not isinstance(parsed.get("event"), str):
         return None
     seq_val = parsed.get("seq")
-    if type(seq_val) is not int or seq_val < 1:
+    if fallback_seq is not None and (type(seq_val) is not int or seq_val < 1):
         parsed = {**parsed, "seq": fallback_seq}
     return parsed
 
@@ -306,6 +307,37 @@ def read_run_events(
         "has_more": has_more,
         "events": selected,
     }
+
+
+def read_recent_events(run_dir: Path, limit: int) -> list[dict[str, Any]]:
+    """Read the physical tail of a verified run's journal without synthesizing cursors."""
+    _validate_read_bounds(0, limit)
+    try:
+        fd = _open_event_file_readonly(_events_path(run_dir))
+        with os.fdopen(fd, "rb") as stream:
+            size = os.fstat(fd).st_size
+            offset = max(0, size - _RECENT_EVENT_BYTES)
+            stream.seek(offset)
+            lines = stream.read(size - offset).split(b"\n")
+    except (OSError, ValueError):
+        return []
+    if offset:
+        # The byte window may start in the middle of a record.
+        lines = lines[1:]
+    events = []
+    for line in reversed(lines):
+        event = _parse_event_line(line)
+        if event is None or event.get("run_id", run_dir.name) != run_dir.name:
+            continue
+        try:
+            # JSON escapes can decode to unpaired surrogates that cannot be returned as UTF-8.
+            canonical_json_bytes(event)
+        except UnicodeError:
+            continue
+        events.append(event)
+        if len(events) == limit:
+            break
+    return events[::-1]
 
 
 def _sanitize_inline_text(raw: Any, *, max_len: int | None = None) -> str:

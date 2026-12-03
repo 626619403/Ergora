@@ -96,7 +96,7 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora workflow preview` | 在授权上限下展开图结构与权限（输出 `preview_sha256`） | `--grant`、`--admission` |
 | `ergora workflow freeze-manifest` | 基于 `--preview-sha256` 冻结不可变静态清单 | `--grant`、`--preview-sha256` |
 | `ergora workflow verify-manifest` | 离线校验冻结清单的内容摘要 | 清单路径 |
-| `ergora workflow prepare-from-manifest` | 为单个专家叶节点装配输入包与摘要 | `--task FILE`、`--directory`、`--max-prompt-bytes` |
+| `ergora workflow prepare-from-manifest` | 为单个专家叶节点装配输入包与摘要 | `--task FILE`、`--directory`、`--max-prompt-bytes`、`--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256` |
 | `ergora workflow verify-input` | 离线校验已装配的叶节点输入包 | 输入目录 |
 | `ergora workflow check-input` | 对项目与叶节点输入执行静态准入检查 | `--input-digest`、`--mode`、`--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config` |
 | `ergora workflow run-input` | 在严格只读策略下调用单个已准入叶节点 | `--input-digest`、`--mode`、`--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config`、`--inactivity-timeout`、`--timeout` |

@@ -96,7 +96,7 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 | `ergora workflow preview` | Resolve graph expansion and permissions under a grant (`preview_sha256`) | `--grant`, `--admission` |
 | `ergora workflow freeze-manifest` | Freeze an immutable static manifest bound to `--preview-sha256` | `--grant`, `--preview-sha256` |
 | `ergora workflow verify-manifest` | Check a frozen manifest digest offline | Manifest path |
-| `ergora workflow prepare-from-manifest` | Assemble one specialist leaf input bundle and digest | `--task FILE`, `--directory`, `--max-prompt-bytes` |
+| `ergora workflow prepare-from-manifest` | Assemble one specialist leaf input bundle and digest | `--task FILE`, `--directory`, `--max-prompt-bytes`, `--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256` |
 | `ergora workflow verify-input` | Check a prepared leaf input bundle offline | Input directory |
 | `ergora workflow check-input` | Run static admission checks for one project and leaf input | `--input-digest`, `--mode`, `--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256`, `--backend`, `--model`, `--effort`, `--use-project-bindings`, `--routing-profile`, `--allow-provider-switch`, `--backend-reason`, `--codex-config` |
 | `ergora workflow run-input` | Invoke one admitted leaf under strict read-only policy | `--input-digest`, `--mode`, `--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256`, `--backend`, `--model`, `--effort`, `--use-project-bindings`, `--routing-profile`, `--allow-provider-switch`, `--backend-reason`, `--codex-config`, `--inactivity-timeout`, `--timeout` |

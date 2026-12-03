@@ -15,9 +15,9 @@ Every composition combines three explicit relationships:
 ```mermaid
 flowchart LR
   Task["Input: task"] --> Flow["flow (ergora-training-flow-map@1.1.2)"]
-  Flow -->|"port: flow.result"| Analysis["analysis (ergora-training-analysis@2.2.4)"]
+  Flow -->|"port: flow.result"| Analysis["analysis (ergora-training-analysis@2.2.5)"]
   Analysis -->|"port: analysis.result"| Kernel["kernel (ergora-kernel-assessment@1.2.2)"]
-  Flow -->|"port: flow.result"| Measure["measurement (ergora-measurement-review@2.0.3)"]
+  Flow -->|"port: flow.result"| Measure["measurement (ergora-measurement-review@2.0.4)"]
   Analysis -->|"port: analysis.result"| Measure
   Kernel -->|"port: kernel.result"| Measure
   Measure --> Gather["gather (join: all)"]
@@ -33,15 +33,15 @@ Ergora never executes an unreviewed graph directly from a preset name. Every sta
 
 ## Concrete `demo-opt` example
 
-In the [Getting Started guide](../getting-started.md), `ergora-training-proposal@4.2.18` expands to five specialist leaves (`root/flow/map`, `root/analysis/design`, `root/analysis/profile`, `root/kernel/assess`, and `root/measurement/review`):
+In the [Getting Started guide](../getting-started.md), `ergora-training-proposal@4.2.19` expands to five specialist leaves (`root/flow/map`, `root/analysis/design`, `root/analysis/profile`, `root/kernel/assess`, and `root/measurement/review`; inspect current packaged versions with `ergora workflow presets`):
 
 ```text
-preview_sha256: 421677cc50b00f0990be75328267931b962523ab0fbc041e300a5aa188106459
-manifest digest: 87f6a2f743efac263724c3a3650cca9c0efd54d95075d5e8117e14e7f624ff2f
+preview_sha256: 6b744d5d9c63fc990cb9a8fe79ce69156f313d720d9d549cf90f1cbf50bb9b0e
+manifest digest: 175e48dfa02b391f4e29eedc76cafe81968f35307e0f6139e718d35a1beba630
 execution_authorized: false
 ```
 
-Preparing one leaf (`prepare-from-manifest ... root/flow/map`) copies the compiled `36`-KiB prompt and assets into a self-contained input directory (`$WORK_DIR/flow-input`). Editing `task.json` later does not change that frozen input directory.
+Preparing one leaf (`prepare-from-manifest ... root/flow/map`) copies the compiled `40`-KiB prompt and assets into a self-contained input directory (`$WORK_DIR/flow-input`). Editing `task.json` later does not change that frozen input directory.
 
 ## Static manifests vs live execution
 

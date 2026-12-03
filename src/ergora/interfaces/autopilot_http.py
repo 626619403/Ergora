@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import re
-import stat
 from collections.abc import Callable
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
@@ -15,10 +12,7 @@ from pydantic import ConfigDict, Field
 
 from ergora.autopilot import engine, profiles, supervisor
 from ergora.interfaces.http_models import Payload
-from ergora.storage.assets import is_link, parse_json
 from ergora.storage.state import State
-
-_MAX_EVENT_TAIL_BYTES = 524_288
 
 _NOT_FOUND_RE = re.compile(
     r"^(?:Unknown Autopilot profile:|Unknown Autopilot run:|Unknown Supervisor session:) "
@@ -118,89 +112,10 @@ def _parse_inline_content(content: str, fmt: str) -> dict[str, Any]:
     return profiles.parse_config_bytes(raw_bytes, f".{fmt}", require_goal=False)
 
 
-def _resolve_events_path(state: State, run_id: str) -> Path | None:
-    try:
-        root = profiles.autopilot_root(state, create=False)
-        runs_dir = profiles.ensure_safe_dir(root / "runs", create=False, label="Autopilot runs")
-        candidate_run_dir = runs_dir / run_id
-        if candidate_run_dir.parent != runs_dir:
-            return None
-        run_dir = profiles.ensure_safe_dir(candidate_run_dir, create=False, label="Autopilot run")
-        events_path = run_dir / "events.jsonl"
-        if not events_path.exists() or is_link(events_path):
-            return None
-    except (OSError, ValueError):
-        return None
-    return events_path
-
-
-def _read_tail_bytes(path: Path, max_bytes: int) -> tuple[bytes, bool] | None:
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            return None
-        offset = max(0, st.st_size - max_bytes)
-        if offset > 0:
-            os.lseek(fd, offset, os.SEEK_SET)
-        chunks: list[bytes] = []
-        remaining = max_bytes
-        while remaining > 0:
-            chunk = os.read(fd, min(65_536, remaining))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        return b"".join(chunks), offset > 0
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-
-
-def _parse_jsonl_events(raw_bytes: bytes, *, drop_first: bool, limit: int) -> list[dict[str, Any]]:
-    lines = raw_bytes.decode("utf-8", errors="replace").split("\n")
-    if drop_first and lines:
-        lines = lines[1:]
-    events: list[dict[str, Any]] = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            parsed = parse_json(stripped, "Autopilot event", finite=True, bounded=True)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(parsed, dict):
-            events.append(parsed)
-    return events[-limit:] if limit > 0 else []
-
-
-def _read_recent_events(state: State, run_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
-    """Read up to ``limit`` recent JSONL progress events gracefully, returning [] when absent."""
-    events_path = _resolve_events_path(state, run_id)
-    if events_path is None:
-        return []
-    tail = _read_tail_bytes(events_path, _MAX_EVENT_TAIL_BYTES)
-    if tail is None:
-        return []
-    raw_bytes, drop_first = tail
-    return _parse_jsonl_events(raw_bytes, drop_first=drop_first, limit=limit)
-
-
 def _run_payload(state: State, run: dict[str, Any], *, event_limit: int = 100) -> dict[str, Any]:
     return {
         **run,
-        "events": _read_recent_events(state, str(run["run_id"]), limit=event_limit),
+        "events": engine.read_recent_run_events(state, str(run["run_id"]), limit=event_limit),
     }
 
 

@@ -15,9 +15,9 @@
 ```mermaid
 flowchart LR
   Task["输入：task"] --> Flow["flow（ergora-training-flow-map@1.1.2）"]
-  Flow -->|"端口：flow.result"| Analysis["analysis（ergora-training-analysis@2.2.4）"]
+  Flow -->|"端口：flow.result"| Analysis["analysis（ergora-training-analysis@2.2.5）"]
   Analysis -->|"端口：analysis.result"| Kernel["kernel（ergora-kernel-assessment@1.2.2）"]
-  Flow -->|"端口：flow.result"| Measure["measurement（ergora-measurement-review@2.0.3）"]
+  Flow -->|"端口：flow.result"| Measure["measurement（ergora-measurement-review@2.0.4）"]
   Analysis -->|"端口：analysis.result"| Measure
   Kernel -->|"端口：kernel.result"| Measure
   Measure --> Gather["gather（join: all）"]
@@ -33,15 +33,15 @@ Ergora 不会凭预设名直接执行未经审阅的图。静态组合始终遵�
 
 ## `demo-opt` 实操示例
 
-在[新手入门指南](../getting-started.md)中，`ergora-training-proposal@4.2.18` 会展开出五个专家叶节点（`root/flow/map`、`root/analysis/design`、`root/analysis/profile`、`root/kernel/assess` 与 `root/measurement/review`）：
+在[新手入门指南](../getting-started.md)中，`ergora-training-proposal@4.2.19` 会展开出五个专家叶节点（`root/flow/map`、`root/analysis/design`、`root/analysis/profile`、`root/kernel/assess` 与 `root/measurement/review`；可通过 `ergora workflow presets` 查看当前随包版本）：
 
 ```text
-preview_sha256: 421677cc50b00f0990be75328267931b962523ab0fbc041e300a5aa188106459
-manifest digest: 87f6a2f743efac263724c3a3650cca9c0efd54d95075d5e8117e14e7f624ff2f
+preview_sha256: 6b744d5d9c63fc990cb9a8fe79ce69156f313d720d9d549cf90f1cbf50bb9b0e
+manifest digest: 175e48dfa02b391f4e29eedc76cafe81968f35307e0f6139e718d35a1beba630
 execution_authorized: false
 ```
 
-准备单个叶节点（`prepare-from-manifest ... root/flow/map`）会将编译后的约 `36` KiB 提示词与资源复制到独立输入目录（`$WORK_DIR/flow-input`）。此后修改 `task.json` 不会改变这份已冻结的输入目录。
+准备单个叶节点（`prepare-from-manifest ... root/flow/map`）会将编译后的约 `40` KiB 提示词与资源复制到独立输入目录（`$WORK_DIR/flow-input`）。此后修改 `task.json` 不会改变这份已冻结的输入目录。
 
 ## 静态清单与实时执行边界
 

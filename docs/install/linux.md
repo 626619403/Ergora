@@ -12,7 +12,7 @@ If you already have a local candidate, you can start with an [exact PR/MR review
 
 The basic requirements are Linux, Git, Python 3.11+ and venv / pip. On Ubuntu 24.04, you can install the system prerequisites first:
 
-This guide installs the `v0.2.0` tag. In an existing clone, select that tag before running the installer. If you need a build from a specific acceptance record, select its full commit.
+This guide installs the `v0.2.0` tag. In an existing clone, select that tag before running the installer. Historical release tags retain their original packaged definitions. If you need a build from a specific acceptance record or the [Getting Started](../getting-started.md) guide, clone the repository and run `git checkout --detach FULL_COMMIT_SHA` before running `scripts/install.sh`.
 
 ```bash
 sudo apt-get update

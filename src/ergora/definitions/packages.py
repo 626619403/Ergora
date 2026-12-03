@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import os
 import stat
@@ -17,11 +19,20 @@ from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions import agents, workflows
 from ergora.definitions.bundles import DefinitionLibrary, read_json, relative_path
-from ergora.storage.assets import canonical_json_bytes, is_link, parse_json, read_regular_bytes, write_atomic_bytes
+from ergora.storage.assets import (
+    MAX_TREE_BYTES,
+    canonical_json_bytes,
+    inventory_tree,
+    is_link,
+    parse_json,
+    read_regular_bytes,
+    write_atomic_bytes,
+)
 from ergora.storage.state import State
 
 _LOCK_BYTES = 1_000_000
-_PACKAGE_BYTES = 10_000_000
+# Leave room for ordinary ZIP metadata without increasing the expanded tree limit.
+_ZIP_CONTAINER_BYTES = MAX_TREE_BYTES + 1_000_000
 _WORKFLOW_REQUIREMENTS = read_json(DATA_ROOT / "schemas" / "workflow-requirements.json")
 _ZIP_READ_ERRORS: tuple[type[Exception], ...] = (
     zipfile.BadZipFile, zipfile.LargeZipFile,
@@ -57,6 +68,7 @@ def _check_portable_inventory(files: dict, directories: Iterable[str] = ()) -> N
     for relative, item in files.items():
         if item["executable_bits"]:
             raise ValueError(f"Portable workflow packages require zero executable bits: {relative}")
+        relative_path(relative, "Workflow package")
         _remember_path(relative, names)
 
 
@@ -184,7 +196,7 @@ def _archive_entries(archive: zipfile.ZipFile, destination: Path) -> list[tuple[
         entries.append((info, path))
     if files & directories:
         raise ValueError("Workflow package archive uses a file as a directory")
-    if len(files) > 500 or len(directories - {Path(".")}) > 1000 or total_bytes > _PACKAGE_BYTES:
+    if len(files) > 500 or len(directories - {Path(".")}) > 1000 or total_bytes > MAX_TREE_BYTES:
         raise ValueError("Workflow package archive exceeds 10 MB, 500 files or 1000 directories")
     return entries
 
@@ -201,7 +213,7 @@ def _read_archive_entry(archive: zipfile.ZipFile, info: zipfile.ZipInfo, relativ
 
 
 def _unpack_archive(source: Path, destination: Path) -> Path:
-    raw = read_regular_bytes(source, max_bytes=_PACKAGE_BYTES, reject_symlink_ancestors=True)
+    raw = read_regular_bytes(source, max_bytes=_ZIP_CONTAINER_BYTES, reject_symlink_ancestors=True)
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
     except _ZIP_READ_ERRORS as error:
@@ -219,22 +231,46 @@ def _unpack_archive(source: Path, destination: Path) -> Path:
     return destination
 
 
+def _package_inventory(source: Path) -> tuple[str, dict, list[str]]:
+    return inventory_tree(source, label="Workflow package", max_directories=1000, max_depth=48,
+                          reject_symlink_ancestors=True)
+
+
+def _capture_manifest(source: Path, destination: Path) -> dict:
+    before = _package_inventory(source)
+    digest, files, directories = before
+    _check_portable_inventory(files, directories)
+    captured = {}
+    remaining = MAX_TREE_BYTES
+    for name, item in files.items():
+        content = read_regular_bytes(source / name, max_bytes=remaining, reject_symlink_ancestors=True)
+        if hashlib.sha256(content).hexdigest() != item["sha256"]:
+            raise ValueError("Workflow package source changed during local assembly")
+        captured[name] = {"content_base64": base64.b64encode(content).decode("ascii"),
+                          "executable_bits": item["executable_bits"]}
+        remaining -= len(content)
+    if _package_inventory(source) != before:
+        raise ValueError("Workflow package source changed during local assembly")
+    return workflows.restore_manifest({"digest": digest, "files": captured}, destination, directories=directories)
+
+
 def _manifest_source(source: Path, scratch: Path, lock: dict) -> Path:
     source = source.expanduser().absolute()
     if any(is_link(path) for path in (source, *source.parents)):
         raise ValueError("Workflow package source must use ordinary paths without symlinks")
     if source.is_file():
         source = _unpack_archive(source, scratch / "archive")
-    observed = workflows.inspect_manifest(source, material=True, include_inventory=True)
-    _check_portable_inventory(observed["inventory"], observed["directories"])
-    _check_lock(source / "assets", observed["composition"], lock)
-    root = lock["root"]
-    copied = workflows.prepare_manifest(
-        source / "assets", root["id"], root["version"], lock["grant"], scratch / "manifest",
-    )
-    if copied["digest"] != observed["digest"]:
-        raise ValueError("Workflow package source changed during local assembly")
-    return scratch / "manifest" / "assets"
+        checked = workflows.inspect_manifest(source, material=True, include_inventory=True)
+        _check_portable_inventory(checked["inventory"], checked["directories"])
+    else:
+        checked = _capture_manifest(source, scratch / "manifest")
+    assets = Path(checked["path"]) / "assets"
+    root, grant = checked["manifest"]["root"], checked["manifest"]["grant"]
+    composition = workflows.preview(assets, root["id"], root["version"], grant)
+    if composition != checked["composition"]:
+        raise ValueError("Workflow package differs from its admitted composition")
+    _check_lock(assets, composition, lock)
+    return assets
 
 
 def sync(home: Path, lockfile: Path, *, source: Path | None = None, check: bool = False) -> dict[str, Any]:

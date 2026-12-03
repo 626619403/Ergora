@@ -16,7 +16,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
-from ergora.autopilot import engine
+from ergora.autopilot import _events, engine
 from ergora.configuration import projects
 from ergora.interfaces.web import create_app
 from ergora.storage.assets import canonical_json_bytes, canonical_sha256
@@ -522,6 +522,40 @@ def test_autopilot_events_hardening_conflicts_and_whitespace_chat_no_orphan(auto
     )
     assert expired_decide.status_code == 409, expired_decide.text
     assert "expired" in expired_decide.json()["error"]
+
+
+def test_autopilot_run_detail_reads_only_the_bounded_event_tail(autopilot_console, monkeypatch):
+    client, state, _repo = autopilot_console
+    started = client.post("/api/autopilot/runs", json={"config": {
+        "project": "demo", "workflow": "training-flow-map", "goal": "Read recent progress",
+    }})
+    assert started.status_code == 200, started.text
+    run_id = started.json()["run_id"]
+    path = state.root / "autopilot" / "runs" / run_id / "events.jsonl"
+    large_events = [
+        {"seq": seq, "event": "progress", "run_id": run_id, "details": {"text": "x" * 200_000}}
+        for seq in range(1, 4)
+    ]
+    recent_legacy_event = {"event": "legacy_progress", "details": {"step": "wrap up"}}
+    path.write_bytes(
+        b"".join(canonical_json_bytes(event) + b"\n" for event in large_events)
+        + b'{"seq":4,"details":{"missing":"event"}}\n'
+        + b'{"seq":5,"event":"invalid_utf8","details":{"value":"\xff"}}\n'
+        + b'{"seq":6,"event":"wrong_run","run_id":"000000000000"}\n'
+        + b'{"seq":7,"event":"unpaired_surrogate","details":{"value":"\\ud800"}}\n'
+        + canonical_json_bytes(recent_legacy_event) + b"\n"
+    )
+
+    def fail_full_read(*args, **kwargs):
+        pytest.fail("Run detail must not scan the full journal")
+
+    monkeypatch.setattr(_events, "_read_all_events", fail_full_read)
+    response = client.get(f"/api/autopilot/runs/{run_id}", params={"event_limit": 5})
+    assert response.status_code == 200, response.text
+    events = response.json()["events"]
+    assert [event["event"] for event in events] == ["progress", "progress", "legacy_progress"]
+    assert [event["seq"] for event in events[:-1]] == [2, 3]
+    assert events[-1] == recent_legacy_event
 
 
 def test_autopilot_http_security_csrf_origin_and_auth_token(autopilot_console, tmp_path: Path):

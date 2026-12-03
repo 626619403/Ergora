@@ -71,6 +71,7 @@ __all__ = [
     "format_event_line",
     "inspect_run",
     "list_runs",
+    "read_recent_run_events",
     "read_run_events",
     "resolve_checkpoint_target",
     "set_checkpoint",
@@ -916,6 +917,14 @@ def read_run_events(
 ) -> dict[str, Any]:
     """Return bounded structured progress events for an Autopilot run."""
     return _events.read_run_events(state, run_id, after_seq=after_seq, limit=limit)
+
+
+def read_recent_run_events(
+    state: State, run_id: str, *, limit: int = DEFAULT_EVENT_READ_LIMIT,
+) -> list[dict[str, Any]]:
+    """Return the newest journal records within the bounded detail window."""
+    run_dir, _ = _store.load_run_state(state, run_id)
+    return _events.read_recent_events(run_dir, limit)
 
 
 def list_runs(state: State, *, project_id: str | None = None) -> list[dict[str, Any]]:

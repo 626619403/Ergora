@@ -42,6 +42,15 @@ def reports(tmp_path):
     return lock, manifest
 
 
+def _zip_manifest(manifest, destination, *, member_comment=b""):
+    with zipfile.ZipFile(destination, "w") as packed:
+        for path in sorted(manifest.rglob("*")):
+            member = zipfile.ZipInfo.from_file(path, path.relative_to(manifest).as_posix())
+            member.comment = member_comment
+            packed.writestr(member, b"" if path.is_dir() else path.read_bytes())
+    return destination
+
+
 def test_shipped_preset_lock_and_sync_without_a_database(tmp_path, capsys):
     home = tmp_path / "control"
     lock = tmp_path / "workflow-lock.json"
@@ -225,3 +234,73 @@ def test_sync_uses_the_preset_only_to_find_a_missing_source(tmp_path, reports):
     assert not home.exists()
     assert packages.sync(home, lock, source=manifest)["status"] == "installed"
     assert packages.sync(home, lock, check=True)["status"] == "ready"
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_sync_preserves_valid_manifest_bytes_and_empty_directories(tmp_path, reports, archive):
+    lock, manifest = reports
+    before = workflows.inspect_manifest(manifest, material=True)
+    for filename in ("manifest.json", "composition.json"):
+        path = manifest / filename
+        path.write_bytes(json.dumps(json.loads(path.read_bytes()), indent=2).encode("utf-8") + b"\n")
+    verified = workflows.inspect_manifest(manifest, material=True)
+    assert verified["composition"] == before["composition"]
+    assert verified["digest"] != before["digest"]
+
+    agent = next((manifest / "assets" / "agent-definitions" / "objects").iterdir())
+    (agent / "empty-materials").mkdir()
+    relative_empty = (agent / "empty-materials").relative_to(manifest / "assets")
+    source = _zip_manifest(manifest, tmp_path / "manifest.zip") if archive else manifest
+    home = tmp_path / "control"
+    assert packages.sync(home, lock, source=source, check=True)["status"] == "ready"
+    assert not home.exists()
+    installed = packages.sync(home, lock, source=source)
+    expected = json.loads(lock.read_bytes())
+    assert installed["installed"] == [item["ref"] for item in expected["packages"]]
+    assert (home / relative_empty).is_dir()
+    assert workflows.inspect_manifest(manifest)["digest"] == verified["digest"]
+
+
+def test_sync_refuses_a_directory_manifest_changed_during_capture(tmp_path, reports, monkeypatch):
+    lock, manifest = reports
+    changed = manifest / "manifest.json"
+    read_original = packages.read_regular_bytes
+
+    def change_manifest(path, **options):
+        if path == changed:
+            changed.write_bytes(changed.read_bytes() + b" ")
+        return read_original(path, **options)
+
+    monkeypatch.setattr(packages, "read_regular_bytes", change_manifest)
+    home = tmp_path / "control"
+    with pytest.raises(ValueError, match="source changed during local assembly"):
+        packages.sync(home, lock, source=manifest)
+    assert not home.exists()
+
+
+def test_sync_bounds_zip_container_and_expanded_content_separately(tmp_path, reports):
+    lock, manifest = reports
+    path = manifest / "manifest.json"
+    current_bytes = sum(item.stat().st_size for item in manifest.rglob("*") if item.is_file())
+    limit = 10_000_000
+    with path.open("ab") as stream:
+        stream.write(b" " * (limit - current_bytes))
+    source = _zip_manifest(manifest, tmp_path / "manifest.zip")
+    assert source.stat().st_size > limit
+    home = tmp_path / "control"
+    assert packages.sync(home, lock, source=manifest, check=True)["status"] == "ready"
+    assert packages.sync(home, lock, source=source, check=True)["status"] == "ready"
+
+    container = _zip_manifest(manifest, tmp_path / "large-container.zip", member_comment=b"x" * 60_000)
+    assert container.stat().st_size > 11_000_000
+    with pytest.raises(ValueError, match="File exceeds 11000000 byte limit"):
+        packages.sync(home, lock, source=container, check=True)
+
+    with path.open("ab") as stream:
+        stream.write(b" ")
+    with pytest.raises(ValueError, match="File exceeds .* byte limit"):
+        packages.sync(home, lock, source=manifest, check=True)
+    source = _zip_manifest(manifest, tmp_path / "too-much-content.zip")
+    with pytest.raises(ValueError, match="archive exceeds 10 MB"):
+        packages.sync(home, lock, source=source, check=True)
+    assert not home.exists()

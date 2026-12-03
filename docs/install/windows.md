@@ -27,7 +27,7 @@ Structural inheritance, serial/parallel dependencies, named ports and per-leaf d
 
 ## Install the control plane
 
-Use an ordinary PowerShell session with Python 3.11+ and Git installed. These instructions install the `v0.2.0` tag. In an existing clone, select that tag before running the installer. If you need a build from a specific acceptance record, select its full commit.
+Use an ordinary PowerShell session with Python 3.11+ and Git installed. These instructions install the `v0.2.0` tag. In an existing clone, select that tag before running the installer. Historical release tags retain their original packaged definitions. If you need a build from a specific acceptance record or the [Getting Started](../getting-started.md) guide, clone the repository and run `git checkout --detach FULL_COMMIT_SHA` before running `scripts\install.ps1`.
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source" | Out-Null

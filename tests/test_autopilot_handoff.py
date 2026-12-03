@@ -1011,6 +1011,60 @@ def test_evidence_packet_verification_and_fail_closed_security_guards(
         handoff.attach_execution_evidence(state, run["run_id"], ho["handoff_id"], {"bad": True})  # type: ignore[arg-type]
 
 
+def test_historical_specialist_handoff_uses_exact_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    preset = "training-optimization-specialists"
+    catalog = workflow_definitions.presets_by_id()
+    current = catalog[preset]["root"]
+    original = {
+        "kind": "workflow",
+        "id": "ergora-training-specialist-proposal",
+        "version": "1.0.0",
+        "digest": "6abb6be7771e81554cf41953d1bec561896c99f1e57957fbe850dbf35c1903c8",
+    }
+    state = State(tmp_path / "home")
+    assert workflow_definitions.install_preset(state, preset)["root"] == current
+    with pytest.raises(ValueError, match="pins workflow"):
+        engine._resolve_workflow(state, preset, original["version"], catalog)
+    definition = workflow_definitions.get(state, current["id"], current["version"])["definition"]
+    grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
+    preview = workflow_definitions.preview(state.root, current["id"], current["version"], grant)
+    agents = {item["path"]: item for item in preview["instances"] if item["kind"] == "agent"}
+    skipped = {"root/specialists/moe-comm", "root/specialists/pipeline-schedule"}
+
+    def run_for(root: dict, alias: str | None = preset) -> dict[str, Any]:
+        return {
+            "run_id": "history-test",
+            "workflow": {"id": root["id"], "version": root["version"], "preset": alias},
+            "config": {"specialist_groups": ["kernels-compile", "parallel-memory"]},
+            "admission": {"coverage": {
+                "kind": "specialist-fanout",
+                "root_digest": root["digest"],
+                "skipped_leaf_paths": sorted(skipped),
+            }},
+        }
+
+    assert handoff._declared_skipped_leaf_paths(run_for(current), agents, current) == skipped
+    assert handoff._declared_skipped_leaf_paths(run_for(original), agents, original) == skipped
+    assert handoff._declared_skipped_leaf_paths(run_for(original, None), agents, original) == skipped
+
+    wrong_digest = {**original, "digest": "a" * 64}
+    with pytest.raises(ValueError, match="differs from the frozen workflow root"):
+        handoff._declared_skipped_leaf_paths(run_for(wrong_digest), agents, wrong_digest)
+    with pytest.raises(ValueError, match="differs from the frozen workflow root"):
+        handoff._declared_skipped_leaf_paths(run_for(original, "training-optimization"), agents, original)
+    wrong_skip = run_for(original)
+    wrong_skip["admission"]["coverage"]["skipped_leaf_paths"] = ["root/measurement/review"]
+    with pytest.raises(ValueError, match="invalid skipped specialist leaf"):
+        handoff._declared_skipped_leaf_paths(wrong_skip, agents, original)
+
+    changed_catalog = workflow_definitions._preset_catalog()
+    changed_catalog[preset]["coverage"]["min_specialists"] = 2
+    monkeypatch.setattr(workflow_definitions, "_preset_catalog", lambda: changed_catalog)
+    assert handoff._declared_skipped_leaf_paths(run_for(current), agents, current) == skipped
+    with pytest.raises(ValueError, match="coverage differs from the historical binding"):
+        handoff._declared_skipped_leaf_paths(run_for(original), agents, original)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for Wave-7 trust & subset handoff tests")
 def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
     tmp_path: Path,

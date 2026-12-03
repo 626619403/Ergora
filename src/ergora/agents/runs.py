@@ -15,7 +15,6 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
-from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
 from typing import Any, cast
@@ -41,6 +40,7 @@ from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.configuration.bindings import validate_binding
 from ergora.definitions.bundles import parse_json
+from ergora.definitions.workflows import OriginalEvidenceRef
 from ergora.development import dags
 from ergora.runtime import budget_clock, processes
 from ergora.storage.assets import inventory_tree, is_link, publish_directory
@@ -53,15 +53,6 @@ _TEMPLATE_ROLE_HEADING = '\n\nTemplate role requirements (return exactly one mat
 # Leave room for agy's line labels within its measured 46,080-byte read limit.
 _READONLY_EVIDENCE_CHUNK_BYTES = 40_000
 _READONLY_EVIDENCE_CHUNK_LINES = 500
-
-
-@dataclass(frozen=True)
-class OriginalEvidenceRef:
-    """Select a completed composition leaf's exact input and result."""
-
-    run_id: str
-    input_digest: str
-    result_sha256: str
 
 
 def _record_pre_launch_stage_timing(
@@ -282,6 +273,10 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
             binding_override=binding_override,
         ),
     )
+    if "original_evidence" in prepared["request"] and (
+        binding.get("tool") != "antigravity-cli" or mode != "readonly-tools"
+    ):
+        raise ValueError("Frozen original evidence requires an Antigravity reviewer in readonly-tools mode")
     policy = _composition_policy(
         leaf['role'], binding, definition['definition'].get('invocation_minimum'), mode,
         (codex_config, allow_provider_switch), prompt_bytes=prepared["request"]["prompt_bytes"],
@@ -384,36 +379,71 @@ def _original_evidence_response(state: State, project_id: str, reference: Origin
     return response.encode("utf-8")
 
 
+def _check_readonly_evidence_index_size(size: int) -> None:
+    if size > _READONLY_EVIDENCE_CHUNK_BYTES:
+        raise ValueError("Original evidence index exceeds the native read limit; select fewer results")
+
+
+def _readonly_evidence_part(source: int, part: int, offset: int, size: int) -> dict[str, Any]:
+    return {"name": f"source-{source}-part-{part}.txt", "offset": offset, "size": size, "sha256": "0" * 64}
+
+
+def _minimum_readonly_evidence_index(
+    project: str, references: tuple[OriginalEvidenceRef, ...],
+) -> tuple[dict[str, Any], int]:
+    """Account for every selected source and its smallest possible part before reading results."""
+    sources = []
+    manifest = {"schema_version": 1, "kind": "readonly-original-evidence", "project": project, "sources": sources}
+    index_bytes = len(native_sources.encode(manifest))
+    for index, reference in enumerate(references, start=1):
+        # A verified response is nonempty, so its index always contains at least one part.
+        source = {"run_id": reference.run_id, "input_digest": reference.input_digest,
+                  "result_sha256": reference.result_sha256, "response_bytes": 1,
+                  "response_sha256": "0" * 64, "parts": [_readonly_evidence_part(index, 1, 0, 1)]}
+        index_bytes += len(native_sources.encode(source)) + (1 if sources else 0)
+        _check_readonly_evidence_index_size(index_bytes)
+        sources.append(source)
+    return manifest, index_bytes
+
+
 def _admit_readonly_evidence(
     state: State, document: dict[str, Any], references: tuple[OriginalEvidenceRef, ...],
 ) -> tuple[tuple[str, bytes], ...]:
+    frozen = document["input_request"].get("original_evidence")
+    if frozen is not None:
+        selected = tuple(OriginalEvidenceRef(**item) for item in frozen)
+        if references and references != selected:
+            raise ValueError("Original evidence selection differs from the frozen input")
+        references = selected
     if not references:
         return ()
     if (document["role"] != "reviewer" or document["binding"]["tool"] != "antigravity-cli"
             or document["policy"]["mode"] != "readonly-tools"):
         raise ValueError("Original evidence reads require an Antigravity reviewer in readonly-tools mode")
-    if len({reference.run_id for reference in references}) != len(references):
-        raise ValueError("Original evidence run IDs must be unique")
+    workflow_definitions.check_original_evidence_selection(references)
+    manifest, index_bytes = _minimum_readonly_evidence_index(document["project"], references)
     files: list[tuple[str, bytes]] = []
-    sources: list[dict[str, Any]] = []
-    for index, reference in enumerate(references, start=1):
+    for index, (reference, source) in enumerate(zip(references, manifest["sources"], strict=True), start=1):
         raw = _original_evidence_response(state, document["project"], reference)
-        parts = []
+        minimum_source_bytes = len(native_sources.encode(source))
+        source["response_bytes"] = len(raw)
+        index_bytes += len(native_sources.encode(source)) - minimum_source_bytes
+        _check_readonly_evidence_index_size(index_bytes)
+        parts = source["parts"]
+        minimum_part_bytes = len(native_sources.encode(parts.pop()))
         offset = 0
         for part, payload in enumerate(_readonly_evidence_chunks(raw), start=1):
-            name = f"source-{index}-part-{part}.txt"
-            files.append((name, payload))
-            parts.append({"name": name, "offset": offset, "size": len(payload),
-                          "sha256": hashlib.sha256(payload).hexdigest()})
+            entry = _readonly_evidence_part(index, part, offset, len(payload))
+            # Replace the first reserved part. Each additional part also adds a comma.
+            index_bytes += len(native_sources.encode(entry)) + (1 if parts else -minimum_part_bytes)
+            _check_readonly_evidence_index_size(index_bytes)
+            entry["sha256"] = hashlib.sha256(payload).hexdigest()
+            parts.append(entry)
+            files.append((entry["name"], payload))
             offset += len(payload)
-        sources.append({"run_id": reference.run_id, "input_digest": reference.input_digest,
-                        "result_sha256": reference.result_sha256, "response_bytes": len(raw),
-                        "response_sha256": hashlib.sha256(raw).hexdigest(), "parts": parts})
-    manifest = {"schema_version": 1, "kind": "readonly-original-evidence", "project": document["project"],
-                "sources": sources}
+        source["response_sha256"] = hashlib.sha256(raw).hexdigest()
     payload = native_sources.encode(manifest)
-    if len(payload) > _READONLY_EVIDENCE_CHUNK_BYTES:
-        raise ValueError("Original evidence index exceeds the native read limit; select fewer results")
+    _check_readonly_evidence_index_size(len(payload))
     document["readonly_evidence"] = {**manifest, "manifest_sha256": hashlib.sha256(payload).hexdigest()}
     return (("manifest.json", payload), *files)
 
@@ -684,6 +714,8 @@ def _analysis_identity(prepared, authority):
     if slot['phase'] != ('baseline' if slot['ordinal'] == -1 else 'screen'):
         raise ValueError('Analysis phase differs from its original ordinal')
     request, composition = prepared['request'], prepared['composition']
+    if 'original_evidence' in request:
+        raise ValueError('Frozen original evidence requires an independent reviewer input')
     leaf = next(item for item in composition['instances'] if item['path'] == request['instance'])
     if (leaf['kind'] != 'agent' or leaf['ref']['digest'] != slot['definition_digest']
             or prepared['digest'] != authority['input_digest']

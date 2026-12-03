@@ -16,7 +16,7 @@ When a Workflow includes an Agent, Ergora attaches every ancestor resource from 
 
 ```mermaid
 flowchart TD
-  Root["Workflow Root: ergora-training-proposal@4.2.18"] --> Res["Inherited Resources: Instructions + 2 Skills + Context"]
+  Root["Workflow Root: ergora-training-proposal@4.2.19"] --> Res["Inherited Resources: Instructions + 2 Skills + Context"]
   Res --> Leaf["Leaf Agent: ergora-training-flow-analyst@1.1.1"]
   Binding["Backend Binding: codex / claude-code / custom"] --> Leaf
   Leaf --> Prompt["Frozen Compiled Prompt + SHA-256 Digest"]
@@ -35,13 +35,13 @@ Switching backends requires selecting a model supported by the new backend. A ba
 
 ## Concrete `demo-opt` example
 
-Installing the `training-optimization` preset imports five versioned specialist Agents:
+Installing the `training-optimization` preset imports five versioned specialist Agents (run `ergora workflow presets` to check current packaged versions):
 
 - `ergora-training-flow-analyst@1.1.1` (`performance-analyst`, `codex`)
-- `ergora-experiment-designer@2.1.2` (`experiment-planner`, `antigravity-cli` / `gemini-4-neon-xhigh`)
-- `ergora-performance-analyst@2.3.1` (`performance-analyst`, `codex`)
+- `ergora-experiment-designer@2.1.3` (`experiment-planner`, `antigravity-cli` / `gemini-4-neon-xhigh`)
+- `ergora-performance-analyst@2.3.2` (`performance-analyst`, `codex`)
 - `ergora-kernel-designer@2.2.1` (`kernel-tuner`, `codex`)
-- `ergora-measurement-reviewer@2.0.3` (`reviewer`, `antigravity-cli` / `gemini-4-neon-xhigh`)
+- `ergora-measurement-reviewer@2.0.4` (`reviewer`, `antigravity-cli` / `gemini-4-neon-xhigh`)
 
 Each Agent remains versioned independently in `$ERGORA_HOME`. Updating one Agent publishes a new version instead of mutating historical manifests.
 

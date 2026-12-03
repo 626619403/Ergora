@@ -2,7 +2,7 @@
 
 [English](../getting-started.md) · 简体中文 · [文档索引](../README.zh-CN.md)
 
-本指南使用 Ergora `v0.2.0`。全部示例均使用同一合成项目（`demo-opt`）中的合成数据。本指南明确标出每项输出属于提案合同、参考性模型流程图、合成演示回执还是实际测量。
+本指南使用公开 `main` 分支精确提交 `8077f92070bcb5cf2de975a42fe3bf1c0d6275ae` 上的 Ergora `0.2.0`。全部示例均使用同一合成项目（`demo-opt`）中的合成数据。本指南明确标出每项输出属于提案合同、参考性模型流程图、合成演示回执还是实际测量。
 
 ![Ergora 快速上手终端示范](../assets/demos/quickstart-flow.svg)
 
@@ -17,25 +17,26 @@
 - Python 3.11 或更新版本，且包含 `venv` 与 `pip`
 - 为第 2.5 节[安装 Codex CLI](agents/configuration.md#安装与认证-agent-cli)。Codex CLI 和 Ergora 控制面分别安装。使用原生登录或已有的推理供应商。
 
-### 安装 Ergora `v0.2.0`
+### 从已验证提交安装 Ergora
 
-克隆 `v0.2.0` 标签。
+克隆公开仓库并检出精确提交 `8077f92070bcb5cf2de975a42fe3bf1c0d6275ae`，使已安装的包与下方核验的全部预设版本及摘要一一对应。历史 `v0.2.0` 发布标签仍按其原身份读取（其中打包的是 `ergora-training-proposal@4.2.18`，不含 `training-optimization-specialists`）；如需安装发布标签或其他指定提交，请参阅[Linux/WSL2 安装](install/linux.md)或[Windows 安装](install/windows.md)。
 
 ```bash
-git clone --branch v0.2.0 https://github.com/inferiorMouse/Ergora.git
+git clone https://github.com/inferiorMouse/Ergora.git
 cd Ergora
+git checkout --detach 8077f92070bcb5cf2de975a42fe3bf1c0d6275ae
 ```
 
-核对当前检出的提交所对应的标签。
+核对当前检出树的精确提交 SHA。
 
 ```bash
-git describe --tags --exact-match
+git rev-parse HEAD
 ```
 
 预期输出：
 
 ```text
-v0.2.0
+8077f92070bcb5cf2de975a42fe3bf1c0d6275ae
 ```
 
 运行安装脚本，安装默认 `control` profile。
@@ -96,6 +97,42 @@ ergora workflow templates list
 }
 ```
 
+核对随包组合预设（本提交包含 `36` 套预设，同时涵盖五叶 `training-optimization` 通用基线根与七叶 `training-optimization-specialists` 专项根）。
+
+```bash
+ergora workflow presets | python3 -c '
+import json, sys
+presets = json.load(sys.stdin)
+selected = {
+    p["id"]: {
+        "root": p["root"]["id"] + "@" + p["root"]["version"],
+        "coverage": p["coverage"]["kind"],
+    }
+    for p in presets
+    if p["id"] in ("training-optimization", "training-optimization-specialists")
+}
+print(json.dumps({"count": len(presets), "selected": selected}, indent=2))
+'
+```
+
+预期输出：
+
+```json
+{
+  "count": 36,
+  "selected": {
+    "training-optimization": {
+      "root": "ergora-training-proposal@4.2.19",
+      "coverage": "generic-base"
+    },
+    "training-optimization-specialists": {
+      "root": "ergora-training-specialist-proposal@1.0.1",
+      "coverage": "specialist-fanout"
+    }
+  }
+}
+```
+
 安装本身不会启动后台服务、连接模型 API 或申请 GPU。
 
 ## 2. 用现成优化模板启动首个任务
@@ -108,7 +145,7 @@ flowchart LR
   S2 --> S3["2.3 安装预设并冻结静态 manifest"]
   S3 --> S4["2.4 构建 task.json 并核验 root/flow/map"]
   S4 --> S5["2.5 执行叶节点并读取保存结果"]
-  S3 -. "提案合同" .-> R1["manifest 摘要 87f6a2f7"]
+  S3 -. "提案合同" .-> R1["manifest 摘要 175e48df"]
   S4 -. "准入回执" .-> R2["policy.mode=text-only"]
   S5 -. "参考性模型回执" .-> R3["succeeded + training-flow-map"]
 ```
@@ -188,9 +225,9 @@ ergora workflow install-preset training-optimization
 - `"id"`: `"training-optimization"`
 - `"runtime"`: `"proposal-leaves"`
 - `"execution_authorized"`: `false`
-- `"root"`: `ergora-training-proposal` 版本 `4.2.18`（摘要 `60fd8a7a9197738572102699af0ee2807771d6ef6f9c4d6e210edd1acc7eb156`）
+- `"root"`: `ergora-training-proposal` 版本 `4.2.19`（摘要 `cfbda23b064e231c6e0bf0dd648aee39735fa5e3a0a357a787f40d5a01ba6a20`）
 
-该预设导入五个只读专家 Agent（`ergora-training-flow-analyst@1.1.1`、`ergora-experiment-designer@2.1.2`、`ergora-performance-analyst@2.3.1`、`ergora-kernel-designer@2.2.1` 与 `ergora-measurement-reviewer@2.0.3`）。
+该预设导入五个只读专家 Agent（`ergora-training-flow-analyst@1.1.1`、`ergora-experiment-designer@2.1.3`、`ergora-performance-analyst@2.3.2`、`ergora-kernel-designer@2.2.1` 与 `ergora-measurement-reviewer@2.0.4`）。随时运行 `ergora workflow presets` 可查看当前随包版本（包括由 `ergora-training-specialist-proposal@1.0.1` 提供的七叶 `training-optimization-specialists` 预设）；下方命令固定为提交 `8077f920` 的 `4.2.19`，以便精确复现摘要。
 
 在 `$WORK_DIR/grant.json` 写入只读权限授予文件。
 
@@ -217,7 +254,7 @@ EOF
 预览解析后的组合图，并将输出保存到 `$WORK_DIR/preview.json`。
 
 ```bash
-ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.18 \
+ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.19 \
   > "$WORK_DIR/preview.json"
 ```
 
@@ -228,7 +265,7 @@ PREVIEW_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["
 echo "$PREVIEW_SHA"
 ```
 
-预期摘要：`421677cc50b00f0990be75328267931b962523ab0fbc041e300a5aa188106459`。
+预期摘要：`6b744d5d9c63fc990cb9a8fe79ce69156f313d720d9d549cf90f1cbf50bb9b0e`。
 
 按该精确预览摘要冻结静态 manifest。
 
@@ -236,7 +273,7 @@ echo "$PREVIEW_SHA"
 ergora workflow freeze-manifest \
   --grant "$WORK_DIR/grant.json" \
   --preview-sha256 "$PREVIEW_SHA" \
-  ergora-training-proposal 4.2.18 \
+  ergora-training-proposal 4.2.19 \
   > "$WORK_DIR/manifest-receipt.json"
 ```
 
@@ -249,7 +286,7 @@ ergora workflow verify-manifest "$MANIFEST_PATH"
 
 预期回执字段：
 
-- `"digest"`: `"87f6a2f743efac263724c3a3650cca9c0efd54d95075d5e8117e14e7f624ff2f"`
+- `"digest"`: `"175e48dfa02b391f4e29eedc76cafe81968f35307e0f6139e718d35a1beba630"`
 - `"manifest.execution_authorized"`: `false`
 
 ### 2.4 构建含源码与摘要的任务并准备 `root/flow/map`
@@ -306,7 +343,7 @@ task = {
 PY
 ```
 
-从冻结的 manifest 准备首个专家叶节点（`root/flow/map`，对应 `ergora-training-flow-analyst@1.1.1`）。因为包含随包 Skill 与 `task.json` 在内的完整继承提示词约 `36` KiB（实测 `36377` 字节），请将 `--max-prompt-bytes` 设为 `65536`。
+从冻结的 manifest 准备首个专家叶节点（`root/flow/map`，对应 `ergora-training-flow-analyst@1.1.1`）。因为包含随包 Skill 与 `task.json` 在内的完整继承提示词约 `40` KiB（实测 `40997` 字节），请将 `--max-prompt-bytes` 设为 `65536`。
 
 ```bash
 ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
@@ -460,7 +497,7 @@ The supplied `train.py` has five lines. Its bytes match the supplied source SHA-
 一项优化任务把输入明确分为两部分。
 
 1. **领域合同与任务文件**：`$WORK_DIR/training-task` 包含 `training-optimization` 复制出的 11 个文件（`workload-contract.md`、`baseline.json`、`experiment.json`、`runner-template.example.json`、`negative-results.jsonl` 及配套记录）。`$WORK_DIR/task.json` 为单次叶调用提供精确源码正文、提交 SHA 与基线哈希。
-2. **权限与预算授予**：`$WORK_DIR/grant.json` 为 `ergora-training-proposal@4.2.18` 设定权限与展开上限。
+2. **权限与预算授予**：`$WORK_DIR/grant.json` 为 `ergora-training-proposal@4.2.19` 设定权限与展开上限。
 
 第 2.3 节的 `grant.json` 将读取权限上限设为 `workspace` 和 `definitions`。它将 `write` 设为 `[]`、`shell` 设为 `false`、`network` 设为 `[]`。静态展开上限为 `depth: 8`、`instances: 16`、`concurrency: 4` 和 `material_bytes: 262144`。在 `text-only` 模式下，Ergora 将冻结材料纳入提示词。该模式不提供项目文件、Shell 或联网工具。Codex CLI 仍会连接模型供应商。宿主进程保留原有的操作系统权限。
 
@@ -468,26 +505,26 @@ The supplied `train.py` has five lines. Its bytes match the supplied source SHA-
 
 ### 3.2 运行角色与权限边界
 
-`ergora-training-proposal@4.2.18` 将提案分析拆分给五个专家叶节点，每个叶节点都保持只读（`policy.mode = "text-only"`）。
+`ergora-training-proposal@4.2.19` 将提案分析拆分给五个专家叶节点，每个叶节点都保持只读（`policy.mode = "text-only"`）。
 
 | 叶节点实例路径 | Agent 定义 | 角色 | 必需输入或审查契约 |
 |---|---|---|---|
 | `root/flow/map` | `ergora-training-flow-analyst@1.1.1` | `performance-analyst` | 读取 `task`，返回锚定源码的 `training-flow-map` |
-| `root/analysis/design` | `ergora-experiment-designer@2.1.2` | `experiment-planner` | 读取 `task`，设计实验方案 |
-| `root/analysis/profile` | `ergora-performance-analyst@2.3.1` | `performance-analyst` | 依赖 `flow` 输出（`required_flow_map: "flow"`） |
+| `root/analysis/design` | `ergora-experiment-designer@2.1.3` | `experiment-planner` | 读取 `task`，设计实验方案 |
+| `root/analysis/profile` | `ergora-performance-analyst@2.3.2` | `performance-analyst` | 依赖 `flow` 输出（`required_flow_map: "flow"`） |
 | `root/kernel/assess` | `ergora-kernel-designer@2.2.1` | `kernel-tuner` | 读取 `task` 与 `analysis` 输出，评估内核改动 |
-| `root/measurement/review` | `ergora-measurement-reviewer@2.0.3` | `reviewer` | 读取 `flow`、`analysis` 与 `kernel`（`review_requirement: "required"`） |
+| `root/measurement/review` | `ergora-measurement-reviewer@2.0.4` | `reviewer` | 读取 `flow`、`analysis` 与 `kernel`（`review_requirement: "required"`） |
 
 提案 Agent 不写仓库文件、不执行 Shell 命令，也不启动训练作业。真实实验由独立登记的可信运行器在显式批准后执行，最终采用则由操作员按精确 `evidence_sha256` 批准。
 
 ```mermaid
 flowchart TD
   subgraph Proposal["只读提案（无文件、Shell 或联网工具）"]
-    F["root/flow/map - ergora-training-flow-analyst@1.1.1"] --> A1["root/analysis/design - ergora-experiment-designer@2.1.2"]
-    F --> A2["root/analysis/profile - ergora-performance-analyst@2.3.1"]
+    F["root/flow/map - ergora-training-flow-analyst@1.1.1"] --> A1["root/analysis/design - ergora-experiment-designer@2.1.3"]
+    F --> A2["root/analysis/profile - ergora-performance-analyst@2.3.2"]
     A1 --> K["root/kernel/assess - ergora-kernel-designer@2.2.1"]
     A2 --> K
-    F --> M["root/measurement/review - ergora-measurement-reviewer@2.0.3"]
+    F --> M["root/measurement/review - ergora-measurement-reviewer@2.0.4"]
     A1 --> M
     A2 --> M
     K --> M
@@ -509,8 +546,8 @@ flowchart TD
 
 ```text
 # demo-opt 提案与首叶执行回执链（第 2.3 节至第 2.5 节）
-preview_sha256 (421677cc...)
-  -> manifest digest (87f6a2f7..., execution_authorized: false)
+preview_sha256 (6b744d5d...)
+  -> manifest digest (175e48df..., execution_authorized: false)
   -> leaf input_digest (pins task.json + prompt + Skills, formal_execution_authorized: false)
   -> run graph leaf (run.status: succeeded, input.available: true, result.available: true, kind: training-flow-map)
 ```
@@ -548,7 +585,7 @@ ergora ui web
 
 Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授予批准。
 
-1. **提案**：`ergora-training-proposal@4.2.18` 在只读权限下给出优化建议（`training-flow-map`、实验方案与测量审查）。
+1. **提案**：`ergora-training-proposal@4.2.19` 在只读权限下给出优化建议（`training-flow-map`、实验方案与测量审查）。
 2. **执行**：已登记的可信运行器按单份批准后的实验 manifest 执行。
 3. **采用**：操作员审阅归档证据包，并按精确 `evidence_sha256` 决定采用或拒绝。
 
@@ -560,9 +597,9 @@ Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授
 
 ### 5.1 组合继承、依赖与命名端口
 
-在第 2.4 节中，`root/flow/map` 生成了约 `36` KiB 的提示词，因为 Ergora 显式展开了三类图关系：
+在第 2.4 节中，`root/flow/map` 生成了约 `40` KiB 的提示词，因为 Ergora 显式展开了三类图关系：
 
-- **结构继承**：根工作流 `ergora-training-proposal@4.2.18` 将自身说明（`ergora-training-proposal-instructions`）、两个随包 Skill（`ergora-bottleneck-optimization-skill` 与 `ergora-library-environment-optimization-skill`）以及 `ergora-environment-change-record` 完整附加到每个子节点。子节点权限只能收窄，不能放宽。
+- **结构继承**：根工作流 `ergora-training-proposal@4.2.19` 将自身说明（`ergora-training-proposal-instructions`）、两个随包 Skill（`ergora-bottleneck-optimization-skill` 与 `ergora-library-environment-optimization-skill`）以及 `ergora-environment-change-record` 完整附加到每个子节点。子节点权限只能收窄，不能放宽。
 - **控制依赖**：`depends_on` 规定执行顺序为 `flow`、`analysis`、`kernel`、`measurement` 与 `gather`。
 - **命名数据端口**：`flow` 将 `result` 传入 `analysis` 与 `measurement`；`analysis` 将 `result` 传入 `kernel` 与 `measurement`；`kernel` 将 `result` 传入 `measurement`。
 

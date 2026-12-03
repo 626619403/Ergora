@@ -2,7 +2,7 @@
 
 English · [简体中文](zh-CN/getting-started.md) · [Documentation](README.md)
 
-This guide uses Ergora `v0.2.0`. Every example uses synthetic data in one project (`demo-opt`). The guide marks each output as a proposal contract, an advisory model map, a synthetic demo receipt, or a real measurement.
+This guide uses Ergora `0.2.0` at public `main` commit `8077f92070bcb5cf2de975a42fe3bf1c0d6275ae`. Every example uses synthetic data in one project (`demo-opt`). The guide marks each output as a proposal contract, an advisory model map, a synthetic demo receipt, or a real measurement.
 
 ![Ergora quickstart terminal session](assets/demos/quickstart-flow.svg)
 
@@ -17,25 +17,26 @@ Install these tools before you install Ergora:
 - Python 3.11 or newer with `venv` and `pip`
 - [Install the Codex CLI](agents/configuration.md#install-and-authenticate-agent-clis) for Section 2.5. Install it separately from the Ergora control plane. Use native login or your existing provider.
 
-### Install Ergora `v0.2.0`
+### Install Ergora from the verified commit
 
-Clone the `v0.2.0` tag.
+Clone the public repository and check out exact commit `8077f92070bcb5cf2de975a42fe3bf1c0d6275ae` so the installed package matches every preset version and digest verified below. The historical `v0.2.0` release tag remains readable under its original identity (it packages `ergora-training-proposal@4.2.18` without `training-optimization-specialists`); use [Linux/WSL2 install](install/linux.md) or [Windows install](install/windows.md) when installing a release tag or another pinned commit.
 
 ```bash
-git clone --branch v0.2.0 https://github.com/inferiorMouse/Ergora.git
+git clone https://github.com/inferiorMouse/Ergora.git
 cd Ergora
+git checkout --detach 8077f92070bcb5cf2de975a42fe3bf1c0d6275ae
 ```
 
-Check the exact tag of the checked-out commit.
+Check the exact commit SHA of the checked-out tree.
 
 ```bash
-git describe --tags --exact-match
+git rev-parse HEAD
 ```
 
 Expected output:
 
 ```text
-v0.2.0
+8077f92070bcb5cf2de975a42fe3bf1c0d6275ae
 ```
 
 Run the installer script for the default `control` profile.
@@ -96,6 +97,42 @@ Expected output:
 }
 ```
 
+Check the bundled composition presets (this commit packages `36` presets, including both the five-leaf `training-optimization` base root and the seven-leaf `training-optimization-specialists` root).
+
+```bash
+ergora workflow presets | python3 -c '
+import json, sys
+presets = json.load(sys.stdin)
+selected = {
+    p["id"]: {
+        "root": p["root"]["id"] + "@" + p["root"]["version"],
+        "coverage": p["coverage"]["kind"],
+    }
+    for p in presets
+    if p["id"] in ("training-optimization", "training-optimization-specialists")
+}
+print(json.dumps({"count": len(presets), "selected": selected}, indent=2))
+'
+```
+
+Expected output:
+
+```json
+{
+  "count": 36,
+  "selected": {
+    "training-optimization": {
+      "root": "ergora-training-proposal@4.2.19",
+      "coverage": "generic-base"
+    },
+    "training-optimization-specialists": {
+      "root": "ergora-training-specialist-proposal@1.0.1",
+      "coverage": "specialist-fanout"
+    }
+  }
+}
+```
+
 The installation does not start background services, contact model APIs, or request GPUs.
 
 ## 2. Start Your First Task With an Optimization Template
@@ -108,7 +145,7 @@ flowchart LR
   S2 --> S3["2.3 Install preset + freeze manifest"]
   S3 --> S4["2.4 Build task.json + check root/flow/map"]
   S4 --> S5["2.5 Run leaf + inspect saved result"]
-  S3 -. "Proposal contract" .-> R1["manifest digest 87f6a2f7"]
+  S3 -. "Proposal contract" .-> R1["manifest digest 175e48df"]
   S4 -. "Admission receipt" .-> R2["policy.mode=text-only"]
   S5 -. "Advisory model receipt" .-> R3["succeeded + training-flow-map"]
 ```
@@ -188,9 +225,9 @@ Check the JSON output for these exact fields:
 - `"id"`: `"training-optimization"`
 - `"runtime"`: `"proposal-leaves"`
 - `"execution_authorized"`: `false`
-- `"root"`: `ergora-training-proposal` version `4.2.18` (digest `60fd8a7a9197738572102699af0ee2807771d6ef6f9c4d6e210edd1acc7eb156`)
+- `"root"`: `ergora-training-proposal` version `4.2.19` (digest `cfbda23b064e231c6e0bf0dd648aee39735fa5e3a0a357a787f40d5a01ba6a20`)
 
-The preset imports five readonly specialist agents (`ergora-training-flow-analyst@1.1.1`, `ergora-experiment-designer@2.1.2`, `ergora-performance-analyst@2.3.1`, `ergora-kernel-designer@2.2.1`, and `ergora-measurement-reviewer@2.0.3`).
+The preset imports five readonly specialist agents (`ergora-training-flow-analyst@1.1.1`, `ergora-experiment-designer@2.1.3`, `ergora-performance-analyst@2.3.2`, `ergora-kernel-designer@2.2.1`, and `ergora-measurement-reviewer@2.0.4`). Run `ergora workflow presets` at any time to check current packaged versions (including the seven-leaf `training-optimization-specialists` preset backed by `ergora-training-specialist-proposal@1.0.1`); the commands below pin `4.2.19` from commit `8077f920` for exact digest reproduction.
 
 Write a readonly permission grant file in `$WORK_DIR/grant.json`.
 
@@ -217,7 +254,7 @@ EOF
 Preview the resolved composition graph. Save the output to `$WORK_DIR/preview.json`.
 
 ```bash
-ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.18 \
+ergora workflow preview --grant "$WORK_DIR/grant.json" ergora-training-proposal 4.2.19 \
   > "$WORK_DIR/preview.json"
 ```
 
@@ -228,7 +265,7 @@ PREVIEW_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["
 echo "$PREVIEW_SHA"
 ```
 
-Expected digest: `421677cc50b00f0990be75328267931b962523ab0fbc041e300a5aa188106459`.
+Expected digest: `6b744d5d9c63fc990cb9a8fe79ce69156f313d720d9d549cf90f1cbf50bb9b0e`.
 
 Freeze the static manifest from that exact preview digest.
 
@@ -236,7 +273,7 @@ Freeze the static manifest from that exact preview digest.
 ergora workflow freeze-manifest \
   --grant "$WORK_DIR/grant.json" \
   --preview-sha256 "$PREVIEW_SHA" \
-  ergora-training-proposal 4.2.18 \
+  ergora-training-proposal 4.2.19 \
   > "$WORK_DIR/manifest-receipt.json"
 ```
 
@@ -249,7 +286,7 @@ ergora workflow verify-manifest "$MANIFEST_PATH"
 
 Expected receipt fields:
 
-- `"digest"`: `"87f6a2f743efac263724c3a3650cca9c0efd54d95075d5e8117e14e7f624ff2f"`
+- `"digest"`: `"175e48dfa02b391f4e29eedc76cafe81968f35307e0f6139e718d35a1beba630"`
 - `"manifest.execution_authorized"`: `false`
 
 ### 2.4 Build the source-bound task and prepare `root/flow/map`
@@ -306,7 +343,7 @@ task = {
 PY
 ```
 
-Prepare the first specialist leaf (`root/flow/map`, agent `ergora-training-flow-analyst@1.1.1`) from the frozen manifest. Set `--max-prompt-bytes` to `65536` because the complete inherited prompt with bundled Skills and `task.json` is about `36` KiB (`36377` bytes in verification).
+Prepare the first specialist leaf (`root/flow/map`, agent `ergora-training-flow-analyst@1.1.1`) from the frozen manifest. Set `--max-prompt-bytes` to `65536` because the complete inherited prompt with bundled Skills and `task.json` is about `40` KiB (`40997` bytes in verification).
 
 ```bash
 ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
@@ -460,7 +497,7 @@ Section 2 ran a complete first leaf on `demo-opt`. This section explains the fou
 An optimization task splits its input into two parts.
 
 1. **Domain contract and task files**: `$WORK_DIR/training-task` holds 11 files from `training-optimization` (`workload-contract.md`, `baseline.json`, `experiment.json`, `runner-template.example.json`, `negative-results.jsonl`, and related records). `$WORK_DIR/task.json` supplies the concrete source text, commit SHA, and baseline hashes for one leaf call.
-2. **Permission and budget grant**: `$WORK_DIR/grant.json` sets the ceiling for `ergora-training-proposal@4.2.18`.
+2. **Permission and budget grant**: `$WORK_DIR/grant.json` sets the ceiling for `ergora-training-proposal@4.2.19`.
 
 In Section 2.3, `grant.json` lists `workspace` and `definitions` as the read permission limits. It sets `write` to `[]`, `shell` to `false`, and `network` to `[]`. It caps static expansion at `depth: 8`, `instances: 16`, `concurrency: 4`, and `material_bytes: 262144`. In `text-only` mode, Ergora includes the frozen material in the prompt. The mode supplies no project file, shell, or network tools. The Codex CLI still contacts the model provider. The host process retains its operating system permissions.
 
@@ -468,26 +505,26 @@ Read [Prepare an exact training experiment](training/prepare-experiments.md) and
 
 ### 3.2 Execution roles and authority boundaries
 
-`ergora-training-proposal@4.2.18` divides proposal work across five specialist leaves. Every leaf stays readonly (`policy.mode = "text-only"`).
+`ergora-training-proposal@4.2.19` divides proposal work across five specialist leaves. Every leaf stays readonly (`policy.mode = "text-only"`).
 
 | Leaf instance path | Agent definition | Role | Required input or review contract |
 |---|---|---|---|
 | `root/flow/map` | `ergora-training-flow-analyst@1.1.1` | `performance-analyst` | Reads `task` and returns a source-anchored `training-flow-map` |
-| `root/analysis/design` | `ergora-experiment-designer@2.1.2` | `experiment-planner` | Reads `task` and designs an experiment plan |
-| `root/analysis/profile` | `ergora-performance-analyst@2.3.1` | `performance-analyst` | Requires `flow` output (`required_flow_map: "flow"`) |
+| `root/analysis/design` | `ergora-experiment-designer@2.1.3` | `experiment-planner` | Reads `task` and designs an experiment plan |
+| `root/analysis/profile` | `ergora-performance-analyst@2.3.2` | `performance-analyst` | Requires `flow` output (`required_flow_map: "flow"`) |
 | `root/kernel/assess` | `ergora-kernel-designer@2.2.1` | `kernel-tuner` | Reads `task` and `analysis` output to assess kernel changes |
-| `root/measurement/review` | `ergora-measurement-reviewer@2.0.3` | `reviewer` | Reads `flow`, `analysis`, and `kernel` (`review_requirement: "required"`) |
+| `root/measurement/review` | `ergora-measurement-reviewer@2.0.4` | `reviewer` | Reads `flow`, `analysis`, and `kernel` (`review_requirement: "required"`) |
 
 Proposal agents do not write repository files, run shell commands, or start training jobs. A separate registered runner executes real experiments after explicit approval. An operator approves final adoption by exact `evidence_sha256`.
 
 ```mermaid
 flowchart TD
   subgraph Proposal["Read-only proposal (no file, shell, or network tools)"]
-    F["root/flow/map - ergora-training-flow-analyst@1.1.1"] --> A1["root/analysis/design - ergora-experiment-designer@2.1.2"]
-    F --> A2["root/analysis/profile - ergora-performance-analyst@2.3.1"]
+    F["root/flow/map - ergora-training-flow-analyst@1.1.1"] --> A1["root/analysis/design - ergora-experiment-designer@2.1.3"]
+    F --> A2["root/analysis/profile - ergora-performance-analyst@2.3.2"]
     A1 --> K["root/kernel/assess - ergora-kernel-designer@2.2.1"]
     A2 --> K
-    F --> M["root/measurement/review - ergora-measurement-reviewer@2.0.3"]
+    F --> M["root/measurement/review - ergora-measurement-reviewer@2.0.4"]
     A1 --> M
     A2 --> M
     K --> M
@@ -509,8 +546,8 @@ Each command in Section 2 saves a JSON receipt with explicit status flags and SH
 
 ```text
 # demo-opt proposal and first-leaf receipt chain (Section 2.3 through Section 2.5)
-preview_sha256 (421677cc...)
-  -> manifest digest (87f6a2f7..., execution_authorized: false)
+preview_sha256 (6b744d5d...)
+  -> manifest digest (175e48df..., execution_authorized: false)
   -> leaf input_digest (pins task.json + prompt + Skills, formal_execution_authorized: false)
   -> run graph leaf (run.status: succeeded, input.available: true, result.available: true, kind: training-flow-map)
 ```
@@ -548,7 +585,7 @@ The console uses first-party assets with no Node build and no external CDN. Open
 
 Ergora keeps three decisions separate so an agent message never grants approval.
 
-1. **Proposal**: `ergora-training-proposal@4.2.18` recommends changes under readonly permissions (`training-flow-map`, plans, and reviews).
+1. **Proposal**: `ergora-training-proposal@4.2.19` recommends changes under readonly permissions (`training-flow-map`, plans, and reviews).
 2. **Execution**: A registered trusted runner executes one approved experiment manifest.
 3. **Promotion**: An operator inspects the archived evidence bundle and adopts or rejects the exact `evidence_sha256`.
 
@@ -560,9 +597,9 @@ The `demo-opt` workflow shows how Ergora organizes static definitions, execution
 
 ### 5.1 Composition inheritance, dependencies, and named ports
 
-In Section 2.4, `root/flow/map` produced a `36`-KiB prompt because Ergora expands three graph relationships cleanly:
+In Section 2.4, `root/flow/map` produced a `40`-KiB prompt because Ergora expands three graph relationships cleanly:
 
-- **Structural inheritance**: The root workflow `ergora-training-proposal@4.2.18` attaches its instructions (`ergora-training-proposal-instructions`), two bundled Skills (`ergora-bottleneck-optimization-skill` and `ergora-library-environment-optimization-skill`), and `ergora-environment-change-record` to every child node. Child permissions can narrow parent permissions, never widen them.
+- **Structural inheritance**: The root workflow `ergora-training-proposal@4.2.19` attaches its instructions (`ergora-training-proposal-instructions`), two bundled Skills (`ergora-bottleneck-optimization-skill` and `ergora-library-environment-optimization-skill`), and `ergora-environment-change-record` to every child node. Child permissions can narrow parent permissions, never widen them.
 - **Control dependencies**: `depends_on` orders `flow`, then `analysis`, then `kernel`, then `measurement`, then `gather`.
 - **Named data ports**: `flow` passes its `result` output into `analysis` and `measurement`. `analysis` passes its `result` into `kernel` and `measurement`. `kernel` passes its `result` into `measurement`.
 

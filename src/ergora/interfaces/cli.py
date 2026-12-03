@@ -336,6 +336,11 @@ def _handle_compiler(args) -> int:
     return native_compiler.workflow(arguments)
 
 
+def _add_original_evidence_argument(parser, help_text: str) -> None:
+    parser.add_argument("--original-evidence", action="append", nargs=3, default=[],
+                        metavar=("RUN_ID", "INPUT_SHA256", "RESULT_SHA256"), help=help_text)
+
+
 def _register_composition_execution_parsers(operations) -> None:
     from_manifest = operations.add_parser("prepare-from-manifest", help="Prepare an independent leaf input from a verified static package")
     from_manifest.add_argument("manifest", type=Path)
@@ -349,6 +354,7 @@ def _register_composition_execution_parsers(operations) -> None:
     )
     from_manifest.add_argument("--directory", type=Path, required=True, help="New complete input bundle directory")
     from_manifest.add_argument("--max-prompt-bytes", type=int, required=True, help="Complete user prompt limit; not a model token guarantee")
+    _add_original_evidence_argument(from_manifest, "Freeze an exact original result reference for this reviewer (repeatable)")
     for name in ("check-input", "run-input"):
         operation = operations.add_parser(name, help="Check current leaf capabilities" if name == "check-input" else
                                          "Independent restricted leaf call; no workflow ports or formal approval")
@@ -356,9 +362,9 @@ def _register_composition_execution_parsers(operations) -> None:
         operation.add_argument("directory", type=Path)
         operation.add_argument("--input-digest", help="Require this complete input digest before admission")
         operation.add_argument("--mode", choices=("text-only", "readonly-tools", "task-mcp"), default="text-only")
-        operation.add_argument("--original-evidence", action="append", nargs=3, default=[],
-                               metavar=("RUN_ID", "INPUT_SHA256", "RESULT_SHA256"),
-                               help="Read an exact original result with an Antigravity readonly reviewer (repeatable)")
+        _add_original_evidence_argument(
+            operation, "Select exact original results for an Antigravity readonly reviewer (repeatable). "
+                       "For a frozen selection the arguments must match in order.")
         operation.add_argument("--backend", choices=sorted({tool for choices in agents.CHOICES.values() for tool in choices}),
                                help="Registered Agent backend; unsupported role/mode/configuration fails admission")
         operation.add_argument("--model")
@@ -463,6 +469,7 @@ def _register_composition_manifest_parsers(operations) -> None:
                 )
                 operation.add_argument("--directory", type=Path, required=True, help="New complete input bundle directory")
                 operation.add_argument("--max-prompt-bytes", type=int, required=True, help="Complete user prompt limit; not a model token guarantee")
+                _add_original_evidence_argument(operation, "Freeze an exact original result reference for this reviewer (repeatable)")
             elif name == "prepare-manifest":
                 operation.add_argument("--directory", type=Path, required=True, help="New complete static composition directory")
             elif name == "freeze-manifest":
@@ -2231,12 +2238,14 @@ def _composition_prepare_input(args):
         "--task",
         contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"]["maximum"] + 1,
     )
+    evidence = _composition_evidence(args)
     if args.operation == "prepare":
         return workflow_definitions.prepare_input(
             resolve_home(args.home), args.id, args.version, args.instance,
-            definition_bundles.read_json(args.grant), task, args.directory, args.max_prompt_bytes)
+            definition_bundles.read_json(args.grant), task, args.directory, args.max_prompt_bytes,
+            original_evidence=evidence)
     return workflow_definitions.prepare_input_from_manifest(
-        args.manifest, args.instance, task, args.directory, args.max_prompt_bytes)
+        args.manifest, args.instance, task, args.directory, args.max_prompt_bytes, original_evidence=evidence)
 
 
 def _composition_preview(args):
@@ -2247,8 +2256,8 @@ def _composition_preview(args):
         resolve_home(args.home), args.id, args.version, definition_bundles.read_json(args.grant), selection)
 
 
-def _composition_evidence(args) -> tuple[agent_runs.OriginalEvidenceRef, ...]:
-    return tuple(agent_runs.OriginalEvidenceRef(*reference) for reference in args.original_evidence)
+def _composition_evidence(args) -> tuple[workflow_definitions.OriginalEvidenceRef, ...]:
+    return tuple(workflow_definitions.OriginalEvidenceRef(*reference) for reference in args.original_evidence)
 
 
 def _composition_check_input(args) -> dict:

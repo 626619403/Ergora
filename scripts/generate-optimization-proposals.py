@@ -35,6 +35,7 @@ class Proposal:
     specialist: dict[str, str]
     role: str = "performance-analyst"
     kernel_assessment: bool = False
+    bind_original_task_envelopes: bool = False
 
 
 PROPOSALS = {
@@ -68,10 +69,11 @@ PROPOSALS = {
         KERNEL_DESIGNER, role="kernel-tuner",
     ),
     "low-precision": Proposal(
-        "1.2.4", "d54018ad03f432faffd8bbd723731877139e9976935a1652140f0c11448fefe4",
+        "1.2.5", "d54018ad03f432faffd8bbd723731877139e9976935a1652140f0c11448fefe4",
         _ref("agent", "ergora-opt-low-precision-expert", "1.1.1",
              "69e995fcb537441ee6cf51012bc2d40e83e44108d8e4eefd01e91d9422251110"),
         kernel_assessment=True,
+        bind_original_task_envelopes=True,
     ),
     "megatron-fsdp": Proposal(
         "1.2.3", "64b22623e258d5b874a537f6a46d5e1f75cb2df358d8e9e5cdde64c470b55759",
@@ -152,17 +154,29 @@ def _definition(direction, proposal):
          "depends_on": [], "inputs": {"task": {"input": "task"}}, "permissions": permissions},
         {"id": "analysis-results", "join": "all", "depends_on": ["specialist", "design"]},
     ]
-    measurement_input = "analysis-results"
+    analysis_envelope = {"task": {"input": "task"}, "analysis": _result("analysis-results")}
+    measurement_depends_on = ["analysis-results"]
+    measurement_task = (
+        {"fields": dict(analysis_envelope)} if proposal.bind_original_task_envelopes else _result("analysis-results")
+    )
     gathered = ["specialist", "design"]
     if proposal.kernel_assessment:
+        kernel_task = (
+            {"fields": dict(analysis_envelope)} if proposal.bind_original_task_envelopes else _result("analysis-results")
+        )
         nodes.append({"id": "kernel", "ref": KERNEL_DESIGNER, "role": "kernel-tuner",
-                      "depends_on": ["analysis-results"], "inputs": {"task": _result("analysis-results")},
+                      "depends_on": ["analysis-results"], "inputs": {"task": kernel_task},
                       "permissions": permissions})
-        measurement_input = "kernel"
+        if proposal.bind_original_task_envelopes:
+            measurement_depends_on = ["analysis-results", "kernel"]
+            measurement_task = {"fields": {**analysis_envelope, "kernel": _result("kernel")}}
+        else:
+            measurement_depends_on = ["kernel"]
+            measurement_task = _result("kernel")
         gathered.append("kernel")
     nodes.extend([
-        {"id": "measurement", "ref": MEASUREMENT, "depends_on": [measurement_input],
-         "inputs": {"task": _result(measurement_input)}},
+        {"id": "measurement", "ref": MEASUREMENT, "depends_on": measurement_depends_on,
+         "inputs": {"task": measurement_task}},
         {"id": "gather", "join": "all", "depends_on": [*gathered, "measurement"]},
     ])
     return {

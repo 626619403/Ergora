@@ -17,7 +17,7 @@ Ergora 所有会产生状态变更的操作都遵循同一模式：**先预览�
 flowchart LR
   Preview["1. 预览（计算精确 SHA-256）"] --> Confirm["2. 显式确认（传入精确摘要）"]
   Confirm --> Run["3. 按原始 ID 与预算执行"]
-  Run -->|"成功"| Inspect["读取原始回执（inspect-run / 归档）"]
+  Run -->|"成功"| Inspect["读取原始回执（run graph leaf / 归档）"]
   Run -->|"超时 / 中断 / 失败"| Recover["按原始 ID 或 intent_sha256 对账恢复"]
 ```
 
@@ -36,7 +36,7 @@ flowchart LR
 
 当运行超时、崩溃或返回不确定外部状态时，Ergora 会在 `$ERGORA_HOME` 中保留原始任务 ID、运行 ID、`intent_sha256` 与保存的 `runs/` 文件。
 
-- **单叶运行**：离线执行 `ergora run graph leaf PROJECT RUN_ID`。即使 `run.status` 为 `failed`，`inspect-run` 仍返回退出码 `0`，便于核查 `input.available`、`prompt.available` 与 `result.available`。
+- **单叶运行**：离线执行 `ergora run graph leaf PROJECT RUN_ID`。即使 `run.status` 为 `failed`，`run graph leaf` 仍返回退出码 `0`，便于核查 `input.available`、`prompt.available` 与 `result.available`。
 - **正式任务与训练运行**：按原记录 ID 或 `intent_sha256` 对账外部状态并恢复，避免重复发起新运行。
 - **未成功训练实验**：先用只读归档读取器检查保留的本地归档，再决定是否调整代码或预算。
 

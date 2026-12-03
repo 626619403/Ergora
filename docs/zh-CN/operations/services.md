@@ -145,6 +145,6 @@ ssh -L 8977:127.0.0.1:8977 user@server
 
 应用在前台运行。在 Linux/WSL2 上可用 Supervisor 管理 `ergora ui web` 及各项目的 `ergora project research worker PROJECT`；原生 Windows 在前台终端启动。安装不会自动执行后台任务、调用模型或启动研究。停止写入后请备份完整 `ERGORA_HOME` 与业务 Git 仓库，恢复时核对实际仓库路径与工具登录。删除记忆不会清除独立备份或历史归档的调用输入。
 
-在另一台机器开发或续接时，先阅读[当前计划](../PLAN.md)与活动切片的 `docs/delivery/` 记录，再检查分支、`git status` 与近期提交。默认测试不调用付费模型，外部服务与 GPU 结果验收独立记录。
+在另一台机器开发或续接时，先阅读[当前计划](../PLAN.md)，再检查分支、`git status` 与近期提交。默认测试不调用付费模型，外部服务与 GPU 结果验收独立记录。
 
 继续阅读：[备份与恢复本地任务栈](backup-recovery.md) · [提交、观察与恢复开发任务](../development/run-and-recover.md)。

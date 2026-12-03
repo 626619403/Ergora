@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 INPUT_LIMIT = 1_048_576
+MAX_TREE_BYTES = 10_000_000
 
 
 class WindowsReparsePointError(ValueError):
@@ -342,7 +343,7 @@ def _hash_regular_entry(path: Path, *, label: str) -> tuple[int, str, int]:
 
 
 def inventory_tree(directory: Path, *, label: str = "Skill", max_directories: int | None = None,
-                   max_depth: int | None = None) -> tuple[str, dict, list[str]]:
+                   max_depth: int | None = None, reject_symlink_ancestors: bool = False) -> tuple[str, dict, list[str]]:
     if is_link(directory) or not directory.is_dir():
         raise ValueError(f"{label} bundles require a real directory without symlinks or reparse points")
     files, total, directories = {}, 0, []
@@ -360,9 +361,16 @@ def inventory_tree(directory: Path, *, label: str = "Skill", max_directories: in
                     raise ValueError(f"{label} bundle exceeds directory count or depth limit")
                 pending.append((path, depth + 1))
             elif stat.S_ISREG(details.st_mode):
-                size, digest, executable_bits = _hash_regular_entry(path, label=label)
+                if len(files) >= 500:
+                    raise ValueError(f"{label} bundle exceeds 10 MB / 500 files")
+                if reject_symlink_ancestors:
+                    content = read_regular_bytes(path, max_bytes=MAX_TREE_BYTES - total, reject_symlink_ancestors=True)
+                    size, digest = len(content), hashlib.sha256(content).hexdigest()
+                    executable_bits = stat.S_IMODE(details.st_mode) & 0o111
+                else:
+                    size, digest, executable_bits = _hash_regular_entry(path, label=label)
                 total += size
-                if total > 10_000_000 or len(files) >= 500:
+                if total > MAX_TREE_BYTES:
                     raise ValueError(f"{label} bundle exceeds 10 MB / 500 files")
                 files[path.relative_to(directory).as_posix()] = {
                     "sha256": digest, "executable_bits": executable_bits}

@@ -3880,6 +3880,144 @@ def test_readonly_review_binds_original_evidence_and_preserves_complete_utf8(pre
     assert len(agent_runs.runs(state, "demo")) == count
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity readonly-tools requires Linux or WSL2")
+@pytest.mark.parametrize("prepare_command", ["prepare", "prepare-from-manifest"])
+def test_prepared_original_evidence_pins_check_run_and_readback(prepared, tmp_path, monkeypatch, capsys, prepare_command):
+    from ergora.runtime import landlock
+
+    state, repo, original = prepared(permission=("read", ["workspace", "definitions"]))
+    response = "原始响应\r\n" * 20_000
+    payload = json.dumps({"summary": "Original result", "artifacts": {"response": response}}).encode()
+    forwarded = []
+
+    def invoke(binding, role, prompt, cwd, output, *_args, **kwargs):
+        forwarded.append(kwargs.get("readonly_evidence_files"))
+        output.mkdir()
+        (output / "result.json").write_bytes(payload)
+        protocol = output.with_name(output.name + ".protocol")
+        protocol.mkdir()
+        (protocol / "prompt.txt").write_bytes(prompt.encode())
+        return {"status": "succeeded", "returncode": 0, "result_sha256": hashlib.sha256(payload).hexdigest()}
+
+    monkeypatch.setattr(agents, "invoke", invoke)
+    monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(
+        True, 1, "linux", "x86_64", 0x1FFF, "simulated abi v1"))
+    original_run = agent_runs.run_input(state, "demo", original)
+    other_run = agent_runs.run_input(state, "demo", original)
+    keys = ("id", "input_digest", "result_sha256")
+    reference = [original_run[key] for key in keys]
+    other_reference = [other_run[key] for key in keys]
+    fields = ("run_id", "input_digest", "result_sha256")
+    selected = [dict(zip(fields, value, strict=True)) for value in (reference, other_reference)]
+
+    cli = ["--home", str(state.root), "workflow"]
+    assert "original_evidence" not in workflows.inspect_input(original)["request"]
+    installed = workflows.install_preset(state, "optimization-memory-tuning")
+    root = next(item for item in installed["workflows"] if item["id"] == "ergora-measurement-review")
+    definition = workflows.get(state, root["id"], root["version"])["definition"]
+    grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
+    if prepare_command == "prepare":
+        grant_path = tmp_path / "grant.json"
+        grant_path.write_text(json.dumps(grant), encoding="utf-8")
+        selection = [root["id"], root["version"], "--grant", str(grant_path)]
+    else:
+        manifest = tmp_path / "manifest"
+        workflows.prepare_manifest(state.root, root["id"], root["version"], grant, manifest)
+        selection = [str(manifest)]
+    source = tmp_path / "frozen-review"
+    task = tmp_path / "task.txt"
+    task.write_bytes(b"Review the frozen evidence.")
+    assert main([*cli, prepare_command, *selection, "root/review",
+                 "--task", str(task), "--directory", str(source), "--max-prompt-bytes", "30000",
+                 "--original-evidence", *reference, "--original-evidence", *other_reference]) == 0
+    sealed = json.loads(capsys.readouterr().out)
+    assert sealed["request"]["original_evidence"] == selected
+    assert sealed["request"]["prompt_bytes"] < 30_000
+    assert workflows.inspect_input(source)["digest"] == sealed["digest"]
+
+    arguments = ["demo", str(source), "--input-digest", sealed["digest"], "--mode", "readonly-tools"]
+    assert main([*cli, "check-input", *arguments]) == 0
+    admitted = json.loads(capsys.readouterr().out)
+    assert admitted["binding"]["tool"] == "antigravity-cli"
+    assert admitted["backend_reason"] == "definition-selected backend"
+    assert admitted["policy"]["workspace"]["path"] == str(repo.resolve())
+    assert admitted["formal_execution_authorized"] is False
+    count = len(agent_runs.runs(state, "demo"))
+    assert main([*cli, "run-input", *arguments, "--original-evidence", *other_reference,
+                 "--original-evidence", *reference]) == 2
+    assert "differs from the frozen" in capsys.readouterr().err
+    with monkeypatch.context() as context:
+        context.setattr(agent_runs, "_composition_policy",
+                        lambda *_args, **_kwargs: pytest.fail("Unsupported selection reached backend policy"))
+        for operation in (agent_runs.check_input, agent_runs.run_input):
+            with pytest.raises(ValueError, match="Antigravity reviewer in readonly-tools mode"):
+                operation(state, "demo", source, backend="codex", mode="readonly-tools")
+            with pytest.raises(ValueError, match="Antigravity reviewer in readonly-tools mode"):
+                operation(state, "demo", source)
+    assert len(agent_runs.runs(state, "demo")) == count
+    assert len(forwarded) == 2
+
+    assert main([*cli, "run-input", *arguments]) == 0
+    run = json.loads(capsys.readouterr().out)
+    assert run["readonly_evidence"] == admitted["readonly_evidence"]
+    observed = agent_runs.inspect_run(state, "demo", run["id"])
+    assert observed["prompt"]["input_compared"] is True
+    assert observed["input"]["request"]["original_evidence"] == selected
+    files = dict(forwarded[-1])
+    sources = json.loads(files["manifest.json"])["sources"]
+    assert [{name: evidence[name] for name in fields} for evidence in sources] == selected
+    for evidence in sources:
+        assert b"".join(files[part["name"]] for part in evidence["parts"]) == response.encode()
+
+    overridden = agent_runs.run_input(state, "demo", source, mode="readonly-tools",
+        input_digest=sealed["digest"], binding_override=admitted["binding"])
+    assert overridden["backend_reason"] == "binding-override"
+    assert overridden["readonly_evidence"] == admitted["readonly_evidence"]
+
+    request_path = source / "request.json"
+    changed = json.loads(request_path.read_bytes())
+    changed.pop("original_evidence")
+    request_path.write_bytes(json.dumps(changed).encode())
+    with pytest.raises(ValueError, match="differs from its complete stored material"):
+        workflows.inspect_input(source)
+
+
+def test_original_evidence_is_validated_offline_and_refused_by_cycle_analysis(prepared, tmp_path, monkeypatch):
+    from ergora.training import cycles
+
+    state, _, source = prepared(permission=("read", ["definitions"]))
+    original = workflows.inspect_input(source, material=True)
+    manifest = tmp_path / "manifest"
+    request = original["request"]
+    root = request["root"]
+    workflows.prepare_manifest(state.root, root["id"], root["version"], request["grant"], manifest)
+    # Well-formed references are compiled without contacting the original project or resolving the runs.
+    reference = agent_runs.OriginalEvidenceRef("missing-run", "a" * 64, "b" * 64)
+    task = b'{"kind":"analyst-test-packet"}'
+    target = tmp_path / "analysis"
+    kwargs = {"original_evidence": (reference,)}
+    result = workflows.prepare_input_from_manifest(manifest, request["instance"], task, target, 30000, **kwargs)
+    assert result["request"]["original_evidence"][0]["run_id"] == "missing-run"
+    with pytest.raises(ValueError, match="explicit workspace read grant"):
+        agent_runs.check_input(state, "demo", target, backend="antigravity-cli", mode="readonly-tools")
+    with pytest.raises(ValueError, match="run IDs must be unique"):
+        workflows.compile_input(original["composition"], request["instance"], task, 30000,
+                                original_evidence=(reference, reference))
+    with pytest.raises(ValueError, match="Composition input"):
+        workflows.compile_input(original["composition"], request["instance"], task, 30000,
+            original_evidence=(agent_runs.OriginalEvidenceRef("../escape", "a" * 64, "b" * 64),))
+    with pytest.raises(ValueError, match="independent reviewer input"):
+        workflows.compile_input(original["composition"], request["instance"], task, 30000,
+                                input_origin="workflow-port", **kwargs)
+
+    authority = {"slot": {"authorization_sha256": "0" * 64, "ordinal": 0, "phase": "screen"}}
+    monkeypatch.setattr(cycles, "validate_analysis_authority", lambda *_args, **_kwargs: authority)
+    monkeypatch.setattr(agent_runs, "_reserve_analysis", lambda *_args, **_kwargs: pytest.fail("Unsupported cycle reserved an attempt"))
+    with pytest.raises(ValueError, match="independent reviewer input"):
+        agent_runs.run_cycle_analysis(state, "demo", target, authority, stop_requested=lambda: False)
+    assert not (state.root / "runs").exists()
+
+
 def test_historical_input_does_not_bypass_current_admission_when_overriding_backend(prepared, monkeypatch):
     state, _, source = prepared()
     def reject(*args, **kwargs):

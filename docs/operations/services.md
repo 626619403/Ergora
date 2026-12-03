@@ -145,6 +145,6 @@ Local interfaces require the same origin and custom request header and validate 
 
 The application runs in the foreground. On Linux/WSL2, Supervisor can manage `ergora ui web` and each project's `ergora project research worker PROJECT`; start with foreground terminals on native Windows. Installation does not automatically execute background tasks, invoke models or start research. After stopping writers, back up complete `ERGORA_HOME` and business Git repositories. During restoration, check actual repository paths and tool logins. Deleting memory does not clear independent backups or past archived invocation inputs.
 
-When developing or resuming on another machine, read [PLAN.md](../PLAN.md) and the active slice's `docs/delivery/` record, then check branch, `git status` and recent commits. Default tests do not call paid models; acceptance of external services and GPU results is recorded separately.
+When developing or resuming on another machine, read [PLAN.md](../PLAN.md), then check branch, `git status` and recent commits. Default tests do not call paid models; acceptance of external services and GPU results is recorded separately.
 
 Continue: [Back up and restore the local task stack](backup-recovery.md) · [Submit, observe and recover a development task](../development/run-and-recover.md).

@@ -2,7 +2,7 @@
 
 [English](../../reference/troubleshooting.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-本页介绍如何诊断和解决 Ergora `v0.2.0` 的安装与运行故障。
+本页介绍如何诊断和解决 Ergora `0.2.0` 的安装与运行故障。
 
 ## 1. 安装与 Web 控制台问题
 
@@ -33,7 +33,7 @@
 ### `prepare-from-manifest` 因提示词字节上限失败
 
 - **现象**：未指定 `--max-prompt-bytes` 或设为 `32768` 时，`ergora workflow prepare-from-manifest` 拒绝 `root/flow/map`。
-- **原因**：`ergora-training-proposal@4.2.18` 会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `36` KiB（实测为 `36377` 字节）。
+- **原因**：`ergora-training-proposal@4.2.19`（提交 `8077f920`）会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `40` KiB（实测为 `40997` 字节）。
 - **修复**：显式传入 `--max-prompt-bytes 65536`：
 
 ```bash

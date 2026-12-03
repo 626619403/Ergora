@@ -149,12 +149,18 @@ Antigravity CLI 1.5.22 会在封装后的用户正文达到 192,000 个 UTF-8 �
 ```bash
 ergora run graph leaf my-project RUN_ID > ./original-run.json
 
-ergora workflow check-input my-project ./prepared-review \
-  --backend antigravity-cli --mode readonly-tools \
-  --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256 &&
-ergora workflow run-input my-project ./prepared-review \
-  --backend antigravity-cli --mode readonly-tools \
+ergora workflow prepare-from-manifest ./review-manifest root/review \
+  --task ./review-task.txt --directory ./prepared-review --max-prompt-bytes 190000 \
   --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256
+```
+
+将准备结果的 `digest` 填入 `INPUT_DIGEST`。可在 `prepare` 或 `prepare-from-manifest` 重复传入 `--original-evidence`，按读取顺序冻结多条原证据。输入摘要覆盖证据选择，提示词仅增加简短的读取指引。以下两个命令都从已准备的输入读取引用。调用时若另传引用，其内容和顺序须与冻结选择相同。对于准备时未冻结证据选择的输入，调用时传入的引用记录在该次调用中。
+
+```bash
+ergora workflow check-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools --input-digest "$INPUT_DIGEST" &&
+ergora workflow run-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools --input-digest "$INPUT_DIGEST"
 ```
 
 Ergora 在启动审查者前检查原输入、提示词和结果。审查者通过只读清单读取响应分段。每段最多 40,000 个 UTF-8 字节和 500 行。审查结果仅供参考。调用记录中的 `formal_execution_authorized` 为 `false`。

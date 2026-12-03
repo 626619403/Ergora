@@ -12,7 +12,7 @@ Ergora `0.2.0` 为 Linux 和 Windows 提供本地 CLI 与图形控制平面，�
 
 基础依赖为 Linux、Git、Python 3.11+ 和 venv / pip。在 Ubuntu 24.04 上可先安装系统基础包：
 
-本指南安装 `v0.2.0` 标签。在已有克隆中，请先选择该标签，再运行安装器。如需安装某份验收记录对应的构建，请选择记录中的完整提交。
+本指南安装 `v0.2.0` 标签。在已有克隆中，请先选择该标签，再运行安装器。历史发布标签保持其原始打包定义。如需安装某份验收记录或[新手入门](../getting-started.md)对应的构建，请先克隆仓库并执行 `git checkout --detach FULL_COMMIT_SHA`，再运行 `scripts/install.sh`。
 
 ```bash
 sudo apt-get update
@@ -32,12 +32,6 @@ ergora ui web
 python3 -m venv .venv
 .venv/bin/pip install '.[web]'
 .venv/bin/ergora ui web
-```
-
-如果已安装的包与目标源码使用同一版本号，例如早期预发布构建也使用 `0.2.0`，请先确认依赖已满足，再用 `--force-reinstall --no-deps` 替换主包。
-
-```bash
-.venv/bin/pip install --force-reinstall --no-deps .
 ```
 
 ### 选择安装 profile

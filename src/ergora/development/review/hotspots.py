@@ -192,6 +192,8 @@ def _myers_inserted_indices(before: list[str], after: list[str]) -> set[int] | N
         return set(range(m))
     if m == 0:
         return set()
+    if abs(n - m) > MAX_MYERS_EDIT_DISTANCE:
+        return None
     v: dict[int, int] = {1: 0}
     trace: list[dict[int, int]] = []
     max_d = min(MAX_MYERS_EDIT_DISTANCE, n + m)
@@ -210,6 +212,19 @@ def _myers_inserted_indices(before: list[str], after: list[str]) -> set[int] | N
     return None
 
 
+def _diff_modified_lines(before_lines: list[str], after_lines: list[str]) -> tuple[set[int] | None, str | None]:
+    if before_lines == after_lines:
+        return set(), None
+    prefix, suffix = _trim_common_edges(before_lines, after_lines)
+    mid_before = before_lines[prefix : len(before_lines) - suffix]
+    mid_after = after_lines[prefix : len(after_lines) - suffix]
+    local_indices = _myers_inserted_indices(mid_before, mid_after)
+    if local_indices is None:
+        return None, "diff-edit-limit"
+    changed = {prefix + idx + 1 for idx in local_indices if _is_code_line(after_lines[prefix + idx])}
+    return changed, None
+
+
 def _changed_after_lines(before_text: str | None, after_text: str) -> tuple[set[int] | None, str | None]:
     """Return 1-based non-blank/non-comment line numbers added or modified in ``after_text``."""
     after_lines = _bounded_physical_lines(after_text)
@@ -222,16 +237,7 @@ def _changed_after_lines(before_text: str | None, after_text: str) -> tuple[set[
     before_lines = _bounded_physical_lines(before_text)
     if before_lines is None:
         return None, "file-too-large"
-    if before_lines == after_lines:
-        return set(), None
-    prefix, suffix = _trim_common_edges(before_lines, after_lines)
-    mid_before = before_lines[prefix : len(before_lines) - suffix]
-    mid_after = after_lines[prefix : len(after_lines) - suffix]
-    local_indices = _myers_inserted_indices(mid_before, mid_after)
-    if local_indices is None:
-        local_indices = set(range(len(mid_after)))
-    changed = {prefix + idx + 1 for idx in local_indices if _is_code_line(after_lines[prefix + idx])}
-    return changed, None
+    return _diff_modified_lines(before_lines, after_lines)
 
 
 def _parse_python_module(source_text: str) -> tuple[ast.Module | None, str | None]:
@@ -447,17 +453,6 @@ def _score_python_content(
             }
         )
     return entries, None
-
-
-def _score_python_file(
-    rel_path: str,
-    before_text: str | None,
-    after_text: str,
-) -> tuple[list[dict[str, Any]], str | None]:
-    entries, file_err = _score_python_content(before_text, after_text)
-    if file_err is not None:
-        return [], file_err
-    return _relabel_hotspots(entries, _sanitize_path(rel_path)), None
 
 
 def _content_cache_key(oid: str | None, text: str | None) -> tuple[str, Any] | None:

@@ -10,7 +10,7 @@
 |---|---|---|
 |repository-governance|`ergora-governance-template@1.1.11`|并行执行 knowledge-map / boundary-test，随后经可信集成/验证与结构、正确性、测试价值三路审查|
 |large-change|`ergora-large-change-template@1.1.12`|contract → 并行 server/client → integration-tests，随后经可信集成/验证与三路审查|
-|training-optimization|`ergora-training-proposal@4.2.18`|源码流图 → 规划/诊断 → kernel 实施规划 → 测量审查；全部五叶继承库/环境指导，实际实验由可信运行器执行|
+|training-optimization|`ergora-training-proposal@4.2.19`|源码流图 → 规划/诊断 → kernel 实施规划 → 测量审查；全部五叶继承库/环境指导，实际实验由可信运行器执行|
 |refactoring|`ergora-refactoring-template@1.3.11`|准备 → rewrite → compatibility → 原可信集成/验证 → 三路审查；普通父包引用一个原生 large-change 六阶段实例|
 
 为每个获批工作单元指派具名负责人，明确写范围、依赖与验收标准；按工作与所需证据选择盘点、规划与审查成员。完成或受阻时记录下一步，并在既有阶段顺序、候选绑定与预算内重新评估就绪工作。详见[监督者派发与恢复规则](../definitions/workflows/compose.md#使用内置领域组合)。

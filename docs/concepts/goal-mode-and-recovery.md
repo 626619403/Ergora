@@ -17,7 +17,7 @@ Across Ergora, state-changing actions follow one pattern: **preview first, confi
 flowchart LR
   Preview["1. Preview (compute exact SHA-256)"] --> Confirm["2. Explicit Confirm (pass exact digest)"]
   Confirm --> Run["3. Execute under Original ID + Budget"]
-  Run -->|"Success"| Inspect["Read Original Receipt (inspect-run / archive)"]
+  Run -->|"Success"| Inspect["Read Original Receipt (run graph leaf / archive)"]
   Run -->|"Timeout / Interrupt / Failure"| Recover["Reconcile by Original ID or intent_sha256"]
 ```
 
@@ -36,7 +36,7 @@ Goal Mode extends the same two-step lock contract to top-level goal supervision.
 
 When a run times out, crashes, or returns an uncertain external status, Ergora preserves the original task ID, run ID, `intent_sha256`, and saved `runs/` files in `$ERGORA_HOME`.
 
-- **Leaf runs**: Run `ergora run graph leaf PROJECT RUN_ID` offline. Even when `run.status` is `failed`, `inspect-run` returns exit `0` so you can read `input.available`, `prompt.available`, and `result.available`.
+- **Leaf runs**: Run `ergora run graph leaf PROJECT RUN_ID` offline. Even when `run.status` is `failed`, `run graph leaf` returns exit `0` so you can read `input.available`, `prompt.available`, and `result.available`.
 - **Formal tasks and training runs**: Reconcile external status and recover using the original recorded ID or `intent_sha256` instead of starting a duplicate run.
 - **Unsuccessful training experiments**: Inspect the retained local archive through the read-only archive reader before changing code or budgets.
 

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -412,6 +413,9 @@ def test_bounded_diff_and_budget_trimming_resist_cubic_and_quadratic_dos():
     )
     elapsed_diff = time.monotonic() - t0
     assert elapsed_diff < 5.0
+    assert report["analyzed_python_files"] == 1
+    assert report["skipped_python_count"] == 1
+    assert report["skipped_python_files"] == [{"path": "alt.py", "reason": "diff-edit-limit"}]
     assert [item["path"] for item in report["hotspots"]] == ["rep.py"]
 
     # Large max_hotspots must NOT cause quadratic JSON serialization DoS
@@ -644,7 +648,7 @@ def test_two_hundred_paths_sharing_large_oid_are_cached(monkeypatch: pytest.Monk
     ]
 
     # Cache key must distinguish status/before_oid for identical after_oid and cache errors cleanly
-    before_oid, before_blob = _make_blob("def outer(x):\n    return x\n")
+    before_oid, before_blob = _make_blob("def outer(x):\n" + nested_defs + "    return 0\n")
     bad_oid, bad_blob = _make_blob("def broken(:\n")
     mixed_packet = {
         "changes": [
@@ -666,26 +670,107 @@ def test_two_hundred_paths_sharing_large_oid_are_cached(monkeypatch: pytest.Monk
     assert mixed_report["analyzed_python_files"] == 2
     assert mixed_report["skipped_python_count"] == 2
     assert [entry["path"] for entry in mixed_report["skipped_python_files"]] == ["c_bad_1.py", "c_bad_2.py"]
+    by_path = {item["path"]: item for item in mixed_report["hotspots"]}
+    assert by_path["a_added.py"]["delta_loc"] == 5
+    assert by_path["b_modified.py"]["delta_loc"] == 3
 
     # Fallback content cache key works when no OID is provided
     fallback_key = hotspots._content_cache_key(None, "def f(): pass\n")
     assert fallback_key is not None and fallback_key[0] == "sha256"
 
 
-def test_large_flat_200k_node_file_rejects_bounded_without_prescan():
-    assert not hasattr(hotspots, "_direct_child_scope_spans")
+def test_large_flat_200k_node_file_rejects_bounded_without_prescan(monkeypatch: pytest.MonkeyPatch):
     # ~4,000 lines * ~61 AST nodes/line ~= 244,000 AST nodes inside a single FunctionDef
     flat_line = "    x = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1\n"
     giant_source = "def giant():\n" + (flat_line * 4_000)
 
-    t0 = time.monotonic()
-    report = hotspots.analyze_review_packet(_make_packet([("giant.py", "A", None, giant_source)]))
-    elapsed = time.monotonic() - t0
+    expanded_nodes = 0
+    real_iter_child_nodes = ast.iter_child_nodes
 
-    assert elapsed < 1.0, f"244k-node flat file took {elapsed:.3f}s (expected < 1.0s)"
+    def counting_iter_child_nodes(node: ast.AST) -> Iterator[ast.AST]:
+        nonlocal expanded_nodes
+        expanded_nodes += 1
+        return real_iter_child_nodes(node)
+
+    monkeypatch.setattr(ast, "iter_child_nodes", counting_iter_child_nodes)
+    report = hotspots.analyze_review_packet(_make_packet([("giant.py", "A", None, giant_source)]))
+
+    assert 1 <= expanded_nodes <= hotspots.MAX_AST_NODES
     assert report["analyzed_python_files"] == 0
     assert report["skipped_python_count"] == 1
     assert report["skipped_python_files"] == [{"path": "giant.py", "reason": "ast-node-limit"}]
+    assert report["hotspots"] == []
+
+
+def test_diff_edit_limit_skips_honestly_without_blaming_sandwiched_untouched_function():
+    untouched_fn = (
+        "\n"
+        "def untouched_middle(items, flag):\n"
+        "    total = 0\n"
+        "    for item in items:\n"
+        "        if item > 0 and flag:\n"
+        "            if item % 2 == 0 or item > 10:\n"
+        "                while total < item:\n"
+        "                    total += 1\n"
+        "    return total\n"
+        "\n"
+    )
+    top_before = "".join(f"TOP_{idx:03d} = 0\n" for idx in range(360))
+    top_after = "".join(f"TOP_{idx:03d} = 1\n" for idx in range(360))
+    bottom_before = "".join(f"BOT_{idx:03d} = 0\n" for idx in range(360))
+    bottom_after = "".join(f"BOT_{idx:03d} = 1\n" for idx in range(360))
+
+    # Equal-length edits (>350 edited lines above and below untouched_middle) exceed MAX_MYERS_EDIT_DISTANCE
+    replace_report = hotspots.analyze_review_packet(
+        _make_packet(
+            [
+                (
+                    "sandwiched.py",
+                    "M",
+                    top_before + untouched_fn + bottom_before,
+                    top_after + untouched_fn + bottom_after,
+                )
+            ]
+        )
+    )
+    assert replace_report["analyzed_python_files"] == 0
+    assert replace_report["skipped_python_count"] == 1
+    assert replace_report["skipped_python_files"] == [{"path": "sandwiched.py", "reason": "diff-edit-limit"}]
+    assert replace_report["hotspots"] == []
+    assert replace_report["truncated"] is False
+
+    # Unequal-length edits (>350 inserted lines above and below untouched_middle) also skip honestly
+    insert_report = hotspots.analyze_review_packet(
+        _make_packet(
+            [
+                (
+                    "sandwiched_insert.py",
+                    "M",
+                    "HEADER = 0\n" + untouched_fn + "FOOTER = 0\n",
+                    top_after + untouched_fn + bottom_after,
+                )
+            ]
+        )
+    )
+    assert insert_report["analyzed_python_files"] == 0
+    assert insert_report["skipped_python_count"] == 1
+    assert insert_report["skipped_python_files"] == [{"path": "sandwiched_insert.py", "reason": "diff-edit-limit"}]
+    assert insert_report["hotspots"] == []
+
+    # Within MAX_MYERS_EDIT_DISTANCE, surrounding edits still analyze cleanly without blaming untouched_middle
+    small_before = (
+        "".join(f"TOP_{idx} = 0\n" for idx in range(5)) + untouched_fn + "".join(f"BOT_{idx} = 0\n" for idx in range(5))
+    )
+    small_after = (
+        "".join(f"TOP_{idx} = 1\n" for idx in range(5)) + untouched_fn + "".join(f"BOT_{idx} = 1\n" for idx in range(5))
+    )
+    small_report = hotspots.analyze_review_packet(
+        _make_packet([("sandwiched_small.py", "M", small_before, small_after)])
+    )
+    assert small_report["analyzed_python_files"] == 1
+    assert small_report["skipped_python_count"] == 0
+    assert small_report["skipped_python_files"] == []
+    assert small_report["hotspots"] == []
 
 
 def test_sanitize_path_strips_arabic_letter_mark_and_zero_width_characters():

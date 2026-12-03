@@ -7,6 +7,7 @@ import json
 import re
 import tempfile
 from copy import deepcopy
+from dataclasses import asdict, dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -17,7 +18,7 @@ import ergora.definitions.bundles as definition_bundles
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions.graph_contracts import fixed_check_review
-from ergora.storage.assets import inventory_tree, publish_directory
+from ergora.storage.assets import canonical_sha256, inventory_tree, publish_directory
 from ergora.storage.state import State, file_lock
 
 _PRESETS = DATA_ROOT / "presets"
@@ -422,23 +423,40 @@ def _coverage_root_identity(root: object) -> tuple[str, str, str]:
     return identity, version, digest
 
 
+def _matches_coverage_root(preset: dict, identity: tuple[str, str, str], historical: object) -> bool:
+    if _coverage_root_identity(preset.get("root")) == identity:
+        return True
+    if historical is None:
+        return False
+    binding = _cov_exact_mapping(historical, frozenset({"root", "coverage_sha256"}), "Historical preset coverage")
+    if _coverage_root_identity(binding["root"]) != identity:
+        return False
+    coverage = preset.get("coverage")
+    if not isinstance(coverage, dict) or canonical_sha256(coverage) != binding["coverage_sha256"]:
+        raise ValueError(f"Preset {preset.get('id')!r} coverage differs from the historical binding")
+    return True
+
+
 def preset_coverage_for_root(
     root: dict, *, preset_id: str | None = None, catalog: dict[str, dict] | None = None,
+    include_historical: bool = False,
 ) -> dict | None:
-    """Bind shipped coverage to the exact compiled workflow root."""
+    """Resolve coverage for the exact compiled root, including historical bindings on readback."""
     identity = _coverage_root_identity(root)
     catalog = presets_by_id() if catalog is None else catalog
     if not isinstance(catalog, dict) or any(not isinstance(item, dict) for item in catalog.values()):
         raise ValueError("Invalid bundled workflow catalog snapshot")
+    shipped = _preset_catalog() if include_historical else {}
     if preset_id is not None:
         _cov_id(preset_id, "Preset ID")
         item = catalog.get(preset_id)
-        if item is None or _coverage_root_identity(item.get("root")) != identity:
+        if item is None or not _matches_coverage_root(item, identity, shipped.get(preset_id, {}).get("historical_coverage")):
             raise ValueError(f"Preset {preset_id!r} differs from the frozen workflow root")
         return _copy_root_coverage(item)
     matches = [
-        item for item in catalog.values()
-        if item.get("coverage") is not None and _coverage_root_identity(item.get("root")) == identity
+        item for name, item in catalog.items()
+        if item.get("coverage") is not None
+        and _matches_coverage_root(item, identity, shipped.get(name, {}).get("historical_coverage"))
     ]
     if len(matches) > 1:
         raise ValueError("Multiple presets declare coverage for the frozen workflow root")
@@ -1168,8 +1186,23 @@ class PromptCapacityError(ValueError):
     """A complete composition task or prompt exceeds the original size limit."""
 
 
+@dataclass(frozen=True)
+class OriginalEvidenceRef:
+    """Select a completed composition leaf's exact input and result."""
+
+    run_id: str
+    input_digest: str
+    result_sha256: str
+
+
+def check_original_evidence_selection(references: tuple[OriginalEvidenceRef, ...]) -> None:
+    if len({reference.run_id for reference in references}) != len(references):
+        raise ValueError("Original evidence run IDs must be unique")
+
+
 def compile_input(composition: dict, instance: str, task: bytes, max_prompt_bytes: int, *,
-                  input_origin: str = "operator-supplied") -> tuple[dict, bytes]:
+                  input_origin: str = "operator-supplied",
+                  original_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> tuple[dict, bytes]:
     """Compile complete leaf prompt bytes without writing or authorizing a call."""
     contracts.validate(max_prompt_bytes, contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"], "Input byte limit")
     contracts.validate(input_origin, contracts.COMPOSITION_INPUT["properties"]["input_origin"], "Input origin")
@@ -1185,14 +1218,24 @@ def compile_input(composition: dict, instance: str, task: bytes, max_prompt_byte
         raise ValueError(f"Select an Agent leaf instance: {instance}")
     label = {"operator-supplied": "Operator supplied task (workflow ports have not been executed):",
              "workflow-port": "Workflow task port (JSON value):"}[input_origin]
-    prompt = (selected["prompt"] + "\n\n" + label + "\n" + text).encode("utf-8")
-    if len(prompt) > max_prompt_bytes:
-        raise PromptCapacityError(f"Complete composition prompt exceeds the input byte limit: {len(prompt)} > {max_prompt_bytes}")
     document = {"schema_version": 1, "kind": "composition-input", "execution_authorized": False,
                 "root": composition["root"], "instance": instance, "grant": composition["grant"],
                 "input_origin": input_origin, "task_sha256": hashlib.sha256(task).hexdigest(),
-                "preview_sha256": composition["preview_sha256"], "prompt_sha256": hashlib.sha256(prompt).hexdigest(),
-                "prompt_bytes": len(prompt), "max_prompt_bytes": max_prompt_bytes}
+                "preview_sha256": composition["preview_sha256"], "max_prompt_bytes": max_prompt_bytes}
+    if original_evidence:
+        if input_origin != "operator-supplied" or selected["role"] != "reviewer":
+            raise ValueError("Frozen original evidence requires an independent reviewer input")
+        check_original_evidence_selection(original_evidence)
+        evidence = [asdict(reference) for reference in original_evidence]
+        document["original_evidence"] = evidence
+        # Changing the selection also changes the prompt verified alongside the request.
+        evidence_digest = hashlib.sha256(_encoded(evidence)).hexdigest()
+        label = (f"Original evidence selection SHA-256: {evidence_digest}\n"
+                 f"Read the selected responses through the read-only evidence manifest.\n\n{label}")
+    prompt = (selected["prompt"] + "\n\n" + label + "\n" + text).encode("utf-8")
+    if len(prompt) > max_prompt_bytes:
+        raise PromptCapacityError(f"Complete composition prompt exceeds the input byte limit: {len(prompt)} > {max_prompt_bytes}")
+    document.update(prompt_sha256=hashlib.sha256(prompt).hexdigest(), prompt_bytes=len(prompt))
     contracts.validate(document, contracts.COMPOSITION_INPUT, "Composition input")
     return document, prompt
 
@@ -1218,8 +1261,10 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include
     document = library(assets).get(root["id"], root["version"], material=True)
     composition = _Compilation(assets, request["grant"]).compile(document)
     stored = definition_bundles.read_json(source / "composition.json", files["composition.json"]["sha256"])
+    references = tuple(OriginalEvidenceRef(**item) for item in request.get("original_evidence", ()))
     expected, prompt = (compile_input(composition, request["instance"], (source / "task.txt").read_bytes(),
-                                      request["max_prompt_bytes"], input_origin=request["input_origin"])
+                                      request["max_prompt_bytes"], input_origin=request["input_origin"],
+                                      original_evidence=references)
                         if leaf_input else (_manifest_fields(composition), None))
     if (_encoded(stored) != _encoded(composition) or _encoded(request) != _encoded(expected) or
             (leaf_input and (source / "prompt.txt").read_bytes() != prompt)):
@@ -1262,27 +1307,31 @@ def inspect_manifest(source: Path, *, material: bool = False, include_inventory:
     return _inspect_snapshot(source, leaf_input=False, material=material, include_inventory=include_inventory)
 
 
-def restore_manifest(snapshot: dict, destination: Path) -> dict:
+def restore_manifest(snapshot: dict, destination: Path, *, directories: list[str] | None = None) -> dict:
     """Publish a carried complete manifest atomically; never expose a partial tree."""
     destination = destination.expanduser().absolute()
+    include_inventory = directories is not None
     if destination.exists() or destination.is_symlink():
-        checked = inspect_manifest(destination, material=True)
+        checked = inspect_manifest(destination, material=True, include_inventory=include_inventory)
     else:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='.composition-restore-', dir=destination.parent) as temporary:
             staged = Path(temporary) / 'manifest'
             staged.mkdir(mode=0o700)
+            for name in directories or ():
+                path = staged / definition_bundles.relative_path(name, 'Frozen composition')
+                path.mkdir(parents=True, exist_ok=True)
             for name, item in snapshot['files'].items():
                 path = staged / definition_bundles.relative_path(name, 'Frozen composition')
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open('xb') as stream:
                     stream.write(base64.b64decode(item['content_base64'], validate=True))
                 path.chmod(0o600 | item['executable_bits'])
-            checked = inspect_manifest(staged, material=True)
-            if checked['digest'] != snapshot['digest']:
+            checked = inspect_manifest(staged, material=True, include_inventory=include_inventory)
+            if checked['digest'] != snapshot['digest'] or (include_inventory and checked['directories'] != directories):
                 raise ValueError('Frozen composition manifest changed')
             publish_directory(staged, destination)
-    if checked['digest'] != snapshot['digest']:
+    if checked['digest'] != snapshot['digest'] or (include_inventory and checked['directories'] != directories):
         raise ValueError('Frozen composition manifest changed')
     return {**checked, 'path': str(destination)}
 
@@ -1322,10 +1371,11 @@ def _prepare_bundle(root: Path, composition: dict, destination: Path, documents:
 
 
 def prepare_input(root: Path, identity: str, version: str, instance: str, grant: dict, task: bytes,
-                  destination: Path, max_prompt_bytes: int) -> dict:
+                  destination: Path, max_prompt_bytes: int, *,
+                  original_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> dict:
     """Atomically export a complete, bounded, operator-supplied leaf input; never run it."""
     composition = preview(root, identity, version, grant)
-    request, prompt = compile_input(composition, instance, task, max_prompt_bytes)
+    request, prompt = compile_input(composition, instance, task, max_prompt_bytes, original_evidence=original_evidence)
     return _prepare_bundle(root, composition, destination,
         {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}, inspect_input)
 
@@ -1360,7 +1410,8 @@ def freeze_manifest(root: Path, identity: str, version: str, grant: dict, previe
 
 
 def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destination: Path, max_prompt_bytes: int, *,
-                                input_origin: str = "operator-supplied", manifest_digest: str | None = None) -> dict:
+                                input_origin: str = "operator-supplied", manifest_digest: str | None = None,
+                                original_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> dict:
     """Use a complete static package only after fresh admission of its original graph."""
     checked = inspect_manifest(source, material=True)
     if manifest_digest is not None and checked["digest"] != manifest_digest:
@@ -1372,6 +1423,7 @@ def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destin
     composition = preview(root, reference["id"], reference["version"], checked["manifest"]["grant"])
     if _encoded(composition) != _encoded(checked["composition"]):
         raise ValueError("Composition manifest changed before input admission")
-    request, prompt = compile_input(composition, instance, task, max_prompt_bytes, input_origin=input_origin)
+    request, prompt = compile_input(composition, instance, task, max_prompt_bytes, input_origin=input_origin,
+                                    original_evidence=original_evidence)
     return _prepare_bundle(root, composition, destination,
         {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}, inspect_input)

@@ -16,7 +16,7 @@
 
 ```mermaid
 flowchart TD
-  Root["根工作流：ergora-training-proposal@4.2.18"] --> Res["继承资源：说明 + 2 份 Skill + 上下文"]
+  Root["根工作流：ergora-training-proposal@4.2.19"] --> Res["继承资源：说明 + 2 份 Skill + 上下文"]
   Res --> Leaf["叶节点 Agent：ergora-training-flow-analyst@1.1.1"]
   Binding["后端绑定：codex / claude-code / 自定义供应商"] --> Leaf
   Leaf --> Prompt["冻结编译提示词与 SHA-256 摘要"]
@@ -35,13 +35,13 @@ Ergora 将专家角色定义和后端 CLI 绑定分为两个独立层次。
 
 ## `demo-opt` 实操示例
 
-安装 `training-optimization` 预设会导入五个版本化专家 Agent：
+安装 `training-optimization` 预设会导入五个版本化专家 Agent（运行 `ergora workflow presets` 可查看当前随包版本）：
 
 - `ergora-training-flow-analyst@1.1.1`（`performance-analyst`，`codex`）
-- `ergora-experiment-designer@2.1.2`（`experiment-planner`，`antigravity-cli` / `gemini-4-neon-xhigh`）
-- `ergora-performance-analyst@2.3.1`（`performance-analyst`，`codex`）
+- `ergora-experiment-designer@2.1.3`（`experiment-planner`，`antigravity-cli` / `gemini-4-neon-xhigh`）
+- `ergora-performance-analyst@2.3.2`（`performance-analyst`，`codex`）
 - `ergora-kernel-designer@2.2.1`（`kernel-tuner`，`codex`）
-- `ergora-measurement-reviewer@2.0.3`（`reviewer`，`antigravity-cli` / `gemini-4-neon-xhigh`）
+- `ergora-measurement-reviewer@2.0.4`（`reviewer`，`antigravity-cli` / `gemini-4-neon-xhigh`）
 
 每个 Agent 在 `$ERGORA_HOME` 中独立管理版本；更新单个 Agent 会发布新版本，而不会篡改历史 manifest。
 

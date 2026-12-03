@@ -84,7 +84,7 @@ ergora --home ROOT run graph inspect PROJECT DIRECTORY --manifest-digest SHA256
 
 对可恢复运行，`recovery.authorization.state: corroborated` 表示保存的授权与所选图、原目录、控制目录及锁文件身份一致。`recovery` 段还报告原/当前项目修订、时钟与停止观察，以及已保存的终态。无效时钟数据报告 `recovery.clock.state: invalid`，无法比较当前启动周期时报告 `unknown`。即使无法比较启动周期、已到期或已完成，有效的已保存证据仍可读取。
 
-`recovery.fixed_check` 检查本地尝试与完成见证身份，并报告已保存的 `read_cutoff`。若协调器在无锁读取的两次观察之间推进，其 `recorded_complete` 状态可能与捕获的 `attempted` 进度同时出现。原原生回执为 `not_queried`，`recovery.owner_activity` 保持 `unknown`。`resume-graph` 会在原锁保护下重新检查准入；见[恢复中断的图](#恢复中断的图)。
+`recovery.fixed_check` 检查本地尝试与完成见证身份，并报告已保存的 `read_cutoff`。若协调器在无锁读取的两次观察之间推进，其 `recorded_complete` 状态可能与捕获的 `attempted` 进度同时出现。原原生回执为 `not_queried`，`recovery.owner_activity` 保持 `unknown`。`run graph recover` 会在原锁保护下重新检查准入；见[恢复中断的图](#恢复中断的图)。
 
 ### 恢复中断的图
 
@@ -112,7 +112,7 @@ ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST
 
 在 Linux/WSL2 上，向原 `ergora workflow run --recoverable` 命令添加 `--pause-before-route root/choose`，使用冻结图中某个 `choose-agent` 节点的精确实例路径。当分析器建议启动某位专家时，图会暂停该路由，同时在原权限、并发与截止时间下继续运行独立工作；可运行工作收尾后以退出码 0 返回 `awaiting_route_decision`。若分析器建议 `none`，选择器自动完成。
 
-用 `inspect-graph` 获取 `recovery.route_checkpoint.sha256` 与原建议，按原 run ID 读取分析器结果后，在原图上记录决定：
+用 `run graph inspect` 获取 `recovery.route_checkpoint.sha256` 与原建议，按原 run ID 读取分析器结果后，在原图上记录决定：
 
 ```bash
 ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST_SHA256 \
@@ -121,15 +121,15 @@ ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST
 
 选择 `follow-up` 采用原建议，选择 `finish` 跳过条件专家；若改选检查点 `eligible` 列表中的其他冻结专家，使用 `--route-action select --route-branch root/structure`。固定的固定检查审查子图仍要求原建议与 `follow-up`。决定沿用原项目、manifest、输入、权限与截止时间；等待期间原时钟持续计时。
 
-回复丢失后先检查原目录。只要原图仍可恢复，`awaiting` 检查点接受相同的动作、分支（若选中）与摘要。`decided` 检查点携带已保存的动作与摘要；若原图仍可恢复，普通 `resume-graph` 可继续恢复该动作。终态图继续通过 `inspect-graph` 读取。
+回复丢失后先检查原目录。只要原图仍可恢复，`awaiting` 检查点接受相同的动作、分支（若选中）与摘要。`decided` 检查点携带已保存的动作与摘要；若原图仍可恢复，普通 `run graph recover` 可继续恢复该动作。终态图继续通过 `run graph inspect` 读取。
 
-对于有界的 Python 跟进，可在初次准入时向 `ergora.agents.graphs.run_graph` 传入 `fixed_follow_up=PinnedFixedReview(branch, manifest, manifest_digest, inputs)`，并配合 `recoverable=True` 与原 `pause_before_route` 实例。选择一个预声明分支、一个精确的固定检查审查 manifest 及其匹配的 `task` 与 `check` 输入；该检查必须已有通过的原回执。同一监督者决定在原授权、截止时间与停止权威下选择该子图。恢复原父图即可找回经佐证的终态子图及其具名输出；用 `inspect-graph` 读取子回执、编译后的输出投影与原 Agent 尝试。已核验的终态失败保留状态，未完成子图保持未决。
+对于有界的 Python 跟进，可在初次准入时向 `ergora.agents.graphs.run_graph` 传入 `fixed_follow_up=PinnedFixedReview(branch, manifest, manifest_digest, inputs)`，并配合 `recoverable=True` 与原 `pause_before_route` 实例。选择一个预声明分支、一个精确的固定检查审查 manifest 及其匹配的 `task` 与 `check` 输入；该检查必须已有通过的原回执。同一监督者决定在原授权、截止时间与停止权威下选择该子图。恢复原父图即可找回经佐证的终态子图及其具名输出；用 `run graph inspect` 读取子回执、编译后的输出投影与原 Agent 尝试。已核验的终态失败保留状态，未完成子图保持未决。
 
 #### 确认一次打包咨询
 
 配合 `--recoverable` 与原 `--pause-before-route` 实例使用 `--packaging-consultation`。冻结一张根 `task` 输入结构审查者的图，为一个依赖审查者配置一条 `choose-agent` 分支，并将其 `task` 端口绑定到结构审查者的原结果；在对应角色中选用完整随包引用 `ergora-structure-reviewer@1.0.4` 和 `ergora-dependency-reviewer@1.0.2`。根任务以字符串提供原 `input_id`、`candidate_id`、`candidate_import` 和 `pyproject_excerpt`。该咨询核实一次急切导入是否会使独立 CLI 安装强制依赖 `temporalio`。
 
-通过 `resume-graph` 批准原路由检查点。图对照冻结问题核验请求并确认原输入、提示与结果，再记录请求并预留专家；专家接收所选字段与稳定请求 ID。图确认匹配的原专家证据并记录决定后，才使依赖输出可用。在 `inspect-graph` 的 `packaging_consultation` 中可连同原叶回执一并读取发出的请求与已核验的答复决定。若已完成图的答复回执缺失，检查会将咨询报告为缺失，同时仍展示历史图与叶结果。原专家结果也可通过 `inspect-run` 读取。原图截止时间与 STOP 覆盖请求、专家与依赖输出。
+通过 `run graph recover` 批准原路由检查点。图对照冻结问题核验请求并确认原输入、提示与结果，再记录请求并预留专家；专家接收所选字段与稳定请求 ID。图确认匹配的原专家证据并记录决定后，才使依赖输出可用。在 `run graph inspect` 的 `packaging_consultation` 中可连同原叶回执一并读取发出的请求与已核验的答复决定。若已完成图的答复回执缺失，检查会将咨询报告为缺失，同时仍展示历史图与叶结果。原专家结果也可通过 `run graph leaf` 读取。原图截止时间与 STOP 覆盖请求、专家与依赖输出。
 
 ### 读取原始固定验证证据
 
@@ -217,7 +217,7 @@ ergora run graph recover PROJECT ./gated-review-run --manifest-digest MANIFEST_D
 
 原生证明读取器可能在协调器退出后继续存活并持有原图锁，此时恢复可能在该读取器退出前被拒绝，且原截止时间仍然有效。若图进度仍显示 `attempted`，仅当不存在已准备的依赖输入或预留时，恢复才可依据匹配的持久完成见证进行对账。
 
-未完成的等待可在 `resume-graph` 获取原锁后继续。原持久等待尝试必须匹配已保存的 `attempted` 进度，且目录中不得存在完成记录、已准备的依赖输入或预留。恢复在首次观察截止时间与原图截止时间约束下以只读方式观察同一已授权 Job，并在准备审查者前持久记录通过证明。缺失或不匹配的尝试、部分或不匹配的证明、停止或截止时间到期均会阻塞恢复。
+未完成的等待可在 `run graph recover` 获取原锁后继续。原持久等待尝试必须匹配已保存的 `attempted` 进度，且目录中不得存在完成记录、已准备的依赖输入或预留。恢复在首次观察截止时间与原图截止时间约束下以只读方式观察同一已授权 Job，并在准备审查者前持久记录通过证明。缺失或不匹配的尝试、部分或不匹配的证明、停止或截止时间到期均会阻塞恢复。
 
 原执行器保留固定检查 Job 的执行、停止与清理权。正式 `verify-evidence` 使用普通独立执行。见[观察原图运行](#观察原图运行)。
 
@@ -309,7 +309,7 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 |training-optimization|`ergora-training-proposal@4.2.19`|只读五叶通用基线提案（`coverage.kind: generic-base`，`active_specialist_leaves: 0`，`recommended_preset: training-optimization-specialists`），包含经校验的 FlowMap 交付至性能诊断、独立实验设计、kernel 评估与测量审查；支持独立交接与显式单叶调用，详见[专家提案](../../training/proposals.md)|
 |training-optimization-specialists|`ergora-training-specialist-proposal@1.0.1`|只读七叶四级专项提案（`coverage.kind: specialist-fanout`，`active_specialist_leaves: 4`）：运行时探针（`root/probe/inventory`）、四个并行领域筛选叶（`root/specialists/{kernels-compile,moe-comm,parallel-memory,pipeline-schedule}`）、跨域实验综合（`root/design/synthesize`）与独立测量审查（`root/measurement/review`），无损覆盖全部十九个规范方向，详见[可选实验专家提案](../../training/proposals.md#可选实验专家提案)|
 |refactoring|`ergora-refactoring-template@1.3.11`|共享模块/校验/协调者盘点与规划 → 串行重写/兼容工作 → 可信集成/验证与三路审查；11 个模型槽位，正式任务类型沿用 large-change，组合任务定义（`schema_version: 1`）|
-|optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.3`|受限症状/兼容读取专家与本地测试设计及测量提案；实际 profile 采集仍归原所有者|
+|optimization-performance-diagnosis|`ergora-opt-performance-diagnosis-proposal@1.2.4`|受限症状/兼容读取专家与本地测试设计及测量提案；实际 profile 采集仍归原所有者|
 |training-flow-map|`ergora-training-flow-map`|只读 `root/map` 独立产出算法/执行依赖图谱、状态生命周期与可证伪冗余假设；不自动触发下游专家或训练执行|
 |evidence-report|`ergora-evidence-report`|只读 `root/author` 生成绑定来源的 Markdown/静态 HTML 报告；保留原证据、运行记录与独立审查/放行|
 |optimization-report|`ergora-optimization-report`|同一只读作者接口，附专用优化 Skill 与完整模板上下文：源码流程/冗余 → 可比结果 → 诊断/决定；仅使用明确提供的证据|
@@ -341,7 +341,7 @@ ergora workflow agents show ergora-server-implementer 2.0.3 --material
 
 面向[十六个优化方向与三个支持角色](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#sixteen-optimization-directions-and-three-support-roles)的十九个 `optimization-*` 方法 preset 在 `root/specialist` 选择定向专家，并配备 `root/design` 与 `root/measurement/review`。Profiling 与性能诊断复用同一证据分析专家但配以不同主题指令，kernel 复用 kernel 设计者，其余方向使用各自的专家定义与完整方法。低精度方向在分析与测量之间保留 `root/kernel`，且测量要求其完整结果。
 
-单独的方向根仅构成定向主题提案。[所选 MoE 示例](../../../../examples/composition/optimization-selected-moe/README.md)使用固定 18 叶原生树（`ergora-selected-moe-development@1.1.15`），在原六阶段所有者上执行自动阶段扇出/汇合，并显式固定其修订基准与完整资源文件绑定。所有叶从同一开发祖先继承两份公共 Skill 与环境记录，没有第二套策略源树。独立 `run-input` 仍只执行所选单叶并要求调用方提供完整前驱材料。
+单独的方向根仅构成定向主题提案。[所选 MoE 示例](../../../../examples/composition/optimization-selected-moe/README.md)使用固定 18 叶原生树，在原六阶段所有者上执行自动阶段扇出/汇合，并显式固定其修订基准与完整资源文件绑定。所有叶从同一开发祖先继承两份公共 Skill 与环境记录，没有第二套策略源树。独立 `run-input` 仍只执行所选单叶并要求调用方提供完整前驱材料。
 
 共享优化 Skill 在分配的资源、预算与实际工具授权内定义了[专家执行与监督规则](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#specialist-execution-and-supervision)以及[GPU 对比与池校验指南](../../../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#gpu-comparisons-and-pool-validation)。只读叶保留声明能力。该配方提供指导与显式交接，未实现自动实验调度或外部集群调度器后端。
 

@@ -27,9 +27,9 @@ flowchart LR
 切勿混淆不同层级的输出。`demo-opt` 旅程完整覆盖全部五层：
 
 1. **模板合同文件**：`ergora workflow templates copy` 复制出的占位文件。
-2. **冻结提案合同**：不可变清单摘要（`87f6a2f7...`，`execution_authorized: false`）。
+2. **冻结提案合同**：不可变清单摘要（`175e48df...`，`execution_authorized: false`）。
 3. **静态准入回执**：`check-input` 核查提示词体积与权限上限，不调用模型。
-4. **参考性模型回执**：`run-input` 加 `inspect-run` 返回绑定 `source_sha256` 与 `baseline_sha256` 的经核验 `training-flow-map`，仓库零修改。
+4. **参考性模型回执**：`run-input` 加 `run graph leaf` 返回绑定 `source_sha256` 与 `baseline_sha256` 的经核验 `training-flow-map`，仓库零修改。
 5. **实测证据与人工采用**：合成 CPU 演示（`perfctl.py gate`）仅证明格式与确定性复算（`quality_assessment: NOT_EVALUATED`、`promotion_approved: false`）；真实 GPU 采用必须依赖真实配对运行、独立质量检查与显式人工批准。
 
 ## 保留负结果记录

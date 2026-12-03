@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-opt-low-precision-proposal",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Limited readonly low precision proposal; complete optimization requires a shared training-proposal ancestor.",
   "resources": [
     {
@@ -108,8 +108,15 @@
       ],
       "inputs": {
         "task": {
-          "node": "analysis-results",
-          "output": "result"
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "analysis": {
+              "node": "analysis-results",
+              "output": "result"
+            }
+          }
         }
       },
       "permissions": {
@@ -131,12 +138,24 @@
         "digest": "6c3cd25c53b07e854108d3d957d4e1a47632cebe25b8cbe8edab023c5597a939"
       },
       "depends_on": [
+        "analysis-results",
         "kernel"
       ],
       "inputs": {
         "task": {
-          "node": "kernel",
-          "output": "result"
+          "fields": {
+            "task": {
+              "input": "task"
+            },
+            "analysis": {
+              "node": "analysis-results",
+              "output": "result"
+            },
+            "kernel": {
+              "node": "kernel",
+              "output": "result"
+            }
+          }
         }
       }
     },

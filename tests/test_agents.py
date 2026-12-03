@@ -3122,6 +3122,8 @@ def _import_skill_attachment_workflow(
     *,
     workflow_id: str,
     with_attachments: bool,
+    inline_template: bool = False,
+    workflow_shadow_guide: bool = False,
 ) -> dict:
     import ergora.definitions.agents as agent_definitions
     import ergora.definitions.workflows as workflow_definitions
@@ -3164,6 +3166,11 @@ def _import_skill_attachment_workflow(
             },
         ],
     }
+    if inline_template:
+        agent_doc["resources"].append({
+            "id": "demo-template", "kind": "context", "path": "skills/demo-skill/assets/template.md",
+            "sha256": hashlib.sha256((skill_dir / "assets" / "template.md").read_bytes()).hexdigest(),
+        })
     (agent_dir / "agent.json").write_text(json.dumps(agent_doc, indent=2) + "\n", encoding="utf-8")
     imported_agent = agent_definitions.import_bundle(state, agent_dir)
 
@@ -3197,6 +3204,14 @@ def _import_skill_attachment_workflow(
             }
         ],
     }
+    if workflow_shadow_guide:
+        shadow = wf_dir / "skills" / "demo-skill" / "references" / "guide.md"
+        shadow.parent.mkdir(parents=True, exist_ok=True)
+        shadow.write_text("Workflow-owned shadow guide with different digest.\n", encoding="utf-8")
+        wf_doc["resources"].append({
+            "id": "wf-shadow-guide", "kind": "context", "path": "skills/demo-skill/references/guide.md",
+            "sha256": hashlib.sha256(shadow.read_bytes()).hexdigest(),
+        })
     (wf_dir / "workflow.json").write_text(json.dumps(wf_doc, indent=2) + "\n", encoding="utf-8")
     return workflow_definitions.import_bundle(state, wf_dir)
 
@@ -3407,3 +3422,148 @@ def test_w8_p6_readonly_evidence_chunks_never_split_crlf_or_stall(monkeypatch):
     monkeypatch.setattr(agent_runs, "_READONLY_EVIDENCE_CHUNK_BYTES", 1)
     tiny_chunks = list(agent_runs._readonly_evidence_chunks(b"\r\n"))
     assert tiny_chunks == [b"\r", b"\n"]
+
+
+def test_w8_d46_dual_declared_presets_and_sibling_attachment_parity(tmp_path):
+    import ergora.agents.mcp as task_mcp
+    import ergora.definitions.workflows as workflow_definitions
+
+    state, _ = project(tmp_path)
+    template_rel = "skills/ergora-optimization-report/assets/optimization-report-template.md"
+    for preset_id in ("optimization-report", "optimization-report-concise"):
+        root = workflow_definitions.install_preset(state, preset_id)["root"]
+        defn = workflow_definitions.get(state, root["id"], root["version"])["definition"]
+        grant = {"schema_version": 1, "permissions": defn["permissions"], "limits": defn["limits"]}
+        prepared = workflow_definitions.prepare_input(
+            state.root, root["id"], root["version"], "root/author", grant, b"Report.\n",
+            tmp_path / f"in-{preset_id}", 131_072,
+        )
+        inspected = workflow_definitions.inspect_input(Path(prepared["path"]), material=True)
+        leaf = next(i for i in inspected["composition"]["instances"] if i["path"] == "root/author")
+        assert any(r["kind"] == "context" and any(s["path"] == template_rel for s in r["sources"]) for r in leaf["resources"])
+        checked = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only", backend="codex")
+        assert "diagnostics" not in checked
+
+    # Same-bundle context excludes template.md; workflow-owned same-named context does NOT mask agent's guide.md.
+    wf = _import_skill_attachment_workflow(
+        state, tmp_path / "stage", workflow_id="wf-dual-sibling",
+        with_attachments=True, inline_template=True, workflow_shadow_guide=True,
+    )
+    grant = {"schema_version": 1, "permissions": wf["definition"]["permissions"], "limits": wf["definition"]["limits"]}
+    prepared = workflow_definitions.prepare_input(
+        state.root, "wf-dual-sibling", "1.0.0", "root/review", grant, b"Check.\n", tmp_path / "in-dual", 65_536,
+    )
+    checked = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only", backend="codex")
+    diags = checked["diagnostics"]
+    assert len(diags) == 1 and diags[0]["code"] == "text_only_unreadable_skill_attachments"
+    assert diags[0]["attachments"] == ["skills/demo-skill/references/guide.md"]
+
+    # Explicit "uri": None fails closed with ValueError.
+    inspected = workflow_definitions.inspect_input(Path(prepared["path"]), material=True)
+    leaf = next(i for i in inspected["composition"]["instances"] if i["path"] == "root/review")
+    bad_leaf = {"resources": [{"kind": "skill", "sources": [{"definition": leaf["ref"], "path": "skills/demo-skill", "uri": None}]}]}
+    with pytest.raises(ValueError, match="Invalid Skill attachment source metadata"):
+        task_mcp.uninlined_skill_attachments(Path(prepared["path"]) / "assets", bad_leaf)
+
+
+def test_w8_d46_linux_task_mcp_remediation_reflects_optional_dependency(tmp_path, monkeypatch):
+    import importlib.util
+
+    import ergora.definitions.workflows as workflow_definitions
+
+    state, _ = project(tmp_path)
+    wf = _import_skill_attachment_workflow(state, tmp_path / "stage", workflow_id="wf-mcp-dep", with_attachments=True)
+    grant = {"schema_version": 1, "permissions": wf["definition"]["permissions"], "limits": wf["definition"]["limits"]}
+    prepared = workflow_definitions.prepare_input(
+        state.root, "wf-mcp-dep", "1.0.0", "root/review", grant, b"Check.\n", tmp_path / "in-dep", 65_536,
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    real_find_spec = importlib.util.find_spec
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **kw: None if name == "mcp" else real_find_spec(name, *a, **kw))
+    codex_missing = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only", backend="codex")["diagnostics"][0]["remediation"]
+    assert "pip install 'ergora[task-mcp]'" in codex_missing and "--mode task-mcp" in codex_missing
+    assert "SKILL.md" in codex_missing and "readonly-tools" not in codex_missing
+    agy_missing = agent_runs.check_input(
+        state, "demo", Path(prepared["path"]), mode="text-only",
+        backend="antigravity-cli", allow_provider_switch=True, reason="test mcp missing",
+    )["diagnostics"][0]["remediation"]
+    assert "optional MCP extra" in agy_missing and "SKILL.md" in agy_missing
+    assert "task-mcp" not in agy_missing and "readonly-tools" not in agy_missing
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **kw: object() if name == "mcp" else real_find_spec(name, *a, **kw))
+    codex_present = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only", backend="codex")["diagnostics"][0]["remediation"]
+    assert codex_present.startswith("Use --mode task-mcp with codex") and "ergora[task-mcp]" not in codex_present
+    agy_present = agent_runs.check_input(
+        state, "demo", Path(prepared["path"]), mode="text-only",
+        backend="antigravity-cli", allow_provider_switch=True, reason="test mcp present",
+    )["diagnostics"][0]["remediation"]
+    assert "optional MCP extra" not in agy_present and "task-mcp" not in agy_present
+
+
+@pytest.mark.parametrize("sealed", [False, True])
+@pytest.mark.parametrize("scenario", ["selection", "source", "part", "fits"])
+def test_readonly_evidence_index_bounds_original_reads(tmp_path, monkeypatch, sealed, scenario):
+    from ergora.agents import native_sources
+
+    state = State(tmp_path / "state")
+    references = (
+        agent_runs.OriginalEvidenceRef("first", "a" * 64, "b" * 64),
+        agent_runs.OriginalEvidenceRef("second", "c" * 64, "d" * 64),
+    )
+    selection = [{"run_id": ref.run_id, "input_digest": ref.input_digest, "result_sha256": ref.result_sha256}
+                 for ref in references]
+    document = {"role": "reviewer", "project": "demo", "binding": {"tool": "antigravity-cli"},
+                "policy": {"mode": "readonly-tools"},
+                "input_request": {"original_evidence": selection} if sealed else {}}
+    expected_sources = []
+    expected_files = []
+    expected_chunks = ((b"one\n", b"two\n"), (b"other",)) if scenario == "fits" else ((b"x",), (b"y",))
+    for index, (selected, chunks) in enumerate(zip(selection, expected_chunks, strict=True), start=1):
+        parts = []
+        offset = 0
+        for part, content in enumerate(chunks, start=1):
+            name = f"source-{index}-part-{part}.txt"
+            parts.append({"name": name, "offset": offset, "size": len(content),
+                          "sha256": hashlib.sha256(content).hexdigest()})
+            expected_files.append((name, content))
+            offset += len(content)
+        expected_sources.append({**selected, "parts": parts, "response_bytes": offset,
+                                 "response_sha256": hashlib.sha256(b"".join(chunks)).hexdigest()})
+    manifest = {"schema_version": 1, "kind": "readonly-original-evidence", "project": "demo",
+                "sources": expected_sources}
+    encoded = native_sources.encode(manifest)
+    limit = len(encoded) - 1 if scenario == "selection" else len(encoded)
+    monkeypatch.setattr(agent_runs, "_READONLY_EVIDENCE_CHUNK_BYTES", limit)
+    monkeypatch.setattr(agent_runs, "_READONLY_EVIDENCE_CHUNK_LINES", 1)
+
+    first_response = {"selection": b"x", "source": b"ordinary text", "part": b"x\ny\nz\n", "fits": b"one\ntwo\n"}[scenario]
+    responses = {"first": first_response, "second": b"other" if scenario == "fits" else b"y"}
+    reads = []
+    parts_read = []
+    split = agent_runs._readonly_evidence_chunks
+
+    def read(selected_state, project, reference):
+        assert selected_state is state and project == "demo"
+        reads.append(reference.run_id)
+        return responses[reference.run_id]
+
+    def observe_parts(raw):
+        for part in split(raw):
+            parts_read.append(part)
+            yield part
+
+    monkeypatch.setattr(agent_runs, "_original_evidence_response", read)
+    monkeypatch.setattr(agent_runs, "_readonly_evidence_chunks", observe_parts)
+    arguments = (state, document, () if sealed else references)
+    if scenario == "fits":
+        assert agent_runs._admit_readonly_evidence(*arguments) == (("manifest.json", encoded), *expected_files)
+        assert document["readonly_evidence"] == {**manifest, "manifest_sha256": hashlib.sha256(encoded).hexdigest()}
+        assert reads == ["first", "second"]
+        return
+
+    with pytest.raises(ValueError, match="Original evidence index exceeds the native read limit"):
+        agent_runs._admit_readonly_evidence(*arguments)
+    assert "readonly_evidence" not in document
+    assert reads == ([] if scenario == "selection" else ["first"])
+    assert parts_read == ([b"x\n", b"y\n"] if scenario == "part" else [])

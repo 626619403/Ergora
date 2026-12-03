@@ -223,9 +223,25 @@ def test_direction_roots_select_scoped_experts_and_freeze_their_complete_method(
     nodes = {item['id']: item for item in root['nodes']}
     assert nodes['analysis-results']['depends_on'] == ['specialist', 'design']
     if direction == 'low-precision':
-        assert nodes['kernel']['inputs'] == {'task': {'node': 'analysis-results', 'output': 'result'}}
-        assert nodes['measurement']['depends_on'] == ['kernel']
-        assert nodes['measurement']['inputs'] == {'task': {'node': 'kernel', 'output': 'result'}}
+        assert nodes['kernel']['depends_on'] == ['analysis-results']
+        assert nodes['kernel']['inputs'] == {
+            'task': {
+                'fields': {
+                    'task': {'input': 'task'},
+                    'analysis': {'node': 'analysis-results', 'output': 'result'},
+                }
+            }
+        }
+        assert nodes['measurement']['depends_on'] == ['analysis-results', 'kernel']
+        assert nodes['measurement']['inputs'] == {
+            'task': {
+                'fields': {
+                    'task': {'input': 'task'},
+                    'analysis': {'node': 'analysis-results', 'output': 'result'},
+                    'kernel': {'node': 'kernel', 'output': 'result'},
+                }
+            }
+        }
         assert set(nodes['gather']['depends_on']) == {'specialist', 'design', 'kernel', 'measurement'}
     shutil.rmtree(state.root / 'agent-definitions')
     shutil.rmtree(state.root / 'workflow-definitions')
@@ -2095,7 +2111,7 @@ def test_low_precision_proposal_pilot_preserves_conditional_proposal_readiness_v
     state = State(tmp_path / 'low-precision-state')
     installed = workflows.install_preset(state, 'optimization-low-precision')
     assert installed['root']['id'] == 'ergora-opt-low-precision-proposal'
-    assert installed['root']['version'] == '1.2.4'
+    assert installed['root']['version'] == '1.2.5'
 
     root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
     grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
@@ -2137,6 +2153,151 @@ def test_low_precision_proposal_pilot_preserves_conditional_proposal_readiness_v
 
     assert 'Explicit review stage request: review_stage: measured-adoption' not in proposal_doc['prompt']
     assert 'Explicit review stage request: review_stage: measured-adoption' in measured_doc['prompt']
+
+
+def test_low_precision_standalone_graph_preserves_original_task_and_envelopes_across_lossy_predecessors(
+    tmp_path, monkeypatch
+):
+    """W8-D47: standalone graph port resolution keeps original task & upstream envelopes even if predecessors omit them."""
+    import threading
+
+    import ergora.agents.graphs as graphs
+    import ergora.configuration.projects as projects
+    from ergora.autopilot import _scheduler
+    from ergora.runtime import processes
+
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
+    state = State(tmp_path / 'low-precision-graph-state')
+    projects.create(state, 'demo', repo)
+
+    installed = workflows.install_preset(state, 'optimization-low-precision')
+    assert installed['root']['id'] == 'ergora-opt-low-precision-proposal'
+    assert installed['root']['version'] == '1.2.5'
+    assert workflows.presets_by_id()['optimization-low-precision']['root'] == installed['root']
+
+    root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
+    grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
+    preview = workflows.preview(state.root, root['id'], root['version'], grant)
+    manifest = workflows.prepare_manifest(state.root, root['id'], root['version'], grant, tmp_path / 'manifest')
+    composition = workflows.inspect_manifest(Path(manifest['path']), material=True)['composition']
+    assert preview['preview_sha256'] == workflows.preview(state.root, root['id'], root['version'], grant)['preview_sha256']
+
+    instances = {item['path']: item for item in composition['instances']}
+    assert instances['root/kernel']['depends_on'] == ['root/analysis-results']
+    assert instances['root/kernel']['inputs'] == {
+        'task': {
+            'fields': {
+                'task': {'input': 'task'},
+                'analysis': {'node': 'analysis-results', 'output': 'result'},
+            }
+        }
+    }
+    assert instances['root/measurement']['depends_on'] == ['root/analysis-results', 'root/kernel']
+    assert instances['root/measurement']['inputs'] == {
+        'task': {
+            'fields': {
+                'task': {'input': 'task'},
+                'analysis': {'node': 'analysis-results', 'output': 'result'},
+                'kernel': {'node': 'kernel', 'output': 'result'},
+            }
+        }
+    }
+    extracted = {item['path']: item for item in _scheduler.extract_leaves(composition)}
+    assert extracted['root/measurement/review']['depends_on'] == [
+        'root/design',
+        'root/specialist',
+        'root/kernel',
+    ]
+
+    operator_task = {
+        'goal': 'Evaluate FP8 matmul adoption candidate',
+        'review_stage': 'measured-adoption',
+        'evidence_receipt': {
+            'candidate_sha': 'abc123def456',
+            'baseline_step_ms': 42.0,
+            'candidate_step_ms': 39.5,
+        },
+    }
+    # Every predecessor reply deliberately omits review_stage: measured-adoption and original evidence;
+    # kernel additionally omits both specialist and design replies.
+    lossy_replies = {
+        'root/specialist': {'summary': 'FP8 proposal only', 'artifacts': {'response': 'T1 FP8 linear candidate'}},
+        'root/design': {'summary': 'Design check only', 'artifacts': {'response': 'Bounded accuracy oracle plan'}},
+        'root/kernel': {'summary': 'Kernel check only', 'artifacts': {'response': 'No custom kernel change needed'}},
+        'root/measurement/review': {
+            'summary': 'Measured adoption evaluated',
+            'artifacts': {'response': 'Evaluated under measured-adoption with original evidence'},
+            'decision': 'approve',
+        },
+    }
+    for predecessor in ('root/specialist', 'root/design', 'root/kernel'):
+        serialized = json.dumps(lossy_replies[predecessor])
+        assert 'measured-adoption' not in serialized
+        assert 'abc123def456' not in serialized
+
+    lock = threading.Lock()
+    received_tasks: dict[str, object] = {}
+    received_prompts: dict[str, str] = {}
+    dispatch_order: list[str] = []
+
+    def fake_run(argv, cwd, output, timeout, stdin='', *_args, **_kwargs):
+        leaf_path = next(
+            path
+            for path in ('root/specialist', 'root/design', 'root/kernel', 'root/measurement/review')
+            if f'"instance": "{path}"' in stdin
+        )
+        task_payload = json.loads(stdin.split('Workflow task port (JSON value):\n', 1)[1])
+        with lock:
+            received_tasks[leaf_path] = task_payload
+            received_prompts[leaf_path] = stdin
+            dispatch_order.append(leaf_path)
+        output.mkdir()
+        (output / 'stdout.txt').write_text(
+            json.dumps({'structured_output': lossy_replies[leaf_path], 'is_error': False}),
+            encoding='utf-8',
+        )
+        return {'status': 'succeeded', 'returncode': 0, 'output': str(output)}
+
+    monkeypatch.setattr(processes, 'run', fake_run)
+    receipt = graphs.run_graph(
+        state,
+        'demo',
+        Path(manifest['path']),
+        manifest['digest'],
+        {'task': operator_task},
+        tmp_path / 'graph-run',
+        262_144,
+        120,
+        backend_overrides={'*': {'tool': 'claude-code', 'model': 'claude-sonnet-4-6', 'effort': 'max'}},
+        allow_provider_switch=True,
+        backend_reason='W8-D47 standalone graph port resolution regression test',
+    )
+    assert receipt['status'] == 'succeeded', receipt
+
+    expected_analysis = {
+        'root/specialist': {'result': lossy_replies['root/specialist']},
+        'root/design': {'result': lossy_replies['root/design']},
+    }
+    assert received_tasks['root/specialist'] == operator_task
+    assert received_tasks['root/design'] == operator_task
+    assert received_tasks['root/kernel'] == {'task': operator_task, 'analysis': expected_analysis}
+    assert received_tasks['root/measurement/review'] == {
+        'task': operator_task,
+        'analysis': expected_analysis,
+        'kernel': lossy_replies['root/kernel'],
+    }
+    measurement_task = received_tasks['root/measurement/review']
+    assert isinstance(measurement_task, dict)
+    assert measurement_task['task']['review_stage'] == 'measured-adoption'
+    assert measurement_task['task']['evidence_receipt'] == operator_task['evidence_receipt']
+    measurement_task_port = received_prompts['root/measurement/review'].split('Workflow task port (JSON value):\n', 1)[1]
+    assert '"review_stage":"measured-adoption"' in measurement_task_port
+    assert '"candidate_sha":"abc123def456"' in measurement_task_port
+    assert dispatch_order.index('root/specialist') < dispatch_order.index('root/kernel')
+    assert dispatch_order.index('root/design') < dispatch_order.index('root/kernel')
+    assert dispatch_order.index('root/kernel') < dispatch_order.index('root/measurement/review')
 
 
 def test_counterexample_rules_and_net_byte_budgets_across_pruned_workflows(tmp_path):

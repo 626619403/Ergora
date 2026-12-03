@@ -176,6 +176,15 @@
       "description": "Readonly seven-leaf specialist optimization proposal: runtime probe, four parallel domain screening leaves covering all nineteen canonical directions, cross-domain experiment synthesis, and independent measurement review.",
       "runtime": "proposal-leaves",
       "root": "ergora-training-specialist-proposal",
+      "historical_coverage": {
+        "root": {
+          "kind": "workflow",
+          "id": "ergora-training-specialist-proposal",
+          "version": "1.0.0",
+          "digest": "6abb6be7771e81554cf41953d1bec561896c99f1e57957fbe850dbf35c1903c8"
+        },
+        "coverage_sha256": "47d15f6f3c2f9b0d86700e2b202121bc00e907d556d2308cf2b5a5b14a73d502"
+      },
       "agents": [
         "ergora-runtime-probe-analyst",
         "ergora-domain-kernels-compile-analyst",

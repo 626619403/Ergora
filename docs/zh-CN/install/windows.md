@@ -27,7 +27,7 @@ Ergora `0.2.0` 提供原生 Windows CLI 与本地图形控制台，与 Linux 共
 
 ## 安装控制平面
 
-在已安装 Python 3.11+ 和 Git 的普通 PowerShell 会话中运行以下命令。本指南安装 `v0.2.0` 标签。在已有克隆中，请先选择该标签，再运行安装器。如需安装某份验收记录对应的构建，请选择记录中的完整提交。
+在已安装 Python 3.11+ 和 Git 的普通 PowerShell 会话中运行以下命令。本指南安装 `v0.2.0` 标签。在已有克隆中，请先选择该标签，再运行安装器。历史发布标签保持其原始打包定义。如需安装某份验收记录或[新手入门](../getting-started.md)对应的构建，请先克隆仓库并执行 `git checkout --detach FULL_COMMIT_SHA`，再运行 `scripts\install.ps1`。
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\source" | Out-Null
@@ -70,7 +70,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -I
 
 `ERGORA_INSTALL_ROOT`、`ERGORA_BIN_DIR` 与 `ERGORA_PYTHON` 可替代对应安装参数。运行数据独立于安装路径，可在启动前设置 `$env:ERGORA_HOME = "$HOME\ErgoraData"`，或使用 `ergora --home PATH ...`。安装器不启动后台服务、不登录 Agent、不调用模型，也不运行训练。
 
-开发者也可自行使用 `py -3 -m venv .venv`，随后执行 `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` 和 `.\.venv\Scripts\ergora.exe ui web`，无需激活脚本。如果已安装的包与目标源码使用同一版本号，例如早期预发布构建也使用 `0.2.0`，请先确认依赖已满足，再执行 `.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps .` 以确保替换主包。
+开发者也可自行使用 `py -3 -m venv .venv`，随后执行 `.\.venv\Scripts\python.exe -m pip install '.[dev,web,gepa,temporal]'` 和 `.\.venv\Scripts\ergora.exe ui web`，无需激活脚本。
 
 ## 安装与认证 Agent
 

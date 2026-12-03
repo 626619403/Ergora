@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/reference/troubleshooting.md) · [Documentation](../README.md)
 
-Use this guide to diagnose installation and runtime failures in Ergora `v0.2.0`.
+Use this guide to diagnose installation and runtime failures in Ergora `0.2.0`.
 
 ## 1. Installation and Web Console Issues
 
@@ -33,7 +33,7 @@ Use this guide to diagnose installation and runtime failures in Ergora `v0.2.0`.
 ### `prepare-from-manifest` fails on prompt byte cap
 
 - **Symptom**: `ergora workflow prepare-from-manifest` rejects `root/flow/map` when `--max-prompt-bytes` is `32768` or omitted.
-- **Cause**: `ergora-training-proposal@4.2.18` inherits root instructions, two bundled Skills, and `task.json`, producing ~`36` KiB (`36377` bytes in verification).
+- **Cause**: `ergora-training-proposal@4.2.19` (from commit `8077f920`) inherits root instructions, two bundled Skills, and `task.json`, producing ~`40` KiB (`40997` bytes in verification).
 - **Fix**: Pass `--max-prompt-bytes 65536`:
 
 ```bash

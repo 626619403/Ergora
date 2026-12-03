@@ -149,12 +149,18 @@ For an independent review, select an original composition run from the same proj
 ```bash
 ergora run graph leaf my-project RUN_ID > ./original-run.json
 
-ergora workflow check-input my-project ./prepared-review \
-  --backend antigravity-cli --mode readonly-tools \
-  --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256 &&
-ergora workflow run-input my-project ./prepared-review \
-  --backend antigravity-cli --mode readonly-tools \
+ergora workflow prepare-from-manifest ./review-manifest root/review \
+  --task ./review-task.txt --directory ./prepared-review --max-prompt-bytes 190000 \
   --original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256
+```
+
+Set `INPUT_DIGEST` to the `digest` returned by preparation. Repeat `--original-evidence` on `prepare` or `prepare-from-manifest` to freeze more sources in read order. The input digest covers the selection, and the prompt carries a short locator. Both commands below load the references from the prepared input. If you also pass references at invocation, they must match the frozen selection in order. For an input prepared without a selection, references passed at invocation are recorded with that call.
+
+```bash
+ergora workflow check-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools --input-digest "$INPUT_DIGEST" &&
+ergora workflow run-input my-project ./prepared-review \
+  --backend antigravity-cli --mode readonly-tools --input-digest "$INPUT_DIGEST"
 ```
 
 Ergora checks the original input, prompt, and result before it starts the reviewer. The reviewer reads the response through a read-only manifest and parts of at most 40,000 UTF-8 bytes and 500 lines each. The review is advisory. The call records `formal_execution_authorized: false`.

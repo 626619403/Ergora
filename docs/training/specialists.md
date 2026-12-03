@@ -4,13 +4,13 @@ English · [简体中文](../zh-CN/training/specialists.md) · [Documentation](.
 
 ## General performance diagnosis
 
-Ergora maintains performance-analysis, experiment-design, kernel-design and measurement-review definitions/compositions; see [integration guide](../improvement/workflow.md) and [Agent definitions](../definitions/agents.md#built-in-specialists). The nineteen method entrypoints retain nineteen logical method-expert roles: [sixteen optimization-direction experts and three support experts](../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#sixteen-optimization-directions-and-three-support-roles). Profiling and performance-diagnosis are separate logical support roles reusing `ergora-performance-analyst@2.3.1`; kernel topics reuse kernel-designer; common experiment design and measurement review remain independent. Citing papers/Skills does not import complete native Agent workflows. Tools such as Forge still require separate adaptation/admission.
+Ergora maintains performance-analysis, experiment-design, kernel-design and measurement-review definitions/compositions; see [integration guide](../improvement/workflow.md) and [Agent definitions](../definitions/agents.md#built-in-specialists). The nineteen method entrypoints retain nineteen logical method-expert roles: [sixteen optimization-direction experts and three support experts](../../src/ergora/data/presets/workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md#sixteen-optimization-directions-and-three-support-roles). Profiling and performance-diagnosis are separate logical support roles reusing `ergora-performance-analyst@2.3.2`; kernel topics reuse kernel-designer; common experiment design and measurement review remain independent. Citing papers/Skills does not import complete native Agent workflows. Tools such as Forge still require separate adaptation/admission.
 
 ```bash
 ergora workflow install-preset optimization-performance-diagnosis
 ```
 
-Prepare manifests with the complete `root` reference returned by installation. Root is `ergora-opt-performance-diagnosis-proposal@1.2.3`; `root/specialist` binds `ergora-performance-analyst@2.3.1`, alongside `root/design` and `root/measurement/review`. The diagnosis expert supplies standard [`ergora-performance-diagnosis`](../../src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis/SKILL.md): first fix a feedback command reproducing the same symptom, then select existing report readers by actual format, version, phase and hardware. Without comparable evidence, retain unknown and request bounded additional measurements from the original runner.
+Prepare manifests with the complete `root` reference returned by installation (or inspect current packaged versions with `ergora workflow presets`). Root is `ergora-opt-performance-diagnosis-proposal@1.2.4`; `root/specialist` binds `ergora-performance-analyst@2.3.2`, alongside `root/design` and `root/measurement/review`. The diagnosis expert supplies standard [`ergora-performance-diagnosis`](../../src/ergora/data/presets/agents/ergora-performance-analyst/skills/ergora-performance-diagnosis/SKILL.md): first fix a feedback command reproducing the same symptom, then select existing report readers by actual format, version, phase and hardware. Without comparable evidence, retain unknown and request bounded additional measurements from the original runner.
 
 Prepare grants/manifests for this exact root through [single-leaf input and invocation](../definitions/workflows/leaf-calls.md#prepare-complete-single-leaf-input), invoke `root/specialist` and `root/design` separately, then pass both complete original results to `root/measurement/review`. Independent direction roots perform bounded topic analysis only; complete optimization inherits policy/environment records through the common root. Permissions remain read-only without shell/network. Verify tool installation, availability and authorization separately; accept real gains through original runner/evidence gates.
 
@@ -52,12 +52,12 @@ For each round, use the current trusted profile and source-flow bottleneck evide
 
 For host-capacity work, keep the original process set and sampling window explicit: fork-shared RSS sums, PSS, host/cgroup availability and anonymous/file-backed attribution are different observations; missing counters remain UNKNOWN. Shared environment guidance covers native IPC/temp, optional-stream and failure-reporting boundaries. Any applicable DataLoader Tensor FD/socket regression belongs to the target's actual constructor and matched runtime; record unavailable or untested scope rather than treating a pathname check as transport acceptance.
 
-For capacity diagnosis, for example, first prepare project, backend, root grant and actual UTF-8 task body, then use original commands:
+For capacity diagnosis, for example, first prepare project, backend, root grant and actual UTF-8 task body, then check the installed version from `ergora workflow presets` or the `install-preset` receipt (pinned below to `1.2.4` from commit `8077f920`) and run the original commands:
 
 ```bash
 ergora workflow install-preset optimization-memory-tuning
-ergora workflow show ergora-opt-memory-tuning-proposal 1.2.3
-ergora workflow prepare-manifest ergora-opt-memory-tuning-proposal 1.2.3 --grant ./grant.json --directory ./memory-manifest
+ergora workflow show ergora-opt-memory-tuning-proposal 1.2.4
+ergora workflow prepare-manifest ergora-opt-memory-tuning-proposal 1.2.4 --grant ./grant.json --directory ./memory-manifest
 ergora workflow prepare-from-manifest ./memory-manifest root/specialist --task ./memory-task.txt --directory ./memory-specialist --max-prompt-bytes 100000
 ergora workflow check-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "Explicit specialist backend"
 ergora workflow run-input PROJECT_ID ./memory-specialist --mode task-mcp --backend codex --backend-reason "Explicit specialist backend" --timeout 600

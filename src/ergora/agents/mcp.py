@@ -31,60 +31,86 @@ def _verified_bundle_files(
     store_root: Path,
     ref: object,
     cache: dict[tuple[str, str], dict[str, Any]],
-) -> dict[str, Any]:
+    label: str = "Skill attachment",
+) -> tuple[Path, dict[str, Any]]:
     if not isinstance(ref, dict):
-        raise ValueError(f"Unsupported definition reference for Skill attachment lookup: {ref!r}")
+        raise ValueError(f"Unsupported definition reference for {label} lookup: {ref!r}")
     kind = ref.get("kind")
     digest_value = ref.get("digest")
     if kind not in ("agent", "workflow") or not isinstance(digest_value, str):
-        raise ValueError(f"Unsupported definition reference for Skill attachment lookup: {ref!r}")
-    digest_rel = definition_bundles.relative_path(digest_value, "Skill attachment")
+        raise ValueError(f"Unsupported definition reference for {label} lookup: {ref!r}")
+    digest_rel = definition_bundles.relative_path(digest_value, label)
     if len(digest_rel.parts) != 1:
-        raise ValueError(f"Invalid definition digest for Skill attachment lookup: {digest_value!r}")
+        raise ValueError(f"Invalid definition digest for {label} lookup: {digest_value!r}")
     key = (kind, digest_value)
+    bundle = store_root / f"{kind}-definitions" / "objects" / digest_value
     cached = cache.get(key)
     if cached is not None:
-        return cached
-    bundle = store_root / f"{kind}-definitions" / "objects" / digest_value
-    digest, files, _ = inventory_tree(bundle, label="Skill attachment", max_directories=500, max_depth=32)
+        return bundle, cached
+    digest, files, _ = inventory_tree(bundle, label=label, max_directories=500, max_depth=32)
     if digest != digest_value:
-        raise ValueError("Skill attachment definition identity changed")
+        raise ValueError(f"{label} definition identity changed")
     cache[key] = files
-    return files
+    return bundle, files
 
 
-def _skill_attachment_paths(files: dict[str, Any], skill_path: str) -> list[str]:
-    prefix = definition_bundles.relative_path(skill_path, "Skill attachment").as_posix() + "/"
-    inlined = prefix + "SKILL.md"
-    if inlined not in files:
-        raise ValueError(f"Skill attachment lookup missing required SKILL.md: {inlined}")
-    return [name for name in files if name.startswith(prefix) and name != inlined]
-
-
-def _skill_resource_sources(resource: object) -> list[Any]:
-    if not isinstance(resource, dict):
-        raise ValueError(f"Invalid resource entry for Skill attachment lookup: {resource!r}")
-    if resource.get("kind") != "skill":
-        return []
-    sources = resource.get("sources")
-    if not isinstance(sources, list) or not sources:
-        raise ValueError(f"Skill resource is missing a valid sources list: {resource!r}")
-    return sources
-
-
-def _skill_origin_attachments(
-    root: Path,
-    origin: object,
-    cache: dict[tuple[str, str], dict[str, Any]],
-) -> list[str]:
+def _resolve_origin(
+    root: Path, origin: object, cache: dict[tuple[str, str], dict[str, Any]], label: str, require_uri: bool,
+) -> tuple[Path, dict[str, Any], str, str, dict[str, Any]]:
     if not isinstance(origin, dict):
-        raise ValueError(f"Invalid Skill attachment source entry: {origin!r}")
-    definition_ref = origin.get("definition")
-    skill_path = origin.get("path")
-    if not isinstance(definition_ref, dict) or not isinstance(skill_path, str):
-        raise ValueError(f"Invalid Skill attachment source metadata: {origin!r}")
-    files = _verified_bundle_files(root, definition_ref, cache)
-    return _skill_attachment_paths(files, skill_path)
+        raise ValueError(f"Invalid {label} source entry: {origin!r}")
+    definition_ref, raw_path = origin.get("definition"), origin.get("path")
+    if not isinstance(definition_ref, dict) or not isinstance(raw_path, str):
+        raise ValueError(f"Invalid {label} source metadata: {origin!r}")
+    bundle, files = _verified_bundle_files(root, definition_ref, cache, label)
+    origin_path = definition_bundles.relative_path(raw_path, label).as_posix()
+    if "uri" not in origin and not require_uri:
+        base_uri = f"definitions/{definition_ref['kind']}/{definition_ref['digest']}/{origin_path}"
+        return bundle, files, origin_path, base_uri, {**origin, "uri": base_uri}
+    raw_uri = origin.get("uri")
+    if not isinstance(raw_uri, str):
+        raise ValueError(f"Invalid {label} source metadata: {origin!r}")
+    return bundle, files, origin_path, definition_bundles.relative_path(raw_uri, label).as_posix(), origin
+
+
+def _origin_names(files: dict[str, Any], kind: str, origin_path: str, label: str) -> list[str]:
+    if kind == "skill":
+        prefix = origin_path + "/"
+        if prefix + "SKILL.md" not in files:
+            raise ValueError(f"{label} lookup missing required SKILL.md: {prefix}SKILL.md")
+        return [name for name in files if name.startswith(prefix)]
+    if origin_path not in files:
+        raise ValueError(f"{label} lookup missing resource file: {origin_path}")
+    return [origin_path]
+
+
+def _projected_resources(
+    store_root: Path, leaf: object, cache: dict[tuple[str, str], dict[str, Any]],
+    label: str = "Skill attachment", require_uri: bool = False,
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(leaf, dict):
+        raise ValueError(f"Invalid leaf metadata for {label} lookup: {leaf!r}")
+    resources = leaf.get("resources")
+    if resources is None:
+        return {}
+    if not isinstance(resources, list):
+        raise ValueError(f"Invalid leaf resources for {label} lookup: {resources!r}")
+    projected: dict[str, dict[str, Any]] = {}
+    for resource in resources:
+        if not isinstance(resource, dict) or resource.get("kind") not in ("instructions", "context", "skill"):
+            raise ValueError(f"Invalid resource entry for {label} lookup: {resource!r}")
+        kind, sources = resource["kind"], resource.get("sources")
+        if not isinstance(sources, list) or not sources:
+            raise ValueError(f"{'Skill resource' if kind == 'skill' else 'Resource'} is missing a valid sources list: {resource!r}")
+        for origin in sources:
+            bundle, files, origin_path, base_uri, source_entry = _resolve_origin(store_root, origin, cache, label, require_uri)
+            for name in _origin_names(files, kind, origin_path, label):
+                uri = base_uri + name[len(origin_path):]
+                definition_bundles.relative_path(uri, label)
+                entry = projected.setdefault(uri, {"bundle": bundle, "name": name, "sha256": files[name]["sha256"], "sources": []})
+                if source_entry not in entry["sources"]:
+                    entry["sources"].append(source_entry)
+    return projected
 
 
 def uninlined_skill_attachments(
@@ -94,20 +120,20 @@ def uninlined_skill_attachments(
     bundle_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> list[str]:
     """Deterministically list non-inlined Skill attachment paths without Linux-only checks."""
-    if not isinstance(leaf, dict):
-        raise ValueError(f"Invalid leaf metadata for Skill attachment lookup: {leaf!r}")
-    resources = leaf.get("resources")
-    if resources is None:
-        return []
-    if not isinstance(resources, list):
-        raise ValueError(f"Invalid leaf resources for Skill attachment lookup: {resources!r}")
-    root = Path(store_root)
-    cache = bundle_cache if bundle_cache is not None else {}
-    attachments: set[str] = set()
-    for resource in resources:
-        for origin in _skill_resource_sources(resource):
-            attachments.update(_skill_origin_attachments(root, origin, cache))
-    return sorted(attachments)
+    cache = {} if bundle_cache is None else bundle_cache
+    projected = _projected_resources(Path(store_root), leaf, cache)
+    return sorted({item["name"] for uri, item in projected.items() if not _is_inlined_in_prompt(uri, item)})
+
+
+def _backend_modes(label: str, supported_modes: tuple[str, ...] | list[str] | None) -> tuple[str, ...]:
+    if supported_modes is not None:
+        return tuple(supported_modes)
+    import ergora.agents.backends as agent_backends
+
+    try:
+        return agent_backends.supported_modes(label)
+    except ValueError:
+        return ()
 
 
 def text_only_skill_attachment_remediation(
@@ -115,19 +141,12 @@ def text_only_skill_attachment_remediation(
     *,
     supported_modes: tuple[str, ...] | list[str] | None = None,
     platform: str | None = None,
+    task_mcp_available: bool | None = None,
 ) -> str:
     """Return accurate backend- and OS-aware remediation for unreadable text-only Skill attachments."""
     current_platform = sys.platform if platform is None else platform
     label = tool.strip() if isinstance(tool, str) and tool.strip() else "the selected backend"
-    if supported_modes is None:
-        import ergora.agents.backends as agent_backends
-
-        try:
-            modes: tuple[str, ...] = agent_backends.supported_modes(label)
-        except ValueError:
-            modes = ()
-    else:
-        modes = tuple(supported_modes)
+    modes = _backend_modes(label, supported_modes)
     if current_platform != "linux":
         if "task-mcp" in modes:
             return (
@@ -139,14 +158,21 @@ def text_only_skill_attachment_remediation(
             "or run on Linux/WSL2 with an attachment-capable backend such as codex or claude-code "
             f"({label} does not expose fixed Skill attachments)."
         )
+    mcp_installed = (importlib.util.find_spec("mcp") is not None) if task_mcp_available is None else task_mcp_available
     if "task-mcp" in modes:
+        action = (
+            f"Use --mode task-mcp with {label}"
+            if mcp_installed
+            else f"Install 'ergora[task-mcp]' (pip install 'ergora[task-mcp]') and use --mode task-mcp with {label}"
+        )
         return (
-            f"Use --mode task-mcp with {label} on Linux to expose fixed Skill attachments, "
+            f"{action} on Linux to expose fixed Skill attachments, "
             "or inline required guidance into SKILL.md for portable text-only execution."
         )
+    prereq = "" if mcp_installed else "install the optional MCP extra and "
     return (
         f"Inline required guidance into SKILL.md for portable text-only execution "
-        f"({label} does not expose fixed Skill attachments; use a Linux attachment-capable backend "
+        f"({label} does not expose fixed Skill attachments; {prereq}use a Linux attachment-capable backend "
         "such as codex or claude-code if attachments must remain external)."
     )
 
@@ -157,6 +183,7 @@ def text_only_skill_attachment_diagnostic(
     *,
     tool: str,
     platform: str | None = None,
+    task_mcp_available: bool | None = None,
 ) -> dict[str, Any]:
     """Build a non-blocking diagnostic entry for Skill attachments unreadable in text-only mode."""
     shown = ", ".join(attachments[:6])
@@ -171,7 +198,9 @@ def text_only_skill_attachment_diagnostic(
             f"Leaf {leaf_path} in text-only mode cannot read {len(attachments)} uninlined "
             f"Skill attachment(s): {shown}{extra}."
         ),
-        "remediation": text_only_skill_attachment_remediation(tool, platform=platform),
+        "remediation": text_only_skill_attachment_remediation(
+            tool, platform=platform, task_mcp_available=task_mcp_available,
+        ),
     }
 
 
@@ -201,30 +230,12 @@ def freeze(prepared: dict, run_id: str, destination: Path) -> dict:
     """Consume an already-verified input and freeze only the selected structural chain."""
     check_available()
     leaf = next(item for item in prepared["composition"]["instances"] if item["path"] == prepared["request"]["instance"])
-    bundles, entries = {}, {}
-    assets = Path(prepared["path"]) / "assets"
-    for resource in leaf["resources"]:
-        for origin in resource["sources"]:
-            ref = origin["definition"]
-            key = (ref["kind"], ref["digest"])
-            if key not in bundles:
-                bundle = assets / (ref["kind"] + "-definitions") / "objects" / ref["digest"]
-                digest, files, _ = inventory_tree(bundle, label="Task MCP resource", max_directories=500, max_depth=32)
-                if digest != ref["digest"]:
-                    raise ValueError("Task MCP definition identity changed")
-                bundles[key] = bundle, files
-            bundle, files = bundles[key]
-            names = [name for name in files if name.startswith(origin["path"] + "/")] if resource["kind"] == "skill" else [origin["path"]]
-            for name in names:
-                suffix = name[len(origin["path"]):]
-                uri = origin["uri"] + suffix
-                definition_bundles.relative_path(uri, "Task MCP")
-                if uri not in entries:
-                    content = _fixed_bytes(bundle, name, files[name]["sha256"])
-                    entries[uri] = {"sha256": files[name]["sha256"], "size": len(content),
-                                    "content_base64": base64.b64encode(content).decode("ascii"), "sources": []}
-                if origin not in entries[uri]["sources"]:
-                    entries[uri]["sources"].append(origin)
+    projected = _projected_resources(Path(prepared["path"]) / "assets", leaf, {}, "Task MCP", require_uri=True)
+    entries = {}
+    for uri, item in projected.items():
+        content = _fixed_bytes(item["bundle"], item["name"], item["sha256"])
+        entries[uri] = {"sha256": item["sha256"], "size": len(content),
+                        "content_base64": base64.b64encode(content).decode("ascii"), "sources": item["sources"]}
     document = {"schema_version": 1, "kind": "task-mcp-scope", "run_id": run_id,
                 "input_digest": prepared["digest"], "instance": leaf["path"], "tools": TOOLS,
                 "files": dict(sorted(entries.items()))}
