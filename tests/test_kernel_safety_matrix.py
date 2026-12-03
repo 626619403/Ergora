@@ -1,0 +1,654 @@
+"""Kernel safety invariants at durable execution and readback boundaries."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fixtures.review_support import make_restricted_composition_prepared
+from fixtures.workflow_support import EXAMPLES, child, definition, grant, imported, leaf, ref
+
+from ergora.agents import graphs, runs
+from ergora.autopilot import _events, engine, handoff
+from ergora.campaigns import application, records, task_acceptance
+from ergora.configuration import projects, registrations
+from ergora.definitions import agents, workflows
+from ergora.definitions.graph_contracts import RouteBlocked
+from ergora.development import budget
+from ergora.runtime import budget_clock, processes
+from ergora.storage.assets import canonical_sha256
+from ergora.storage.state import State, file_lock
+
+EPOCH = 1_700_000_000
+
+
+def _no_dispatch(*args: Any, **kwargs: Any) -> Any:
+    pytest.fail("The fenced operation dispatched work")
+
+
+@pytest.mark.parametrize("artifact", ["input", "prompt", "result"])
+def test_original_evidence_invalidates_and_recovers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    artifact: str,
+) -> None:
+    state, _, source = make_restricted_composition_prepared(tmp_path)()
+    result = {"summary": "Original review", "artifacts": {"response": "Verified evidence"}, "decision": "approve"}
+
+    def finish(argv: list[str], cwd: Path, output: Path, *args: Any, **kwargs: Any) -> dict:
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(result), encoding="utf-8")
+        output.mkdir()
+        return {"status": "succeeded", "returncode": 0, "output": str(output)}
+
+    monkeypatch.setattr(processes, "run", finish)
+    request = workflows.inspect_input(source)["request"]
+    frozen_dir = tmp_path / "manifest"
+    frozen = workflows.prepare_manifest(state.root, "structure-review", "1.0.0", request["grant"], frozen_dir)
+    leaf_input = tmp_path / "frozen-input"
+    prepared = workflows.prepare_input_from_manifest(
+        frozen_dir,
+        request["instance"],
+        (source / "task.txt").read_bytes(),
+        leaf_input,
+        request["max_prompt_bytes"],
+        manifest_digest=frozen["digest"],
+    )
+    attempt = runs.run_input(state, "demo", leaf_input, input_digest=prepared["digest"])
+    monkeypatch.setattr(processes, "run", _no_dispatch)
+
+    run_id = attempt["id"]
+    # Readback must use the archived input even after the submitted input changes.
+    (leaf_input / "task.txt").write_bytes(b"A different candidate")
+    original = runs.inspect_run(state, "demo", run_id)
+    assert original["input"]["digest"] == prepared["digest"] == attempt["input_digest"]
+    assert original["prompt"]["input_compared"]
+    assert original["result"]["document"] == result
+    reference = workflows.OriginalEvidenceRef(run_id, prepared["digest"], original["result"]["sha256"])
+    assert runs._original_evidence_response(state, "demo", reference) == b"Verified evidence"
+
+    storage = state.root / "runs"
+    path = {
+        "input": storage / (run_id + ".input") / "task.txt",
+        "prompt": storage / (run_id + ".protocol") / "prompt.txt",
+        "result": storage / run_id / "result.json",
+    }[artifact]
+    raw = path.read_bytes()
+    path.write_bytes(raw + b"\n")
+    damaged = runs.inspect_run(state, "demo", run_id)
+    assert damaged[artifact]["available"] is False
+    assert damaged["run"] == original["run"]
+    with pytest.raises(ValueError, match="did not verify its selected input and result"):
+        runs._original_evidence_response(state, "demo", reference)
+
+    path.write_bytes(raw)
+    assert runs.inspect_run(state, "demo", run_id) == original
+    assert runs._original_evidence_response(state, "demo", reference) == b"Verified evidence"
+
+
+@pytest.fixture
+def project_base(base: tuple[State, dict, Path]) -> tuple[State, dict, Path]:
+    state, _, directory = base
+    workspace = directory / "workspace"
+    workspace.mkdir()
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True, capture_output=True)
+    projects.create(state, "demo", workspace)
+    return base
+
+
+@pytest.mark.parametrize(
+    ("leaf_write", "ancestor_write", "error"),
+    [
+        ("", "workspace/src", None),
+        ("workspace/src/kernel", "workspace/src", None),
+        ("workspace/src-other", "workspace/src", "root/review"),
+        ("workspace", "workspace/src", "root/review"),
+        ("workspace/src-other/kernel", "workspace/src-other", "root/nested"),
+    ],
+    ids=["read-only", "strict-subtree", "prefix-sibling", "parent-widening", "child-widening"],
+)
+def test_write_scope_narrows_at_every_boundary(
+    project_base: tuple[State, dict, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    leaf_write: str,
+    ancestor_write: str,
+    error: str | None,
+) -> None:
+    state, reviewer, directory = project_base
+    node = leaf("review", reviewer)
+    node["permissions"]["write"] = [leaf_write] if leaf_write else []
+    nested = definition("nested-review", [node])
+    nested["permissions"]["write"] = [ancestor_write]
+    if error == "root/review":
+        with pytest.raises(ValueError, match="Permission exceeds ancestor/project at root/review: write"):
+            imported(project_base, nested)
+        assert workflows.definitions(state) == []
+        return
+
+    selected = imported(project_base, nested)
+    parent = definition("scoped-review", [child("nested", ref(selected, "workflow"))])
+    parent["permissions"]["write"] = ["workspace/src"]
+    if error == "root/nested":
+        with pytest.raises(ValueError, match="Permission exceeds ancestor/project at root/nested: write"):
+            imported(project_base, parent)
+        assert [item["id"] for item in workflows.definitions(state)] == ["nested-review"]
+        return
+
+    imported(project_base, parent)
+    supplied = grant()
+    supplied["permissions"]["write"] = ["workspace"]
+    manifest = directory / "manifest"
+    with pytest.raises(ValueError, match="Permission exceeds ancestor/project at root: write"):
+        workflows.prepare_manifest(state.root, "scoped-review", "1.0.0", grant(), manifest)
+    assert not manifest.exists()
+    frozen = workflows.prepare_manifest(state.root, "scoped-review", "1.0.0", supplied, manifest)
+    target = directory / "prepared"
+    workflows.prepare_input_from_manifest(
+        manifest, "root/nested/review", b"Review.", target, 30_000, manifest_digest=frozen["digest"]
+    )
+    monkeypatch.setattr(processes, "run", _no_dispatch)
+    if leaf_write:
+        for mode in ("text-only", "task-mcp", "readonly-tools"):
+            with pytest.raises(ValueError, match="cannot satisfy write"):
+                runs.run_input(state, "demo", target, mode=mode)
+    else:
+        policy = runs.check_input(state, "demo", target)["policy"]
+        assert [row["permissions"]["write"] for row in policy["permission_ceilings"]] == [
+            ["workspace"],
+            ["workspace/src"],
+            ["workspace/src"],
+            [],
+        ]
+    assert runs.runs(state, "demo") == []
+
+
+@pytest.mark.parametrize(
+    ("permission", "ceiling", "requested"),
+    [("shell", False, True), ("network", ["https://review.example"], ["https://review.example:8443"])],
+)
+def test_shell_and_network_permissions_cannot_widen(
+    base: tuple[State, dict, Path], permission: str, ceiling: bool | list[str], requested: bool | list[str]
+) -> None:
+    state, reviewer, _ = base
+    node = leaf("review", reviewer)
+    node["permissions"][permission] = requested
+    document = definition("scoped-review", [node])
+    document["permissions"][permission] = ceiling
+    with pytest.raises(ValueError, match=f"Permission exceeds ancestor/project at root/review: {permission}"):
+        imported(base, document)
+
+    document["permissions"][permission] = requested
+    imported(base, document)
+    supplied = grant()
+    supplied["permissions"][permission] = ceiling
+    with pytest.raises(ValueError, match=f"Permission exceeds ancestor/project at root: {permission}"):
+        workflows.preview(state.root, "scoped-review", "1.0.0", supplied)
+
+
+@pytest.mark.parametrize("capability", ["kernel.generate", "review.hotspots"])
+def test_tool_route_blocks_unapproved_and_agent_origin_calls(base: tuple[State, dict, Path], capability: str) -> None:
+    state, reviewer, _ = base
+    tool = {
+        "id": "tool",
+        "operation": "tool",
+        "capability": capability,
+        "depends_on": ["agent"],
+        "inputs": {"request": {"node": "agent", "output": "result"}},
+    }
+    imported(base, definition("tool-review", [leaf("agent", reviewer), tool]))
+    composition = workflows.preview(state.root, "tool-review", "1.0.0", grant())
+    project = {"id": "demo", "revision": 1}
+    with pytest.raises(RouteBlocked, match="Confirm tool execution with --allow-tool") as unapproved:
+        graphs.admit_tools(state, project, composition, {"task": "Review."}, set())
+    assert unapproved.value.instance == "root/tool"
+    assert unapproved.value.reason.endswith(f"--allow-tool {capability}")
+    with pytest.raises(RouteBlocked, match="Tool request must come from a selected root input") as agent_origin:
+        graphs.admit_tools(state, project, composition, {"task": "Review."}, {capability})
+    assert agent_origin.value.instance == "root/tool"
+
+
+def _install_workflow(base: tuple[State, dict, Path], nodes: list[dict]) -> None:
+    imported(base, definition("safety-review", nodes))
+
+
+def _config(**changes: Any) -> dict:
+    return {
+        "project": "demo",
+        "workflow": "safety-review",
+        "goal": "Review the frozen candidate",
+        "auto_accept": True,
+        "budget": {"max_rounds": 1, "max_concurrency": 1},
+        **changes,
+    }
+
+
+def _review(verdict: str | None = "approve") -> dict:
+    return {"status": "succeeded", "result": {"summary": "Review finished", "verdict": verdict}}
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "measured", "status"),
+    [
+        ((), False, "awaiting_acceptance"),
+        (("approve",), False, "completed"),
+        (("approve", "request-changes"), False, "awaiting_acceptance"),
+        (("approve", None), False, "awaiting_acceptance"),
+        (("approve",), True, "awaiting_acceptance"),
+    ],
+    ids=["no-reviewer", "independent-approval", "veto", "missing-verdict", "untrusted-measurement"],
+)
+def test_auto_accept_requires_independent_review(
+    project_base: tuple[State, dict, Path],
+    verdicts: tuple[str | None, ...],
+    measured: bool,
+    status: str,
+) -> None:
+    state, reviewer, directory = project_base
+    author = agents.import_bundle(state, EXAMPLES / "agents/kernel-implementer")
+    proposal = {**leaf("proposal", ref(author, "agent")), "role": "implementer"}
+    reviewers = [{**leaf(f"review-{i}", reviewer), "review_requirement": "required"} for i in range(len(verdicts))]
+    _install_workflow(project_base, [proposal, *reviewers])
+    replies = {
+        "proposal": "approve",
+        **{node["id"]: verdict for node, verdict in zip(reviewers, verdicts, strict=True)},
+    }
+    evidence = directory / "measurement.txt"
+    evidence.write_bytes(b"Operator-attested measurement")
+    extra = {"review_stage": "measured-adoption"} if measured else {}
+    run = engine.start_run(
+        state,
+        raw_config=_config(inputs={"extra": extra}),
+        options=engine.StartOptions(
+            clock=lambda: EPOCH,
+            evidence_files=(evidence,) if measured else (),
+            leaf_runner=lambda request: _review(replies[request["leaf"]["short_path"]]),
+        ),
+    )
+    assert run["status"] == status
+    report = run["acceptance_report"]
+    assert [item["verdict"] for item in report["review_verdicts"]] == [verdict or "unknown" for verdict in verdicts]
+    if measured:
+        assert report["all_reviews_approved"] and report["evidence_trust"]["tier"] == 2
+        assert "approve" not in run["pending_decision"]["options"]
+        with pytest.raises(ValueError, match="Cannot approve measured-adoption acceptance"):
+            engine.decide_run(state, run["run_id"], "approve", engine.DecisionOptions(leaf_runner=_no_dispatch))
+        assert engine.inspect_run(state, run["run_id"])["status"] == "awaiting_acceptance"
+    if status == "completed":
+        run_id = run["run_id"]
+        path = state.root / "autopilot" / "runs" / run_id / "state.json"
+        reordered = json.loads(path.read_bytes())
+        reordered.pop("state_sha256")
+        reordered["leaves"].reverse()
+        path.write_text(json.dumps({**reordered, "state_sha256": canonical_sha256(reordered)}), encoding="utf-8")
+        with pytest.raises(ValueError, match="leaves do not match frozen manifest agent instance order"):
+            handoff.export_execution_handoff(state, run_id, kind="development-work")
+
+
+def test_campaign_acceptance_requires_the_exact_human_approval() -> None:
+    path = (
+        Path(__file__).with_name("fixtures") / "task_acceptance_cases" / "delivery_human_approval_and_fixed_graph.json"
+    )
+    case = json.loads(path.read_bytes())["formal_delivery"]
+    contract = case["task_contract"]
+    initial = task_acceptance.initial_projection(contract)
+    waiting, _ = task_acceptance.apply_decision(contract, initial, case["valid_wait_for_human_approval"])
+    assert waiting["parent_outcome"] == "open_waiting"
+    for command, error in [
+        ("reviewer_cannot_approve_as_human", "cannot forge human_plan_approval"),
+        ("author_self_report_cannot_approve", "cannot forge human_plan_approval"),
+        ("wrong_candidate_human_approval", "requires authorized human approval"),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            task_acceptance.apply_decision(contract, waiting, case[command])
+        assert waiting["parent_outcome"] == "open_waiting"
+    accepted, replayed = task_acceptance.apply_decision(contract, waiting, case["valid_human_approval"])
+    assert not replayed and accepted["parent_outcome"] == "accepted" and accepted["explicit_wait"] is None
+
+
+@pytest.mark.parametrize("stop_at", ["before-driver", "active-leaf"])
+def test_autopilot_stop_fences_next_dispatch(project_base: tuple[State, dict, Path], stop_at: str) -> None:
+    state, reviewer, _ = project_base
+    followup = {**leaf("followup", reviewer), "depends_on": ["first"]}
+    _install_workflow(project_base, [leaf("first", reviewer), followup])
+    initial = engine.start_run(state, raw_config=_config(), options=engine.StartOptions(auto_advance=False))
+    run_id = initial["run_id"]
+    calls: list[str] = []
+
+    def stop() -> dict:
+        return engine.stop_run(state, run_id, reason="Operator STOP", clock=lambda: EPOCH)
+
+    def interrupted(request: dict) -> dict:
+        calls.append(request["leaf"]["short_path"])
+        assert calls == ["first"] and stop_at == "active-leaf"
+        assert stop()["status"] == "stopping"
+        assert request["stop_requested"]()
+        return _review()
+
+    if stop_at == "before-driver":
+        assert stop()["status"] == "stopped"
+    stopped = engine.advance_run(state, run_id, leaf_runner=interrupted, clock=lambda: EPOCH)
+    assert stopped["status"] == "stopped" and stopped["stop_reason"] == "Operator STOP"
+    assert stopped["node_states"]["root/followup"]["attempts"] == 0
+    assert stopped["in_flight_leaves"] == []
+    assert calls == (["first"] if stop_at == "active-leaf" else [])
+    assert engine.advance_run(state, run_id, leaf_runner=_no_dispatch) == stopped
+
+
+@pytest.fixture
+def campaign_origin(registration: tuple[State, dict]) -> tuple[State, records.CampaignFiles, dict, dict]:
+    state, registration_doc = registration
+    registrations.register(state, registration_doc, 0)
+    project = projects.bind(
+        state,
+        "demo",
+        "scheduler",
+        {"tool": "temporal", "address": "127.0.0.1:1", "namespace": "default", "task_queue": "original"},
+        1,
+    )
+    revision = project["revision"]
+    source = {
+        "operation_id": "original",
+        "request_file_sha256": "b" * 64,
+        "job_sha256": "c" * 64,
+        "candidate_sha": "d" * 40,
+        "project_revision": revision,
+        "job_id": "check-" + "d" * 40 + "-" + "e" * 24,
+        "authorization_sha256": "f" * 64,
+        "verification_sha256": "1" * 64,
+        "pending": True,
+    }
+    task = {"task_id": "wait", "depends_on": [], "source": source}
+    plan = {
+        "schema_version": 1,
+        "goal": "Verify the candidate",
+        "acceptance": "Read original proof",
+        "evidence_format": "Original workflow history",
+        "baseline_commit": "a" * 40,
+        "limits": {"expires_at": EPOCH + 60},
+        "tasks": [task],
+        "rollover": True,
+    }
+    records.validate_plan(plan)
+    files = records.CampaignFiles(state.root, "demo", "safety-review")
+    files.ensure_directory()
+    selection = records.project_selection(state, project, revision, plan=plan)
+    opening = application._opening(files, revision, plan, records.identity(plan), selection)
+    start = records.attempt_document(opening, "cb38dad2-1800-4de9-b959-613dc9499897")
+    run_id = "51432d2b-a061-4e30-bd39-20c4e13f2905"
+    files.write("start-intent", opening)
+    files.write("start-attempt", start)
+    files.write("start-result", records.result_document(opening, start, run_id))
+    queued = {
+        **source,
+        "project": "demo",
+        "status": "queued",
+        "stop_requested": False,
+        "cleanup_confirmed": None,
+        "receipt_sha256": None,
+        "fixed_results_sha256": None,
+    }
+    evidence, job = records.original_check_evidence(opening, task, queued)
+    intent = records.check_intent(opening, records.identity(start), run_id, "wait", evidence, job=job)
+    command = {
+        "intent": intent,
+        "attempt": records.update_attempt(
+            intent, records.FIXED_TASK_UPDATE_PREFIX + "22222222-2222-4222-8222-222222222222"
+        ),
+    }
+    files.write(records.check_record_name("wait", waiting=True), command)
+    return state, files, task, records.check_receipt(command)
+
+
+class _CampaignTransport:
+    """Temporal port with an explicit suspension point and lost acknowledgements."""
+
+    class RPCError(Exception):
+        pass
+
+    RPC_SECONDS = 2
+    WorkflowExecutionStatus = SimpleNamespace(RUNNING=SimpleNamespace(name="RUNNING"))
+
+    def __init__(self, task: dict, receipt: dict) -> None:
+        self.task = task
+        self.receipt = receipt
+        self.on_probe: Callable[[], Any] | None = None
+        self.rollover_sends: list[dict] = []
+        self.stop_sends: list[dict] = []
+
+    async def connect(self, opening: dict) -> _CampaignTransport:
+        return self
+
+    async def current(
+        self, client: Any, files: records.CampaignFiles, opening: dict, start: dict, run_id: str
+    ) -> tuple:
+        handle = SimpleNamespace(id=opening["workflow_id"], run_id=run_id)
+        return handle, SimpleNamespace(run_id=run_id, status=self.WorkflowExecutionStatus.RUNNING), None
+
+    async def read_check(self, client: Any, handle: Any, command: dict) -> dict:
+        assert records.check_receipt(command) == self.receipt
+        return self.receipt
+
+    async def runtime_status(self, *args: Any, **kwargs: Any) -> dict:
+        return {
+            "workflow_state_status": "observed",
+            "tasks": {
+                "wait": {
+                    **self.task,
+                    "eligible": True,
+                    "status": "waiting_job",
+                    "waiting_receipt": self.receipt,
+                    "receipt": None,
+                }
+            },
+        }
+
+    async def rollover_supported(self, *args: Any) -> bool:
+        if self.on_probe is not None:
+            await self.on_probe()
+        return True
+
+    async def stop_supported(self, *args: Any) -> bool:
+        return True
+
+    async def send_rollover(self, client: Any, command: dict, *, expires_at: int) -> None:
+        assert expires_at == EPOCH + 60
+        self.rollover_sends.append(command)
+        raise ConnectionError("Rollover acknowledgement lost")
+
+    async def send_stop(self, client: Any, command: dict) -> None:
+        self.stop_sends.append(command)
+        raise ConnectionError("STOP acknowledgement lost")
+
+    async def read_stop(self, *args: Any) -> None:
+        return None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Campaign records require Unix local owner permissions")
+@pytest.mark.parametrize("fault", ["stop-during-probe", "contended-reservation", "expiry-during-probe"])
+def test_campaign_rollover_fences_and_recovers(
+    campaign_origin: tuple[State, records.CampaignFiles, dict, dict],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    state, files, task, receipt = campaign_origin
+    opening, start, result = files.load()
+    assert result is not None
+    run_id = result["run_id"]
+    transport = _CampaignTransport(task, receipt)
+    tick = EPOCH
+    monkeypatch.setattr(application, "_temporal", lambda: transport)
+    monkeypatch.setattr(application, "time", SimpleNamespace(time=lambda: tick))
+
+    async def stop_during_probe() -> None:
+        stopped = await application.stop(state, files.project, files.campaign, confirm=True)
+        assert stopped["stop"]["status"] == "unknown"
+        assert not stopped["tasks"]["wait"]["eligible"]
+
+    async def expire_during_probe() -> None:
+        nonlocal tick
+        tick = EPOCH + 60
+
+    async def exercise() -> None:
+        async def rollover() -> dict:
+            return await application.rollover(State(state.root), files.project, files.campaign, confirm=True)
+
+        if fault == "stop-during-probe":
+            transport.on_probe = stop_during_probe
+            with pytest.raises(ValueError, match="fenced by its original STOP"):
+                await rollover()
+            assert len(transport.stop_sends) == 1
+            assert files.load_stop(opening, start, result)[1] == transport.stop_sends[0]["attempt"]
+        elif fault == "expiry-during-probe":
+            transport.on_probe = expire_during_probe
+            with pytest.raises(ValueError, match="no longer admits original task observations"):
+                await rollover()
+        else:
+            with file_lock(files.lock, blocking=False), pytest.raises(BlockingIOError):
+                await rollover()
+        assert not transport.rollover_sends
+        assert files.load_rollover(opening, start, run_id) is None
+
+        if fault == "contended-reservation":
+            first = await rollover()
+            saved = files.load_rollover(opening, start, run_id)
+            assert first["rollover"]["status"] == "unresolved"
+            assert not first["tasks"]["wait"]["eligible"]
+            assert await rollover() == first
+            assert transport.rollover_sends == [saved]
+        else:
+            with pytest.raises(ValueError, match="original STOP|no longer admits"):
+                await rollover()
+
+    asyncio.run(exercise())
+
+
+def test_revision_keeps_the_original_wall_budget_under_clock_rollback(project_base: tuple[State, dict, Path]) -> None:
+    state, reviewer, _ = project_base
+    followup = {**leaf("followup", reviewer), "depends_on": ["review"]}
+    _install_workflow(project_base, [leaf("review", reviewer), followup])
+    tick = float(EPOCH)
+    calls: list[tuple[int, str, float]] = []
+
+    def clock() -> float:
+        return tick
+
+    def review(request: dict) -> dict:
+        nonlocal tick
+        path = request["leaf"]["short_path"]
+        calls.append((request["round"], path, tick))
+        if path == "followup":
+            tick -= 5
+            return _review()
+        tick += 6 if request["round"] == 1 else 4
+        return _review("request-changes")
+
+    paused = engine.start_run(
+        state,
+        raw_config=_config(
+            budget={"wall_seconds": 10, "max_rounds": 2, "max_concurrency": 1},
+            checkpoints={
+                "review": {"mode": "human", "when": "after"},
+                "followup": {"mode": "human", "when": "after"},
+            },
+        ),
+        options=engine.StartOptions(leaf_runner=review, clock=clock),
+    )
+    assert paused["status"] == "awaiting_decision" and paused["execution_elapsed_seconds"] == 6
+    tick += 30  # Operator wait is outside the execution-time budget.
+
+    def resume(snapshot: dict, runner: engine.LeafRunner) -> dict:
+        return engine.decide_run(
+            State(state.root),
+            snapshot["run_id"],
+            "approve",
+            engine.DecisionOptions(
+                expected_decision_id=snapshot["pending_decision"]["decision_id"], leaf_runner=runner, clock=clock
+            ),
+        )
+
+    rolled_back = resume(paused, review)
+    assert rolled_back["status"] == "awaiting_decision"
+    assert rolled_back["execution_elapsed_seconds"] == paused["execution_elapsed_seconds"]
+    second = resume(rolled_back, review)
+    assert calls == [(1, "review", EPOCH), (1, "followup", EPOCH + 36), (2, "review", EPOCH + 31)]
+    assert second["status"] == "awaiting_decision" and second["execution_elapsed_seconds"] == 10
+    failed = resume(second, _no_dispatch)
+    assert failed["status"] == "failed" and "budget_exhausted" in failed["stop_reason"]
+    assert failed["round"] == 2 and failed["execution_elapsed_seconds"] == 10
+    assert engine.advance_run(State(state.root), paused["run_id"], leaf_runner=_no_dispatch, clock=clock) == failed
+
+
+def test_budget_clock_rejects_boot_mismatch_negative_jump_and_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_boot = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    started = datetime.fromtimestamp(EPOCH, UTC)
+    initial_ticks = 10_000_000_000
+    reading, wall = (original_boot, initial_ticks), started
+    monkeypatch.setattr(budget_clock, "_clock", lambda: reading)
+    monkeypatch.setattr(
+        budget_clock, "datetime", SimpleNamespace(now=lambda _: wall, fromisoformat=datetime.fromisoformat)
+    )
+    owner = budget.scope(
+        {
+            "id": "demo",
+            "repo": "workspace",
+            "revision": 1,
+            "registration": {"sha256": "a" * 64, "definition": {"execution": {}}},
+        },
+        tmp_path,
+        {"task_id": "review"},
+    )
+    instance = budget.authorize({"wall_seconds": 10, "cleanup_seconds": 2, "model_invocations": 1}, owner)
+    assert budget.require_remaining(instance) == 8
+    for boot_id, ticks, wall_delta, error in [
+        ("11111111-2222-3333-4444-555555555555", initial_ticks, 0, "across boot"),
+        (original_boot, initial_ticks - 1, 0, "clock discontinuity"),
+        (original_boot, initial_ticks, 6, "clock discontinuity"),
+    ]:
+        reading = boot_id, ticks
+        wall = started + timedelta(seconds=wall_delta)
+        with pytest.raises(ValueError, match=error):
+            budget_clock.remaining(instance, 10)
+
+    reading, wall = (original_boot, initial_ticks + 8_000_000_000), started + timedelta(seconds=8)
+    assert budget.require_remaining(instance, cleanup=True) == 2
+    with pytest.raises(ValueError, match="Original budget is exhausted"):
+        budget.require_remaining(instance)
+
+
+def test_bounded_readback_keeps_deterministic_cursors(project_base: tuple[State, dict, Path]) -> None:
+    state, reviewer, _ = project_base
+    _install_workflow(project_base, [leaf("review", reviewer)])
+    run = engine.start_run(state, raw_config=_config(), options=engine.StartOptions(auto_advance=False))
+    run_id = run["run_id"]
+    directory = state.root / "autopilot" / "runs" / run_id
+    journal = directory / "events.jsonl"
+    first = _events.append_event(directory, "matrix", {"summary": "first"})
+    oversized = {**first, "seq": first["seq"] + 1, "event": "oversized", "details": {"pad": "x" * 300_000}}
+    with journal.open("ab") as stream:
+        stream.write((json.dumps(oversized) + "\n").encode("utf-8"))
+    second = _events.append_event(directory, "matrix", {"summary": "second"})
+    third = _events.append_event(directory, "matrix", {"summary": "third"})
+    assert first["seq"] < oversized["seq"] < second["seq"] < third["seq"]
+    raw = journal.read_bytes()
+
+    cursor = first["seq"]
+    for expected, has_more in [(second, True), (third, False)]:
+        page = engine.read_run_events(state, run_id, after_seq=cursor, limit=1)
+        assert page == engine.read_run_events(State(state.root), run_id, after_seq=cursor, limit=1)
+        assert page["events"] == [expected] and page["has_more"] is has_more
+        assert page["last_seq"] == expected["seq"] > cursor
+        assert page["latest_seq"] == third["seq"]
+        cursor = page["last_seq"]
+    empty = engine.read_run_events(state, run_id, after_seq=cursor, limit=1)
+    assert empty["events"] == [] and empty["last_seq"] == cursor
+    assert engine.read_recent_run_events(state, run_id, limit=3) == [first, second, third]
+    assert journal.read_bytes() == raw
