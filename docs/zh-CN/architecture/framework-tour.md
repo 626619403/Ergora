@@ -75,8 +75,10 @@ sequenceDiagram
   Op->>Comp: workflow prepare-from-manifest ... root/architecture
   Comp-->>Op: request.json + prompt.txt + assets/ (composition-input v1)
   Op->>Runs: workflow check-input demo-app ./leaf-input --mode text-only
-  Runs-->>Op: composition-admission v1（task-mcp 模式生成 task-mcp-scope v1）
-  Op->>Runs: workflow run-input（或 workflow run），再执行 run graph leaf
+  Runs-->>Op: composition-admission v1
+  Op->>Runs: workflow run-input（或 workflow run）
+  Note over Runs: task-mcp 模式在启动 MCP 服务前保存 runs/RUN_ID.scope.json
+  Op->>Runs: run graph leaf
   Runs-->>Op: 在 runs/RUN_ID/、runs/RUN_ID.input/ 与 runs/RUN_ID.protocol/ 写入原始回执
   Op->>Rev: verify-manifest、verify-input、run review hotspots、ops reference verify
   Rev-->>Op: 离线摘要校验、AST 热点分析与参考资产校验
@@ -130,7 +132,7 @@ ergora workflow check-input demo-app ./leaf-input \
 `check-input` 返回 `kind: "composition-admission"`，包含 `formal_execution_authorized: false`、`project_revision`、解析后的 `binding`、`context.resources`（全部继承指令与 Skill 的 SHA-256）以及 `policy`。只读叶节点支持三种模式：
 
 - `text-only`：将全部祖先指令、Skill 与 `task.txt` 内联到 `prompt.txt`，不提供文件、Shell 或网络工具。
-- `task-mcp`：在 Linux / WSL2 上生成单次调用的 `task-mcp-scope`（`tools: ["list", "read"]`），使模型能读取声明的 Skill 附件，同时隔离实时工作区。
+- `task-mcp`：在 Linux / WSL2 上，执行入口先保存范围文件，再启动只读 MCP 服务。模型通过 `list` 和 `read` 读取已声明的 Skill 附件。
 - `readonly-tools`：在启用 Landlock 的 Linux / WSL2 上配合受支持后端（例如具备全工作区只读授权的 `antigravity-cli`），让后端以只读方式检查工作区实时文件。
 
 5. 执行已准入的单叶或完整独立图，再按原始运行 ID 回读不可变回执。
@@ -162,7 +164,7 @@ ergora ops reference verify
 | `workflow.lock.json` | [workflow-requirements.json](../../../src/ergora/data/schemas/workflow-requirements.json) | `root`、`grant`、`preview_sha256`、`preset`、`packages[]` | 精确离线依赖锁。不授予执行权。 |
 | `manifest.json` | [composition-manifest.json](../../../src/ergora/data/schemas/composition-manifest.json) | `root`、`grant`、`preview_sha256`、`execution_authorized: false` | 完整冻结图与资产树。不授予执行权。 |
 | `request.json` | [composition-input.json](../../../src/ergora/data/schemas/composition-input.json) | `instance`、`preview_sha256`、`task_sha256`、`prompt_sha256`、可选 `original_evidence[]` | 单叶冻结输入包。不授予正式审批权。 |
-| 单次调用 MCP 范围 | [task-mcp-scope.json](../../../src/ergora/data/schemas/task-mcp-scope.json) | `run_id`、`input_digest`、`instance`、`tools: ["list", "read"]`、`files` | 单次 `task-mcp` 调用的内存只读附件表。 |
+| 单次调用 MCP 范围 | [task-mcp-scope.json](../../../src/ergora/data/schemas/task-mcp-scope.json) | `run_id`、`input_digest`、`instance`、`tools: ["list", "read"]`、`files` | `runs/RUN_ID.scope.json` 保存一次调用的只读附件表。MCP 服务核验文件摘要，再将附件表载入内存。 |
 | 审查包（`packet.json`）与热点报告 | [local-review-packet.json](../../../src/ergora/data/schemas/local-review-packet.json) | `repository.{base,head,diff_base}`、`source.diff_sha256`、`changes[]`、`coverage.execution_authorized: false` | 完整本地 Git 差异包。`run review prepare` 返回整包 `packet_sha256`，供 `--sha256` 校验。热点报告携带 `authority_effect: "none"`。 |
 
 ## 定义与执行路径
@@ -187,7 +189,7 @@ Ergora 随包内置 36 个预设（`ergora workflow presets`），覆盖治理�
 
 - **滑窗调度与人工检查点**：[调度器](../../../src/ergora/autopilot/_scheduler.py)按 `budget.max_concurrency` 并行分派就绪分支。操作者可在任意节点前或后插入暂停点（`human_gates`、`checkpoints` 或 `autopilot checkpoint`），再使用带比较并交换（CAS）`decision_id` 令牌的 `autopilot decide` 处理卡片。缺少显式批准结论的审查意见默认安全失败。
 - **专家子集与外部证据输入**：针对 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.1`），`specialist_groups` 将筛查聚焦到选定领域组，`autopilot.handoff` 在回读时保留精确的历史专家覆盖信息。操作者可在启动时通过 `--evidence-file` 附加有界 UTF-8 文件，准入元数据不会记录宿主机绝对路径。
-- **实时流式进度、Web 控制台与 TUI**：结构化事件追加写入 `events.jsonl`，并通过 `autopilot events`、CLI `--stream` 与 [autopilot_http](../../../src/ergora/interfaces/autopilot_http.py) 的有界 HTTP 事件尾部接口输出。Obsidian Web 控制台（`ergora ui web`）与交互式终端界面（`ergora ui terminal`，由 [Supervisor](../../../src/ergora/autopilot/supervisor.py) 驱动）读取同一份状态。
+- **进度事件、Web 控制台与 TUI**：Autopilot 将事件追加到 `events.jsonl`。`autopilot events --after SEQ --limit COUNT` 读取一页事件，`--ndjson` 改变这一页的输出格式。使用 `autopilot start`、`advance` 或 `decide` 的 `--stream` 时，CLI 将实时事件写到标准错误。Obsidian Web 控制台（`ergora ui web`）通过 [autopilot_http](../../../src/ergora/interfaces/autopilot_http.py) 读取有界尾窗。交互式终端界面（`ergora ui terminal`，由 [Supervisor](../../../src/ergora/autopilot/supervisor.py) 驱动）读取同一份状态。
 - **不授权执行的交接包**：已完成运行导出绑定 SHA-256 的交接包（`autopilot handoff export --kind training-experiment|development-work`），其中硬锁定 `execution_authorized: false`。`autopilot handoff attach-evidence` 记录后置执行文件并标明 `evidence_trust_level: "operator_attestation"`，`autopilot handoff verify` 离线核验摘要。请求工作区写入、Shell 或网络权限的叶节点会以 `workspace_handoff_required` 安全拒收。[Autopilot 指南](../operations/autopilot.md) · [交互式 TUI](../operations/tui-and-themes.md)
 
 ### 正式开发与代码审查

@@ -75,8 +75,10 @@ sequenceDiagram
   Op->>Comp: workflow prepare-from-manifest ... root/architecture
   Comp-->>Op: request.json + prompt.txt + assets/ (composition-input v1)
   Op->>Runs: workflow check-input demo-app ./leaf-input --mode text-only
-  Runs-->>Op: composition-admission v1 (task-mcp-scope v1 on task-mcp)
-  Op->>Runs: workflow run-input (or workflow run), then run graph leaf
+  Runs-->>Op: composition-admission v1
+  Op->>Runs: workflow run-input (or workflow run)
+  Note over Runs: In task-mcp mode, execution saves runs/RUN_ID.scope.json before the MCP server starts
+  Op->>Runs: run graph leaf
   Runs-->>Op: Original receipts under runs/RUN_ID/, runs/RUN_ID.input/, and runs/RUN_ID.protocol/
   Op->>Rev: verify-manifest, verify-input, run review hotspots, ops reference verify
   Rev-->>Op: Offline digest, AST hotspot, and reference checks
@@ -130,7 +132,7 @@ ergora workflow check-input demo-app ./leaf-input \
 `check-input` returns `kind: "composition-admission"` with `formal_execution_authorized: false`, `project_revision`, resolved `binding`, `context.resources` (every inherited instruction and Skill SHA-256), and `policy`. Three read-only leaf modes exist:
 
 - `text-only`: inlines all ancestor instructions, Skills, and `task.txt` into `prompt.txt` with no file, shell, or network tools.
-- `task-mcp`: adds a per-call `task-mcp-scope` (`tools: ["list", "read"]`) on Linux/WSL2 so the model can read declared Skill attachments without live workspace access.
+- `task-mcp`: on Linux/WSL2, the execution path saves a scope file before it starts the read-only MCP server. The model uses `list` and `read` to access the declared Skill attachments.
 - `readonly-tools`: runs on Linux/WSL2 with Landlock for supported backends (such as `antigravity-cli` with whole-workspace read scope) so the backend inspects live checkout files read-only.
 
 5. Execute the admitted leaf or full standalone graph, then inspect the immutable receipts under its original run ID.
@@ -162,7 +164,7 @@ ergora ops reference verify
 | `workflow.lock.json` | [workflow-requirements.json](../../src/ergora/data/schemas/workflow-requirements.json) | `root`, `grant`, `preview_sha256`, `preset`, `packages[]` | Exact offline dependency lock. Grants no execution. |
 | `manifest.json` | [composition-manifest.json](../../src/ergora/data/schemas/composition-manifest.json) | `root`, `grant`, `preview_sha256`, `execution_authorized: false` | Complete frozen graph and asset tree. Grants no execution. |
 | `request.json` | [composition-input.json](../../src/ergora/data/schemas/composition-input.json) | `instance`, `preview_sha256`, `task_sha256`, `prompt_sha256`, optional `original_evidence[]` | Single-leaf frozen input bundle. Grants no formal approval. |
-| Per-call MCP scope | [task-mcp-scope.json](../../src/ergora/data/schemas/task-mcp-scope.json) | `run_id`, `input_digest`, `instance`, `tools: ["list", "read"]`, `files` | In-memory read-only attachment table for one `task-mcp` call. |
+| Per-call MCP scope | [task-mcp-scope.json](../../src/ergora/data/schemas/task-mcp-scope.json) | `run_id`, `input_digest`, `instance`, `tools: ["list", "read"]`, `files` | `runs/RUN_ID.scope.json` stores the read-only attachment table for one call. The MCP server verifies the file digest and loads the table into memory. |
 | Review packet (`packet.json`) and hotspots | [local-review-packet.json](../../src/ergora/data/schemas/local-review-packet.json) | `repository.{base,head,diff_base}`, `source.diff_sha256`, `changes[]`, `coverage.execution_authorized: false` | Complete local Git diff packet. `run review prepare` returns the whole-packet `packet_sha256` for `--sha256` checks. Hotspots carry `authority_effect: "none"`. |
 
 ## Definitions and execution routes
@@ -187,7 +189,7 @@ Ergora ships 36 bundled presets (`ergora workflow presets`) covering governance,
 
 - **Sliding-window scheduling and checkpoints**: The [scheduler](../../src/ergora/autopilot/_scheduler.py) dispatches ready branches in parallel up to `budget.max_concurrency`. Operators can pause before or after any node (`human_gates`, `checkpoints`, or `autopilot checkpoint`) and resolve cards with `autopilot decide` using compare-and-swap `decision_id` tokens. Reviewer verdicts fail closed when explicit approval is absent.
 - **Specialist subsets and evidence inputs**: For `training-optimization-specialists` (`ergora-training-specialist-proposal@1.0.1`), `specialist_groups` focuses screening on selected domain groups while `autopilot.handoff` preserves exact historical specialist coverage on readback. Operators can attach bounded UTF-8 files at start time with `--evidence-file` without storing absolute host paths in admission metadata.
-- **Live streaming, Console, and TUI**: Structured events append to `events.jsonl` and stream through `autopilot events`, CLI `--stream`, and bounded HTTP event tails in [autopilot_http](../../src/ergora/interfaces/autopilot_http.py). The Obsidian Web Console (`ergora ui web`) and interactive terminal console (`ergora ui terminal`, backed by [Supervisor](../../src/ergora/autopilot/supervisor.py)) read the same state.
+- **Progress events, Console, and TUI**: Autopilot appends events to `events.jsonl`. `autopilot events --after SEQ --limit COUNT` reads one page. `--ndjson` changes the page's output format. Use `--stream` with `autopilot start`, `advance`, or `decide` to send live events to stderr. The Obsidian Web Console (`ergora ui web`) reads a bounded event tail through [autopilot_http](../../src/ergora/interfaces/autopilot_http.py). The terminal console (`ergora ui terminal`, backed by [Supervisor](../../src/ergora/autopilot/supervisor.py)) reads the same state.
 - **Non-authorizing handoffs**: Completed runs export SHA-256-bound handoff bundles (`autopilot handoff export --kind training-experiment|development-work`) hard-pinned to `execution_authorized: false`. `autopilot handoff attach-evidence` records post-execution files with `evidence_trust_level: "operator_attestation"`, and `autopilot handoff verify` checks digests offline. Leaves requesting workspace write, shell, or network access fail closed with `workspace_handoff_required`. [Autopilot guide](../operations/autopilot.md) · [Interactive TUI](../operations/tui-and-themes.md)
 
 ### Formal development and code review
