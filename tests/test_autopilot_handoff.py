@@ -2317,3 +2317,27 @@ def test_owner_run_resumes_from_committed_head_after_an_incomplete_transition(tm
     assert _owner_receipts.current(control)[0] == start_sequence + 1
     assert engine.advance_run(state, run_id)["pending_decision"]["short_node"] == "probe/inventory"
     assert not prompt_log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+def test_owner_run_preserves_committed_backfill_when_presentation_write_fails(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+    run_id = admitted["run_id"]
+    run_dir, run = _store.load_run_state(state, run_id)
+    ctx = engine._ExecContext(state, run_dir)
+
+    def interrupt_view(*_args):
+        raise OSError("owner presentation write interrupted")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(_store, "_write_owner_view", interrupt_view)
+        with _store.state_lock(run_dir), pytest.raises(OSError, match="owner presentation write interrupted"):
+            _scheduler._prepare_backfill_tickets_locked(ctx, run, run["leaves"][:1], _dispatch.measure_tick(None))
+
+    original, = engine.inspect_run(state, run_id)["in_flight_leaves"]
+    recovered = engine.advance_run(state, run_id)
+    assert recovered["status"] == "needs_reconciliation"
+    assert recovered["in_flight_leaves"] == [original]
+    assert not prompt_log.exists()

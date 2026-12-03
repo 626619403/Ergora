@@ -896,6 +896,10 @@ def _prepare_backfill_tickets_locked(
             window_started=window_started,
         )
     except (ValueError, OSError) as error:
+        if isinstance(error, OSError) and "owner_clock" in run:
+            # A storage failure can occur after the original reservation commits.
+            # Keep that owner state for recovery instead of clearing it at window finalization.
+            raise
         err_text = str(error)
         rejected = _match_rejected_leaf(selected, err_text)
         return _BackfillDecision(
