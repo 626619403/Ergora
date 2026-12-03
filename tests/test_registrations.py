@@ -396,10 +396,10 @@ def test_interleaved_first_registration_at_different_roots_rejects_before_intent
 
 @pytest.mark.parametrize('boundary', ['status', 'resume'])
 def test_v1_history_keeps_status_and_resume_after_input_schema_tightening(registration, monkeypatch, boundary):
+    from jsonschema import Draft202012Validator
+
     state, definition = registration
     definition['tracker']['project'] += '\n'
-    # 4ffcfdde added this exact input restriction. Replay its predecessor's
-    # accepted schema while writing a real journal, then reopen with today's.
     historical_schema = deepcopy(registrations._SCHEMA)
     historical_schema['properties']['tracker']['properties']['project'].pop('not')
     original_io = native_registration.registration_io
@@ -410,6 +410,8 @@ def test_v1_history_keeps_status_and_resume_after_input_schema_tightening(regist
         return original_io(execution, project_id, **kwargs)
 
     with monkeypatch.context() as historical:
+        # Seed the journal with the validator and schema that accepted trailing newlines.
+        historical.setattr(registrations.contracts, 'StrictValidator', Draft202012Validator)
         historical.setattr(registrations, '_SCHEMA', historical_schema)
         if boundary == 'resume':
             historical.setattr(native_registration, 'registration_io', interrupt)
