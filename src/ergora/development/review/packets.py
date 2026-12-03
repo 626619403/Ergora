@@ -211,7 +211,7 @@ def read(directory: Path, *, sha256: str | None = None) -> dict:
         first = next(entries, None)
         if first is None or first.name != "packet.json" or next(entries, None) is not None:
             raise ValueError("Review directory must contain exactly one ordinary packet.json")
-    encoded = read_regular_bytes(directory / "packet.json", max_bytes=MAX_PACKET_BYTES)
+    encoded = read_regular_bytes(directory / "packet.json", max_bytes=MAX_PACKET_BYTES, reject_symlink_ancestors=True)
     actual = hashlib.sha256(encoded).hexdigest()
     if sha256 is not None and sha256 != actual:
         raise ValueError("Review packet differs from expected SHA256")

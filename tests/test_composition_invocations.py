@@ -2656,13 +2656,22 @@ def test_choose_agent_rejects_invalid_conditional_graphs(conditional_definition,
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native kernel execution requires Linux')
-@pytest.mark.parametrize('terminal', ['succeeded', 'timed_out', 'cancelled'])
-def test_workflow_tool_binds_one_original_campaign(prepared, tmp_path, monkeypatch, capsys, terminal):
+@pytest.mark.parametrize('phase,terminal', [
+    ('driver', 'succeeded'), ('driver', 'timed_out'), ('driver', 'cancelled'),
+    ('source', 'timed_out'), ('source', 'cancelled'),
+])
+def test_workflow_tool_binds_one_original_campaign(prepared, tmp_path, monkeypatch, capsys, phase, terminal):
     import signal
+    from types import SimpleNamespace
 
+    from ergora.agents import graphs
     from ergora.improvement import kernel
 
     state, _, _ = prepared()
+    clock = [10.0]
+    graph_timeout = 7
+    graph_deadline = clock[0] + graph_timeout
+    setup_finished = clock[0] + 0.5
     base = workflows.get(state, 'structure-review', '1.0.0')
     checkout = tmp_path / 'tool'
     config = checkout / 'global_config'
@@ -2671,21 +2680,55 @@ def test_workflow_tool_binds_one_original_campaign(prepared, tmp_path, monkeypat
         (config / name).write_text('', encoding='utf-8')
     binding = {'tool': 'forgekernel', 'checkout': str(checkout), 'python': sys.executable, 'task': str(tmp_path)}
     projects.bind(state, 'demo', 'kernel', binding, state.project('demo')['revision'])
+    original_source_verification = kernel._source_identity
     monkeypatch.setattr(kernel, '_source_identity', lambda *_: (kernel.FORGE_COMMIT, True))
     calls = []
 
-    def native_dispatch(argv, _cwd, output, _timeout, **_kwargs):
+    def verify_graph_source(_checkout, deadline=None, stop_requested=None):
+        assert deadline == graph_deadline
+        assert stop_requested is not None and not stop_requested()
+        clock[0] = setup_finished
+        return kernel.FORGE_COMMIT, True
+
+    def source_dispatch(argv, output, deadline, stop_requested):
+        assert deadline == graph_deadline and not stop_requested()
+        if argv[-2:] == ['rev-parse', 'HEAD']:
+            calls.append('source-head')
+            output.mkdir()
+            (output / 'stdout.txt').write_text(kernel.FORGE_COMMIT + '\n', encoding='utf-8')
+            clock[0] = setup_finished
+            return {'status': 'succeeded'}
+        assert argv[-6] == 'status' and clock[0] == setup_finished
+        calls.append('source-status')
+        clock[0] = graph_deadline
+        if terminal == 'cancelled':
+            os.kill(os.getpid(), signal.SIGTERM)
+        assert stop_requested() == (terminal == 'cancelled')
+        return {'status': terminal}
+
+    def native_dispatch(argv, _cwd, output, _timeout, **options):
+        if argv[0] == 'git':
+            assert phase == 'source'
+            return source_dispatch(argv, output, options['deadline'], options['stop_requested'])
         request = json.loads(Path(argv[-1]).read_text())
         action = request['action']
         calls.append(action)
         native = Path(request['native_root']) / 'selected'
         output.mkdir()
         (output / 'stderr.txt').touch()
-        if action == 'run' and terminal != 'succeeded':
+        if action == 'run':
+            assert phase == 'driver', 'Source preparation must finish before the driver starts'
+            assert clock[0] == setup_finished
+            assert options.get('deadline') == graph_deadline
+            assert not options['stop_requested']()
+            if terminal == 'timed_out':
+                clock[0] = graph_deadline
+                assert not options['stop_requested']()
+                return {'status': terminal, 'output': str(output)}
             if terminal == 'cancelled':
                 os.kill(os.getpid(), signal.SIGTERM)
-                assert _kwargs['stop_requested']()
-            return {'status': terminal, 'output': str(output)}
+                assert options['stop_requested']()
+                return {'status': terminal, 'output': str(output)}
         (native / 'best').mkdir(parents=True, exist_ok=True)
         candidate = native / 'best/kernel.py'
         candidate.write_bytes(b'# original candidate')
@@ -2716,22 +2759,45 @@ def test_workflow_tool_binds_one_original_campaign(prepared, tmp_path, monkeypat
                 '--inputs', str(inputs), '--directory', str(run), '--max-prompt-bytes', '100000']
     assert main(dispatch) == 2 and not run.exists() and calls == ['prepare']
     capsys.readouterr()
-    dispatch += ['--allow-tool', 'kernel.generate']
-    assert main(dispatch) == (0 if terminal == 'succeeded' else 1)
+    dispatch += ['--allow-tool', 'kernel.generate', '--timeout', str(graph_timeout)]
+    with monkeypatch.context() as patch:
+        patch.setattr(graphs, 'time', SimpleNamespace(monotonic=lambda: clock[0], monotonic_ns=graphs.time.monotonic_ns))
+        verifier = original_source_verification if phase == 'source' else verify_graph_source
+        patch.setattr(kernel, '_source_identity', verifier)
+        assert main(dispatch) == (0 if terminal == 'succeeded' else 1)
     receipt = json.loads(capsys.readouterr().out)
+    assert receipt['status'] == terminal
     assert receipt['tool_runs'][0]['intent']['campaign_id'] == original['id']
     if terminal == 'succeeded':
         assert receipt['outputs']['candidate']['root/generate']['result']['acceptance'] == 'candidate-only'
     else:
-        assert receipt['tool_runs'][0]['status'] == 'outcome_unknown'
+        assert receipt['tool_runs'][0]['status'] == ('attempted' if phase == 'source' else 'outcome_unknown')
         assert 'outputs' not in receipt
-        if terminal == 'cancelled':
-            assert receipt['status'] == 'cancelled'
     assert main([*prefix, 'run', 'graph', 'inspect', 'demo', str(run), '--manifest-digest', selected['digest']]) == 0
     observed = json.loads(capsys.readouterr().out)['tool_runs'][0]
+    if phase == 'source':
+        assert observed['native_status'] == 'unconfirmed'
+        assert kernel.get(state, 'demo', original['id']) == original
+        assert calls == ['prepare', 'source-head', 'source-status']
+        return
     assert observed['native_status'] == receipt['tool_runs'][0]['status']
     if terminal == 'succeeded':
         assert observed['candidate_evidence']['status'] == 'corroborated'
+        graph_path = run / 'run.json'
+        saved_graph = graph_path.read_bytes()
+        late = json.loads(saved_graph)
+        late['status'] = 'incomplete'
+        late.pop('outputs')
+        late.pop('finished', None)
+        late_attempt = late['tool_runs'][0]
+        late_attempt['status'] = 'attempted'
+        late_attempt.pop('result_sha256')
+        graph_path.write_text(json.dumps(late), encoding='utf-8')
+        assert main([*prefix, 'run', 'graph', 'inspect', 'demo', str(run), '--manifest-digest', selected['digest']]) == 0
+        late_observation = json.loads(capsys.readouterr().out)['tool_runs'][0]
+        assert late_observation['status'] == 'attempted' and late_observation['native_status'] == 'native_finished'
+        assert 'candidate_evidence' not in late_observation
+        graph_path.write_bytes(saved_graph)
         kernel.operate(state, 'demo', original['id'], 'status')
         assert main([*prefix, 'run', 'graph', 'inspect', 'demo', str(run), '--manifest-digest', selected['digest']]) == 0
         assert json.loads(capsys.readouterr().out)['tool_runs'][0]['native_status'] == 'native_finished'

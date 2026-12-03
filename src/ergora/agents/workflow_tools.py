@@ -17,7 +17,13 @@ class WorkflowTool:
     run: Callable[..., dict]
     result: Callable[..., dict]
     observe: Callable[..., dict]
+    terminal_statuses: tuple[str, ...]
+    result_status: str
     observation_field: str = "result_evidence"
+
+
+def operation_identity(project: str, revision: int, intent: dict, operation_id: str) -> dict:
+    return {"project": project, "project_revision": revision, "intent": intent, "operation_id": operation_id}
 
 
 _TOOLS = {
@@ -25,9 +31,11 @@ _TOOLS = {
     for tool in (
         WorkflowTool("forgekernel", catalog.COMPONENTS["forgekernel"]["workflow_nodes"][0],
                      kernel.candidate_request, kernel.run_candidate, kernel.candidate_output,
-                     kernel.observe_candidate, "candidate_evidence"),
+                     kernel.observe_candidate, terminal_statuses=("native_finished", "native_failed", "outcome_unknown"),
+                     result_status="native_finished", observation_field="candidate_evidence"),
         WorkflowTool("review-hotspots", hotspot_tool.WORKFLOW_NODE, hotspot_tool.prepare,
-                     hotspot_tool.run, hotspot_tool.result, hotspot_tool.observe),
+                     hotspot_tool.run, hotspot_tool.result, hotspot_tool.observe,
+                     terminal_statuses=hotspot_tool.TERMINAL_STATUSES, result_status="succeeded"),
     )
 }
 

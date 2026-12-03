@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -204,11 +205,36 @@ def test_absolute_deadline_covers_setup_and_post_spawn_wait(tmp_path, monkeypatc
     assert len(killed) == (1 if setup_seconds < 1 else 0)
 
 
-@pytest.mark.parametrize('setup_seconds,assignment_seconds,completion_seconds,returncode', [
-    (0, .1, 0, 0), (1, 0, 0, 0), (0, 1, 0, 0), (0, .1, .5, 41), (0, .1, 0, 41)])
+@pytest.mark.skipif(os.name == 'nt', reason='Validate the POSIX prelaunch deadline')
+@pytest.mark.parametrize('cancelled', [False, True])
+def test_posix_deadline_is_checked_after_stop_callback(tmp_path, monkeypatch, cancelled):
+    clock = [10.0]
+    monkeypatch.setattr(processes, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def stop_requested():
+        clock[0] = 11.0
+        return cancelled
+
+    monkeypatch.setattr(processes.subprocess, 'Popen', lambda *a, **kw: pytest.fail('No child is due'))
+    result = processes.run(['fixture'], tmp_path, tmp_path / 'output', 10, deadline=11, stop_requested=stop_requested)
+    assert result['status'] == ('cancelled' if cancelled else 'timed_out')
+    assert result['returncode'] is None
+
+
+@pytest.mark.parametrize('delays,returncode,expected', [
+    ((0, .1, 0), 0, 'succeeded'),
+    ((1, 0, 0), 0, 'timed_out'),
+    ((0, 1, 0), 0, 'timed_out'),
+    ((0, .1, .5), 41, 'timed_out'),
+    ((0, .1, 0), 41, 'failed'),
+    ((0, 0, 0), 0, 'cancelled'),
+    ((1, 0, 0), 0, 'cancelled'),
+])
 @pytest.mark.parametrize('inactivity_timeout', [None, 2])
 def test_windows_deadline_is_not_renewed_at_the_command_gate(
-        tmp_path, monkeypatch, setup_seconds, assignment_seconds, completion_seconds, returncode, inactivity_timeout):
+        tmp_path, monkeypatch, delays, returncode, expected, inactivity_timeout):
+    setup_seconds, assignment_seconds, completion_seconds = delays
+    stop_after_setup = expected == 'cancelled'
     clock = [10.0]
     monkeypatch.setattr(processes, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
     released, closed = [], []
@@ -229,6 +255,7 @@ def test_windows_deadline_is_not_renewed_at_the_command_gate(
 
         def __init__(self):
             assert clock[0] < 10.5, 'Expired gate must never reach Popen'
+            assert not stop_after_setup, 'Stopped gate must never reach Popen'
             self.returncode = returncode
 
         def communicate(self, payload=None, timeout=None):
@@ -244,14 +271,33 @@ def test_windows_deadline_is_not_renewed_at_the_command_gate(
     output = tmp_path / 'output'
     output.mkdir()
     result = processes._run_windows(['fixture'], tmp_path, output, 10, 'input', None, deadline=10.5,
-                                    inactivity_timeout=inactivity_timeout)
-    expected = 'timed_out' if setup_seconds + assignment_seconds + completion_seconds >= .5 else 'failed' if returncode else 'succeeded'
+                                    stop_requested=lambda: stop_after_setup, inactivity_timeout=inactivity_timeout)
     assert result['status'] == expected
-    assert len(released) == (1 if setup_seconds + assignment_seconds < .5 else 0)
+    assert len(released) == (1 if not stop_after_setup and setup_seconds + assignment_seconds < .5 else 0)
     if released:
         assert released[0][0] == {'argv': ['fixture'], 'stdin': 'input', 'deadline_monotonic': 10.5}
         assert 0 < released[0][1] <= .2
     assert closed == [True]
+
+
+def test_windows_stop_during_wait_keeps_cancellation_at_the_deadline(tmp_path, monkeypatch):
+    clock = [10.0]
+    monkeypatch.setattr(processes, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    job = SimpleNamespace(assign=lambda pid: None)
+    monkeypatch.setitem(sys.modules, 'ergora.runtime.windows_job', SimpleNamespace(Job=lambda: nullcontext(job)))
+
+    def communicate(payload=None, timeout=None):
+        if payload is not None:
+            clock[0] = 11.0
+            raise subprocess.TimeoutExpired('fixture', timeout)
+
+    child = SimpleNamespace(pid=1, returncode=1, communicate=communicate)
+    monkeypatch.setattr(processes.subprocess, 'Popen', lambda *args, **kwargs: child)
+    output = tmp_path / 'output'
+    output.mkdir()
+    result = processes._run_windows(['fixture'], tmp_path, output, 10, '', None, deadline=11.0,
+                                    stop_requested=lambda: clock[0] == 11.0)
+    assert result['status'] == 'cancelled'
 
 
 @pytest.mark.parametrize('read_seconds,encode_seconds,deadline,admitted', [

@@ -220,10 +220,10 @@ def _run_windows(argv, cwd, output, timeout, stdin, env, deadline=None, stop_req
         tailer = _open_tailer(output, stdout, stderr, stream_observer)
         try:
             with Job() as job:
-                if deadline is not None and time.monotonic() >= deadline:
-                    return {"status": "timed_out", "returncode": None, "output": str(output)}
                 if stop_requested is not None and stop_requested():
                     return {"status": "cancelled", "returncode": None, "output": str(output)}
+                if deadline is not None and time.monotonic() >= deadline:
+                    return {"status": "timed_out", "returncode": None, "output": str(output)}
                 process = subprocess.Popen([sys.executable, "-m", "ergora.runtime.processes", "--windows-child"],
                                            cwd=cwd, env=environment, stdin=subprocess.PIPE, stdout=stdout,
                                            stderr=stderr, text=True, encoding="utf-8",
@@ -266,9 +266,6 @@ def _run_windows(argv, cwd, output, timeout, stdin, env, deadline=None, stop_req
                             break
                         except subprocess.TimeoutExpired:
                             payload = None  # communicate must receive stdin only once.
-                            if wait_deadline is not None and time.monotonic() >= wait_deadline:
-                                status = "timed_out"
-                                break
                         except KeyboardInterrupt:
                             status = "cancelled"
                             break
@@ -488,10 +485,10 @@ def run(argv: list[str], cwd: Path, output: Path, timeout: float | None, stdin: 
         tailer = _open_tailer(output, stdout, stderr, stream_observer)
         process = None
         try:
-            if deadline is not None and time.monotonic() >= deadline:
-                status = "timed_out"
-            elif should_stop():
+            if should_stop():
                 status = "cancelled"
+            elif deadline is not None and time.monotonic() >= deadline:
+                status = "timed_out"
             else:
                 process = subprocess.Popen(
                     argv, cwd=cwd, env=env,

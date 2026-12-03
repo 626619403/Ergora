@@ -10,6 +10,7 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 from fixtures.review_support import (
@@ -24,6 +25,7 @@ from fixtures.review_support import (
 )
 
 import ergora.agents.backends as agent_backends
+import ergora.agents.graphs as graphs
 import ergora.agents.invocation as agents
 import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
@@ -100,7 +102,7 @@ def test_review_packet_reader_rejects_regular_file_replaced_by_fifo(tmp_path, mo
     real_open = os.open
 
     def replace_on_open(path, flags, *args, **kwargs):
-        if path == packet:
+        if path == packet or (path == packet.name and kwargs.get("dir_fd") is not None):
             assert flags & os.O_NONBLOCK
             packet.unlink()
             os.mkfifo(packet)
@@ -126,17 +128,69 @@ def test_hotspots_normalizes_windows_drive_letter_only(monkeypatch):
         assert hotspot_tool._selection(request) == hotspot_tool._selection(expected) == expected
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Observe the real local process-group STOP on Linux")
-def test_review_hotspots_workflow_run_and_original_readback(source, restricted_input, tmp_path, monkeypatch, capsys):
+def test_hotspot_child_requires_an_absolute_packet_selection(monkeypatch):
+    from ergora.development.review import hotspot_tool
+
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("An invalid selection must not reach the packet reader")
+
+    monkeypatch.setattr(sys, "argv", ["hotspot-child", "relative-packet", "a" * 64])
+    monkeypatch.setattr(hotspot_tool, "render", unexpected_render)
+    with pytest.raises(ValueError, match="Select an absolute review packet directory"):
+        hotspot_tool.main()
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_hotspot_child_environment_keeps_only_required_platform_values(monkeypatch, platform):
+    from types import SimpleNamespace
+
+    from ergora.development.review import hotspot_tool
+
+    monkeypatch.setattr(hotspot_tool, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("WINDIR", r"C:\Windows")
+    assert hotspot_tool._child_environment() == (
+        {"SYSTEMROOT": r"C:\Windows", "WINDIR": r"C:\Windows"} if platform == "win32" else {}
+    )
+
+
+def test_hotspot_readback_checks_saved_attempt_and_result_shapes(tmp_path):
+    from ergora.development.review import hotspot_tool
+
+    operation = "a" * 32
+    terminal = {"operation_id": operation, "status": "succeeded", "returncode": 0, "output_sha256": "b" * 64}
+    assert hotspot_tool._saved_terminal(json.dumps(terminal).encode(), operation) == terminal
+    cancelled = {"operation_id": operation, "status": "cancelled", "returncode": None}
+    assert hotspot_tool._saved_terminal(json.dumps(cancelled).encode(), operation) == cancelled
+    failed = {"operation_id": operation, "status": "failed", "returncode": 2}
+    assert hotspot_tool._saved_terminal(json.dumps(failed).encode(), operation) == failed
+    for code in (None, 0):
+        with pytest.raises(ValueError, match="requires a nonzero return code"):
+            hotspot_tool._saved_terminal(json.dumps({**failed, "returncode": code}).encode(), operation)
+
+    with pytest.raises(ValueError, match="Execution record must be a JSON object"):
+        hotspot_tool._saved_terminal(b"[]", operation)
+    for field in ("returncode", "output_sha256"):
+        incomplete = {key: value for key, value in terminal.items() if key != field}
+        with pytest.raises(ValueError, match="Saved hotspot result differs"):
+            hotspot_tool._saved_terminal(json.dumps(incomplete).encode(), operation)
+    with pytest.raises(ValueError, match="invalid return code"):
+        hotspot_tool._saved_terminal(json.dumps({**terminal, "returncode": False}).encode(), operation)
+
+    state = State(tmp_path)
+    request = {"directory": str(tmp_path), "packet_sha256": "b" * 64}
+    identity = {"project": "review", "project_revision": 1, "intent": request, "operation_id": operation}
+    with pytest.raises(ValueError, match="Invalid saved hotspot intent"):
+        hotspot_tool.observe(state, identity, request)
+
+
+@pytest.fixture
+def hotspot_workflow(source, restricted_input, tmp_path):
     repository, _, options = source
     state, _, _ = restricted_input()
     packet = tmp_path / "packet"
     selected = review_packets.prepare(repository, destination=packet, **options)
     request = {"directory": str(packet) + "/.", "packet_sha256": selected["packet_sha256"]}
-    original = (packet / "packet.json").read_bytes()
-    assert cli.main(["run", "review", "hotspots", str(packet), "--sha256", selected["packet_sha256"]]) == 0
-    report = json.loads(capsys.readouterr().out)
-
     base = workflows.get(state, "structure-review", "1.0.0")
     draft = {**base["definition"], "id": "hotspot-review", "inputs": ["request"],
              "outputs": {"report": {"node": "hotspots", "output": "result"}},
@@ -147,19 +201,32 @@ def test_review_hotspots_workflow_run_and_original_readback(source, restricted_i
     manifest = tmp_path / "manifest"
     frozen = workflows.prepare_manifest(state.root, draft["id"], draft["version"], grant, manifest)
     prefix = ["--home", str(state.root)]
+    inputs = tmp_path / "inputs.json"
+    inputs.write_text(json.dumps({"request": request}), encoding="utf-8")
+    dispatch = [*prefix, "workflow", "run", "demo", str(manifest), "--manifest-digest", frozen["digest"],
+                "--max-prompt-bytes", "100000"]
+    dispatch.extend(["--inputs", str(inputs)])
+    inspect = [*prefix, "run", "graph", "inspect", "demo", "--manifest-digest", frozen["digest"]]
+    return state, packet, request, base, draft, grant, dispatch, inspect
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Observe the real local process-group STOP on Linux")
+def test_review_hotspots_workflow_run_and_original_readback(hotspot_workflow, tmp_path, monkeypatch, capsys):
+    state, packet, request, base, draft, grant, dispatch, inspect = hotspot_workflow
+    original = (packet / "packet.json").read_bytes()
+    assert cli.main(["run", "review", "hotspots", str(packet), "--sha256", request["packet_sha256"]]) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    prefix = dispatch[:2]
     assert cli.main([*prefix, "tools", "show", "review-hotspots"]) == 0
     catalog = json.loads(capsys.readouterr().out)
     assert catalog["installed"] is True and catalog["workflow_nodes"][0]["capability"] == "review.hotspots"
-    inputs = tmp_path / "inputs.json"
     invalid = tmp_path / "invalid.json"
-    inputs.write_text(json.dumps({"request": request}), encoding="utf-8")
     invalid.write_text(json.dumps({"request": {**request, "packet_sha256": "0" * 64}}), encoding="utf-8")
-    dispatch = [*prefix, "workflow", "run", "demo", str(manifest), "--manifest-digest", frozen["digest"],
-                "--max-prompt-bytes", "100000"]
     allow = ["--allow-tool", "review.hotspots"]
     blocked = tmp_path / "blocked"
-    for path, extra in ((inputs, []), (invalid, allow), (inputs, [*allow, "--recoverable"])):
-        assert cli.main([*dispatch, "--inputs", str(path), "--directory", str(blocked), *extra]) == 2
+    for extra in ([], ["--inputs", str(invalid), *allow], [*allow, "--recoverable"]):
+        assert cli.main([*dispatch, "--directory", str(blocked), *extra]) == 2
         assert not blocked.exists()
     assert not (state.root / "review-hotspots").exists()
     capsys.readouterr()
@@ -179,7 +246,7 @@ def test_review_hotspots_workflow_run_and_original_readback(source, restricted_i
     assert not blocked.exists() and not (state.root / "review-hotspots").exists()
 
     success = tmp_path / "success"
-    assert cli.main([*dispatch, "--inputs", str(inputs), "--directory", str(success), *allow]) == 0
+    assert cli.main([*dispatch, "--directory", str(success), *allow]) == 0
     run = json.loads(capsys.readouterr().out)
     assert run["outputs"]["report"] == report and not run["formal_execution_authorized"]
     assert not run["leaves"] and len(run["tool_runs"]) == 1
@@ -201,7 +268,7 @@ def test_review_hotspots_workflow_run_and_original_readback(source, restricted_i
 
     with monkeypatch.context() as patch:
         patch.setattr(processes.subprocess, "Popen", stop_started_report)
-        assert cli.main([*dispatch, "--inputs", str(inputs), "--directory", str(stopped), *allow]) == 1
+        assert cli.main([*dispatch, "--directory", str(stopped), *allow]) == 1
     cancelled = json.loads(capsys.readouterr().out)
     assert cancelled["status"] == "cancelled" and "outputs" not in cancelled
     assert len(children) == 1 and children[0].returncode is not None
@@ -209,21 +276,132 @@ def test_review_hotspots_workflow_run_and_original_readback(source, restricted_i
 
     # Cold observation uses the original report even with the selected packet offline.
     (packet / "packet.json").unlink()
-    for target in (success, stopped):
-        assert cli.main([*prefix, "run", "graph", "inspect", "demo", str(target),
-                         "--manifest-digest", frozen["digest"]]) == 0
+    assert cli.main([*inspect, str(success)]) == 0
+    observed = json.loads(capsys.readouterr().out)["tool_runs"][0]
+    assert observed["result_evidence"] == {"status": "corroborated"}
+
+    graph_path = success / "run.json"
+    saved_graph = graph_path.read_bytes()
+    late = json.loads(saved_graph)
+    late["status"] = "incomplete"
+    late.pop("outputs")
+    late.pop("finished", None)
+    late_attempt = late["tool_runs"][0]
+    late_attempt.pop("result_sha256")
+    for recorded_status in ("attempted", "succeeded"):
+        late_attempt["status"] = recorded_status
+        graph_path.write_text(json.dumps(late), encoding="utf-8")
+        assert cli.main([*inspect, str(success)]) == 0
         observed = json.loads(capsys.readouterr().out)["tool_runs"][0]
-        if target == success:
-            assert observed["result_evidence"] == {"status": "corroborated"}
-        else:
-            assert observed["native_status"] == "cancelled"
+        assert observed["status"] == recorded_status and observed["native_status"] == "succeeded"
+        assert "result_evidence" not in observed
+
+    late_attempt["result_sha256"] = "0" * 64
+    graph_path.write_text(json.dumps(late), encoding="utf-8")
+    assert cli.main([*inspect, str(success)]) == 0
+    assert json.loads(capsys.readouterr().out)["tool_runs"][0]["result_evidence"] == {"status": "mismatch"}
+    graph_path.write_bytes(saved_graph)
+
+    assert cli.main([*inspect, str(stopped)]) == 0
+    assert json.loads(capsys.readouterr().out)["tool_runs"][0]["native_status"] == "cancelled"
     assert len(list((state.root / "review-hotspots").iterdir())) == 2
     operation = state.root / "review-hotspots" / run["tool_runs"][0]["operation_id"]
     (operation / "process" / "stdout.txt").write_text("{}", encoding="utf-8")
-    assert cli.main([*prefix, "run", "graph", "inspect", "demo", str(success),
-                     "--manifest-digest", frozen["digest"]]) == 0
+    assert cli.main([*inspect, str(success)]) == 0
     changed = json.loads(capsys.readouterr().out)["tool_runs"][0]["result_evidence"]
     assert changed["status"] == "unavailable" and "saved digest" in changed["reason"]
+
+
+def test_review_hotspots_workflow_keeps_the_original_deadline(hotspot_workflow, tmp_path, monkeypatch, capsys):
+    from ergora.development.review import hotspot_tool
+
+    state, packet, _, _, _, _, dispatch, inspect = hotspot_workflow
+    dispatch.extend(["--allow-tool", "review.hotspots", "--timeout", "2"])
+    delayed = tmp_path / "delayed"
+    dispatch_clock = [10.0]
+    write_graph_record = graphs.write_atomic_bytes
+
+    def publish_slowly(path, data):
+        write_graph_record(path, data)
+        if path == delayed / "run.json" and json.loads(data).get("tool_runs"):
+            dispatch_clock[0] = 11.25
+
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("The tool must not start with less than one second of graph budget")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graphs, "time", SimpleNamespace(**{**vars(graphs.time), "monotonic": lambda: dispatch_clock[0]}))
+        patch.setattr(graphs, "write_atomic_bytes", publish_slowly)
+        patch.setattr(processes, "run", unexpected_dispatch)
+        assert cli.main([*dispatch, "--directory", str(delayed)]) == 1
+    delayed_run = json.loads(capsys.readouterr().out)
+    assert delayed_run["status"] == "timed_out"
+    delayed_attempt = delayed_run["tool_runs"][0]
+    assert delayed_attempt["status"] == "attempted"
+    assert not (state.root / "review-hotspots" / delayed_attempt["operation_id"]).exists()
+
+    expired = tmp_path / "expired"
+    clock = [10.0]
+
+    write_atomic = hotspot_tool.write_atomic_bytes
+
+    def write_with_setup_time(path, data):
+        write_atomic(path, data)
+        if path.name == "intent.json":
+            clock[0] += 0.5
+
+    def finish_at_deadline(*args, stop_requested, deadline: float | None = None, **options):
+        assert deadline is not None and clock[0] == 10.5 and deadline == 12.0
+        clock[0] = deadline
+        return {"status": "cancelled" if stop_requested() else "timed_out", "returncode": None}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graphs, "time", SimpleNamespace(**{**vars(graphs.time), "monotonic": lambda: clock[0]}))
+        patch.setattr(hotspot_tool, "write_atomic_bytes", write_with_setup_time)
+        patch.setattr(processes, "run", finish_at_deadline)
+        assert cli.main([*dispatch, "--directory", str(expired)]) == 1
+    timed_out = json.loads(capsys.readouterr().out)
+    assert timed_out["status"] == "timed_out"
+    assert timed_out["tool_runs"][0]["status"] == "timed_out"
+
+    (packet / "packet.json").unlink()
+    for target, status in ((delayed, "unconfirmed"), (expired, "timed_out")):
+        assert cli.main([*inspect, str(target)]) == 0
+        assert json.loads(capsys.readouterr().out)["tool_runs"][0]["native_status"] == status
+
+    # The native terminal record may already exist when the graph saves only its attempt.
+    expired_record_path = expired / "run.json"
+    expired_record = expired_record_path.read_bytes()
+    interrupted = json.loads(expired_record)
+    interrupted["tool_runs"][0]["status"] = "attempted"
+    expired_record_path.write_text(json.dumps(interrupted), encoding="utf-8")
+    assert cli.main([*inspect, str(expired)]) == 0
+    observed = json.loads(capsys.readouterr().out)["tool_runs"][0]
+    assert observed["status"] == "attempted" and observed["native_status"] == "timed_out"
+    expired_record_path.write_bytes(expired_record)
+
+    operation_id = timed_out["tool_runs"][0]["operation_id"]
+    result_path = state.root / "review-hotspots" / operation_id / "result.json"
+    for extra, message in (({}, "differs from its original operation"), ({"returncode": 0}, "nonzero return code")):
+        native_record = {"operation_id": operation_id, "status": "failed", **extra}
+        result_path.write_text(json.dumps(native_record), encoding="utf-8")
+        assert cli.main([*inspect, str(expired)]) == 2
+        output = capsys.readouterr()
+        assert not output.out and message in output.err
+
+    graph_path = delayed / "run.json"
+    graph_record = json.loads(graph_path.read_bytes())
+    original_attempt = graph_record["tool_runs"][0]
+    for fields in (
+        {"returncode": 0}, {"status": "unknown"}, {"result_sha256": "a" * 64},
+        {"status": "succeeded", "result_sha256": True}, {"status": "succeeded", "result_sha256": "incomplete"},
+    ):
+        graph_record["tool_runs"][0] = {**original_attempt, **fields}
+        graph_path.write_text(json.dumps(graph_record), encoding="utf-8")
+        assert cli.main([*inspect, str(delayed)]) == 2
+        output = capsys.readouterr()
+        assert not output.out and "Invalid saved workflow tool attempt" in output.err
+    assert len(list((state.root / "review-hotspots").iterdir())) == 1
 
 
 @pytest.mark.parametrize("domain", ["pretraining", "posttraining"])

@@ -1435,15 +1435,19 @@ class _GraphRun:
         path = node['path']
         binding = self.receipt['tool_bindings'][path]
         tool = workflow_tools.resolve(node['capability'])
-        remaining = self.deadline - time.monotonic()
-        if remaining < 1:
+        if self.deadline - time.monotonic() < 1:
             raise TimeoutError('Workflow budget exhausted before tool dispatch')
         record = {'instance': path, **binding, 'operation_id': uuid.uuid4().hex, 'status': 'attempted'}
         self.receipt.setdefault('tool_runs', []).append(record)
         self.save()
         self.check_active()
-        run = tool.run(self.state, self.project['id'], self.project['revision'], binding['intent'], record['operation_id'], remaining,
-                       lambda: self.operation_stop() or time.monotonic() >= self.deadline)
+        identity = workflow_tools.operation_identity(
+            self.project['id'], self.project['revision'], binding['intent'], record['operation_id'],
+        )
+        remaining = self.deadline - time.monotonic()
+        if remaining < 1:
+            raise TimeoutError('Workflow budget exhausted before tool dispatch')
+        run = tool.run(self.state, identity, remaining, self.stop_signalled, deadline=self.deadline)
         record['status'] = run['status']
         self.save()
         self.check_active()
@@ -2628,9 +2632,12 @@ def _tool_observations(state, project, receipt, nodes):
     if not isinstance(bindings, dict) or not isinstance(attempts, list):
         raise ValueError('Invalid saved workflow tool receipts')
     by_path = {node['path']: node for node in nodes}
+    attempt_fields = {'instance', 'capability', 'intent', 'input_sha256', 'operation_id', 'status'}
+    attempt_with_result = attempt_fields | {'result_sha256'}
     observed, seen = [], set()
     for attempt in attempts:
-        if not isinstance(attempt, dict) or not isinstance(attempt.get('instance'), str):
+        if (not isinstance(attempt, dict) or attempt.keys() not in (attempt_fields, attempt_with_result)
+                or not isinstance(attempt['instance'], str) or not isinstance(attempt['status'], str)):
             raise ValueError('Invalid saved workflow tool attempt')
         path = attempt['instance']
         if path in seen or path not in bindings or path not in by_path or by_path[path]['kind'] != 'tool':
@@ -2639,6 +2646,12 @@ def _tool_observations(state, project, receipt, nodes):
         node = by_path[path]
         capability = node['capability']
         tool = workflow_tools.resolve(capability)
+        status, digest = attempt['status'], attempt.get('result_sha256')
+        if status != 'attempted' and status not in tool.terminal_statuses:
+            raise ValueError('Invalid saved workflow tool attempt status')
+        if 'result_sha256' in attempt and (status != tool.result_status or not isinstance(digest, str)
+                                           or re.fullmatch(r'[a-f0-9]{64}', digest) is None):
+            raise ValueError('Invalid saved workflow tool attempt result identity')
         port = _root_input_port(node, by_path, 'request')
         intent, operation_id = attempt.get('intent'), attempt.get('operation_id')
         if (port is None or not isinstance(intent, dict) or not isinstance(operation_id, str)
@@ -2647,12 +2660,12 @@ def _tool_observations(state, project, receipt, nodes):
                                       'input_sha256': native_sources.sha(receipt['inputs'][port])}
                 or attempt.get('input_sha256') != bindings[path]['input_sha256']):
             raise ValueError('Saved tool attempt differs from its original selection')
-        original = tool.observe(state, project, receipt['project_revision'], receipt['inputs'][port], intent, operation_id)
+        identity = workflow_tools.operation_identity(project, receipt['project_revision'], intent, operation_id)
+        original = tool.observe(state, identity, receipt['inputs'][port])
         result = original.pop('result', None)
-        digest = attempt.get('result_sha256')
-        if result is not None:
+        if result is not None and digest is not None:
             original[tool.observation_field] = {'status': 'corroborated' if native_sources.sha(result) == digest else 'mismatch'}
-        if receipt['status'] == 'succeeded' and (not digest or original['native_status'] != attempt.get('status')):
+        if receipt['status'] == 'succeeded' and (not digest or original['native_status'] != status):
             raise ValueError('Successful workflow differs from the original terminal tool receipt')
         observed.append({**attempt, **original})
     if receipt['status'] == 'succeeded' and seen != {path for path, node in by_path.items() if node['kind'] == 'tool'}:

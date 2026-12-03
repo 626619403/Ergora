@@ -4,8 +4,9 @@ import hashlib
 import json
 import subprocess
 import sys
-import time
+import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from ergora._paths import DATA_ROOT
@@ -20,15 +21,25 @@ FORGE_COMMIT = components.COMPONENTS["forgekernel"]["installation"]["commit"]
 _NATIVE_RESULT_LIMIT = 8_388_608
 
 
-def _source_identity(checkout: Path, deadline: float | None = None) -> tuple[str, bool]:
+def _source_identity(checkout: Path, deadline: float | None = None,
+                     stop_requested: Callable[[], bool] | None = None) -> tuple[str, bool]:
     """Check the package and the scripts used by its agent, timeout and policy paths."""
     def git(*args: str) -> bytes:
-        limit = 5 if deadline is None else min(5, deadline - time.monotonic())
-        if limit <= 0:
-            raise TimeoutError("Kernel tool deadline elapsed during source verification")
         command, env = offline_git_command(checkout, *args)
+        if deadline is not None or stop_requested is not None:
+            with tempfile.TemporaryDirectory(prefix="ergora-kernel-source-") as scratch:
+                output = Path(scratch) / "git"
+                result = processes.run(command, checkout, output, 5, env=env, deadline=deadline,
+                                       stop_requested=stop_requested)
+                if result["status"] == "cancelled":
+                    raise KeyboardInterrupt
+                if result["status"] == "timed_out":
+                    raise TimeoutError("Kernel source verification timed out")
+                if result["status"] != "succeeded":
+                    raise ValueError("Cannot verify the configured ForgeKernel checkout")
+                return read_regular_bytes(output / "stdout.txt", max_bytes=_NATIVE_RESULT_LIMIT)
         try:
-            return subprocess.check_output(command, env=env, stderr=subprocess.DEVNULL, timeout=limit)
+            return subprocess.check_output(command, env=env, stderr=subprocess.DEVNULL, timeout=5)
         except subprocess.TimeoutExpired as error:
             raise TimeoutError("Kernel source verification timed out") from error
         except subprocess.CalledProcessError as error:
@@ -89,12 +100,11 @@ def _read_native_result(output: Path) -> dict:
 
 def _call(state: State, project_id: str, document: dict, action: str, timeout: float,
           reconcile_reason: str | None = None, *, graph_revision: int | None = None, stop_requested=None,
-          operation_id: str | None = None) -> dict:
+          operation_id: str | None = None, deadline: float | None = None) -> dict:
     if sys.platform != "linux":
         raise ValueError("ForgeKernel requires Linux; run this operation in WSL2")
     if not 1 <= timeout <= 86400:
         raise ValueError("Kernel timeout must be 1–86400 seconds")
-    deadline = time.monotonic() + timeout if graph_revision is not None else None
     folder = state.root / "kernel" / document["id"]
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(folder / "lock", blocking=False) as lock:
@@ -109,7 +119,7 @@ def _call(state: State, project_id: str, document: dict, action: str, timeout: f
             document["requires_reconciliation"] = True
         binding = document["binding"]
         checkout = Path(binding["checkout"]).expanduser().resolve(strict=True)
-        source, clean = _source_identity(checkout, deadline)
+        source, clean = _source_identity(checkout, deadline, stop_requested)
         if source != FORGE_COMMIT:
             raise ValueError(f"ForgeKernel adapter requires fixed commit {FORGE_COMMIT}")
         if not clean:
@@ -214,10 +224,10 @@ def candidate_request(state: State, project_id: str, revision: int, request: obj
     return {"tool": document["binding"]["tool"], "campaign_id": document["id"]}
 
 
-def run_candidate(state: State, project_id: str, revision: int, intent: dict, operation_id: str, timeout: float, stop_requested) -> dict:
-    document = get(state, project_id, intent["campaign_id"])
-    return _call(state, project_id, document, "run", timeout, graph_revision=revision, stop_requested=stop_requested,
-                 operation_id=operation_id)
+def run_candidate(state: State, identity: dict, timeout: float, stop_requested, *, deadline: float) -> dict:
+    document = get(state, identity["project"], identity["intent"]["campaign_id"])
+    return _call(state, identity["project"], document, "run", timeout, graph_revision=identity["project_revision"],
+                 stop_requested=stop_requested, operation_id=identity["operation_id"], deadline=deadline)
 
 
 def candidate_output(state: State, run: dict) -> dict:
@@ -242,7 +252,9 @@ def candidate_output(state: State, run: dict) -> dict:
     return {"campaign_id": run["id"], "candidate": artifact, "acceptance": "candidate-only"}
 
 
-def observe_candidate(state: State, project_id: str, revision: int, request: object, intent: dict, operation_id: str) -> dict:
+def observe_candidate(state: State, identity: dict, request: object) -> dict:
+    project_id, revision = identity["project"], identity["project_revision"]
+    intent, operation_id = identity["intent"], identity["operation_id"]
     if (intent.keys() != {"tool", "campaign_id"} or intent["tool"] != "forgekernel"
             or not isinstance(intent["campaign_id"], str) or request != {"campaign_id": intent["campaign_id"]}):
         raise ValueError("Invalid saved kernel campaign selection")

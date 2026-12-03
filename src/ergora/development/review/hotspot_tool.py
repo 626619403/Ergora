@@ -1,7 +1,7 @@
 """Run and read the bounded hotspot report against one original local review packet."""
 
 import hashlib
-import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -9,7 +9,13 @@ from pathlib import Path
 from ergora._paths import IMPORT_ROOT
 from ergora.development.review import hotspots, packets
 from ergora.runtime import processes
-from ergora.storage.assets import canonical_json_bytes, check_input_path, read_regular_bytes, write_atomic_bytes
+from ergora.storage.assets import (
+    canonical_json_bytes,
+    check_input_path,
+    decode_record,
+    read_regular_bytes,
+    write_atomic_bytes,
+)
 
 WORKFLOW_NODE = {
     "capability": "review.hotspots",
@@ -25,7 +31,7 @@ _DRIVER = (
     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "from ergora.development.review.hotspot_tool import main; main()"
 )
-_STATUSES = ("succeeded", "failed", "cancelled", "timed_out")
+TERMINAL_STATUSES = ("succeeded", "failed", "cancelled", "timed_out")
 
 
 def render(directory: Path, *, sha256: str | None = None) -> str:
@@ -38,7 +44,10 @@ def render(directory: Path, *, sha256: str | None = None) -> str:
 
 
 def main() -> None:
-    sys.stdout.buffer.write((render(Path(sys.argv[1]), sha256=sys.argv[2]) + "\n").encode("utf-8"))
+    selection = _selection({"directory": sys.argv[1], "packet_sha256": sys.argv[2]})
+    directory = Path(selection["directory"])
+    check_input_path(directory / "packet.json", directory)
+    sys.stdout.buffer.write((render(directory, sha256=selection["packet_sha256"]) + "\n").encode("utf-8"))
 
 
 def _selection(request):
@@ -72,19 +81,23 @@ def _operation(state, operation_id):
     return check_input_path(state.root / "review-hotspots" / operation_id, state.root)
 
 
-def _identity(project, revision, intent, operation_id):
-    return {"project": project, "project_revision": revision, "intent": intent, "operation_id": operation_id}
+def _child_environment() -> dict[str, str]:
+    if sys.platform != "win32":
+        return {}
+    return {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR") if name in os.environ}
 
 
-def run(state, project, revision, intent, operation_id, timeout, stop_requested):
-    if state.project(project)["revision"] != revision:
+def run(state, identity: dict, timeout: float, stop_requested, *, deadline: float):
+    if state.project(identity["project"])["revision"] != identity["project_revision"]:
         raise ValueError("Project revision changed before hotspot dispatch")
+    operation_id = identity["operation_id"]
+    intent = identity["intent"]
     operation = _operation(state, operation_id)
     operation.mkdir(parents=True, mode=0o700)
-    identity = _identity(project, revision, intent, operation_id)
     write_atomic_bytes(operation / "intent.json", canonical_json_bytes(identity))
     argv = [sys.executable, "-I", "-B", "-c", _DRIVER, str(IMPORT_ROOT), intent["directory"], intent["packet_sha256"]]
-    process = processes.run(argv, operation, operation / "process", timeout, stop_requested=stop_requested)
+    process = processes.run(argv, operation, operation / "process", timeout, env=_child_environment(),
+                            stop_requested=stop_requested, deadline=deadline)
     terminal = {"operation_id": operation_id, "status": process["status"], "returncode": process["returncode"]}
     if process["status"] == "succeeded":
         terminal["output_sha256"] = hashlib.sha256(_output(operation)).hexdigest()
@@ -103,27 +116,49 @@ def result(state, original):
     raw = _output(_operation(state, original["operation_id"]))
     if hashlib.sha256(raw).hexdigest() != original["output_sha256"]:
         raise ValueError("Original hotspot report differs from its saved digest")
-    return json.loads(raw)
+    return decode_record(raw)
 
 
-def observe(state, project, revision, request, intent, operation_id):
+def _saved_terminal(raw: bytes, operation_id: str) -> dict:
+    record = decode_record(raw)
+    status = record.get("status")
+    keys = {"operation_id", "status", "returncode"}
+    if status == "succeeded":
+        keys.add("output_sha256")
+    if record.keys() != keys or record["operation_id"] != operation_id or status not in TERMINAL_STATUSES:
+        raise ValueError("Saved hotspot result differs from its original operation")
+    code = record["returncode"]
+    if code is not None and type(code) is not int:
+        raise ValueError("Saved hotspot result has an invalid return code")
+    if status == "failed" and (code is None or code == 0):
+        raise ValueError("Saved failed hotspot result requires a nonzero return code")
+    if status == "succeeded":
+        digest = record["output_sha256"]
+        if code != 0 or not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None:
+            raise ValueError("Saved hotspot result has invalid successful output evidence")
+    return record
+
+
+def observe(state, identity: dict, request):
+    operation_id = identity["operation_id"]
+    intent = identity["intent"]
     operation = _operation(state, operation_id)
+    if (not isinstance(intent, dict) or intent.keys() != {"directory", "packet_sha256", "head"}
+            or not isinstance(intent["head"], str) or re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", intent["head"]) is None):
+        raise ValueError("Invalid saved hotspot intent")
     if _selection(request) != _selection({key: intent[key] for key in ("directory", "packet_sha256")}):
         raise ValueError("Saved hotspot intent differs from its original input")
-    expected = _identity(project, revision, intent, operation_id)
     try:
         raw = read_regular_bytes(check_input_path(operation / "intent.json", operation), max_bytes=65_536)
     except FileNotFoundError:
         return {"native_status": "unconfirmed"}
-    if raw != canonical_json_bytes(expected):
+    if raw != canonical_json_bytes(identity):
         raise ValueError("Saved hotspot attempt differs from the original graph operation")
     try:
         raw = read_regular_bytes(check_input_path(operation / "result.json", operation), max_bytes=2_048)
     except FileNotFoundError:
         return {"native_status": "outcome_unknown"}
-    original = json.loads(raw)
-    if original.get("operation_id") != operation_id or original.get("status") not in _STATUSES:
-        raise ValueError("Saved hotspot result differs from its original operation")
+    original = _saved_terminal(raw, operation_id)
     answer = {"native_status": original["status"], "returncode": original["returncode"]}
     if original["status"] == "succeeded":
         try:
