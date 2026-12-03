@@ -103,11 +103,11 @@ def test_command_completion_stops_descendants(tmp_path, finish):
         f'while not Path({str(ready)!r}).exists():time.sleep(.01)\n'
         + ('time.sleep(20)' if finish != 'normal' else '')
     )
-    limits = {'deadline': time.monotonic() + 2} if finish == 'deadline' else {}
-    if finish == 'stop-request':
-        limits['stop_requested'] = ready.exists
-    result = processes.run([sys.executable, '-c', code], tmp_path, tmp_path / 'output',
-                           2 if finish == 'timeout' else 10, **limits)
+    result = processes.run(
+        [sys.executable, '-c', code], tmp_path, tmp_path / 'output', 2 if finish == 'timeout' else 10,
+        deadline=time.monotonic() + 2 if finish == 'deadline' else None,
+        stop_requested=ready.exists if finish == 'stop-request' else None,
+    )
     assert ready.exists(), 'The real descendant must start before completion/timeout'
     assert result['status'] == {'normal': 'succeeded', 'stop-request': 'cancelled'}.get(finish, 'timed_out')
     time.sleep(4.2)
@@ -289,6 +289,7 @@ def test_windows_stop_during_wait_keeps_cancellation_at_the_deadline(tmp_path, m
     def communicate(payload=None, timeout=None):
         if payload is not None:
             clock[0] = 11.0
+            assert timeout is not None
             raise subprocess.TimeoutExpired('fixture', timeout)
 
     child = SimpleNamespace(pid=1, returncode=1, communicate=communicate)
@@ -370,7 +371,7 @@ def test_controller_death_kills_job_before_delayed_write(tmp_path):
 def test_native_console_event_cancels_and_stops_descendants(tmp_path):
     fixture = Path(__file__).parent / 'fixtures/windows_cancel.py'
     result = subprocess.run([sys.executable, str(fixture), str(tmp_path)],
-                            creationflags=subprocess.CREATE_NEW_CONSOLE,
+                            creationflags=vars(subprocess)['CREATE_NEW_CONSOLE'],
                             capture_output=True, text=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'cancellation and descendant cleanup: PASS' in result.stdout

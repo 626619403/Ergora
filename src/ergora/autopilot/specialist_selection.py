@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
@@ -213,12 +214,12 @@ def _matches_groups(reported: object, expected: set[str]) -> bool:
 
 
 def _verify_coverage(
-    coverage_doc: dict, coverage: dict, groups: list[str], composition: dict, admitted_leaves: object,
+    coverage_doc: dict, coverage: dict, groups: list[str], frozen_leaves: list[dict], admitted_leaves: object,
 ) -> set[str]:
     available = coverage["optional_domain_groups"]
     active = set(groups)
     omitted = available.keys() - active
-    leaves = [item["path"] for item in composition["instances"] if item["kind"] == "agent"]
+    leaves = [leaf["path"] for leaf in frozen_leaves]
     expected = {item["path"] for item in coverage["required_leaves"]} | {available[name]["leaf_path"] for name in active}
     counts = {"active_specialist_leaves": len(active), "total_available_specialists": len(available),
               "min_specialists": coverage["min_specialists"]}
@@ -231,10 +232,15 @@ def _verify_coverage(
     if (not isinstance(admitted_leaves, list) or any(not isinstance(item, dict) for item in admitted_leaves)
             or [item.get("path") for item in admitted_leaves] != leaves):
         raise ValueError("Autopilot admitted leaves differ from their frozen selection")
+    if any(admitted.get("depends_on") != frozen["depends_on"]
+           for admitted, frozen in zip(admitted_leaves, frozen_leaves, strict=True)):
+        raise ValueError("Autopilot admitted leaf dependencies differ from their frozen selection")
     return {available[name]["leaf_path"] for name in omitted}
 
 
-def verify_frozen_selection(checked: dict, run: dict) -> set[str] | None:
+def verify_frozen_selection(
+    checked: dict, run: dict, extract_leaves: Callable[[dict], list[dict]],
+) -> set[str] | None:
     """Read omitted source paths after verifying the frozen selection."""
     config, coverage_doc, preset = _admission_fields(run)
     expected_sha = coverage_doc.get("selection_sha256")
@@ -265,4 +271,5 @@ def verify_frozen_selection(checked: dict, run: dict) -> set[str] | None:
     parent = _verified_parent(library, selected, proof, coverage, selection)
     if manifest["grant"] != {"schema_version": 1, "permissions": parent["permissions"], "limits": parent["limits"]}:
         raise ValueError("Frozen specialist selection differs from its exact source grant")
-    return _verify_coverage(coverage_doc, coverage, selection["selected_groups"], checked["composition"], run.get("leaves"))
+    frozen_leaves = extract_leaves(checked["composition"])
+    return _verify_coverage(coverage_doc, coverage, selection["selected_groups"], frozen_leaves, run.get("leaves"))

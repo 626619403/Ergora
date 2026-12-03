@@ -444,7 +444,9 @@ def _require_reservation_only(before: dict[str, Any], pending: dict[str, Any]) -
 
 def _require_dispatched_nodes(snapshot: dict[str, Any], attempts: list[dict[str, Any]]) -> None:
     for attempt in attempts:
-        node = snapshot["node_states"][attempt["node"]]
+        node = snapshot["node_states"].get(attempt["node"])
+        if not isinstance(node, dict):
+            raise ValueError("Uncommitted Autopilot attempt refers to an unknown or invalid node")
         if (
             node.get("status") != "dispatched" or node.get("last_run_id") != attempt["agent_run_id"]
             or node.get("last_input_digest") != attempt["input_digest"]

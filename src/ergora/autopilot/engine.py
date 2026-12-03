@@ -760,7 +760,7 @@ def start_run(
                     "advisory_blocker_handoffs": admitted["advisory_blocker_handoffs"],
                 },
             )
-            specialist_selection.verify_frozen_selection(checked, run)
+            specialist_selection.verify_frozen_selection(checked, run, _scheduler.extract_leaves)
             _dispatch.check_initial_prompt_capacity(run, checked["composition"])
             admission["prompt_budgets"] = _dispatch.compute_initial_prompt_budgets(run, checked["composition"])
             _dispatch.verify_run_binding(state, run)

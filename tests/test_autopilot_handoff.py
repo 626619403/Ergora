@@ -836,7 +836,7 @@ def test_attach_execution_evidence_attestation_and_next_round_normalize_config(
     )
     prompt_log.unlink(missing_ok=True)
     round2_run = engine.start_run(state, raw_config=round2_cfg)
-    # W7-P3 Tier-2 fail-closed boundary: operator_attestation runs review, blocks auto_accept & measured-adoption approval
+    # Tier-2 fail-closed boundary: operator_attestation runs review, blocks auto_accept & measured-adoption approval
     assert round2_run["status"] == "awaiting_acceptance"
     trust = round2_run["admission"]["evidence_trust"]
     assert trust["evidence_trust_level"] == "operator_attestation"
@@ -1701,6 +1701,12 @@ def test_selected_specialists_freeze_and_handoff_without_operator_definitions(tm
     _resign_run_state(state, permuted["run_id"], lambda doc: doc["leaves"].pop())
     with pytest.raises(ValueError, match="admitted leaves differ from their frozen selection"):
         engine.advance_run(state, permuted["run_id"])
+
+    (permuted_dir / "state.json").write_bytes(permuted_state)
+    _resign_run_state(state, permuted["run_id"], lambda doc: doc["leaves"][1].update(depends_on=[]))
+    with pytest.raises(ValueError, match="admitted leaf dependencies differ from their frozen selection"):
+        engine.advance_run(state, permuted["run_id"])
+    assert not prompt_log.exists()
 
     (permuted_dir / "state.json").write_bytes(permuted_state)
     _resign_run_state(state, permuted["run_id"], replace_groups)

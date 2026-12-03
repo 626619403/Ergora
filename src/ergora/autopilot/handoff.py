@@ -16,7 +16,16 @@ from typing import Any, TypeGuard
 
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _dispatch, _owner_receipts, _scheduler, _store, engine, profiles, specialist_selection
+from ergora.autopilot import (
+    _checkpoints,
+    _dispatch,
+    _owner_receipts,
+    _scheduler,
+    _store,
+    engine,
+    profiles,
+    specialist_selection,
+)
 from ergora.autopilot._types import MAX_EVIDENCE_FILE_BYTES, MAX_EVIDENCE_FILES
 from ergora.storage.assets import (
     canonical_json_bytes,
@@ -663,7 +672,7 @@ def _verify_manifest_on_disk(
     manifest_root = _extract_verified_manifest_root(checked, run)
     if checked.get("owner_run_id") != (run["run_id"] if "owner_clock" in run else None):
         raise ValueError(f"Autopilot run {run['run_id']} differs from its original owner manifest")
-    omitted = specialist_selection.verify_frozen_selection(checked, run)
+    omitted = specialist_selection.verify_frozen_selection(checked, run, _scheduler.extract_leaves)
     if "owner_clock" in run:
         leaves = _scheduler.extract_leaves(checked["composition"])
         return {leaf["path"]: leaf for leaf in leaves}, manifest_root, omitted

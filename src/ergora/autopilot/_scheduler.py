@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import ergora.agents.graphs as agent_graphs
-from ergora.autopilot import _checkpoints, _dispatch, _events, _store, profiles
+from ergora.autopilot import _checkpoints, _dispatch, _events, _store, profiles, specialist_selection
 from ergora.autopilot._types import (
     MAX_SUMMARY_CHARS,
     SUPPORTED_INSTANCE_KINDS,
@@ -166,11 +166,14 @@ def filter_specialist_leaves(
     return kept
 
 
-def owner_dispatch_leaves(
-    composition: dict[str, Any], run: dict[str, Any], selected: list[dict[str, Any]],
+def verify_dispatch_leaves(
+    manifest: dict[str, Any], run: dict[str, Any], selected: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Resolve the committed admission's active paths against the frozen graph."""
-    graph = extract_leaves(composition)
+    """Verify frozen specialist selection and resolve owner-backed dispatch leaves."""
+    specialist_selection.verify_frozen_selection(manifest, run, extract_leaves)
+    if "owner_clock" not in run:
+        return selected
+    graph = extract_leaves(manifest["composition"])
     paths = [leaf["path"] for leaf in run["leaves"]]
     active = set(paths)
     resolved = filter_specialist_leaves(graph, [leaf["path"] for leaf in graph if leaf["path"] not in active])
@@ -773,10 +776,14 @@ def finalize_batch_locked(
 
 
 def _effective_max_concurrency(run: dict[str, Any]) -> int:
-    """Force serial execution on pre-Wave-6 runs lacking transitive dependency closure."""
+    """Force serial execution on runs lacking transitive dependency closure."""
     if run.get("dependency_graph_version") != 2:
         return 1
-    raw_conc = run["config"]["budget"].get("max_concurrency")
+    config = run.get("config")
+    budget = config.get("budget") if isinstance(config, dict) else None
+    if not isinstance(budget, dict):
+        raise ValueError("Autopilot run config and budget must be objects")
+    raw_conc = budget.get("max_concurrency")
     if type(raw_conc) is not int or raw_conc < 1:
         return 1
     return raw_conc
@@ -894,7 +901,7 @@ def _prepare_backfill_tickets_locked(
             ctx,
             run,
             selected,
-            frozen_leaves=owner_dispatch_leaves,
+            verify_leaves=verify_dispatch_leaves,
             window_started=window_started,
         )
     except (ValueError, OSError) as error:
@@ -967,7 +974,7 @@ def _prepare_wave_tickets_locked(
     batch_leaves: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], list[DispatchTicket]]:
     try:
-        tickets = _dispatch.prepare_tickets_locked(ctx, run, batch_leaves, frozen_leaves=owner_dispatch_leaves)
+        tickets = _dispatch.prepare_tickets_locked(ctx, run, batch_leaves, verify_leaves=verify_dispatch_leaves)
     except (agent_graphs.FlowMapBlocked, PromptCapacityError) as error:
         err_text = str(error)
         rejected = _match_rejected_leaf(batch_leaves, err_text)

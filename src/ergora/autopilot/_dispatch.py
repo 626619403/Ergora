@@ -19,7 +19,7 @@ import ergora.agents.graphs as agent_graphs
 import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _events, _owner_receipts, _store, profiles, specialist_selection
+from ergora.autopilot import _checkpoints, _events, _owner_receipts, _store, profiles
 from ergora.autopilot._types import (
     APPROVE_TOKENS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
@@ -1443,7 +1443,7 @@ def prepare_tickets_locked(
     run: dict[str, Any],
     leaves: list[dict[str, Any]],
     *,
-    frozen_leaves: Callable[[dict[str, Any], dict[str, Any], list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+    verify_leaves: Callable[[dict[str, Any], dict[str, Any], list[dict[str, Any]]], list[dict[str, Any]]],
     window_started: float | None = None,
 ) -> list[DispatchTicket] | None:
     """Persist durable pre-dispatch identity under .state.lock for one or more independent leaves."""
@@ -1451,7 +1451,7 @@ def prepare_tickets_locked(
         return None
     owner_recorded = "owner_clock" in run
     if owner_recorded:
-        _require_owner_dispatch(ctx, run, frozen_leaves)
+        _require_owner_dispatch(ctx, run)
     verify_run_binding(ctx.state, run)
     manifest_dir = ctx.run_dir / "manifest"
     manifest = workflow_definitions.inspect_manifest(manifest_dir, material=True, include_inventory=True)
@@ -1459,11 +1459,10 @@ def prepare_tickets_locked(
         run["run_id"] if owner_recorded else None
     ):
         raise ValueError("Frozen Autopilot manifest differs from the original admission")
-    specialist_selection.verify_frozen_selection(manifest, run)
+    verified_leaves = verify_leaves(manifest, run, leaves)
     composition = manifest["composition"]
     _verify_frozen_flow_map_bindings(composition, leaves)
-    if owner_recorded and frozen_leaves is not None:
-        leaves = frozen_leaves(composition, run, leaves)
+    leaves = verified_leaves
     for leaf in leaves:
         agent_runs.check_restricted_permissions(leaf["permissions"], run["config"]["mode"])
     pending = _owner_receipts.pending_reservation(ctx.run_dir, run) if owner_recorded else None
@@ -1484,9 +1483,9 @@ def prepare_tickets_locked(
     return _book_prepared_tickets(ctx, run, prepared_items, remaining, window_deadline)
 
 
-def _require_owner_dispatch(ctx: ExecContext, run: dict[str, Any], frozen_leaves: Any) -> None:
-    if ctx.leaf_runner is not None or ctx.clock is not None or frozen_leaves is None:
-        raise ValueError("Owner-backed dispatch requires its native runner, clock and frozen graph")
+def _require_owner_dispatch(ctx: ExecContext, run: dict[str, Any]) -> None:
+    if ctx.leaf_runner is not None or ctx.clock is not None:
+        raise ValueError("Owner-backed dispatch requires its native runner and clock")
     _owner_receipts.require_clock(run.get("owner_clock"))
 
 

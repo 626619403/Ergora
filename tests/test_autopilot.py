@@ -4756,7 +4756,7 @@ def test_w6_d28_prepare_phase2_exception_cleans_up_staged_input_dirs(
 
     monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", fail_on_second)
     with pytest.raises(OSError, match="Simulated Phase-2 disk error"):
-        _dispatch.prepare_tickets_locked(ctx, run, initial_leaves)
+        _dispatch.prepare_tickets_locked(ctx, run, initial_leaves, verify_leaves=_scheduler.verify_dispatch_leaves)
 
     inputs_dir = run_dir / "inputs"
     assert not inputs_dir.exists() or list(inputs_dir.iterdir()) == []
