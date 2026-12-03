@@ -2070,6 +2070,13 @@ def test_owner_run_binds_retained_revision_and_acceptance_after_projection_failu
     assert handoff.inspect_handoff(state, run_id, exported["handoff_id"]) == exported
     assert handoff.list_handoffs(state, run_id)[0]["handoff_sha256"] == exported["handoff_sha256"]
 
+    terminal = receipts[-1]
+    incomplete = {**terminal, "original": {**terminal["original"], "selected": []}}
+    with monkeypatch.context() as reader:
+        reader.setattr(_owner_receipts, "history", lambda _control: (head, [*receipts[:-1], incomplete]))
+        with pytest.raises(ValueError, match="original manual decision or completed leaves"):
+            _owner_receipts.confirm_acceptance(run_dir, accepted)
+
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
 @pytest.mark.parametrize("cut", ["head", "projection", "retirement"])

@@ -179,8 +179,12 @@ def history(control: Path) -> tuple[str, list[dict[str, Any]]]:
 
 def _verify_rounds(receipts: list[dict[str, Any]]) -> None:
     expected = 1
-    for step in receipts:
-        kind = step["change"]
+    for index, step in enumerate(receipts):
+        kind = step.get("change")
+        if kind == "opening" and index != 0:
+            raise ValueError("Autopilot owner history repeats its opening")
+        if kind == "acceptance" and index != len(receipts) - 1:
+            raise ValueError("Autopilot owner history continues after final acceptance")
         if kind == "revision":
             prior = step["original"].get("from_round")
             if type(prior) is not int or prior != expected:
@@ -209,6 +213,22 @@ def _opening_scope(run: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _acceptance_original(run: dict[str, Any], checkpoint: Any) -> dict[str, Any]:
+    if not isinstance(checkpoint, dict) or checkpoint.get("kind") != "final_acceptance":
+        raise ValueError("An owner-backed handoff requires its original manual acceptance checkpoint")
+    decisions = run["decision_history"]
+    if not decisions or decisions[-1].get("action") != "approve":
+        raise ValueError("Autopilot owner acceptance differs from its original decision")
+    if checkpoint.get("round") != run["round"] or any(
+        decisions[-1].get(key) != checkpoint.get(key) for key in ("decision_id", "round", "node", "phase")
+    ):
+        raise ValueError("Autopilot owner acceptance differs from its original decision")
+    picked = _completed(run)
+    if {item["node"] for item in picked} != {leaf["path"] for leaf in run["leaves"]}:
+        raise ValueError("The original acceptance did not settle the complete leaf selection")
+    return {"checkpoint": checkpoint, "source": "human_final_accept", "selected": picked}
+
+
 def _change(before: dict[str, Any] | None, run: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if before is None:
         return "opening", _opening_scope(run)
@@ -220,17 +240,7 @@ def _change(before: dict[str, Any] | None, run: dict[str, Any]) -> tuple[str, di
             "checkpoint": checkpoint, "from_round": before["round"], "retained": _completed(run),
         }
     if run["status"] == "completed" and before["status"] != "completed":
-        picked = _completed(run)
-        if not isinstance(checkpoint, dict) or checkpoint.get("kind") != "final_acceptance":
-            raise ValueError("An owner-backed handoff requires its original manual acceptance checkpoint")
-        decisions = run["decision_history"]
-        if not decisions or decisions[-1]["decision_id"] != checkpoint["decision_id"] or decisions[-1]["action"] != "approve":
-            raise ValueError("Autopilot owner acceptance differs from its original decision")
-        if {item["node"] for item in picked} != {leaf["path"] for leaf in run["leaves"]}:
-            raise ValueError("The original acceptance did not settle the complete leaf selection")
-        return "acceptance", {
-            "checkpoint": checkpoint, "source": "human_final_accept", "selected": picked,
-        }
+        return "acceptance", _acceptance_original(run, checkpoint)
     reserved = _new_reservations(before, run)
     if reserved:
         return "reservation", {"attempts": reserved}
@@ -309,7 +319,7 @@ def _never_committed(control: Path, head: str, attempts: list[dict[str, Any]]) -
     return original_head == head and len(ids) == len(attempts) and not any(
         item["agent_run_id"] in ids
         for step in receipts if step["change"] == "reservation"
-        for item in step["original"]["attempts"]
+        for item in _leaf_records(step["original"].get("attempts"))
     )
 
 
@@ -356,7 +366,7 @@ def pending_reservation(run_dir: Path, run: dict[str, Any]) -> PendingReservatio
         raise ValueError("Autopilot state changed before the original reservation could be recovered")
     snapshot = _read_projection(control, next_sequence, step, durable=True)
     _require_reservation_only(before, snapshot)
-    attempts = step["original"].get("attempts")
+    attempts = _leaf_records(step["original"].get("attempts"))
     if not attempts or attempts != snapshot["in_flight_leaves"] or not _never_committed(control, head, attempts):
         raise ValueError("Cannot prove that the uncommitted Autopilot reservations were never committed for sending")
     _require_dispatched_nodes(snapshot, attempts)
@@ -393,9 +403,20 @@ def require_reserved(run_dir: Path, identity: dict[str, Any], *, manifest_digest
         raise ValueError("Autopilot Agent dispatch has no matching committed owner reservation")
 
 
-def _retained_attempts(active: dict[str, dict], selected: list[dict]) -> dict[str, dict]:
+def _leaf_records(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("node"), str)
+        or not isinstance(item.get("agent_run_id"), str) or not isinstance(item.get("input_digest"), str)
+        or type(item.get("round")) is not int
+        for item in value
+    ):
+        raise ValueError("Invalid Autopilot owner leaf records")
+    return value
+
+
+def _retained_attempts(active: dict[str, dict], selected: Any) -> dict[str, dict]:
     retained: dict[str, dict] = {}
-    for receipt in selected:
+    for receipt in _leaf_records(selected):
         path = receipt["node"]
         attempt = active.get(path)
         if attempt is None or path in retained or any(
@@ -404,6 +425,42 @@ def _retained_attempts(active: dict[str, dict], selected: list[dict]) -> dict[st
             raise ValueError("Autopilot owner selection cites a leaf outside its original reservation")
         retained[path] = attempt
     return retained
+
+
+def _revision_attempts(active: dict[str, dict], original: dict, leaves: dict[str, dict]) -> dict[str, dict]:
+    retained = _retained_attempts(active, original.get("retained"))
+    checkpoint = original.get("checkpoint")
+    if checkpoint is None or (isinstance(checkpoint, dict) and checkpoint.get("kind") == "final_acceptance"):
+        if retained:
+            raise ValueError("A full Autopilot revision cannot retain earlier leaf attempts")
+        return retained
+    if (
+        not isinstance(checkpoint, dict) or checkpoint.get("kind") != "node_checkpoint"
+        or checkpoint.get("phase") != "after" or not isinstance(checkpoint.get("node"), str)
+        or checkpoint["node"] not in leaves or checkpoint.get("round") != original["from_round"]
+    ):
+        raise ValueError("Autopilot partial revision lacks its original checkpoint")
+    target = checkpoint["node"]
+    if any(path == target or target in leaves[path]["depends_on"] for path in retained):
+        raise ValueError("Autopilot partial revision retains an invalidated leaf attempt")
+    return retained
+
+
+def _original_reservations(receipts: list[dict[str, Any]], leaves: dict[str, dict]) -> dict[str, dict]:
+    active: dict[str, dict] = {}
+    agent_ids: set[str] = set()
+    for step in receipts:
+        original = step["original"]
+        if step["change"] == "revision":
+            active = _revision_attempts(active, original, leaves)
+        elif step["change"] == "reservation":
+            for item in _leaf_records(original.get("attempts")):
+                node, agent_id = item["node"], item["agent_run_id"]
+                if node not in leaves or node in active or agent_id in agent_ids or item["round"] != step["round"]:
+                    raise ValueError("Autopilot reservation differs from its original leaf or round")
+                agent_ids.add(agent_id)
+                active[node] = item
+    return active
 
 
 def confirm_acceptance(run_dir: Path, run: dict[str, Any]) -> str | None:
@@ -420,13 +477,11 @@ def confirm_acceptance(run_dir: Path, run: dict[str, Any]) -> str | None:
         or receipts[0]["original"] != _opening_scope(run)
     ):
         raise ValueError("Autopilot handoff has no matching committed owner acceptance")
-    active: dict[str, dict] = {}
-    for step in receipts:
-        original = step["original"]
-        if step["change"] == "reservation":
-            active.update({item["node"]: item for item in original["attempts"]})
-        if step["change"] == "revision":
-            active = _retained_attempts(active, original["retained"])
-    if _retained_attempts(active, terminal["original"]["selected"]).keys() != active.keys():
+    original = terminal["original"]
+    if original != _acceptance_original(run, original.get("checkpoint")):
+        raise ValueError("Autopilot acceptance differs from its original manual decision or completed leaves")
+    leaves = {leaf["path"]: leaf for leaf in run["leaves"]}
+    active = _original_reservations(receipts, leaves)
+    if _retained_attempts(active, original["selected"]).keys() != leaves.keys():
         raise ValueError("Autopilot acceptance differs from the complete original reservation selection")
     return head
