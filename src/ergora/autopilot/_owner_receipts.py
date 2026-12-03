@@ -486,7 +486,10 @@ def _retained_attempts(active: dict[str, dict], selected: Any) -> dict[str, dict
             receipt[key] != attempt[key] for key in ("round", "agent_run_id", "input_digest")
         ):
             raise ValueError("Autopilot owner selection cites a leaf outside its original reservation")
-        retained[path] = attempt
+        digest = receipt.get("result_sha256")
+        if not isinstance(digest, str) or _SHA256.fullmatch(digest) is None or attempt.get("result_sha256", digest) != digest:
+            raise ValueError("Autopilot owner selection differs from its original retained result")
+        retained[path] = {**attempt, "result_sha256": digest}
     return retained
 
 
@@ -504,8 +507,9 @@ def _revision_attempts(active: dict[str, dict], original: dict, leaves: dict[str
     ):
         raise ValueError("Autopilot partial revision lacks its original checkpoint")
     target = checkpoint["node"]
-    if any(path == target or target in leaves[path]["depends_on"] for path in retained):
-        raise ValueError("Autopilot partial revision retains an invalidated leaf attempt")
+    unaffected = {path for path in active if path != target and target not in leaves[path]["depends_on"]}
+    if retained.keys() != unaffected:
+        raise ValueError("Autopilot partial revision differs from its complete unaffected leaf selection")
     return retained
 
 
