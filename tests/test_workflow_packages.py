@@ -335,7 +335,7 @@ def test_inventory_tree_rejects_empty_and_nested_empty_directories_under_symlink
             inventory_tree(candidate, reject_symlink_ancestors=True)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX file mode bits")
+@pytest.mark.skipif(not assets._supports_pinned_open(), reason="Requires descriptor-relative directory enumeration")
 def test_inventory_tree_strict_derives_executable_bits_from_opened_fd(tmp_path, monkeypatch):
     root = tmp_path.resolve() / "bundle"
     root.mkdir()
@@ -344,23 +344,125 @@ def test_inventory_tree_strict_derives_executable_bits_from_opened_fd(tmp_path, 
     script.write_bytes(body)
     script.chmod(0o644)
 
-    real_open_regular_fd = assets._open_regular_fd
-    opened_paths: list[Path] = []
+    real_open = os.open
+    opened_files = []
 
-    def chmod_before_open(path, reject_symlink_ancestors):
-        opened_paths.append(path)
-        if path == script:
-            # Change mode after inventory_tree's initial lstat() and before opening the descriptor.
+    def chmod_before_open(path, flags, *, dir_fd=None):
+        if path == script.name:
+            assert dir_fd is not None and os.path.samestat(os.fstat(dir_fd), root.stat())
+            opened_files.append(path)
             script.chmod(0o755)
-        return real_open_regular_fd(path, reject_symlink_ancestors)
+        return real_open(path, flags, dir_fd=dir_fd)
 
-    monkeypatch.setattr(assets, "_open_regular_fd", chmod_before_open)
+    monkeypatch.setattr(os, "open", chmod_before_open)
+    monkeypatch.setattr(assets, "_supports_pinned_open", lambda: True)
     _, files, _ = inventory_tree(root, reject_symlink_ancestors=True)
-    assert opened_paths == [script]
+    assert opened_files == [script.name]
     assert files["run.sh"] == {
         "sha256": hashlib.sha256(body).hexdigest(),
         "executable_bits": 0o111,
     }
+
+
+@pytest.mark.skipif(not assets._supports_pinned_open(), reason="Requires descriptor-relative directory enumeration")
+@pytest.mark.parametrize(("target_name", "symlink"), [(".", False), ("nested", True), ("empty", False)])
+def test_inventory_tree_pinned_enumeration_survives_directory_swap(tmp_path, monkeypatch, target_name, symlink):
+    base = tmp_path.resolve()
+    root = base / "bundle"
+    (root / "empty").mkdir(parents=True)
+    (root / "nested" / "inner").mkdir(parents=True)
+    (root / "nested" / "inner" / "original").write_bytes(b"original")
+    replacement = base / "replacement"
+    (replacement / "extra").mkdir(parents=True)
+    expected = inventory_tree(root, reject_symlink_ancestors=True)
+    target = root / target_name
+    target_stat = target.stat()
+    real_listdir = os.listdir
+    swapped = False
+
+    def swap_before_listdir(path):
+        nonlocal swapped
+        matches = os.path.samestat(os.fstat(path), target_stat) if isinstance(path, int) else Path(path) == target
+        if matches and not swapped:
+            target.rename(base / "original")
+            if symlink:
+                target.symlink_to(replacement, target_is_directory=True)
+            else:
+                replacement.rename(target)
+            swapped = True
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", swap_before_listdir)
+    monkeypatch.setattr(assets, "_supports_pinned_open", lambda: True)
+    assert inventory_tree(root, reject_symlink_ancestors=True) == expected
+    assert swapped
+
+
+@pytest.mark.parametrize("target_name", [".", "nested"])
+def test_inventory_tree_fallback_detects_directory_swap_during_enumeration(tmp_path, monkeypatch, target_name):
+    base = tmp_path.resolve()
+    root = base / "bundle"
+    (root / "nested").mkdir(parents=True)
+    target = root / target_name
+    real_iterdir = Path.iterdir
+
+    def swap_during_iterdir(path):
+        if path == target:
+            target.rename(base / "original")
+            target.mkdir()
+        yield from real_iterdir(path)
+
+    monkeypatch.setattr(assets, "_supports_pinned_open", lambda: False)
+    monkeypatch.setattr(Path, "iterdir", swap_during_iterdir)
+    with pytest.raises(ValueError, match="directory identity changed during inventory"):
+        inventory_tree(root, reject_symlink_ancestors=True)
+
+
+@pytest.mark.skipif(not assets._supports_pinned_open(), reason="Requires descriptor-relative directory enumeration")
+@pytest.mark.parametrize("failure", [None, "listdir", "fdopen", "file limit"])
+def test_inventory_tree_closes_pinned_descriptors(tmp_path, monkeypatch, failure):
+    root = tmp_path.resolve() / "bundle"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "data").write_bytes(b"data")
+    nested_stat = nested.stat()
+    real_open = os.open
+    real_listdir = os.listdir
+    opened = set()
+
+    def track_open(*args, **kwargs):
+        descriptor = real_open(*args, **kwargs)
+        opened.add(descriptor)
+        return descriptor
+
+    def listdir(path):
+        if failure == "listdir" and isinstance(path, int) and os.path.samestat(os.fstat(path), nested_stat):
+            raise OSError("listdir failed")
+        return real_listdir(path)
+
+    def fail_fdopen(*args, **kwargs):
+        raise OSError("fdopen failed")
+
+    monkeypatch.setattr(os, "open", track_open)
+    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(assets, "_supports_pinned_open", lambda: True)
+    if failure == "file limit":
+        monkeypatch.setattr(assets, "MAX_TREE_BYTES", 1)
+        with pytest.raises(ValueError, match="File exceeds 1 byte limit: data"):
+            inventory_tree(root, reject_symlink_ancestors=True)
+    elif failure:
+        if failure == "fdopen":
+            monkeypatch.setattr(os, "fdopen", fail_fdopen)
+        with pytest.raises(OSError, match=f"{failure} failed"):
+            inventory_tree(root, reject_symlink_ancestors=True)
+    else:
+        assert list(inventory_tree(root, reject_symlink_ancestors=True)[1]) == ["nested/data"]
+
+    assert opened
+    for descriptor in opened:
+        with pytest.raises(OSError) as error:
+            os.fstat(descriptor)
+        assert error.value.errno == errno.EBADF
 
 
 @pytest.mark.parametrize("bad_bits", [0o4000, 0o2000, 0o1000, 0o066, -1, True, "0"])

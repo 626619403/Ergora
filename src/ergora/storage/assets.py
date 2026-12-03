@@ -9,6 +9,7 @@ import os
 import stat
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -209,7 +210,9 @@ def open_windows_nofollow_fd(path: Path, *, share_write: bool) -> int:
 
 
 def _open_from_root(path: Path, leaf_flags: int) -> int:
-    """Open the selected file relative to pinned directory descriptors."""
+    """Open the selected path relative to pinned directory descriptors."""
+    if not path.name:
+        return os.open(path.anchor, leaf_flags)
     directory_flags = getattr(os, 'O_PATH', os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
     parent = os.open(path.anchor, directory_flags)
     try:
@@ -224,7 +227,8 @@ def _open_from_root(path: Path, leaf_flags: int) -> int:
 
 def _supports_pinned_open() -> bool:
     return (sys.platform != 'win32' and bool(getattr(os, 'O_NOFOLLOW', 0))
-            and hasattr(os, 'O_DIRECTORY') and os.open in os.supports_dir_fd)
+            and hasattr(os, 'O_DIRECTORY') and os.open in os.supports_dir_fd
+            and os.listdir in os.supports_fd and os.stat in os.supports_dir_fd)
 
 
 def _read_regular_with_stat(
@@ -333,49 +337,132 @@ def manifest_digest(files: dict) -> str:
 
 
 def is_link(path: Path) -> bool:
-    details = path.lstat()
+    return _is_link_stat(path.lstat())
+
+
+def _is_link_stat(details: os.stat_result) -> bool:
     return stat.S_ISLNK(details.st_mode) or bool(
         getattr(details, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
-def _check_directory_ancestors(directory: Path, *, label: str) -> None:
-    if not directory.name:
-        return
-    if not _supports_pinned_open():
-        _check_fallback_path(directory, True)
-        return
-    directory_flags = getattr(os, 'O_PATH', os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+def _pin_inventory_directory(
+    directory: Path, depth: int, expected: os.stat_result | None, descriptors: list[int], label: str,
+) -> int:
+    # Keep the current branch open while visiting its children in reverse discovery order.
+    while len(descriptors) > depth:
+        os.close(descriptors.pop())
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        descriptor = _open_from_root(directory, directory_flags)
+        if descriptors:
+            descriptor = os.open(directory.name, flags, dir_fd=descriptors[-1])
+        else:
+            descriptor = _open_from_root(directory, flags)
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
             raise ValueError(f"{label} bundles require a real directory without symlinks or reparse points") from error
         raise
-    os.close(descriptor)
+    descriptors.append(descriptor)
+    if expected is not None and not os.path.samestat(expected, os.fstat(descriptor)):
+        raise ValueError(f"{label} directory identity changed during inventory: {directory.name}")
+    return descriptor
 
 
-def _validate_directory(directory: Path, *, label: str, reject_symlink_ancestors: bool) -> Path:
-    if reject_symlink_ancestors:
-        if '..' in directory.parts or (directory.anchor and not directory.is_absolute()):
-            raise ValueError(f"{label} bundles require a complete directory path without traversal segments")
-        directory = directory.absolute()
-        _check_directory_ancestors(directory, label=label)
+def _complete_inventory_path(directory: Path, label: str) -> Path:
+    if '..' in directory.parts or (directory.anchor and not directory.is_absolute()):
+        raise ValueError(f"{label} bundles require a complete directory path without traversal segments")
+    return directory.absolute()
+
+
+def _inventory_root_stat(directory: Path, label: str, strict: bool, pinned: bool) -> os.stat_result | None:
+    if pinned:
+        return None
+    if strict:
+        if directory.name:
+            _check_fallback_path(directory, True)
+        details = directory.lstat()
+        if _is_link_stat(details) or not stat.S_ISDIR(details.st_mode):
+            raise ValueError(f"{label} bundles require a real directory without symlinks or reparse points")
+        return details
     if is_link(directory) or not directory.is_dir():
         raise ValueError(f"{label} bundles require a real directory without symlinks or reparse points")
-    return directory
+    return None
 
 
-def _iter_directory(parent: Path, *, depth: int, label: str, reject_symlink_ancestors: bool):
-    if depth and reject_symlink_ancestors:
-        _check_directory_ancestors(parent, label=label)
-    return parent.iterdir()
+def _check_directory_identity(directory: Path, expected: os.stat_result, label: str) -> None:
+    message = f"{label} directory identity changed during inventory: {directory.name}"
+    try:
+        details = directory.lstat()
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise ValueError(message) from error
+    if _is_link_stat(details) or not os.path.samestat(expected, details):
+        raise ValueError(message)
+    if directory.name:
+        _check_fallback_path(directory, True)
+
+
+def _fallback_directory_paths(parent: Path, expected: os.stat_result, label: str) -> list[Path]:
+    _check_directory_identity(parent, expected, label)
+    try:
+        return list(parent.iterdir())
+    finally:
+        _check_directory_identity(parent, expected, label)
+
+
+def _directory_entries(parent: Path, label: str, expected: os.stat_result | None, dir_fd: int | None):
+    rejected = f"{label} bundles cannot contain symlinks, reparse points or .git"
+    if dir_fd is not None:
+        for name in os.listdir(dir_fd):
+            details = os.lstat(name, dir_fd=dir_fd)
+            if _is_link_stat(details) or name == ".git":
+                raise ValueError(rejected)
+            yield parent / name, details
+    else:
+        paths = parent.iterdir() if expected is None else _fallback_directory_paths(parent, expected, label)
+        for path in paths:
+            details = path.lstat()
+            if _is_link_stat(details) or path.name == ".git":
+                raise ValueError(rejected)
+            yield path, details
+
+
+def _inventory_entries(directory: Path, label: str, strict: bool):
+    pinned = strict and _supports_pinned_open()
+    root_stat = _inventory_root_stat(directory, label, strict, pinned)
+    pending = [(directory, 0, root_stat)]
+    descriptors: list[int] = []
+    try:
+        while pending:
+            parent, depth, expected = pending.pop()
+            dir_fd = _pin_inventory_directory(parent, depth, expected, descriptors, label) if pinned else None
+            for path, details in _directory_entries(parent, label, expected, dir_fd):
+                yield path, depth, details, dir_fd
+                if stat.S_ISDIR(details.st_mode):
+                    pending.append((path, depth + 1, details if strict else None))
+            if expected is not None and not pinned:
+                _check_directory_identity(parent, expected, label)
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
+def _read_strict_entry(path: Path, max_bytes: int | None, dir_fd: int | None) -> tuple[bytes, os.stat_result]:
+    if dir_fd is None:
+        return _read_regular_with_stat(path, max_bytes=max_bytes, reject_symlink_ancestors=True)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0)
+    try:
+        descriptor = os.open(path.name, flags, dir_fd=dir_fd)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f'Refusing symlink path: {path.name}') from error
+        raise
+    return _read_regular_descriptor(descriptor, path, max_bytes, None, True)
 
 
 def _hash_regular_entry(
-    path: Path, *, label: str, max_bytes: int | None = None, reject_symlink_ancestors: bool = False,
+    path: Path, *, label: str, max_bytes: int, strict: bool, dir_fd: int | None,
 ) -> tuple[int, str, int]:
-    if reject_symlink_ancestors:
-        content, opened = _read_regular_with_stat(path, max_bytes=max_bytes, reject_symlink_ancestors=True)
+    if strict:
+        content, opened = _read_strict_entry(path, max_bytes, dir_fd)
         return len(content), hashlib.sha256(content).hexdigest(), stat.S_IMODE(opened.st_mode) & 0o111
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -394,27 +481,22 @@ def _hash_regular_entry(
 
 def inventory_tree(directory: Path, *, label: str = "Skill", max_directories: int | None = None,
                    max_depth: int | None = None, reject_symlink_ancestors: bool = False) -> tuple[str, dict, list[str]]:
-    directory = _validate_directory(directory, label=label, reject_symlink_ancestors=reject_symlink_ancestors)
+    if reject_symlink_ancestors:
+        directory = _complete_inventory_path(directory, label)
     files, total, directories = {}, 0, []
-    pending = [(directory, 0)]
-    while pending:
-        parent, depth = pending.pop()
-        for path in _iter_directory(parent, depth=depth, label=label, reject_symlink_ancestors=reject_symlink_ancestors):
-            if is_link(path) or path.name == ".git":
-                raise ValueError(f"{label} bundles cannot contain symlinks, reparse points or .git")
-            details = path.lstat()
+    with closing(_inventory_entries(directory, label, reject_symlink_ancestors)) as entries:
+        for path, depth, details, dir_fd in entries:
             if stat.S_ISDIR(details.st_mode):
                 directories.append(path.relative_to(directory).as_posix())
                 if ((max_directories is not None and len(directories) > max_directories) or
                         (max_depth is not None and depth >= max_depth)):
                     raise ValueError(f"{label} bundle exceeds directory count or depth limit")
-                pending.append((path, depth + 1))
             elif stat.S_ISREG(details.st_mode):
                 if len(files) >= 500:
                     raise ValueError(f"{label} bundle exceeds 10 MB / 500 files")
                 size, digest, executable_bits = _hash_regular_entry(
                     path, label=label, max_bytes=MAX_TREE_BYTES - total,
-                    reject_symlink_ancestors=reject_symlink_ancestors,
+                    strict=reject_symlink_ancestors, dir_fd=dir_fd,
                 )
                 total += size
                 if total > MAX_TREE_BYTES:
