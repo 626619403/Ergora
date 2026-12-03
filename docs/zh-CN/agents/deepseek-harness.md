@@ -4,7 +4,7 @@
 
 ## DeepSeek Harness 只读叶后端
 
-可选适配器在独立环境中固定 SDK/runtime-bin `0.2.2rc2`；基础 Ergora 不依赖它。支持的 Linux/WSL2 入口为 `text-only` 或 `task-mcp` 模式下的 `composition check-input/run-input`，适用于 reviewer、experiment-planner、performance-analyst 和 kernel-tuner 角色。后两者产出文本提案，而非实际测量或 kernel 执行。此后端支持独立受限调用与已存历史观察；持久原生开发会话、原生 `agent run`、工作区写入和正式任务恢复尚不支持。OpenHands SDK 暂未注册。
+可选适配器在独立环境中固定 SDK/runtime-bin `0.2.2rc2`；基础 Ergora 不依赖它。支持的 Linux/WSL2 入口为 `text-only` 或 `task-mcp` 模式下的 `ergora workflow check-input` / `run-input`，适用于 reviewer、experiment-planner、performance-analyst 和 kernel-tuner 角色。后两者产出文本提案，而非实际测量或 kernel 执行。此后端支持独立受限调用与已存历史观察；持久原生开发会话、原生 `agent run`、工作区写入和正式任务恢复尚不支持。OpenHands SDK 暂未注册。
 
 安装器提供 uv 后，可在持久目录单独安装：
 

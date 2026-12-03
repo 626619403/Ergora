@@ -11,6 +11,7 @@ from typing import Any
 
 import ergora.agents.backends as agent_backends
 from ergora.agents import native_sources
+from ergora.agents.backend_adapters.antigravity import audit_readonly_tool_step
 from ergora.agents.backend_adapters.base import AgentBackend, Invocation
 from ergora.configuration import bindings as layer_bindings
 from ergora.configuration import catalog as components
@@ -295,7 +296,7 @@ class _StageTimingTracker:
         self.terminal_error_event: str | None = None
         self.terminal_error_diagnostic: str | None = None
         self.last_stream_error_event: str | None = None
-        self.disallowed_tool_activity = False
+        self.disallowed_tool_error: str | None = None
         self.structured_result: dict[str, Any] | None = None
         self.structured_result_error_kind: str | None = None
 
@@ -643,17 +644,33 @@ class _StageTimingTracker:
             if isinstance(result, dict) and result.get("status") != "SUCCESS":
                 self.terminal_error_event = "result"
 
+    def _antigravity_disallowed_step_error(self, step_type: str | None, step: dict[str, Any]) -> str | None:
+        if self.mode == "text-only" and step_type in ("tool", "subagent"):
+            return "Antigravity text-only call executed disallowed step"
+        if self.mode == "readonly-tools":
+            if step_type == "subagent":
+                return "Antigravity readonly-tools call attempted disallowed step: subagent"
+            if step_type == "tool":
+                try:
+                    audit_readonly_tool_step(step)
+                except ValueError as error:
+                    return str(error)
+        return None
+
     def _observe_antigravity_step(self, step: dict[str, Any], stamp: _Stamp) -> None:
         state = _safe_token(step.get("state"))
         if state != "ERROR":
             self.non_error_model_items += 1
             self._record_first_model_event("step_update", stamp)
         step_type = _safe_token(step.get("step_type"))
-        if self.mode == "text-only" and step_type in ("tool", "subagent"):
-            self.disallowed_tool_activity = True
+        if self.disallowed_tool_error is None:
+            self.disallowed_tool_error = self._antigravity_disallowed_step_error(step_type, step)
+        if self.disallowed_tool_error is not None:
             self.last_stream_error_event = "step_update"
-        if step_type != "tool":
-            return
+        if step_type == "tool":
+            self._track_antigravity_read(step, state, stamp)
+
+    def _track_antigravity_read(self, step: dict[str, Any], state: str | None, stamp: _Stamp) -> None:
         tool_name = _safe_token(step.get("tool_name"))
         if tool_name is None or tool_name not in _ANTIGRAVITY_READ_TOOLS:
             return
@@ -951,10 +968,10 @@ def _invoke_body(
     def stop_disallowed_tool_activity() -> bool:
         nonlocal policy_stop
         operator_stopped = stop_requested is not None and stop_requested()
-        policy_stop = not operator_stopped and tracker.disallowed_tool_activity
+        policy_stop = not operator_stopped and tracker.disallowed_tool_error is not None
         return bool(operator_stopped or policy_stop)
 
-    if binding["tool"] == "antigravity-cli" and mode == "text-only":
+    if binding["tool"] == "antigravity-cli" and mode in ("text-only", "readonly-tools"):
         run_kwargs["stop_requested"] = stop_disallowed_tool_activity
     elif stop_requested is not None:
         run_kwargs["stop_requested"] = stop_requested
@@ -965,7 +982,7 @@ def _invoke_body(
     document = processes.run(argv, cwd, output, timeout, stdin, env, **run_kwargs)
     _backfill_stage_timing(tracker, output, document)
     if document["status"] == "cancelled" and policy_stop:
-        document.update(status="failed", error="Antigravity text-only call executed disallowed step; see native stdout.txt")
+        document.update(status="failed", error=f"{tracker.disallowed_tool_error}. See native stdout.txt.")
     process_succeeded = document["status"] == "succeeded"
     if process_succeeded and schema:
         try:

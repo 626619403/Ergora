@@ -69,6 +69,7 @@ class StartOptions:
     clock: ClockFn | None = None
     on_event: EventCallback | None = None
     heartbeat_interval_seconds: float | None = None
+    evidence_files: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ class DispatchTicket:
     expected_revision: int | None = None
     expected_workspace: dict[str, Any] | None = None
     leaf_cap_enforced: bool = False
+    window_deadline: float | None = None
 
 
 @dataclass(frozen=True)

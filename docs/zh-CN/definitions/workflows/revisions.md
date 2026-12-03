@@ -13,13 +13,13 @@ ergora workflow revise kernel-delivery 1.0.0 --base-digest BASE_DIGEST --documen
 
 `--check` 不发布版本；省略它才沿现有库发布。两者均复制完整原包；未提供资源参数时仅用 UTF-8、排序键、两空格缩进与末尾换行重写 `workflow.json`，返回候选身份、固定 `base` 与 `published`。指令、上下文、完整 Skill 树、未声明文件和空目录均保留。修改资源请使用下文资源修订或 export/edit/check/import。此入口接受完整 JSON 正文，也支持通过 `--format yaml` 读取 YAML；页面操作见下文。
 
-与单包 `composition check` 不同，`revise --check` 使用当前库解析完整递归依赖并检查后端/角色准入、继承、权限、资源、端口与预算；依赖必须已发布且摘要精确匹配。它不使用项目授权，也不代表执行批准；发布后须用显式授权预览整条链。原摘要不符或当前准入失败会被拒绝；同版本不能发布不同内容，原版本保持不变。检查不预留版本，并发发布仍可能导致版本冲突；完全相同的发布请求可重试。
+与单包 `ergora workflow check` 不同，`revise --check` 使用当前库解析完整递归依赖并检查后端/角色准入、继承、权限、资源、端口与预算；依赖必须已发布且摘要精确匹配。它不使用项目授权，也不代表执行批准；发布后须用显式授权预览整条链。原摘要不符或当前准入失败会被拒绝；同版本不能发布不同内容，原版本保持不变。检查不预留版本，并发发布仍可能导致版本冲突；完全相同的发布请求可重试。
 
 HTTP 接口 `POST /api/workflow-definitions/{id}/{version}/revisions/check` 与 `/api/workflow-definitions/{id}/{version}/revisions` 分别用于检查与发布，请求体为 `{"base_digest": "原包的64位小写摘要", "definition": {完整的新正文}}`。CLI 与 HTTP 共用候选摘要及既有校验，均不启动模型、服务或任务。
 
 ### 针对所选根评估草稿影响
 
-在发布共享工作流修订前，可向 `composition revise --check` 或 `--preview-resources` 传入 `--impact ./selected-roots.json`（HTTP 检查或资源预览路由中传入 `impact` 字段）。提供最多 16 个已发布的精确根引用及各自授权；例如使用跨端发布器或所选 MoE 发布器返回的根与待核验授权：
+在发布共享工作流修订前，可向 `ergora workflow revise --check` 或 `--preview-resources` 传入 `--impact ./selected-roots.json`（HTTP 检查或资源预览路由中传入 `impact` 字段）。提供最多 16 个已发布的精确根引用及各自授权；例如使用跨端发布器或所选 MoE 发布器返回的根与待核验授权：
 
 ```json
 {
@@ -73,7 +73,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 发布已编辑的 Agent 与 Workflow 定义后，运行 `ergora workflow plan-revisions selection.json`。文件使用 `schema_version: 1`：`roots` 填入与影响预览相同的精确引用与授权，`replacements` 为每个已编辑定义提供精确 `base` 与 `published` 引用，`versions` 为每个受影响父级提供精确 Workflow `base` 与显式下一 `version`。
 
-计划校验完整父级草稿及带授权的所选根，按依赖顺序为每个父级返回一次原引用、完整新正文与已检查候选摘要。计划只读且不预留版本。按列表顺序保存各项 `definition` 并调用既有 `composition revise` 发布；在使用父级草稿前核对实际发布摘要与候选摘要。正文、回执或授权变动后须基于目标精确输入重新生成计划。
+计划校验完整父级草稿及带授权的所选根，按依赖顺序为每个父级返回一次原引用、完整新正文与已检查候选摘要。计划只读且不预留版本。按列表顺序保存各项 `definition` 并调用既有 `ergora workflow revise` 发布；在使用父级草稿前核对实际发布摘要与候选摘要。正文、回执或授权变动后须基于目标精确输入重新生成计划。
 
 ### 重新生成内置优化提案
 
@@ -114,7 +114,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 按“应用字段文本”或应用 JSON/YAML → “检查定义候选” → “发布新定义版本”推进。三份编辑缓冲、原文同步确认、有界历史、恢复与下载规则与[在控制台编辑专长 Agent](../agents.md#在控制台编辑专长-agent)一致。页面不提供跨库事务：先发布 Agent/子工作流，再更新发布父级，最后发布新根。父级失败不会撤销已发布子版本、改变旧根或影响在途任务。
 
-创建新模板时，在库中选择“新建模板”并选定精确起点图（默认预选内置六阶段开发图，也可选择其他内置图或任意已保存工作流），填写目标 ID 与版本即可打开独立草稿；再次选择同一起点与目标可继续该草稿。若要将已编辑的图另存为不同模板 ID，选择“设置另存目标”，检查候选后再选“另存为模板”发布。打开精确已保存版本即可预览或冻结完整 manifest。CLI 使用 `composition revise`，在草稿中填入目标 `id`/`version`，并以原 ID、版本与摘要为基准。图保存复用定义库；正式任务创建会独立检查所选执行路由。
+创建新模板时，在库中选择“新建模板”并选定精确起点图（默认预选内置六阶段开发图，也可选择其他内置图或任意已保存工作流），填写目标 ID 与版本即可打开独立草稿；再次选择同一起点与目标可继续该草稿。若要将已编辑的图另存为不同模板 ID，选择“设置另存目标”，检查候选后再选“另存为模板”发布。打开精确已保存版本即可预览或冻结完整 manifest。CLI 使用 `ergora workflow revise`，在草稿中填入目标 `id`/`version`，并以原 ID、版本与摘要为基准。图保存复用定义库；正式任务创建会独立检查所选执行路由。
 
 按需为图添加每个可复用步骤的精确已发布子工作流（例如源码分析图可将 `ergora-development-inventory` 作为前驱并保留自身分析与汇合）。执行路由会校验最终图；候选集成、可信检查与批准继续遵循各自正式执行合同。
 
@@ -146,6 +146,6 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 在“Agent 与组合库”中选择精确子工作流版本，使用“资源与附件编辑”。完整读取/二进制上传、显式 write/delete/mkdir、差异预览与摘要接受共享[在页面编辑资源与附件](../resources.md#在页面编辑资源与附件)的会话合同。先应用带更高版本和资源声明的正文，再暂存文件操作、预览/接受、检查并显式发布；后续追加从已接受的完整操作集继续，原包与旧 manifest 保持不变。
 
-正文、操作与接受身份共同撤销/重做，未应用草稿独立保留；存在未应用内容或过期摘要接受时禁止发布旧快照。刷新后须重新校验；损坏或超配额缓冲可下载完整工作字节（不含未编辑原包）。HTTP 总请求上限为 4,000,000 字节（含 base64），更大变更请使用 CLI `composition revise --resources`。此流程不建立独立服务端草稿库或自动上传会话。当前页面仅修订所选定义；父子联合提权与新根引用仍须各自发布显式新版本。添加 Skill/上下文不会扩大执行权限。
+正文、操作与接受身份共同撤销/重做，未应用草稿独立保留；存在未应用内容或过期摘要接受时禁止发布旧快照。刷新后须重新校验；损坏或超配额缓冲可下载完整工作字节（不含未编辑原包）。HTTP 总请求上限为 4,000,000 字节（含 base64），更大变更请使用 CLI `ergora workflow revise --resources`。此流程不建立独立服务端草稿库或自动上传会话。当前页面仅修订所选定义；父子联合提权与新根引用仍须各自发布显式新版本。添加 Skill/上下文不会扩大执行权限。
 
 继续阅读：[修订与读取完整定义资源](../resources.md) · [组合与冻结工作流](compose.md)。

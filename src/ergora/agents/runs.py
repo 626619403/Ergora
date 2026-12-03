@@ -249,7 +249,7 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
     )
     policy = _composition_policy(
         leaf['role'], binding, definition['definition'].get('invocation_minimum'), mode,
-        (codex_config, allow_provider_switch),
+        (codex_config, allow_provider_switch), prompt_bytes=prepared["request"]["prompt_bytes"],
     )
     chain = []
     path = leaf["path"]
@@ -286,7 +286,7 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
     return document
 
 
-def _composition_policy(role, binding, minimum, mode, policy_options):
+def _composition_policy(role, binding, minimum, mode, policy_options, *, prompt_bytes: int | None = None):
     codex_config, allow_provider_switch = (
         policy_options if isinstance(policy_options, tuple) else (policy_options, False)
     )
@@ -295,19 +295,22 @@ def _composition_policy(role, binding, minimum, mode, policy_options):
     adapter = agent_backends.for_binding(binding, {"codex": {"config": codex_config}})
     adapter.check_invocation()
     adapter.check_mode(mode)
+    if prompt_bytes is not None:
+        adapter.check_prompt_size(mode, prompt_bytes)
     policy = adapter.composition_policy(mode)
     if mode in ("task-mcp", "workspace-task-mcp"):
         task_mcp.check_available()
     return policy
 
 
-def preflight_graph_leaf(leaf, codex_config, *, binding=None, allow_provider_switch=False, mode="text-only"):
-    """Check the selected restricted backend mode before graph execution."""
+def preflight_graph_leaf(leaf, codex_config, *, binding=None, allow_provider_switch=False,
+                         mode="text-only", prompt_bytes: int | None = None):
+    """Check the selected mode and any compiled prompt length before graph execution."""
     check_restricted_permissions(leaf["permissions"], mode)
     selected = binding if binding is not None else leaf['backend_request']
     _composition_policy(
         leaf['role'], selected, leaf.get('invocation_minimum'), mode,
-        (codex_config, allow_provider_switch),
+        (codex_config, allow_provider_switch), prompt_bytes=prompt_bytes,
     )
 
 

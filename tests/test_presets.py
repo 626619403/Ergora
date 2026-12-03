@@ -1147,10 +1147,306 @@ def test_training_optimization_upgrade_over_previous_version_and_only_two_agents
 
     # Installing the updated training-optimization preset over the seeded state must succeed without conflict.
     upgraded = workflows.install_preset(state, 'training-optimization')
-    assert upgraded['root']['version'] == '4.2.18'
+    assert upgraded['root']['version'] == '4.2.19'
     assert workflows.get(state, 'ergora-training-proposal', '4.2.17')['digest'] == prev_root['digest']
-    assert workflows.get(state, 'ergora-training-proposal', '4.2.18')['digest'] == upgraded['root']['digest']
+    assert workflows.get(state, 'ergora-training-proposal', '4.2.19')['digest'] == upgraded['root']['digest']
     assert agent_definitions.get(state, 'ergora-experiment-designer', '2.1.1')['definition']['backend']['tool'] == 'codex'
-    assert agent_definitions.get(state, 'ergora-experiment-designer', '2.1.2')['definition']['backend'] == gemini_target
+    assert agent_definitions.get(state, 'ergora-experiment-designer', '2.1.3')['definition']['backend'] == gemini_target
     assert agent_definitions.get(state, 'ergora-measurement-reviewer', '2.0.2')['definition']['backend']['tool'] == 'codex'
-    assert agent_definitions.get(state, 'ergora-measurement-reviewer', '2.0.3')['definition']['backend'] == gemini_target
+    assert agent_definitions.get(state, 'ergora-measurement-reviewer', '2.0.4')['definition']['backend'] == gemini_target
+
+
+def test_training_proposal_and_measurement_reviewer_freeze_two_stage_review_contract(tmp_path):
+    """Training proposal and measurement reviewer freeze explicit proposal-readiness vs measured-adoption stages."""
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    state = State(tmp_path / 'two-stage-state')
+    installed = workflows.install_preset(state, 'training-optimization')
+    root_ref = installed['root']
+    assert root_ref['version'] == '4.2.19'
+    definition = workflows.get(state, root_ref['id'], root_ref['version'])['definition']
+    grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+    manifest = workflows.prepare_manifest(state.root, root_ref['id'], root_ref['version'], grant, tmp_path / 'manifest')
+    shutil.rmtree(state.root / 'agent-definitions')
+    shutil.rmtree(state.root / 'workflow-definitions')
+
+    prepared = workflows.prepare_input_from_manifest(
+        Path(manifest['path']),
+        'root/measurement/review',
+        b'Read-only proposal run without post-execution candidate artifacts.',
+        tmp_path / 'review-input',
+        1_000_000,
+    )
+    review_prompt = workflows.inspect_input(Path(prepared['path']), material=True)['prompt']
+
+    required_files = (
+        presets_root / 'workflows/ergora-training-proposal/instructions.md',
+        presets_root / 'workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md',
+        presets_root / 'workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/references/stage-quality-and-parity.md',
+        presets_root / 'workflows/ergora-measurement-review/instructions.md',
+        presets_root / 'agents/ergora-measurement-reviewer/instructions.md',
+        presets_root / 'agents/ergora-measurement-reviewer/skills/ergora-measurement-reviewer/SKILL.md',
+        presets_root / 'agents/ergora-measurement-reviewer/skills/ergora-measurement-reviewer/references/evidence-contract.md',
+    )
+    nonexistent_cmd = 'handoff ' + 'import'
+    for path in required_files:
+        text = path.read_text(encoding='utf-8')
+        assert 'proposal-readiness' in text, path
+        assert 'measured-adoption' in text, path
+        assert 'workflow autopilot handoff export' in text, path
+        assert 'workflow autopilot handoff attach-evidence' in text, path
+        assert nonexistent_cmd not in text, path
+        assert 'proposal ready for authorized execution handoff (not post-execution adoption)' in text, path
+        assert 'request-changes' in text, path
+
+    for marker in (
+        'Declared workflow review stage: `review_stage: proposal-readiness`',
+        'Default review stage: `review_stage: measured-adoption`',
+        'NEVER infer or downgrade to `proposal-readiness`',
+        'proposal-readiness',
+        'measured-adoption',
+        'workflow autopilot handoff export',
+        'workflow autopilot handoff attach-evidence',
+        'proposal ready for authorized execution handoff (not post-execution adoption)',
+        'write: []',
+        'shell: false',
+        'must not by itself cause `request-changes`',
+        'kernel-only claims for whole-step speedup must return `request-changes`',
+    ):
+        assert marker in review_prompt, f'Missing two-stage contract marker in review prompt: {marker}'
+    assert nonexistent_cmd not in review_prompt
+
+    # Non-proposal review presets must keep their existing contracts untouched without proposal-readiness semantics.
+    for non_proposal_workflow in (
+        'ergora-delivery-review',
+        'ergora-structure-review',
+        'ergora-correctness-review',
+        'ergora-test-value-review',
+        'ergora-pretraining-review',
+        'ergora-posttraining-review',
+    ):
+        text = (presets_root / 'workflows' / non_proposal_workflow / 'instructions.md').read_text(encoding='utf-8')
+        assert 'proposal-readiness' not in text, non_proposal_workflow
+
+
+def test_compiled_measurement_prompts_contrast_proposal_readiness_vs_standalone_fail_closed(tmp_path):
+    """Same minimal task without candidate measurements gets explicit proposal-readiness only under ergora-training-proposal."""
+    state = State(tmp_path / 'contrast-state')
+    installed = workflows.install_preset(state, 'training-optimization')
+    proposal_ref = installed['root']
+    measure_ref = next(item for item in installed['workflows'] if item['id'] == 'ergora-measurement-review')
+    assert proposal_ref['version'] == '4.2.19'
+    assert measure_ref['version'] == '2.0.4'
+
+    proposal_def = workflows.get(state, proposal_ref['id'], proposal_ref['version'])['definition']
+    measure_def = workflows.get(state, measure_ref['id'], measure_ref['version'])['definition']
+    proposal_grant = {'schema_version': 1, 'permissions': proposal_def['permissions'], 'limits': proposal_def['limits']}
+    measure_grant = {'schema_version': 1, 'permissions': measure_def['permissions'], 'limits': measure_def['limits']}
+
+    proposal_manifest = workflows.prepare_manifest(
+        state.root, proposal_ref['id'], proposal_ref['version'], proposal_grant, tmp_path / 'proposal-manifest'
+    )
+    standalone_manifest = workflows.prepare_manifest(
+        state.root, measure_ref['id'], measure_ref['version'], measure_grant, tmp_path / 'standalone-manifest'
+    )
+    shutil.rmtree(state.root / 'agent-definitions')
+    shutil.rmtree(state.root / 'workflow-definitions')
+
+    minimal_task = b'Review the supplied optimization candidate. No post-execution candidate measurements are attached.'
+    proposal_input = workflows.prepare_input_from_manifest(
+        Path(proposal_manifest['path']),
+        'root/measurement/review',
+        minimal_task,
+        tmp_path / 'proposal-review-input',
+        1_000_000,
+    )
+    standalone_input = workflows.prepare_input_from_manifest(
+        Path(standalone_manifest['path']),
+        'root/review',
+        minimal_task,
+        tmp_path / 'standalone-review-input',
+        1_000_000,
+    )
+
+    proposal_inspected = workflows.inspect_input(Path(proposal_input['path']), material=True)
+    standalone_inspected = workflows.inspect_input(Path(standalone_input['path']), material=True)
+    proposal_prompt = proposal_inspected['prompt']
+    standalone_prompt = standalone_inspected['prompt']
+
+    assert minimal_task.decode() in proposal_prompt
+    assert minimal_task.decode() in standalone_prompt
+
+    # Both prompts are read-only and carry the fail-closed measurement-reviewer contract.
+    nonexistent_cmd = 'handoff ' + 'import'
+    for prompt in (proposal_prompt, standalone_prompt):
+        assert 'Default review stage: `review_stage: measured-adoption`.' in prompt
+        assert 'NEVER infer or downgrade to `proposal-readiness` merely because this review runs read-only' in prompt
+        assert 'workflow autopilot handoff attach-evidence' in prompt
+        assert nonexistent_cmd not in prompt
+
+    # Only (A) ergora-training-proposal's root/measurement/review inherits the explicit proposal-readiness declaration.
+    proposal_declaration = 'Declared workflow review stage: `review_stage: proposal-readiness`'
+    assert proposal_declaration in proposal_prompt
+    assert proposal_declaration not in standalone_prompt
+    assert 'ergora-bottleneck-optimization' in proposal_prompt
+    assert 'ergora-bottleneck-optimization' not in standalone_prompt
+
+    # Verify structural ancestry matches: standalone root/review has no training-proposal ancestor.
+    proposal_leaf = next(
+        item for item in proposal_inspected['composition']['instances'] if item['path'] == 'root/measurement/review'
+    )
+    standalone_leaf = next(
+        item for item in standalone_inspected['composition']['instances'] if item['path'] == 'root/review'
+    )
+    assert proposal_leaf['permissions'] == standalone_leaf['permissions']
+    assert not proposal_leaf['permissions']['write'] and not proposal_leaf['permissions']['shell']
+    proposal_sources = {
+        src['definition']['id']
+        for res in proposal_leaf['resources']
+        for src in res['sources']
+    }
+    standalone_sources = {
+        src['definition']['id']
+        for res in standalone_leaf['resources']
+        for src in res['sources']
+    }
+    assert 'ergora-training-proposal' in proposal_sources
+    assert 'ergora-training-proposal' not in standalone_sources
+    assert standalone_sources == {'ergora-measurement-review', 'ergora-measurement-reviewer'}
+
+
+def test_training_analysis_leaves_enforce_non_colliding_hypothesis_namespaces(tmp_path):
+    """Parallel analysis leaves mandate P1..Pn vs D1..Dn prefixes with full producer leaf paths, preserved downstream."""
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    state = State(tmp_path / 'namespace-state')
+    installed = workflows.install_preset(state, 'training-optimization')
+    root_ref = installed['root']
+    definition = workflows.get(state, root_ref['id'], root_ref['version'])['definition']
+    grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+    manifest = workflows.prepare_manifest(state.root, root_ref['id'], root_ref['version'], grant, tmp_path / 'manifest')
+    shutil.rmtree(state.root / 'agent-definitions')
+    shutil.rmtree(state.root / 'workflow-definitions')
+
+    prompts = {}
+    for leaf_path in (
+        'root/analysis/profile',
+        'root/analysis/design',
+        'root/kernel/assess',
+        'root/measurement/review',
+    ):
+        prepared = workflows.prepare_input_from_manifest(
+            Path(manifest['path']),
+            leaf_path,
+            b'Original workload and complete predecessor outputs.',
+            tmp_path / leaf_path.replace('/', '-'),
+            1_000_000,
+        )
+        prompts[leaf_path] = workflows.inspect_input(Path(prepared['path']), material=True)['prompt']
+
+    for marker in ('`P1`', '`P2`', 'H1..Hn', 'root/analysis/profile', 'analysis/profile'):
+        assert marker in prompts['root/analysis/profile']
+        assert marker in (presets_root / 'agents/ergora-performance-analyst/instructions.md').read_text(encoding='utf-8')
+        assert marker in (
+            presets_root / 'agents/ergora-performance-analyst/skills/ergora-performance-analyst/SKILL.md'
+        ).read_text(encoding='utf-8')
+
+    for marker in ('`D1`', '`D2`', 'H1..Hn', 'root/analysis/design', 'analysis/design'):
+        assert marker in prompts['root/analysis/design']
+        assert marker in (presets_root / 'agents/ergora-experiment-designer/instructions.md').read_text(encoding='utf-8')
+        assert marker in (
+            presets_root / 'agents/ergora-experiment-designer/skills/ergora-experiment-designer/SKILL.md'
+        ).read_text(encoding='utf-8')
+
+    analysis_instructions = (presets_root / 'workflows/ergora-training-analysis/instructions.md').read_text(encoding='utf-8')
+    for marker in ('`P1`', '`P2`', '`D1`', '`D2`', 'H1..Hn', 'root/analysis/profile', 'root/analysis/design'):
+        assert marker in analysis_instructions
+
+    for downstream in ('root/kernel/assess', 'root/measurement/review'):
+        for marker in ('P1..Pn', 'D1..Dn', 'root/analysis/profile', 'root/analysis/design'):
+            assert marker in prompts[downstream], (downstream, marker)
+
+
+def test_training_proposal_v4_2_19_coexists_with_prior_v4_2_18_published_chain(tmp_path):
+    """Upgrading over a prior 4.2.18 / 2.0.3 / 2.2.4 chain keeps every previous version intact with zero digest collision."""
+    import hashlib
+
+    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+    state = State(tmp_path / 'coexist-state')
+    seed = tmp_path / 'seed-4-2-18'
+
+    for name in ('ergora-training-flow-analyst', 'ergora-kernel-designer'):
+        agent_definitions.import_bundle(state, presets_root / 'agents' / name)
+    for name in ('ergora-training-flow-map', 'ergora-kernel-assessment'):
+        workflows.import_bundle(state, presets_root / 'workflows' / name)
+
+    def _seed_prior_agent(name: str, prev_ver: str) -> dict:
+        dst = seed / 'agents' / name
+        shutil.copytree(presets_root / 'agents' / name, dst)
+        instr = dst / 'instructions.md'
+        instr.write_text(f'Prior published {name}@{prev_ver} instructions.\n', encoding='utf-8')
+        doc = json.loads((dst / 'agent.json').read_text(encoding='utf-8'))
+        doc['version'] = prev_ver
+        for resource in doc['resources']:
+            if resource['path'] == 'instructions.md':
+                resource['sha256'] = hashlib.sha256(instr.read_bytes()).hexdigest()
+        (dst / 'agent.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        return agent_definitions.import_bundle(state, dst)
+
+    prev_designer = _seed_prior_agent('ergora-experiment-designer', '2.1.2')
+    prev_analyst = _seed_prior_agent('ergora-performance-analyst', '2.3.1')
+    prev_reviewer = _seed_prior_agent('ergora-measurement-reviewer', '2.0.3')
+
+    def _seed_prior_workflow(name: str, prev_ver: str, ref_updates: dict[str, dict]) -> dict:
+        dst = seed / 'workflows' / name
+        shutil.copytree(presets_root / 'workflows' / name, dst)
+        instr = dst / 'instructions.md'
+        instr.write_text(f'Prior published {name}@{prev_ver} instructions.\n', encoding='utf-8')
+        doc = json.loads((dst / 'workflow.json').read_text(encoding='utf-8'))
+        doc['version'] = prev_ver
+        for resource in doc['resources']:
+            if resource['path'] == 'instructions.md':
+                resource['sha256'] = hashlib.sha256(instr.read_bytes()).hexdigest()
+        for node in doc['nodes']:
+            if node['id'] in ref_updates:
+                node['ref'] = ref_updates[node['id']]
+        (dst / 'workflow.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        return workflows.import_bundle(state, dst)
+
+    prev_analysis = _seed_prior_workflow('ergora-training-analysis', '2.2.4', {
+        'design': {'kind': 'agent', 'id': 'ergora-experiment-designer', 'version': '2.1.2', 'digest': prev_designer['digest']},
+        'profile': {'kind': 'agent', 'id': 'ergora-performance-analyst', 'version': '2.3.1', 'digest': prev_analyst['digest']},
+    })
+    prev_measure = _seed_prior_workflow('ergora-measurement-review', '2.0.3', {
+        'review': {'kind': 'agent', 'id': 'ergora-measurement-reviewer', 'version': '2.0.3', 'digest': prev_reviewer['digest']},
+    })
+    prev_root = _seed_prior_workflow('ergora-training-proposal', '4.2.18', {
+        'analysis': {'kind': 'workflow', 'id': 'ergora-training-analysis', 'version': '2.2.4', 'digest': prev_analysis['digest']},
+        'measurement': {'kind': 'workflow', 'id': 'ergora-measurement-review', 'version': '2.0.3', 'digest': prev_measure['digest']},
+    })
+
+    upgraded = workflows.install_preset(state, 'training-optimization')
+    assert upgraded['root']['version'] == '4.2.19'
+
+    wf_pairs = (
+        ('ergora-training-proposal', '4.2.18', '4.2.19', prev_root['digest']),
+        ('ergora-training-analysis', '2.2.4', '2.2.5', prev_analysis['digest']),
+        ('ergora-measurement-review', '2.0.3', '2.0.4', prev_measure['digest']),
+    )
+    for wf_id, old_ver, new_ver, old_digest in wf_pairs:
+        old_doc = workflows.get(state, wf_id, old_ver)
+        new_doc = workflows.get(state, wf_id, new_ver)
+        assert old_doc['digest'] == old_digest
+        assert new_doc['digest'] != old_doc['digest']
+
+    agent_pairs = (
+        ('ergora-experiment-designer', '2.1.2', '2.1.3', prev_designer['digest']),
+        ('ergora-performance-analyst', '2.3.1', '2.3.2', prev_analyst['digest']),
+        ('ergora-measurement-reviewer', '2.0.3', '2.0.4', prev_reviewer['digest']),
+    )
+    for agent_id, old_ver, new_ver, old_digest in agent_pairs:
+        old_doc = agent_definitions.get(state, agent_id, old_ver)
+        new_doc = agent_definitions.get(state, agent_id, new_ver)
+        assert old_doc['digest'] == old_digest
+        assert new_doc['digest'] != old_doc['digest']
+
+    assert agent_definitions.verify_store(state.root) >= 8
+    assert workflows.verify_store(state.root) >= 8

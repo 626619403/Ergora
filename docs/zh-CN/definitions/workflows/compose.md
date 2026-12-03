@@ -26,7 +26,7 @@ ergora workflow preview structure-review 1.0.0 \
   --grant ./preview-grant.json --admission ./execution.json
 ```
 
-对于 `standalone-graph`，使用与 `run-graph` 相同的端口值和上限。同时提供 `manifest` 与 `manifest_digest` 可对照当前预览校验特定冻结目录。可选的 `timeout`、`recoverable`、`pause_before_route` 和 `codex_config` 选择对应图选项。图门禁检查已知后端配置，并编译叶输入直接由根转发的提示；依赖生产者或条件跳过的叶保留其执行期准入检查。报告展示精确静态阻塞点以及已准入叶请求的后端与模式。输出位置、模型认证与后端实时就绪属于实际执行路径。
+对于 `standalone-graph`，使用与 `ergora workflow run` 相同的端口值和上限。同时提供 `manifest` 与 `manifest_digest` 可对照当前预览校验特定冻结目录。可选的 `timeout`、`recoverable`、`pause_before_route` 和 `codex_config` 选择对应图选项。图门禁检查已知后端配置，并编译叶输入直接由根转发的提示；依赖生产者或条件跳过的叶保留其执行期准入检查。报告展示精确静态阻塞点以及已准入叶请求的后端与模式。输出位置、模型认证与后端实时就绪属于实际执行路径。
 
 要预览有界的 Python 固定审查跟进，提供包含 `branch`、`manifest`、`manifest_digest` 和 `inputs` 的 `fixed_follow_up`，并选择原 `pause_before_route` 与 `recoverable: true`。预览使用与 `run_graph` 相同的本地准入检查，报告所选分支、manifest 摘要、grant 摘要、inputs 摘要与输出投影。与子实例绑定的错误保留子路径。批准与原 Job 的实时检查仍属于执行所选跟进的步骤。
 
@@ -51,7 +51,7 @@ ergora workflow run my-project ./complete-manifest --manifest-digest MANIFEST_DI
 
 图协调器在启动前将每次原 Agent 尝试及 run ID 记录到 `run.json`，然后再次核对当前停止信号、已完成调用与结果容量。在 Agent 运行器启动前被停止的尝试记录为 `not_dispatched`。整张图共用一个截止时间。默认情况下失败会围栏新派发；全局取消或超时也会围栏派发。围栏生效后，协调器等待原进程所有者回收在途调用。Ctrl+C 通过这些所有者请求取消；Linux/WSL2 上的 SIGTERM 沿同一路径处理。
 
-在所选目录读取 `run.json` 可查看原 manifest、输入、已尝试 Agent run ID 与具名输出。用 `composition inspect-run` 读取每个原叶，包括失败或中断图中已完成的叶。整图最多保留 8 MiB 完整校验过的叶结果，最终输出上限也为 8 MiB；超过任一上限会使图失败，同时保留原叶记录。`run-graph` 要求尚未使用的新目录；失败、取消或超时的图返回非零退出码。
+在所选目录读取 `run.json` 可查看原 manifest、输入、已尝试 Agent run ID 与具名输出。用 `ergora run graph leaf` 读取每个原叶，包括失败或中断图中已完成的叶。整图最多保留 8 MiB 完整校验过的叶结果，最终输出上限也为 8 MiB；超过任一上限会使图失败，同时保留原叶记录。`ergora workflow run` 要求尚未使用的新目录；失败、取消或超时的图返回非零退出码。
 
 ### 在声明的分支失败后继续独立工作
 
@@ -110,7 +110,7 @@ ergora run graph recover PROJECT ./original-graph-run --manifest-digest MANIFEST
 
 ### 决定是否采用建议的后续专家
 
-在 Linux/WSL2 上，向原 `run-graph --recoverable` 命令添加 `--pause-before-route root/choose`，使用冻结图中某个 `choose-agent` 节点的精确实例路径。当分析器建议启动某位专家时，图会暂停该路由，同时在原权限、并发与截止时间下继续运行独立工作；可运行工作收尾后以退出码 0 返回 `awaiting_route_decision`。若分析器建议 `none`，选择器自动完成。
+在 Linux/WSL2 上，向原 `ergora workflow run --recoverable` 命令添加 `--pause-before-route root/choose`，使用冻结图中某个 `choose-agent` 节点的精确实例路径。当分析器建议启动某位专家时，图会暂停该路由，同时在原权限、并发与截止时间下继续运行独立工作；可运行工作收尾后以退出码 0 返回 `awaiting_route_decision`。若分析器建议 `none`，选择器自动完成。
 
 用 `inspect-graph` 获取 `recovery.route_checkpoint.sha256` 与原建议，按原 run ID 读取分析器结果后，在原图上记录决定：
 
@@ -201,7 +201,7 @@ ergora workflow run PROJECT ./gated-review-manifest --manifest-digest MANIFEST_D
   --inputs ./graph-inputs.json --directory ./gated-review-run --max-prompt-bytes 1000000 --timeout 300
 ```
 
-门控对照精确候选、回执、已授权项目修订、manifest、叶以及从保存审查包重建的任务校验原终态证明。超时、停止、未知结果以及缺失或不匹配证据都会阻塞审查者。图的 `proof` 输出记录已核验的回执与固定结果摘要以及审查输入身份；独立的 `result` 输出承载对未改任务的单次建议性审查。用 `composition inspect-run` 检查其保存的 Agent 证据。检查启动与恢复权仍归原检查所有者；见[观察原图运行](#观察原图运行)。
+门控对照精确候选、回执、已授权项目修订、manifest、叶以及从保存审查包重建的任务校验原终态证明。超时、停止、未知结果以及缺失或不匹配证据都会阻塞审查者。图的 `proof` 输出记录已核验的回执与固定结果摘要以及审查输入身份；独立的 `result` 输出承载对未改任务的单次建议性审查。用 `ergora run graph leaf` 检查其保存的 Agent 证据。检查启动与恢复权仍归原检查所有者；见[观察原图运行](#观察原图运行)。
 
 #### 恢复固定检查门控的审查
 

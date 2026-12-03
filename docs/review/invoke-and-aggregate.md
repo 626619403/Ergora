@@ -51,7 +51,7 @@ The new directory is a complete composition input in the original format. `task.
 
 `verify-input` rereads complete materials using the independent source digest, then checks them against the fixed input's task and `input_digest`. `manifest_digest` preserves the original selection declaration in the task; this command does not reread the original manifest or independently authenticate its provenance. The first prepare directly checks the original manifest and compiled graph; provide a trusted input digest when sharing. If only the input directory remains, `ergora workflow verify-input` can check its own integrity without rechecking the original source packet.
 
-For actual invocation, first register a project and configure an available backend using [single-leaf invocation](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf), then run the original `composition check-input` / `run-input`. For example, registered project `demo` can explicitly select Codex:
+For actual invocation, first register a project and configure an available backend using [single-leaf invocation](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf), then run the original `ergora workflow check-input` / `run-input`. For example, registered project `demo` can explicitly select Codex:
 
 ```bash
 ergora workflow check-input demo ./reviews/domain-input \
@@ -133,7 +133,7 @@ Save this as `./finding-validation/workflow.json` and set the Agent ID, version 
 
 Import the Workflow with `ergora workflow import ./finding-validation`. Freeze it with `ergora workflow prepare-manifest finding-validation 1.0.0 --grant ./validator-grant.json --directory ./reviews/validator-manifest`. Use the same permissions and limits in the grant, with `schema_version: 1`, and take `VALIDATOR_MANIFEST_DIGEST` from the resulting `digest`.
 
-Use `composition inspect-run` to obtain the original result SHA256 and complete `result.document.artifacts.response`. Save the selected instance, run ID, result SHA256 and zero-based half-open UTF-8 byte range in `finding.json`. For character positions `start` and `end`, the offsets are `len(response[:start].encode("utf-8"))` and `len(response[:end].encode("utf-8"))`.
+Use `ergora run graph leaf` to obtain the original result SHA256 and complete `result.document.artifacts.response`. Save the selected instance, run ID, result SHA256 and zero-based half-open UTF-8 byte range in `finding.json`. For character positions `start` and `end`, the offsets are `len(response[:start].encode("utf-8"))` and `len(response[:end].encode("utf-8"))`.
 
 ```json
 {

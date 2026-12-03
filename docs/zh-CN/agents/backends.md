@@ -142,6 +142,8 @@ Antigravity 使用原生登录，可在绑定中设置可选的 `model` 和 `eff
 
 独立调用的 `text-only` 在隔离目录中安装 `PreToolUse` 拒绝钩子，并传入仅本次会话生效的工具拒绝规则。显式选择 `readonly-tools` 时，可用原生工具读取文件、搜索和列目录。会话规则拒绝模型调用 shell、写入、MCP 和 URL 工具，Ergora 审计原生工具事件。Linux Landlock 限制文件系统访问，写入限于工作区之外的运行时路径。适配器固定可执行文件，为每次调用设置独立 `HOME` 和临时目录，仅读取认证材料。检测到启用的工作区自定义配置时拒绝启动。Landlock 不隔离宿主网络，CLI 仍会连接推理服务。[只读工作区调用](../definitions/workflows/leaf-calls.md#用只读工具检查登记的工作区)
 
+Antigravity CLI 1.5.22 会在封装后的用户正文达到 192,000 个 UTF-8 字节时截断。Ergora 在 `text-only` 和 `readonly-tools` 中将编译后的提示词限制为 190,000 字节，超限时报告实际大小。可以缩减可选上下文后重新准备输入，也可以显式选择其他已获准的后端。获得工作区读取权限后，`readonly-tools` 可以按需检查已登记工作区中的大文件。
+
 DeepSeek 使用原生配置的默认模型，通过 `headless` profile 和原生 `workspace-write` 预设运行。Ergora 从 stdin 提供任务，并用最终 CLI 叠加配置选择新会话与 JSON 输出。随附的 DeepSeek Harness CLI 0.2.2-rc.2 无头配置按启动环境变量、工作目录 `.env`、`DSH_HOME/.env` 的顺序解析 API key。使用 GUI 管理的密钥或登录状态需在原生配置中显式启用对应 provider。[DeepSeek 无头凭据](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.2/packages/bundle/headless/README.md#credentials)
 
 两个适配器均在受信任工作区中执行单次原生实现请求；并发实现任务请各自使用独立 worktree。Ergora 核对工作目录、原生标识与成功完成状态，并在存在阶段 schema 时校验结构化结果。运行记录保留原始 stdout 和 stderr。`ergora tools check PROJECT --probe` 可检查可执行文件版本，并将认证报告为 `not_checked`。受限只读叶继续支持 [DeepSeek Harness SDK 适配器](deepseek-harness.md)。

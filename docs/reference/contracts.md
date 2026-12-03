@@ -74,17 +74,17 @@ flowchart LR
   M --> F["flow-prepare.json (digest, prompt_bytes)"]
   F --> A["check-input (composition-admission)"]
   A --> R["run-input (id, status)"]
-  R --> I["inspect-run (input, prompt, result)"]
+  R --> I["run graph leaf (input, prompt, result)"]
 ```
 
 | Stage Command | Key Output Fields | Meaning |
 |---|---|---|
-| `composition preview` | `preview_sha256`, `instances`, `permissions` | Resolved static graph before freezing |
-| `composition freeze-manifest` | `path`, `digest`, `manifest.execution_authorized` | Immutable manifest pinned to `--preview-sha256` (`execution_authorized: false` for proposal presets) |
-| `composition prepare-from-manifest` | `digest`, `directory`, `prompt_bytes` | Frozen leaf prompt + inherited Skills + `task.json` bundle |
-| `composition check-input` | `kind: "composition-admission"`, `role`, `policy.mode`, `formal_execution_authorized` | Static admission verification without calling a model API |
-| `composition run-input` | `id`, `kind`, `status`, `role`, `model`, `input_digest` | Single leaf invocation receipt (`id` feeds `inspect-run`) |
-| `composition inspect-run` | `run.status`, `input.available`, `prompt.input_compared`, `result.available`, `result.document.artifacts.response` | Complete offline audit record comparing original input, prompt, and structured response |
+| `ergora workflow preview` | `preview_sha256`, `instances`, `permissions` | Resolved static graph before freezing |
+| `ergora workflow freeze-manifest` | `path`, `digest`, `manifest.execution_authorized` | Immutable manifest pinned to `--preview-sha256` (`execution_authorized: false` for proposal presets) |
+| `ergora workflow prepare-from-manifest` | `digest`, `directory`, `prompt_bytes` | Frozen leaf prompt + inherited Skills + `task.json` bundle |
+| `ergora workflow check-input` | `kind: "composition-admission"`, `role`, `policy.mode`, `formal_execution_authorized` | Static admission verification without calling a model API |
+| `ergora workflow run-input` | `id`, `kind`, `status`, `role`, `model`, `input_digest` | Single leaf invocation receipt (`id` feeds `ergora run graph leaf`) |
+| `ergora run graph leaf` | `run.status`, `input.available`, `prompt.input_compared`, `result.available`, `result.document.artifacts.response` | Complete offline audit record comparing original input, prompt, and structured response |
 
 For `root/flow/map`, parsing `result.document.artifacts.response` as JSON returns `kind: "training-flow-map"`, `source_sha256`, `baseline_sha256`, and `map` (the source-anchored Markdown analysis).
 

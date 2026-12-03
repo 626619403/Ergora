@@ -29,6 +29,14 @@ ergora workflow autopilot start --profile opt-train --goal "降低注意力层�
 ergora workflow autopilot start ./autopilot.yaml
 ```
 
+如需在启动时附带一份操作者显式选定的只读外部 UTF-8 证据文件（例如配合 `--no-advance` 先冻结输入并核查准入回执，暂不推进叶节点）：
+
+```bash
+ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.json --no-advance
+```
+
+`--evidence-file` 是面向本地操作者的显式 CLI 选项（可重复传入），仅接受普通 UTF-8 文本文件：拒绝符号链接（含任意祖先符号链接）、NUL 字节及超限文件（与上下文快照共享单文件 `64 KiB` 与总计 `256 KiB` 上限）。启动时会将原始 UTF-8 字节内容、大小与 SHA-256 冻结进运行快照，而准入元数据仅记录安全文件名、大小与 SHA-256，绝不记录宿主机绝对路径。YAML 中的 `inputs.context_files` 仍严格限定为仓库内相对路径，`ergora workflow autopilot handoff attach-evidence` 也仍专用于执行后的交接证据回传。
+
 `ergora workflow autopilot` 的全部子命令均支持唯一前缀补全（例如 `ergora wo au p l` 等价于 `ergora workflow autopilot profile list`）。
 
 ## 2. 默认全自动、受控并发、超时语义与可插拔检查点
@@ -104,6 +112,11 @@ ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode auto
 ergora workflow autopilot advance RUN_ID --stream
 ergora workflow autopilot stop RUN_ID --reason "操作者主动中止实验"
 ```
+
+`start`、`advance` 与 `status` 的退出码与失败回报语义：
+
+- **`start` 与 `advance`**：当返回结果中的运行状态为 `failed` 或 `expired` 时，无论使用 `--format json`（默认）还是 `--format human`，退出码均为 **`1`**；在 JSON 模式下 `stdout` 仍完整输出运行结果 JSON。启用 `--stream --stream-format human` 时，失败与过期事件还会在 `stderr` 附带长度受限且经清洗的 `error=...` 摘要。
+- **`status`**：仅对已有运行做只读观测；只要成功读取到运行状态（无论 `--format json` 还是 `--format human`），即便该运行记录的状态为 `failed` 或 `expired`，退出码仍为 **`0`**。
 
 ## 4. 与模板监管者对话
 

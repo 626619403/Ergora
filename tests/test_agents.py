@@ -2801,12 +2801,23 @@ def test_codex_composition_policy_inference_routing_exposes_default_vs_explicit_
     assert default_routing['model_provider'] is None
     assert default_routing['ambient_user_config_detected'] is True
     assert default_routing['ambient_model_provider'] == 'corp_proxy'
+    assert default_routing['ambient_custom_provider_ignored'] is True
     assert 'corp_proxy' in default_routing['warning']
     assert '--codex-config' in default_routing['remediation']
     assert not any('corp_proxy' in token for token in default_adapter._options('text-only'))
     assert default_adapter.inference_routing('native') is None
     with pytest.raises(ValueError, match='does not support'):
         default_adapter.inference_routing('unsupported-mode')
+
+    builtin_dir = tmp_path / 'ambient-builtin'
+    builtin_dir.mkdir()
+    monkeypatch.setenv('CODEX_HOME', str(builtin_dir))
+    for provider in ('openai', 'oss'):
+        (builtin_dir / 'config.toml').write_text(f'model_provider = "{provider}"\n', encoding='utf-8')
+        builtin_routing = default_adapter.inference_routing('text-only')
+        assert builtin_routing is not None
+        assert builtin_routing['ambient_model_provider'] == provider
+        assert builtin_routing['ambient_custom_provider_ignored'] is False
 
     # Symlinked ambient config file and symlinked CODEX_HOME directory are both ignored without dereferencing.
     sym_dir = tmp_path / 'sym-codex'
@@ -2817,6 +2828,7 @@ def test_codex_composition_policy_inference_routing_exposes_default_vs_explicit_
     assert sym_routing is not None
     assert sym_routing['ambient_user_config_detected'] is False
     assert sym_routing['ambient_model_provider'] is None
+    assert sym_routing['ambient_custom_provider_ignored'] is False
 
     sym_parent = tmp_path / 'sym-codex-dir'
     sym_parent.symlink_to(ambient_dir, target_is_directory=True)
@@ -2848,6 +2860,7 @@ def test_codex_composition_policy_inference_routing_exposes_default_vs_explicit_
     fake_home.mkdir()
     monkeypatch.setenv('HOME', str(fake_home))
     monkeypatch.setenv('USERPROFILE', str(fake_home))
+    monkeypatch.setenv('CODEX_HOME', str(ambient_dir))
     explicit_cfg = fake_home / 'explicit.toml'
     explicit_cfg.write_text(
         'model_provider = "custom_gw"\n'
@@ -2881,6 +2894,7 @@ def test_codex_composition_policy_inference_routing_exposes_default_vs_explicit_
     assert unset_routing['source'] == 'explicit-codex-config'
     assert unset_routing['config_path'] == str(explicit_cfg)
     assert unset_routing['model_provider'] == 'custom_gw'
+    assert unset_routing['ambient_custom_provider_ignored'] is False
     assert unset_routing['provider_base_url'] == 'https://gw.example.test:8443/v1'
     assert unset_routing['supports_websockets'] is False
     assert unset_routing['model_context_window'] == 131072

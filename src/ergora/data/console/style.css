@@ -2241,6 +2241,49 @@ dialog::backdrop {
   gap: 8px;
 }
 
+.autopilot-admission-card {
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.autopilot-admission-materials,
+.autopilot-admission-diagnostics {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.autopilot-diagnostic-item {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.autopilot-diagnostic-item.tone-amber {
+  border-color: var(--orange);
+  background: var(--orange-soft);
+}
+
+.autopilot-diagnostic-item.tone-red {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+
+.autopilot-diagnostic-message {
+  font-size: 12px;
+  color: var(--ink-bright);
+  overflow-wrap: anywhere;
+}
+
 .autopilot-checkpoint-controls {
   display: flex;
   align-items: center;

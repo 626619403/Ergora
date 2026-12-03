@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +14,296 @@ from ergora.autopilot import engine, handoff, profiles, supervisor
 from ergora.storage.assets import parse_json, read_raw
 from ergora.storage.state import State, resolve_home
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_CONTROL_SPACE_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MAX_STREAM_ERROR_CHARS = 240
+_STREAM_ERROR_EVENTS = frozenset({"leaf_failed", "run_failed", "run_expired"})
+_TERMINAL_FAILURE_STATUSES = frozenset({"failed", "expired"})
+
+
+@dataclass(frozen=True)
+class AdmissionFormatLimits:
+    """Display truncation bounds for read-only ``run.admission`` summaries."""
+
+    max_routes: int = 12
+    max_context_files: int = 6
+    max_evidence_files: int = 6
+    max_diagnostics: int = 12
+
+
+def _clean_inline(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    stripped = _ANSI_ESCAPE_RE.sub("", value)
+    return " ".join(_CONTROL_SPACE_RE.sub(" ", stripped).split())
+
+
+def _format_context_files(raw_files: Any, max_items: int) -> str:
+    if not isinstance(raw_files, list):
+        return "none"
+    files = [cleaned for item in raw_files if isinstance(item, str) and (cleaned := _clean_inline(item))]
+    if not files:
+        return "none"
+    shown = files[:max_items]
+    extra = len(files) - len(shown)
+    summary = ", ".join(shown)
+    if extra > 0:
+        summary = f"{summary}, +{extra} more"
+    return f"{len(files)} ({summary})"
+
+
+def _format_admission_header_lines(
+    mode: str,
+    context: dict[str, Any] | None,
+    *,
+    sub: str,
+    max_context_files: int,
+) -> list[str]:
+    lines: list[str] = []
+    access = _clean_inline(context.get("access")) if context is not None else ""
+    mode_parts = [part for part in (f"mode={mode}" if mode else "", f"access={access}" if access else "") if part]
+    if mode_parts:
+        lines.append(f"{sub}Mode/Access : {' | '.join(mode_parts)}")
+    if context is None:
+        return lines
+    material_parts: list[str] = []
+    task_text = context.get("task_text_provided")
+    if isinstance(task_text, bool):
+        material_parts.append(f"task_text={'yes' if task_text else 'no'}")
+    if "task_file" in context:
+        task_file = _clean_inline(context.get("task_file"))
+        material_parts.append(f"task_file={task_file or 'none'}")
+    if "context_files" in context:
+        material_parts.append(
+            f"context_files={_format_context_files(context.get('context_files'), max_context_files)}"
+        )
+    if material_parts:
+        lines.append(f"{sub}Materials   : {' | '.join(material_parts)}")
+    return lines
+
+
+def _is_valid_byte_size(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _format_one_evidence_file(entry: dict[str, Any]) -> str:
+    name = _clean_inline(entry.get("name")) or "?"
+    meta: list[str] = []
+    raw_size = entry.get("size")
+    if _is_valid_byte_size(raw_size):
+        meta.append(f"{raw_size} B")
+    digest = _clean_inline(entry.get("sha256"))
+    if digest:
+        meta.append(f"sha256={digest[:12]}")
+    return f"{name} ({', '.join(meta)})" if meta else name
+
+
+def _format_admission_evidence_lines(
+    context: dict[str, Any] | None,
+    *,
+    sub: str,
+    max_evidence_files: int,
+) -> list[str]:
+    if context is None:
+        return []
+    raw_items = context.get("evidence_files")
+    if not isinstance(raw_items, list):
+        return []
+    items = [
+        item
+        for item in raw_items
+        if isinstance(item, dict)
+        and (_clean_inline(item.get("name")) or _is_valid_byte_size(item.get("size")) or _clean_inline(item.get("sha256")))
+    ]
+    if not items:
+        return []
+    lines = [f"{sub}Evidence ({len(items)}):"]
+    lines.extend(f"{sub}  - {_format_one_evidence_file(item)}" for item in items[:max_evidence_files])
+    extra = len(items) - max_evidence_files
+    if extra > 0:
+        lines.append(f"{sub}  ... (+{extra} more evidence files)")
+    return lines
+
+
+def _format_one_route(route: dict[str, Any]) -> str:
+    path = _clean_inline(route.get("path")) or "?"
+    tool = _clean_inline(route.get("tool")) or "?"
+    model = _clean_inline(route.get("model"))
+    target = f"{tool}/{model}" if model else tool
+    meta = [item for item in (_clean_inline(route.get("mode")), _clean_inline(route.get("source"))) if item]
+    suffix = f" ({', '.join(meta)})" if meta else ""
+    return f"{path} -> {target}{suffix}"
+
+
+def _format_admission_route_lines(raw_routes: Any, *, sub: str, max_routes: int) -> list[str]:
+    if not isinstance(raw_routes, list):
+        return []
+    routes = [item for item in raw_routes if isinstance(item, dict)]
+    if not routes:
+        return [f"{sub}Routes      : none"]
+    lines = [f"{sub}Routes ({len(routes)})  :"]
+    lines.extend(f"{sub}  - {_format_one_route(route)}" for route in routes[:max_routes])
+    extra = len(routes) - max_routes
+    if extra > 0:
+        lines.append(f"{sub}  ... (+{extra} more routes)")
+    return lines
+
+
+def _format_admission_diagnostic_lines(raw_diags: Any, *, sub: str, max_diagnostics: int) -> list[str]:
+    if not isinstance(raw_diags, list):
+        return []
+    diagnostics = [item for item in raw_diags if isinstance(item, dict)]
+    if not diagnostics:
+        return []
+    lines = [f"{sub}Diagnostics ({len(diagnostics)}):"]
+    for diag in diagnostics[:max_diagnostics]:
+        severity = (_clean_inline(diag.get("severity")) or "info").upper()
+        code = _clean_inline(diag.get("code")) or "diagnostic"
+        message = _clean_inline(diag.get("message"))
+        header = f"[{severity}] {code}: {message}" if message else f"[{severity}] {code}"
+        lines.append(f"{sub}  - {header}")
+        remediation = _clean_inline(diag.get("remediation"))
+        if remediation:
+            lines.append(f"{sub}    remediation: {remediation}")
+    extra = len(diagnostics) - max_diagnostics
+    if extra > 0:
+        lines.append(f"{sub}  ... (+{extra} more diagnostics)")
+    return lines
+
+
+def format_admission_lines(
+    admission: Any,
+    *,
+    indent: str = "  ",
+    limits: AdmissionFormatLimits | None = None,
+) -> list[str]:
+    """Render a read-only ``run.admission`` dict into compact plain-text display lines."""
+    if not isinstance(admission, dict):
+        return []
+    cfg = limits or AdmissionFormatLimits()
+    mode = _clean_inline(admission.get("mode"))
+    raw_context = admission.get("context")
+    context = raw_context if isinstance(raw_context, dict) else None
+    sub = indent + "  "
+    body = [
+        *_format_admission_header_lines(mode, context, sub=sub, max_context_files=cfg.max_context_files),
+        *_format_admission_evidence_lines(context, sub=sub, max_evidence_files=cfg.max_evidence_files),
+        *_format_admission_route_lines(admission.get("routes"), sub=sub, max_routes=cfg.max_routes),
+        *_format_admission_diagnostic_lines(
+            admission.get("diagnostics"), sub=sub, max_diagnostics=cfg.max_diagnostics
+        ),
+    ]
+    if not body:
+        return []
+    return [f"{indent}Admission:", *body]
+
+
+def _format_run_overview_lines(run: dict[str, Any]) -> list[str]:
+    raw_workflow = run.get("workflow")
+    workflow: dict[str, Any] = raw_workflow if isinstance(raw_workflow, dict) else {}
+    workflow_name = _clean_inline(workflow.get("preset")) or _clean_inline(workflow.get("id")) or "unknown"
+    workflow_ver = _clean_inline(workflow.get("version"))
+    workflow_label = f"{workflow_name}@{workflow_ver}" if workflow_ver else workflow_name
+    raw_config = run.get("config")
+    config: dict[str, Any] = raw_config if isinstance(raw_config, dict) else {}
+    raw_budget = config.get("budget")
+    budget: dict[str, Any] = raw_budget if isinstance(raw_budget, dict) else {}
+    max_rounds = budget.get("max_rounds", 1)
+    raw_node_states = run.get("node_states")
+    node_states: dict[str, Any] = raw_node_states if isinstance(raw_node_states, dict) else {}
+    completed = sum(1 for item in node_states.values() if isinstance(item, dict) and item.get("status") == "completed")
+    raw_leaves = run.get("leaves")
+    leaves: list[Any] = raw_leaves if isinstance(raw_leaves, list) else []
+    return [
+        f"Run {run.get('run_id', '?')} status={run.get('status', '?')} (round {run.get('round', 0)}/{max_rounds})",
+        f"  Project  : {_clean_inline(run.get('project')) or 'unknown'}",
+        f"  Workflow : {workflow_label}",
+        f"  Progress : {completed}/{len(leaves)} leaves completed",
+    ]
+
+
+def _format_pending_decision_lines(run: dict[str, Any]) -> list[str]:
+    pending = run.get("pending_decision")
+    if run.get("status") not in ("awaiting_decision", "awaiting_acceptance") or not isinstance(pending, dict):
+        return []
+    node_label = _clean_inline(pending.get("short_node")) or _clean_inline(pending.get("node")) or "?"
+    phase_label = _clean_inline(pending.get("phase")) or "before"
+    options = ", ".join(str(opt) for opt in (pending.get("options") or ()))
+    lines = [
+        f"  Checkpoint : {node_label} ({phase_label}, round {pending.get('round', run.get('round', 0))})",
+        f"  Decision ID: {_clean_inline(pending.get('decision_id'))}",
+        f"  Summary    : {_clean_inline(pending.get('summary'))}",
+        f"  Options    : {options}",
+    ]
+    expires_at = _clean_inline(pending.get("expires_at"))
+    if expires_at:
+        lines.append(f"  Expires At : {expires_at}")
+    return lines
+
+
+def format_run_human(
+    run: dict[str, Any],
+    *,
+    events: list[dict[str, Any]] | None = None,
+    latest_event_seq: int | None = None,
+) -> str:
+    """Render a concise human-readable Autopilot run summary including optional ``run.admission``."""
+    lines = _format_run_overview_lines(run)
+    active = run.get("in_flight_leaves")
+    if isinstance(active, list) and active:
+        names = ", ".join(
+            label
+            for item in active
+            if isinstance(item, dict) and (label := _clean_inline(item.get("short_node") or item.get("node")))
+        )
+        if names:
+            lines.append(f"  Active   : {names}")
+    lines.extend(_format_pending_decision_lines(run))
+    stop_reason = _clean_inline(run.get("stop_reason"))
+    if stop_reason:
+        lines.append(f"  Reason   : {stop_reason}")
+    lines.extend(format_admission_lines(run.get("admission"), indent=""))
+    if events:
+        seq_note = f" (latest seq #{latest_event_seq})" if latest_event_seq is not None else ""
+        lines.append(f"Events{seq_note}:")
+        lines.extend(f"  {format_stream_event_line(ev)}" for ev in events if isinstance(ev, dict))
+    return "\n".join(lines)
+
+
+def format_stream_event_line(entry: dict[str, Any]) -> str:
+    """Format one human-readable stream line, projecting bounded sanitized failure errors."""
+    line = engine.format_event_line(entry)
+    if _clean_inline(entry.get("event")) not in _STREAM_ERROR_EVENTS:
+        return line
+    raw_details = entry.get("details")
+    if not isinstance(raw_details, dict):
+        return line
+    error_text = _clean_inline(raw_details.get("error")) or _clean_inline(raw_details.get("reason"))
+    if not error_text:
+        return line
+    if len(error_text) > _MAX_STREAM_ERROR_CHARS:
+        error_text = error_text[: _MAX_STREAM_ERROR_CHARS - 3].rstrip() + "..."
+    return f"{line} error={error_text}"
+
+
+def _execution_exit_code(run: dict[str, Any]) -> int:
+    return 1 if run.get("status") in _TERMINAL_FAILURE_STATUSES else 0
+
 
 def _emit_json(payload: Any, code: int = 0) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return code
+
+
+def _format_human_stream_entry(entry: dict[str, Any]) -> str:
+    line = format_stream_event_line(entry)
+    details = entry.get("details")
+    if entry.get("event") != "run_started" or not isinstance(details, dict):
+        return line
+    diagnostics = _format_admission_diagnostic_lines(
+        details.get("diagnostics"), sub="  ", max_diagnostics=AdmissionFormatLimits().max_diagnostics,
+    )
+    return "\n".join([line, *diagnostics])
 
 
 def _build_stream_callback(enabled: bool, stream_format: str) -> engine.EventCallback | None:
@@ -27,7 +315,7 @@ def _build_stream_callback(enabled: bool, stream_format: str) -> engine.EventCal
         line = (
             json.dumps(entry, ensure_ascii=False, sort_keys=True)
             if stream_format == "ndjson"
-            else engine.format_event_line(entry)
+            else _format_human_stream_entry(entry)
         )
         with lock:
             sys.stderr.write(line + "\n")
@@ -98,11 +386,25 @@ def _add_stream_arguments(parser: Any) -> None:
     )
 
 
+def _add_output_format_argument(parser: Any) -> None:
+    parser.add_argument(
+        "--format",
+        choices=("json", "human"),
+        default="json",
+        dest="output_format",
+        help="Output format: json (default) or human-readable summary",
+    )
+
+
 def _register_run_parsers(ops: Any) -> None:
     start_cmd = ops.add_parser("start", help="Launch an Autopilot run from a config file or saved profile")
     start_cmd.add_argument("config", nargs="?", type=Path, help="Optional YAML/TOML/JSON config file")
     start_cmd.add_argument("--profile", help="Saved Autopilot profile name")
     start_cmd.add_argument("--goal", help="Override or supply the run objective")
+    start_cmd.add_argument(
+        "--evidence-file", type=Path, action="append", metavar="PATH",
+        help="Freeze a local UTF-8 evidence file for this run (repeatable)",
+    )
     start_cmd.add_argument(
         "--mode",
         choices=sorted(profiles.VALID_MODES),
@@ -122,12 +424,14 @@ def _register_run_parsers(ops: Any) -> None:
     start_cmd.add_argument("--max-rounds", type=int, help="Override max proposal/review revision rounds")
     start_cmd.add_argument("--checkpoint-ttl", type=int, help="Optional checkpoint expiration window in seconds")
     start_cmd.add_argument("--no-advance", action="store_true", help="Freeze manifest and stop before advancing leaves")
+    _add_output_format_argument(start_cmd)
     _add_stream_arguments(start_cmd)
 
     status_cmd = ops.add_parser("status", help="Inspect full state and pending decision card for an Autopilot run")
     status_cmd.add_argument("run_id", help="Autopilot run ID")
     status_cmd.add_argument("--events", action="store_true", help="Include recent structured progress events")
     status_cmd.add_argument("--events-limit", type=int, default=50, help="Max recent events when --events is set")
+    _add_output_format_argument(status_cmd)
 
     events_cmd = ops.add_parser("events", help="Read structured progress events for an Autopilot run")
     events_cmd.add_argument("run_id", help="Autopilot run ID")
@@ -137,6 +441,7 @@ def _register_run_parsers(ops: Any) -> None:
 
     advance_cmd = ops.add_parser("advance", help="Continue a runnable (--no-advance) Autopilot run")
     advance_cmd.add_argument("run_id", help="Autopilot run ID")
+    _add_output_format_argument(advance_cmd)
     _add_stream_arguments(advance_cmd)
 
     runs_cmd = ops.add_parser("runs", help="List recorded Autopilot runs")
@@ -282,7 +587,9 @@ def _handle_chat(state: State, args: Any) -> int:
 def _handle_start(state: State, args: Any) -> int:
     if bool(args.config is not None) == bool(args.profile is not None):
         raise ValueError("Provide either a config file path or --profile NAME (not both)")
-    on_event = _build_stream_callback(bool(getattr(args, "stream", False)), str(getattr(args, "stream_format", "human")))
+    stream_enabled = bool(getattr(args, "stream", False))
+    stream_format = str(getattr(args, "stream_format", "human"))
+    on_event = _build_stream_callback(stream_enabled, stream_format)
     options = engine.StartOptions(
         goal=args.goal,
         mode=getattr(args, "mode", None),
@@ -295,20 +602,38 @@ def _handle_start(state: State, args: Any) -> int:
         checkpoint_ttl_seconds=args.checkpoint_ttl,
         auto_advance=not bool(args.no_advance),
         on_event=on_event,
+        evidence_files=tuple(args.evidence_file or ()),
     )
     run = engine.start_run(state, profile_name=args.profile, config_path=args.config, options=options)
-    return _emit_json(run)
+    code = _execution_exit_code(run)
+    if str(getattr(args, "output_format", "json")) == "human":
+        print(format_run_human(run))
+        return code
+    admission = run.get("admission")
+    if stream_enabled and stream_format == "human" and isinstance(admission, dict):
+        admission_lines = format_admission_lines({**admission, "diagnostics": []}, indent="")
+        if admission_lines:
+            sys.stderr.write("\n".join(admission_lines) + "\n")
+            sys.stderr.flush()
+    return _emit_json(run, code)
 
 
 def _handle_status(state: State, args: Any) -> int:
     run = engine.inspect_run(state, args.run_id)
+    output_format = str(getattr(args, "output_format", "json"))
     if getattr(args, "events", False):
         events_doc = engine.read_run_events(state, args.run_id, after_seq=0, limit=int(args.events_limit))
+        if output_format == "human":
+            print(format_run_human(run, events=events_doc["events"], latest_event_seq=events_doc["latest_seq"]))
+            return 0
         return _emit_json({
             **run,
             "events": events_doc["events"],
             "latest_event_seq": events_doc["latest_seq"],
         })
+    if output_format == "human":
+        print(format_run_human(run))
+        return 0
     return _emit_json(run)
 
 
@@ -323,7 +648,12 @@ def _handle_events(state: State, args: Any) -> int:
 
 def _handle_advance(state: State, args: Any) -> int:
     on_event = _build_stream_callback(bool(getattr(args, "stream", False)), str(getattr(args, "stream_format", "human")))
-    return _emit_json(engine.advance_run(state, args.run_id, on_event=on_event))
+    run = engine.advance_run(state, args.run_id, on_event=on_event)
+    code = _execution_exit_code(run)
+    if str(getattr(args, "output_format", "json")) == "human":
+        print(format_run_human(run))
+        return code
+    return _emit_json(run, code)
 
 
 def _handle_decide(state: State, args: Any) -> int:

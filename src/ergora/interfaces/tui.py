@@ -38,6 +38,7 @@ from ergora.interfaces.animations import (
     render_frame,
     select_animation,
 )
+from ergora.interfaces.autopilot_cli import AdmissionFormatLimits, format_admission_lines
 from ergora.interfaces.brand import (
     BRAND_NAME,
     GLYPH_INLINE_ASCII,
@@ -53,6 +54,12 @@ MODE_ORDER: tuple[str, ...] = ("plan", "guided", "goal_lock")
 MAX_SHELL_OUTPUT_CHARS = 8192
 SHELL_TIMEOUT_SECONDS = 30
 DIFF_TIMEOUT_SECONDS = 10
+_TUI_ADMISSION_LIMITS = AdmissionFormatLimits(
+    max_routes=6,
+    max_context_files=4,
+    max_evidence_files=4,
+    max_diagnostics=4,
+)
 
 SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/autopilot", "Converse with the persistent Autopilot Template Supervisor"),
@@ -288,6 +295,7 @@ def _snapshot_from_run_and_events(
     base_elapsed = float(run.get("execution_elapsed_seconds") or 0.0)
     live_extra = max((item["elapsed_seconds"] for item in active_leaves), default=0.0)
     completed = sum(1 for item in run["node_states"].values() if item.get("status") == "completed")
+    raw_admission = run.get("admission")
     return {
         "run_id": run["run_id"],
         "workflow": run["workflow"]["preset"] or run["workflow"]["id"],
@@ -302,6 +310,7 @@ def _snapshot_from_run_and_events(
         "active_leaves": active_leaves,
         "elapsed_seconds": round(base_elapsed + live_extra, 1),
         "pending_checkpoint": _checkpoint_badge_from_run(run),
+        "admission": raw_admission if isinstance(raw_admission, dict) else None,
         "recent_events": recent_events,
         "latest_event_seq": int(events_doc["latest_seq"]),
     }
@@ -368,6 +377,9 @@ def _format_autopilot_panel_text(snapshot: dict[str, Any] | None, *, events_limi
             f"  Badge      : [CHECKPOINT WAITING] {cp['short_node']} ({cp['phase']}) "
             f"decision={str(cp.get('decision_id') or '')[:8]} options=[{opts}]"
         )
+    admission_lines = format_admission_lines(snapshot.get("admission"), indent="  ", limits=_TUI_ADMISSION_LIMITS)
+    if admission_lines:
+        lines.extend(admission_lines)
     events = (snapshot.get("recent_events") or [])[-events_limit:]
     if events:
         lines.append(f"  Recent events (latest seq #{snapshot['latest_event_seq']}):")
@@ -947,6 +959,10 @@ class TuiSession:
         output = turn["reply"]
         if turn["intent"] == "status" and snapshot is not None:
             output = f"{output}\n\n{self.format_autopilot_panel(snapshot, events_limit=6)}"
+        elif turn["intent"] == "start" and snapshot is not None:
+            admission_lines = format_admission_lines(snapshot.get("admission"), indent="", limits=_TUI_ADMISSION_LIMITS)
+            if admission_lines:
+                output = f"{output}\n\n" + "\n".join(admission_lines)
         return CommandResult(output=output, data={"autopilot": turn, "autopilot_progress": snapshot})
 
     def _cmd_review(self, _args: str) -> CommandResult:

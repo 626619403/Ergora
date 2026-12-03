@@ -23,6 +23,13 @@ _AGY_TEXT_ONLY_NOTICE = (
     "Ergora text-only mode. No external tools are callable in this run. Do not attempt to call tools "
     "or delegate work. Respond directly using only the task and materials below."
 )
+_AGY_READONLY_TOOLS_NOTICE = (
+    "Ergora readonly-tools mode. Use only approved read-only file inspection tools. Do not invoke "
+    "subagents, workflows, scheduling, shell commands, writes, or network tools."
+)
+# agy 1.5.22 truncated both restricted modes at 192,000 wrapped user-text bytes
+# in loopback probes. Reserve room for the mode notice and agy's own framing.
+_AGY_MAX_RESTRICTED_PROMPT_BYTES = 190_000
 _AGY_READONLY_TOOLS_STEP_TYPES = _AGY_TEXT_ONLY_STEP_TYPES | frozenset({"tool"})
 _AGY_READONLY_ALLOWED_TOOLS = frozenset(
     {
@@ -141,19 +148,22 @@ _AGY_READONLY_TOOLS_SETTINGS = json.dumps(
     },
     separators=(",", ":"),
 )
-_AGY_TEXT_ONLY_HOOK_SCRIPT = (
-    "import json, sys\n"
-    "try:\n"
-    "    payload = json.loads(sys.stdin.read())\n"
-    "except Exception:\n"
-    "    payload = None\n"
-    "tool_call = payload.get('toolCall') if isinstance(payload, dict) else None\n"
-    "name = tool_call.get('name') if isinstance(tool_call, dict) else None\n"
-    "if isinstance(name, str) and name == 'finish':\n"
-    "    print(json.dumps({'decision': 'allow'}))\n"
-    "else:\n"
-    "    print(json.dumps({'decision': 'deny', 'reason': 'Ergora text-only mode forbids all external tools'}))\n"
-)
+
+
+def _agy_pre_tool_hook_script(allowed_tools: frozenset[str], deny_reason: str) -> str:
+    return (
+        "import json, sys\n"
+        "try:\n"
+        "    payload = json.load(sys.stdin)\n"
+        "except Exception:\n"
+        "    payload = None\n"
+        "tool_call = payload.get('toolCall') if isinstance(payload, dict) else None\n"
+        "name = tool_call.get('name') if isinstance(tool_call, dict) else None\n"
+        f"if isinstance(name, str) and name in {sorted(allowed_tools)!r}:\n"
+        "    print(json.dumps({'decision': 'allow'}))\n"
+        "else:\n"
+        f"    print(json.dumps({{'decision': 'deny', 'reason': {deny_reason!r}}}))\n"
+    )
 
 
 def _write_exclusive_text(path_or_name: Path | str, content: str, *, dir_fd: int | None = None) -> None:
@@ -168,10 +178,10 @@ def _write_exclusive_text(path_or_name: Path | str, content: str, *, dir_fd: int
         raise
 
 
-def _agy_hook_config_json(hook_script: Path) -> str:
+def _agy_hook_config_json(name: str, hook_script: Path) -> str:
     command = f"{shlex.quote(sys.executable)} -I {shlex.quote(str(hook_script))}"
     config = {
-        "ergora-text-only-deny": {
+        name: {
             "PreToolUse": [
                 {
                     "matcher": "*",
@@ -247,11 +257,25 @@ def _link_regular_auth_file(host_cli_fd: int, host_cli: Path, filename: str, des
 def _stage_isolated_agy_home(iso_home: Path) -> list[Path]:
     iso_gemini = iso_home / ".gemini"
     iso_cli = iso_gemini / "antigravity-cli"
+    iso_config = iso_gemini / "config"
     os.mkdir(iso_gemini, 0o700)
     os.mkdir(iso_cli, 0o700)
-    # Disable agy's internal bwrap probe in headless print mode; Linux Landlock LSM,
-    # session --settings permissions.deny, and post-run audit enforce the read-only boundary.
+    os.mkdir(iso_config, 0o700)
+    # Disable agy's internal bwrap probe in print mode. Landlock restricts the
+    # filesystem and the native PreToolUse hook gates tool execution.
     _write_exclusive_text(iso_cli / "settings.json", _AGY_ISOLATED_HOME_SETTINGS)
+    hook_script = iso_config / "ergora-readonly-tools-hook.py"
+    _write_exclusive_text(
+        hook_script,
+        _agy_pre_tool_hook_script(
+            _AGY_READONLY_ALLOWED_TOOLS,
+            "Ergora readonly-tools mode allows only approved read-only file inspection tools",
+        ),
+    )
+    _write_exclusive_text(
+        iso_config / "hooks.json",
+        _agy_hook_config_json("ergora-readonly-tools-allowlist", hook_script),
+    )
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     host_gemini = Path.home() / ".gemini"
     try:
@@ -482,7 +506,7 @@ def _check_readonly_path_boundaries(ws_root: Path, protocol_root: Path, writable
             raise ValueError("Antigravity readonly-tools workspace must not overlap with a writable runtime directory")
 
 
-def _audit_readonly_tool_step(step: dict) -> None:
+def audit_readonly_tool_step(step: dict) -> None:
     tool_name = step.get("tool_name")
     if not isinstance(tool_name, str) or not tool_name.strip():
         raise ValueError("Antigravity readonly-tools tool step is missing a valid tool_name")
@@ -517,6 +541,15 @@ class AntigravityBackend(HeadlessCliBackend):
             probe = landlock.probe_landlock()
             if not probe.supported:
                 raise ValueError(f"Antigravity CLI readonly-tools mode requires Linux Landlock LSM: {probe.reason}")
+
+    def check_prompt_size(self, mode: str, prompt_bytes: int) -> None:
+        if mode in ("text-only", "readonly-tools") and prompt_bytes > _AGY_MAX_RESTRICTED_PROMPT_BYTES:
+            raise ValueError(
+                f"Antigravity {mode} compiled prompt is {prompt_bytes:,} UTF-8 bytes, exceeding its "
+                f"{_AGY_MAX_RESTRICTED_PROMPT_BYTES:,}-byte limit. The agy 1.5.22 CLI truncates user text "
+                "at 192,000 bytes after adding native framing. Reduce optional context and reprepare the input "
+                "or explicitly select an authorized backend that can carry the complete input."
+            )
 
     def composition_policy(self, mode: str) -> dict:
         if mode == "readonly-tools":
@@ -572,7 +605,8 @@ class AntigravityBackend(HeadlessCliBackend):
             ambient_configuration=(
                 "slash commands disabled via --disable-slash-commands; inherited ANTIGRAVITY_* env vars stripped; "
                 "per-call temporary HOME outside protocol/state stages read-only auth links without host ~/.gemini "
-                "write access; active workspace config.json/hooks/plugins/MCP/sidecars/settings entries are rejected "
+                "write access and installs an isolated global PreToolUse allowlist; "
+                "active workspace config.json/hooks/plugins/MCP/sidecars/settings entries are rejected "
                 "fail-closed; session-only --settings denies command, write_file, mcp, read_url, "
                 "download_url, execute_url, and unsandboxed rules"
             ),
@@ -582,8 +616,8 @@ class AntigravityBackend(HeadlessCliBackend):
                 else "unsupported (Linux Landlock LSM required)"
             ),
             model_tools=(
-                "file inspection inside a Linux Landlock LSM read-only workspace, with command, write, "
-                "MCP and URL tools denied and the native transcript audited"
+                "exact file inspection tool allowlist and native finish through PreToolUse in a "
+                "Linux Landlock LSM read-only workspace; the native transcript is also audited"
             ),
             native_errors="Any non-SUCCESS status or disallowed/malformed tool or stream event rejects this call; no implicit retry",
         )
@@ -603,7 +637,7 @@ class AntigravityBackend(HeadlessCliBackend):
             },
             tool_network_origins={
                 "status": "advisory",
-                "effective": "Command, URL and MCP tools denied by native settings and audit; host network unrestricted",
+                "effective": "PreToolUse allowlist and native settings restrict model tools; host network unrestricted",
             },
             host_isolation={
                 "status": sandbox_status,
@@ -639,13 +673,7 @@ class AntigravityBackend(HeadlessCliBackend):
     def _model_and_effort(self) -> tuple[str | None, str | None]:
         model = self._validate_model_value(self.binding["model"]) if "model" in self.binding else None
         effort = self._validate_effort_value(self.binding["effort"]) if "effort" in self.binding else None
-        if model is not None and effort is not None:
-            fixed = components.antigravity_model_effort_info(model)
-            if fixed is not None and effort != fixed[0]:
-                raise ValueError(
-                    f"Antigravity model {model!r} conflicts with --effort={effort}. "
-                    f"Use --effort={fixed[0]} or omit --effort."
-                )
+        components.validate_antigravity_model_effort(model, effort)
         return model, effort
 
     @staticmethod
@@ -653,7 +681,7 @@ class AntigravityBackend(HeadlessCliBackend):
         if sys.platform != "linux":
             raise ValueError("Antigravity CLI text-only hooks require Linux or WSL2")
         hook_script = request.protocol.resolve() / "agy-text-only-hook.py"
-        config_json = _agy_hook_config_json(hook_script)
+        config_json = _agy_hook_config_json("ergora-text-only-deny", hook_script)
         dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         try:
             cwd_fd = os.open(request.cwd, dir_flags)
@@ -669,7 +697,12 @@ class AntigravityBackend(HeadlessCliBackend):
             try:
                 agents_fd = os.open(".agents", dir_flags, dir_fd=cwd_fd)
                 try:
-                    _write_exclusive_text(hook_script, _AGY_TEXT_ONLY_HOOK_SCRIPT)
+                    _write_exclusive_text(
+                        hook_script,
+                        _agy_pre_tool_hook_script(
+                            frozenset({"finish"}), "Ergora text-only mode forbids all external tools",
+                        ),
+                    )
                     script_created = True
                     _write_exclusive_text("hooks.json", config_json, dir_fd=agents_fd)
                 finally:
@@ -752,6 +785,7 @@ class AntigravityBackend(HeadlessCliBackend):
 
     def command(self, request: Invocation) -> tuple[list[str], str]:
         model, effort = self._model_and_effort()
+        self.check_prompt_size(request.mode, len(request.prompt.encode("utf-8")))
         argv = [self.executable(), "--input-format", "stream-json", "--output-format", "stream-json"]
         prompt = request.prompt
         if request.mode != "readonly-tools":
@@ -765,6 +799,7 @@ class AntigravityBackend(HeadlessCliBackend):
             prompt = f"{notice}\n\n{prompt}"
         elif request.mode == "readonly-tools":
             argv.extend(("--disable-slash-commands", "--settings", _AGY_READONLY_TOOLS_SETTINGS))
+            prompt = f"{_AGY_READONLY_TOOLS_NOTICE}\n\n{prompt}"
         if model is not None:
             argv.append(f"--model={model}")
         if effort is not None:
@@ -790,7 +825,7 @@ class AntigravityBackend(HeadlessCliBackend):
         if restricted and step_type not in allowed_steps:
             raise ValueError(f"Antigravity {request.mode} call executed disallowed step: {step_type}")
         if request.mode == "readonly-tools" and step_type == "tool":
-            _audit_readonly_tool_step(step)
+            audit_readonly_tool_step(step)
         elif restricted and (step.get("tool_name") is not None or step.get("tool_info") is not None):
             raise ValueError(f"Antigravity {request.mode} non-tool step carried unexpected tool metadata")
         return step_type

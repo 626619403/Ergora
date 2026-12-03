@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -159,9 +160,26 @@ def read_repo_text(path_text: str, project_repo: Path, label: str) -> tuple[str,
     return rel, text, len(raw)
 
 
-def snapshot_initial_context(config: dict[str, Any], project: dict[str, Any]) -> dict[str, Any]:
+def _snapshot_evidence_file(path: Path) -> dict[str, Any]:
+    selected = path.expanduser()
+    name = SAFE_SLUG_RE.sub("_", selected.name).strip("._-")[:128] or "evidence"
+    raw = read_regular_bytes(selected, max_bytes=MAX_CONTEXT_FILE_BYTES, reject_symlink_ancestors=True)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"Operator evidence must be UTF-8 text: {name}") from error
+    if "\x00" in text:
+        raise ValueError(f"Operator evidence cannot contain NUL bytes: {name}")
+    return {"name": name, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "text": text}
+
+
+def snapshot_initial_context(
+    config: dict[str, Any], project: dict[str, Any], *, evidence_files: tuple[Path, ...] = (),
+) -> dict[str, Any]:
     repo = Path(str(project["repo"])).resolve(strict=True)
     inputs = config["inputs"]
+    if len(inputs["context_files"]) + len(evidence_files) > profiles.MAX_CONTEXT_FILES:
+        raise ValueError(f"Combined context_files and --evidence-file exceed {profiles.MAX_CONTEXT_FILES} files")
     total_bytes = 0
     task_file_snapshot: dict[str, str] | None = None
     if inputs["task_file"]:
@@ -175,12 +193,64 @@ def snapshot_initial_context(config: dict[str, Any], project: dict[str, Any]) ->
         if total_bytes > MAX_TOTAL_CONTEXT_BYTES:
             raise ValueError(f"Combined task_file and context_files exceed {MAX_TOTAL_CONTEXT_BYTES} byte limit")
         context_snapshots.append({"source": rel, "text": text})
-    return {
+    context = {
         "goal": config["goal"],
         "task_text": inputs["task_text"],
         "task_file": task_file_snapshot,
         "context_files": context_snapshots,
         "extra": inputs["extra"],
+    }
+    evidence_snapshots = []
+    for path in evidence_files:
+        snapshot = _snapshot_evidence_file(path)
+        total_bytes += snapshot["size"]
+        if total_bytes > MAX_TOTAL_CONTEXT_BYTES:
+            raise ValueError(
+                f"Combined task_file, context_files and --evidence-file exceed {MAX_TOTAL_CONTEXT_BYTES} byte limit"
+            )
+        evidence_snapshots.append(snapshot)
+    if evidence_snapshots:
+        context["evidence_files"] = evidence_snapshots
+    return context
+
+
+def admission_report(
+    config: dict[str, Any],
+    initial_context: dict[str, Any],
+    routes: list[dict[str, Any]],
+    *,
+    workspace_requested: bool,
+    route_diagnostics: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Describe the selected routes and the material already frozen for the run."""
+    mode = config["mode"]
+    task_snapshot = initial_context["task_file"]
+    files = [item["source"] for item in initial_context["context_files"]]
+    evidence = initial_context.get("evidence_files", [])
+    diagnostics = list(route_diagnostics or [])
+    if mode == "text-only" and workspace_requested and task_snapshot is None and not files and not evidence:
+        diagnostics.append({
+            "code": "workspace_context_unavailable",
+            "severity": "info",
+            "message": "Text-only uses the frozen prompt. Add inputs.task_file, inputs.context_files or --evidence-file for source evidence.",
+        })
+    context = {
+        "access": {
+            "text-only": "frozen-prompt",
+            "task-mcp": "frozen-resources",
+            "readonly-tools": "live-workspace",
+        }[mode],
+        "task_text_provided": bool(initial_context["task_text"]),
+        "task_file": task_snapshot["source"] if task_snapshot else None,
+        "context_files": files,
+    }
+    if evidence:
+        context["evidence_files"] = [{key: item[key] for key in ("name", "sha256", "size")} for item in evidence]
+    return {
+        "mode": mode,
+        "context": context,
+        "routes": routes,
+        "diagnostics": diagnostics,
     }
 
 

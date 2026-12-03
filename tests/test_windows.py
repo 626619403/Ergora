@@ -117,6 +117,40 @@ def test_windows_bounded_read_transfers_handle_to_crt(tmp_path, monkeypatch, win
         os.fstat(opened[0])
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX fixture simulates a Windows ancestor replacement')
+def test_windows_strict_read_rechecks_ancestor_after_open_before_read(tmp_path, monkeypatch, windows_file_api):
+    api, convert = windows_file_api
+    original = tmp_path.resolve() / 'original'
+    original.mkdir()
+    moved = original.with_name('moved')
+    path = original / 'evidence.json'
+    path.write_bytes(b'original bytes')
+    descriptors = []
+
+    def replace_ancestor(*_args):
+        original.rename(moved)
+        original.symlink_to(moved, target_is_directory=True)
+        return 101
+
+    def convert_original(*_args):
+        descriptor = os.open(moved / path.name, os.O_RDONLY)
+        descriptors.append(descriptor)
+        return descriptor
+
+    def forbid_read(*_args, **_kwargs):
+        pytest.fail('Read attempted before the strict ancestor recheck')
+
+    api.CreateFileW.side_effect = replace_ancestor
+    convert.side_effect = convert_original
+    monkeypatch.setattr(os, 'fdopen', forbid_read)
+    with pytest.raises(ValueError, match='symlinks or reparse points'):
+        assets.read_regular_bytes(path, max_bytes=128, reject_symlink_ancestors=True)
+    api.CreateFileW.assert_called_once()
+    api.CloseHandle.assert_not_called()
+    with pytest.raises(OSError):
+        os.fstat(descriptors[0])
+
+
 @_NATIVE_WINDOWS
 def test_windows_default_data_and_explicit_home(tmp_path, monkeypatch):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))

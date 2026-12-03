@@ -1717,19 +1717,23 @@ def _preflight_leaves(composition, inputs, max_prompt_bytes, codex_config, conte
             continue
         try:
             spec = leaf_bindings.get(path) if leaf_bindings else None
+            port = _root_input_port(leaf, nodes, 'task')
+            prompt_bytes = None
+            if port is not None:
+                task = inputs[port]
+                if selected_packaging is not None and path == selected_packaging['requester']:
+                    task = packaging.requester_task(task, selected_packaging)
+                request, _ = workflows.compile_input(
+                    composition, path, _bounded_json(task, max_prompt_bytes), max_prompt_bytes, input_origin='workflow-port',
+                )
+                prompt_bytes = request['prompt_bytes']
             runs.preflight_graph_leaf(
                 leaf, codex_config,
                 mode=mode,
                 binding=spec['binding'] if spec else None,
                 allow_provider_switch=bool(spec.get('allow_provider_switch')) if spec else False,
+                prompt_bytes=prompt_bytes,
             )
-            port = _root_input_port(leaf, nodes, 'task')
-            if port is not None:
-                task = inputs[port]
-                if selected_packaging is not None and path == selected_packaging['requester']:
-                    task = packaging.requester_task(task, selected_packaging)
-                workflows.compile_input(composition, path, _bounded_json(task, max_prompt_bytes), max_prompt_bytes,
-                                        input_origin='workflow-port')
         except (OSError, ValueError) as error:
             raise RouteBlocked(path, str(error)) from error
 

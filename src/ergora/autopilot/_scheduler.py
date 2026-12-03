@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ergora.autopilot import _checkpoints, _dispatch, _events, _store
 from ergora.autopilot._types import (
+    MAX_SUMMARY_CHARS,
     SUPPORTED_INSTANCE_KINDS,
     TERMINAL_STATUSES,
     DispatchTicket,
@@ -515,23 +517,141 @@ def _reset_aborted_siblings_for_reconciliation(
             _store.reset_node_outcome(run["node_states"][ticket.leaf["path"]])
 
 
-def finalize_batch_locked(
+@dataclass(frozen=True)
+class _BackfillRejection:
+    """Pre-dispatch rejection encountered while sibling leaves in the window are still in flight."""
+
+    leaf: dict[str, Any]
+    status: str
+    error: str
+    timeout_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class _WindowResult:
+    """Settled tickets, outcomes, active-span wall clock, and any backfill rejection for one window."""
+
+    tickets: list[DispatchTicket]
+    outcomes: dict[str, LeafOutcome]
+    elapsed_seconds: float
+    backfill_rejection: _BackfillRejection | None = None
+
+
+@dataclass(frozen=True)
+class _BackfillDecision:
+    """Result of checking and preparing newly unlocked backfill leaves under .state.lock."""
+
+    tickets: list[DispatchTicket]
+    draining: bool = False
+    abort_active: bool = False
+    rejection: _BackfillRejection | None = None
+
+
+def _match_rejected_leaf(candidates: list[dict[str, Any]], error_text: str) -> dict[str, Any]:
+    for leaf in candidates:
+        prefixes = (f"Autopilot leaf {leaf['path']} ", f"Autopilot leaf {leaf['path']}:")
+        if error_text.startswith(prefixes):
+            return leaf
+    for leaf in candidates:
+        if leaf["path"] in error_text:
+            return leaf
+    return candidates[0]
+
+
+def _record_pre_dispatch_failure_locked(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    rejection: _BackfillRejection,
+) -> dict[str, Any]:
+    leaf = rejection.leaf
+    err = rejection.error[:MAX_SUMMARY_CHARS]
+    nstate = run["node_states"][leaf["path"]]
+    nstate["status"] = "failed"
+    nstate["summary"] = err
+    nstate["timeout_reason"] = rejection.timeout_reason
+    run["status"] = "failed"
+    run["stop_reason"] = f"Leaf {leaf['short_path']} {rejection.status}: {err}"
+    run["finished_at"] = now()
+    event_details: dict[str, Any] = {
+        "node": leaf["path"],
+        "short_node": leaf["short_path"],
+        "round": run["round"],
+        "status": rejection.status,
+        "error": err,
+    }
+    if rejection.timeout_reason is not None:
+        event_details["timeout_reason"] = rejection.timeout_reason
+    _events.append_event(ctx.run_dir, "leaf_failed", event_details, on_event=ctx.on_event)
+    return _store.save_run_state(ctx.run_dir, run)
+
+
+def _pause_first_after_checkpoint_locked(
     ctx: ExecContext,
     run: dict[str, Any],
     tickets: list[DispatchTicket],
-    outcomes: dict[str, LeafOutcome],
-    batch_elapsed: float,
 ) -> bool:
-    """Finalize run state transitions deterministically after all leaves in a batch settle."""
-    run["execution_elapsed_seconds"] = round(float(run["execution_elapsed_seconds"]) + max(0.0, batch_elapsed), 4)
+    ticket_paths = {ticket.leaf["path"] for ticket in tickets}
+    cursor = max(0, int(run.get("cursor", 0)))
+    for leaf in run["leaves"][cursor:]:
+        if leaf["path"] in ticket_paths and _checkpoints.needs_after_checkpoint(
+            run, leaf, run["node_states"][leaf["path"]]
+        ):
+            _checkpoints.pause_at_leaf(ctx, run, leaf, kind="node_checkpoint", phase="after")
+            _checkpoints.sync_cursor(run)
+            _store.save_run_state(ctx.run_dir, run)
+            return True
+    return False
+
+
+def _expire_run_if_due_locked(ctx: ExecContext, run: dict[str, Any]) -> bool:
+    if run["status"] == "expired":
+        return True
+    return run.get("pending_decision") is not None and _checkpoints.expire_if_past_deadline(
+        ctx.run_dir, run, ctx.clock, on_event=ctx.on_event
+    )
+
+
+def _finalize_window_failure_locked(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    window: _WindowResult,
+) -> bool:
+    if window.backfill_rejection is not None:
+        _record_pre_dispatch_failure_locked(ctx, run, window.backfill_rejection)
+        return True
+    primary_failure = _select_primary_failure(window.tickets, window.outcomes)
+    if primary_failure is None:
+        return False
+    fail_ticket, fail_outcome = primary_failure
+    run["status"] = "failed"
+    run["stop_reason"] = f"Leaf {fail_ticket.leaf['short_path']} {fail_outcome.status}: {fail_outcome.summary}"
+    run["finished_at"] = now()
+    _store.save_run_state(ctx.run_dir, run)
+    return True
+
+
+def _finalize_window_locked(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    window: _WindowResult,
+) -> bool:
+    """Finalize run state transitions deterministically after all leaves in a window settle."""
+    run["execution_elapsed_seconds"] = round(
+        float(run["execution_elapsed_seconds"]) + max(0.0, window.elapsed_seconds),
+        4,
+    )
     stop_reason = _store.read_stop_reason(ctx.run_dir, run)
     first_reconcile = next(
-        ((ticket, outcomes[ticket.leaf["path"]]) for ticket in tickets if outcomes[ticket.leaf["path"]].needs_reconciliation),
+        (
+            (ticket, window.outcomes[ticket.leaf["path"]])
+            for ticket in window.tickets
+            if window.outcomes[ticket.leaf["path"]].needs_reconciliation
+        ),
         None,
     )
     if first_reconcile is not None:
         if stop_reason is None:
-            _reset_aborted_siblings_for_reconciliation(run, tickets, outcomes)
+            _reset_aborted_siblings_for_reconciliation(run, window.tickets, window.outcomes)
         _record_reconciliation_locked(ctx, run, first_reconcile[0].leaf["path"], first_reconcile[1])
         _store.save_run_state(ctx.run_dir, run)
         return False
@@ -541,26 +661,29 @@ def finalize_batch_locked(
         return False
     _store.set_in_flight_leaves(run, [])
     run["reconciliation"] = None
-    primary_failure = _select_primary_failure(tickets, outcomes)
-    if primary_failure is not None:
-        fail_ticket, fail_outcome = primary_failure
-        run["status"] = "failed"
-        run["stop_reason"] = f"Leaf {fail_ticket.leaf['short_path']} {fail_outcome.status}: {fail_outcome.summary}"
-        run["finished_at"] = now()
+    if _expire_run_if_due_locked(ctx, run):
         _store.save_run_state(ctx.run_dir, run)
+        return False
+    if _finalize_window_failure_locked(ctx, run, window):
         return False
     run["status"] = "running"
     run["stop_reason"] = None
-    for ticket in tickets:
-        leaf = ticket.leaf
-        if _checkpoints.needs_after_checkpoint(run, leaf, run["node_states"][leaf["path"]]):
-            _checkpoints.pause_at_leaf(ctx, run, leaf, kind="node_checkpoint", phase="after")
-            _checkpoints.sync_cursor(run)
-            _store.save_run_state(ctx.run_dir, run)
-            return False
+    if _pause_first_after_checkpoint_locked(ctx, run, window.tickets):
+        return False
     _checkpoints.sync_cursor(run)
     _store.save_run_state(ctx.run_dir, run)
     return True
+
+
+def finalize_batch_locked(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    tickets: list[DispatchTicket],
+    outcomes: dict[str, LeafOutcome],
+    batch_elapsed: float,
+) -> bool:
+    """Finalize run state transitions deterministically after all leaves in a batch settle."""
+    return _finalize_window_locked(ctx, run, _WindowResult(tickets, outcomes, batch_elapsed))
 
 
 def _effective_max_concurrency(run: dict[str, Any]) -> int:
@@ -642,29 +765,104 @@ def _select_unblocked_batch(
     return batch, False
 
 
+def _select_backfill_leaves(
+    run: dict[str, Any],
+    ready_leaves: list[dict[str, Any]],
+    cap: int,
+) -> list[dict[str, Any]]:
+    """Select up to ``cap`` unblocked ready leaves without pausing while siblings remain active."""
+    selected: list[dict[str, Any]] = []
+    for leaf in ready_leaves:
+        nstate = run["node_states"][leaf["path"]]
+        if not leaf["readonly_safe"] or _checkpoints.needs_before_checkpoint(run, leaf, nstate):
+            break
+        selected.append(leaf)
+        if len(selected) >= cap:
+            break
+    return selected
+
+
+def _backfill_halt_decision(ctx: ExecContext, run: dict[str, Any]) -> _BackfillDecision | None:
+    if run.get("pending_decision") is not None and _checkpoints.expire_if_past_deadline(
+        ctx.run_dir, run, ctx.clock, on_event=ctx.on_event
+    ):
+        _store.save_run_state(ctx.run_dir, run)
+        return _BackfillDecision(tickets=[], draining=True, abort_active=True)
+    if (
+        _store.read_stop_reason(ctx.run_dir, run) is not None
+        or run["status"] != "running"
+        or _first_failed_or_cancelled_remaining_leaf(run) is not None
+    ):
+        return _BackfillDecision(tickets=[], draining=True, abort_active=True)
+    return None
+
+
+def _prepare_backfill_tickets_locked(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    selected: list[dict[str, Any]],
+    window_started: float,
+) -> _BackfillDecision:
+    try:
+        tickets = _dispatch.prepare_tickets_locked(
+            ctx,
+            run,
+            selected,
+            window_started=window_started,
+        )
+    except (ValueError, OSError) as error:
+        err_text = str(error)
+        rejected = _match_rejected_leaf(selected, err_text)
+        return _BackfillDecision(
+            tickets=[],
+            draining=True,
+            abort_active=True,
+            rejection=_BackfillRejection(leaf=rejected, status="failed", error=err_text),
+        )
+    if tickets is None:
+        return _BackfillDecision(
+            tickets=[],
+            draining=True,
+            abort_active=True,
+            rejection=_BackfillRejection(
+                leaf=selected[0],
+                status="budget_exhausted",
+                error="Autopilot execution wall_seconds budget exhausted",
+                timeout_reason="wall_timeout",
+            ),
+        )
+    return _BackfillDecision(tickets=tickets)
+
+
+def _try_backfill_locked(
+    ctx: ExecContext,
+    run: dict[str, Any],
+    slots: int,
+    window_started: float,
+) -> _BackfillDecision:
+    halt = _backfill_halt_decision(ctx, run)
+    if halt is not None:
+        return halt
+    ready_leaves, pending_after = _find_ready_and_pending_after(run)
+    if pending_after is not None:
+        return _BackfillDecision(tickets=[], draining=True, abort_active=False)
+    selected = _select_backfill_leaves(run, ready_leaves, slots)
+    if not selected:
+        return _BackfillDecision(tickets=[])
+    return _prepare_backfill_tickets_locked(ctx, run, selected, window_started)
+
+
 def _record_budget_exhausted_locked(ctx: ExecContext, run: dict[str, Any], leaf: dict[str, Any]) -> dict[str, Any]:
-    err = "Autopilot execution wall_seconds budget exhausted"
-    nstate = run["node_states"][leaf["path"]]
-    nstate["status"] = "failed"
-    nstate["summary"] = err
-    nstate["timeout_reason"] = "wall_timeout"
-    run["status"] = "failed"
-    run["stop_reason"] = f"Leaf {leaf['short_path']} budget_exhausted: {err}"
-    run["finished_at"] = now()
-    _events.append_event(
-        ctx.run_dir,
-        "leaf_failed",
-        {
-            "node": leaf["path"],
-            "short_node": leaf["short_path"],
-            "round": run["round"],
-            "status": "budget_exhausted",
-            "timeout_reason": "wall_timeout",
-            "error": err,
-        },
-        on_event=ctx.on_event,
+    return _record_pre_dispatch_failure_locked(
+        ctx,
+        run,
+        _BackfillRejection(
+            leaf=leaf,
+            status="budget_exhausted",
+            error="Autopilot execution wall_seconds budget exhausted",
+            timeout_reason="wall_timeout",
+        ),
     )
-    return _store.save_run_state(ctx.run_dir, run)
 
 
 def _prepare_next_wave(
@@ -744,41 +942,113 @@ def next_step_under_state_lock(ctx: ExecContext, run_id: str) -> tuple[dict[str,
     return state_doc, (tickets[0] if tickets else None)
 
 
-def _execute_parallel_tickets(
+class _SlidingWindowState:
+    """Mutable coordination state for one bounded parallel sliding-window execution."""
+
+    def __init__(
+        self,
+        tickets: list[DispatchTicket],
+        max_concurrency: int,
+        *,
+        allow_backfill: bool,
+        window_started: float,
+    ) -> None:
+        self.all_tickets: list[DispatchTicket] = list(tickets)
+        self.outcomes: dict[str, LeafOutcome] = {}
+        self.max_concurrency = max(len(tickets), max_concurrency)
+        self.allow_backfill = allow_backfill
+        self.window_started = window_started
+        self.batch_abort = threading.Event()
+        self.draining = False
+        self.backfill_rejection: _BackfillRejection | None = None
+        self.active_futures: dict[Future[tuple[LeafOutcome, float]], DispatchTicket] = {}
+
+    def submit(self, pool: ThreadPoolExecutor, ctx: ExecContext, ticket: DispatchTicket) -> None:
+        fut = pool.submit(_dispatch.execute_dispatch_unlocked, ctx, ticket, abort_event=self.batch_abort)
+        self.active_futures[fut] = ticket
+
+    def record_completed(
+        self,
+        ctx: ExecContext,
+        run_id: str,
+        done: set[Future[tuple[LeafOutcome, float]]],
+    ) -> None:
+        for fut in done:
+            ticket = self.active_futures.pop(fut)
+            outcome, leaf_elapsed = fut.result()
+            self.outcomes[ticket.leaf["path"]] = outcome
+            if outcome.status != "succeeded" or outcome.needs_reconciliation:
+                self.batch_abort.set()
+                self.draining = True
+            with _store.state_lock(ctx.run_dir):
+                _, latest = _store.load_run_state(ctx.state, run_id)
+                commit_single_leaf_in_batch_locked(ctx, latest, ticket, outcome, leaf_elapsed)
+
+    def backfill_if_possible(self, pool: ThreadPoolExecutor, ctx: ExecContext, run_id: str) -> None:
+        if not self.allow_backfill or self.draining or not self.active_futures:
+            return
+        slots = self.max_concurrency - len(self.active_futures)
+        if slots <= 0:
+            return
+        with _store.state_lock(ctx.run_dir):
+            _, latest = _store.load_run_state(ctx.state, run_id)
+            decision = _try_backfill_locked(ctx, latest, slots, self.window_started)
+        if decision.abort_active:
+            self.batch_abort.set()
+        if decision.draining:
+            self.draining = True
+        if decision.rejection is not None and self.backfill_rejection is None:
+            self.backfill_rejection = decision.rejection
+        for ticket in decision.tickets:
+            self.all_tickets.append(ticket)
+            self.submit(pool, ctx, ticket)
+
+
+def _execute_parallel_window(
     ctx: ExecContext,
     run_id: str,
     tickets: list[DispatchTicket],
-) -> dict[str, LeafOutcome]:
-    outcomes: dict[str, LeafOutcome] = {}
-    batch_abort = threading.Event()
-    with ThreadPoolExecutor(max_workers=len(tickets), thread_name_prefix="ergora-leaf") as pool:
-        future_map = {
-            pool.submit(_dispatch.execute_dispatch_unlocked, ctx, ticket, abort_event=batch_abort): ticket
-            for ticket in tickets
-        }
+    *,
+    max_concurrency: int,
+    allow_backfill: bool,
+) -> _WindowResult:
+    started = measure_tick(ctx.clock)
+    window = _SlidingWindowState(
+        tickets,
+        max_concurrency,
+        allow_backfill=allow_backfill,
+        window_started=started,
+    )
+    with ThreadPoolExecutor(max_workers=window.max_concurrency, thread_name_prefix="ergora-leaf") as pool:
         try:
-            for fut in as_completed(future_map):
-                ticket = future_map[fut]
-                outcome, leaf_elapsed = fut.result()
-                outcomes[ticket.leaf["path"]] = outcome
-                if outcome.status != "succeeded" or outcome.needs_reconciliation:
-                    batch_abort.set()
-                with _store.state_lock(ctx.run_dir):
-                    _, latest = _store.load_run_state(ctx.state, run_id)
-                    commit_single_leaf_in_batch_locked(ctx, latest, ticket, outcome, leaf_elapsed)
+            for ticket in tickets:
+                window.submit(pool, ctx, ticket)
+            while window.active_futures:
+                done, _ = wait(window.active_futures, return_when=FIRST_COMPLETED)
+                window.record_completed(ctx, run_id, done)
+                window.backfill_if_possible(pool, ctx, run_id)
         except BaseException:
-            batch_abort.set()
+            window.batch_abort.set()
             raise
-    return outcomes
+    elapsed = max(0.0, measure_tick(ctx.clock) - started)
+    return _WindowResult(
+        tickets=window.all_tickets,
+        outcomes=window.outcomes,
+        elapsed_seconds=elapsed,
+        backfill_rejection=window.backfill_rejection,
+    )
 
 
 def _execute_batch_and_commit(
     ctx: ExecContext,
     run_id: str,
     tickets: list[DispatchTicket],
+    *,
+    max_concurrency: int | None = None,
+    allow_backfill: bool = False,
 ) -> tuple[bool, dict[str, Any]]:
-    batch_started = measure_tick(ctx.clock)
     if len(tickets) == 1:
+        batch_started = measure_tick(ctx.clock)
         ticket = tickets[0]
         outcome, leaf_elapsed = _dispatch.execute_dispatch_unlocked(ctx, ticket)
         outcomes = {ticket.leaf["path"]: outcome}
@@ -791,11 +1061,17 @@ def _execute_batch_and_commit(
             _, final_doc = _store.load_run_state(ctx.state, run_id)
             return keep_going, final_doc
 
-    outcomes = _execute_parallel_tickets(ctx, run_id, tickets)
-    batch_elapsed = max(0.0, measure_tick(ctx.clock) - batch_started)
+    effective_conc = max_concurrency if max_concurrency is not None else len(tickets)
+    window = _execute_parallel_window(
+        ctx,
+        run_id,
+        tickets,
+        max_concurrency=effective_conc,
+        allow_backfill=allow_backfill,
+    )
     with _store.state_lock(ctx.run_dir):
         _, committed = _store.load_run_state(ctx.state, run_id)
-        keep_going = finalize_batch_locked(ctx, committed, tickets, outcomes, batch_elapsed)
+        keep_going = _finalize_window_locked(ctx, committed, window)
         _, final_doc = _store.load_run_state(ctx.state, run_id)
         return keep_going, final_doc
 
@@ -818,11 +1094,21 @@ def drive_run(
                 if next_step_override is not None:
                     state_doc, single = next_step_override(ctx, run_id)
                     tickets = [single] if single is not None else []
+                    max_concurrency = 1
+                    allow_backfill = False
                 else:
                     state_doc, tickets = next_batch_under_state_lock(ctx, run_id)
+                    max_concurrency = _effective_max_concurrency(state_doc)
+                    allow_backfill = max_concurrency > 1
                 if not tickets:
                     return state_doc
-                keep_going, latest = _execute_batch_and_commit(ctx, run_id, tickets)
+                keep_going, latest = _execute_batch_and_commit(
+                    ctx,
+                    run_id,
+                    tickets,
+                    max_concurrency=max_concurrency,
+                    allow_backfill=allow_backfill,
+                )
                 if not keep_going:
                     return latest
         finally:

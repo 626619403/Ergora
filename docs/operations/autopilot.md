@@ -29,6 +29,14 @@ You can also launch directly from a file without saving a profile:
 ergora workflow autopilot start ./autopilot.yaml
 ```
 
+To attach an external operator-selected read-only UTF-8 evidence file at start time (for example, freezing inputs and inspecting admission with `--no-advance` before running leaves):
+
+```bash
+ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.json --no-advance
+```
+
+`--evidence-file` is an explicit local operator CLI option (repeatable) for ordinary regular UTF-8 files: it rejects symlinks (including ancestor symlinks), NUL bytes, and oversized inputs (sharing the `64 KiB` per-file and `256 KiB` combined context snapshot limits). At start time it freezes the raw UTF-8 bytes, size, and SHA-256 into the run snapshot, while admission metadata records only the safe filename, size, and SHA-256—never an absolute host path. YAML `inputs.context_files` remains strictly repository-relative, and `ergora workflow autopilot handoff attach-evidence` remains reserved for post-execution handoff evidence.
+
 All `ergora workflow autopilot` subcommands support unique prefix completion (for example, `ergora wo au p l` runs `ergora workflow autopilot profile list`).
 
 ## 2. Default Automation, Concurrency, Timeout Semantics, and Checkpoints
@@ -104,6 +112,11 @@ ergora workflow autopilot checkpoint RUN_ID kernel/assess --mode auto
 ergora workflow autopilot advance RUN_ID --stream
 ergora workflow autopilot stop RUN_ID --reason "Operator halted experiment"
 ```
+
+Exit-code and failure-reporting semantics across `start`, `advance`, and `status`:
+
+- **`start` and `advance`**: exit with code **`1`** when the resulting run status is `failed` or `expired` in both `--format json` (default) and `--format human`, while still emitting the complete JSON run payload on `stdout` in JSON mode. When `--stream --stream-format human` is enabled, failure and expiration events also include bounded, sanitized `error=...` details on `stderr`.
+- **`status`**: purely observes an existing run and exits with code **`0`** whenever the run state is read successfully (in either `--format json` or `--format human`), even when that run's recorded status is `failed` or `expired`.
 
 ## 4. Converse with the Template Supervisor
 

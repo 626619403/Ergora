@@ -4,7 +4,7 @@ English · [简体中文](../zh-CN/agents/deepseek-harness.md) · [Documentation
 
 ## DeepSeek Harness read-only leaf backend
 
-The optional adapter pins SDK/runtime-bin `0.2.2rc2` in a separate environment; basic Ergora does not depend on it. Supported Linux/WSL2 entry points are `composition check-input/run-input` in `text-only` or `task-mcp` mode for reviewer, experiment-planner, performance-analyst and kernel-tuner roles. The last two produce textual proposals, not measurements or kernel execution. This backend supports independent restricted calls and saved-history observation. Persistent native development sessions, native `agent run`, workspace writes and formal-task recovery remain unsupported. OpenHands SDK is not registered.
+The optional adapter pins SDK/runtime-bin `0.2.2rc2` in a separate environment; basic Ergora does not depend on it. Supported Linux/WSL2 entry points are `ergora workflow check-input` / `run-input` in `text-only` or `task-mcp` mode for reviewer, experiment-planner, performance-analyst and kernel-tuner roles. The last two produce textual proposals, not measurements or kernel execution. This backend supports independent restricted calls and saved-history observation. Persistent native development sessions, native `agent run`, workspace writes and formal-task recovery remain unsupported. OpenHands SDK is not registered.
 
 After the installer provides uv, install separately in persistent storage:
 

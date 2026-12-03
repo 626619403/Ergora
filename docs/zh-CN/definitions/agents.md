@@ -4,7 +4,7 @@
 
 Agent 定义包保存一名专家的角色、专长、后端、初始指令、上下文和 Skill 资源。同一个后端可拥有多份互补定义；同一份定义之后也可服务多个模板。当前入口提供静态检查、导入、查看和分享功能；导入定义包不会运行其中的命令或脚本。
 
-项目角色调用使用[角色绑定](../agents/backends.md)。[工作流定义](workflows/compose.md)可以引用 Agent 定义、预览完整祖先链，并通过 `composition run-input` 显式调用固定叶。正式六阶段任务可[冻结审查组合](../development/preparation.md)，按顺序或并行（带显式 all-join）运行单个或多个嵌套只读审查者；[work-units](workflows/contracts.md) 还可将互补实现专家分配给原工作单元，再承接总审查。原 v1 协议与已封存任务保持各自合同。其他角色拓扑见[继承与权限指南](workflows/permissions.md)。
+项目角色调用使用[角色绑定](../agents/backends.md)。[工作流定义](workflows/compose.md)可以引用 Agent 定义、预览完整祖先链，并通过 `ergora workflow run-input` 显式调用固定叶。正式六阶段任务可[冻结审查组合](../development/preparation.md)，按顺序或并行（带显式 all-join）运行单个或多个嵌套只读审查者；[work-units](workflows/contracts.md) 还可将互补实现专家分配给原工作单元，再承接总审查。原 v1 协议与已封存任务保持各自合同。其他角色拓扑见[继承与权限指南](workflows/permissions.md)。
 
 ## 当前可用性与运行边界
 
@@ -123,7 +123,7 @@ YAML 采用 JSON 数据模型：对象键必须为字符串，拒绝重复键、
 
 即使角色已退出当前运行目录，`list --role` 仍可按历史角色标签过滤。`check`/`import` 则同时执行当前角色与后端合同检查（包括重复导入同一定义包时的重新准入）。工作流 `preview` 对引用的 Agent 也采用当前准入。因此历史读取成功不证明后端当前可用或获准执行，导出的旧包也可能无法在当前规则下重新导入。要改用替代工具，须显式发布新 Agent 版本及引用它的新工作流版本，绝不修改既有版本。
 
-完成静态工作流预览后，可在控制台显式将当前根及所有 Agent/Skill 附件保存为完整 manifest，或通过 `composition freeze-manifest` 绑定原预览摘要。不同后端的正式准入与写入者信任仍在任务交接时检查；详见[工作流组合与冻结](workflows/compose.md)。
+完成静态工作流预览后，可在控制台显式将当前根及所有 Agent/Skill 附件保存为完整 manifest，或通过 `ergora workflow freeze-manifest` 绑定原预览摘要。不同后端的正式准入与写入者信任仍在任务交接时检查；详见[工作流组合与冻结](workflows/compose.md)。
 
 正式任务页面可为[每个组合实例选择后端](workflows/compose.md)，不会改变该 Agent 的默认请求或其他引用实例。审查者默认遵循精确定义；可写实现者必须显式提供后端/执行边界覆盖及原因。后端表单与项目绑定共享组件 schema。选择本身不证明认证或该执行模式受支持；正式任务预览会重新核对原合同。
 

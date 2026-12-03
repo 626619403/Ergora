@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-performance-analyst",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "Diagnose a supplied critical path across traces, memory, ranks, communication and data flow without inventing a profile.",
   "roles": [
     "performance-analyst",
@@ -25,13 +25,13 @@
       "id": "ergora-performance-analyst-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "10409ed43b44f643b0b5178f0dc7ee931786501e75d3d1a62a6a850773d4471e"
+      "sha256": "f8531bcf2b934c888c277062a61a90e862b8d31e5b8d850406682a74d596f9f9"
     },
     {
       "id": "ergora-performance-analyst-skill",
       "kind": "skill",
       "path": "skills/ergora-performance-analyst",
-      "digest": "d158fcac4b2cdb0b5a9424c76830fe0080f48992bcad6263a21ed7f2f688082e"
+      "digest": "ed14bb9544d9c88ac1ce3be8749df7f58d4379c6c6f5a4e2dc5a348a1c2f811f"
     },
     {
       "id": "ergora-opt-profiling-proposal-context",
@@ -43,7 +43,7 @@
       "id": "ergora-performance-diagnosis-skill",
       "kind": "skill",
       "path": "skills/ergora-performance-diagnosis",
-      "digest": "88017dbf291214dcfe387603038b9ad3282184a7dc6fe02593d3c1abb838f5e1"
+      "digest": "70c0a69682754928c486d653074bd0c602b6ab3930f506cd63f543cea36a3c13"
     }
   ],
   "invocation_minimum": {

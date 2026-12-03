@@ -67,7 +67,7 @@ ergora run handoff read ./task-handoff.zip --selection ./selection.json --sha256
 
 最多选择 32 项。每项返回完整 UTF-8 正文、原作业/回执/产物身份及字节数，并保留完整原索引、包/manifest/索引摘要以及原失败、取消与未知成本；不同作业的同名产物需分别选择。省略 selection 仅读取索引而不预取正文。完整包仍先核验，正文直接取自同一份已核验字节，不重开源路径、不解压也不执行 ZIP。非文本、NUL、缺失/重复选择或最终规范 JSON 超过 1 MiB 均显式拒绝，绝不截断或返回部分成功；常规缩进 CLI 输出可能更大，完整 Agent 输入仍受原容量准入约束。
 
-输出为版本 1 纯 JSON（类型 `ergora-handoff-selection`），`sha256` 对其余字段按排序键、无多余空格的规范 UTF-8 JSON 计算，可作为原 `composition prepare --task` 的显式材料输入。原 `execution_success: null`、`origin_authenticated: false` 与包校验范围保持不变。该操作不更新记忆或活动 Skill；复盘提案、独立评价与显式采用属于后续操作。
+输出为版本 1 纯 JSON（类型 `ergora-handoff-selection`），`sha256` 对其余字段按排序键、无多余空格的规范 UTF-8 JSON 计算，可作为原 `ergora workflow prepare --task` 的显式材料输入。原 `execution_success: null`、`origin_authenticated: false` 与包校验范围保持不变。该操作不更新记忆或活动 Skill；复盘提案、独立评价与显式采用属于后续操作。
 
 在控制台选择“复盘改进”，输入控制台机器上的交接包路径及下载时核对的整包 SHA，点击“读取交接包目录”。其项目 ID 须与当前项目一致，默认不勾选；按原作业/材料名选择后点击“读取选中完整材料”，展示全部原文、来源与选择身份，并可下载 CLI 兼容的 `selected-artifacts.json` 与完整 `retrospective-evidence.json`（后者内部 `sha256` 为上述规范身份，区别于 JSON 文件字节摘要）。更换来源或重读目录使旧选择失效；重读成功清空勾选，失败保留输入与失败状态。原所有者拒绝二进制、NUL 与超容量结果，无法通过分页或截断绕过。候选准备、只读模型调用与结果导出均须显式提交，随后单独进行[可信评价与显式采用](skills-and-evaluation.md)。
 
@@ -89,7 +89,7 @@ ergora run handoff read ./task-handoff.zip --selection ./selection.json --sha256
 
 ## 在页面检查结果并导出完整候选
 
-在“复盘改进” → “检查结果与导出候选”中选择方向，填写完整原输入目录/摘要与原 Agent 结果文件/SHA256 后显式检查。输入摘要可通过上方输入复读或原 `composition verify-input` 核实，结果文件与 SHA 来自原模型调用回执。该检查使用冻结输入中的原来源，独立于上方当前证据选择。
+在“复盘改进” → “检查结果与导出候选”中选择方向，填写完整原输入目录/摘要与原 Agent 结果文件/SHA256 后显式检查。输入摘要可通过上方输入复读或原 `ergora workflow verify-input` 核实，结果文件与 SHA 来自原模型调用回执。该检查使用冻结输入中的原来源，独立于上方当前证据选择。
 
 检查展示完整原请求与 Agent 回复，并可下载完整 `retrospective-checked.json`（其摘要对应原输入/结果/候选，独立于下载 JSON 的文件摘要）。来源变更须重新检查。null 候选无需导出；否则请先审阅完整候选，再填写新导出目录并显式提交（Skill 目录末级名称须等于候选名）。
 

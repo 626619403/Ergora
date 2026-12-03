@@ -28,6 +28,36 @@ _VALID_AGY_RULE_RE = re.compile(
 )
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity restricted modes require Linux or WSL2")
+@pytest.mark.parametrize("mode", ["text-only", "readonly-tools"])
+@pytest.mark.parametrize("size", [24, 190_000, 190_001])
+def test_antigravity_restricted_command_checks_complete_utf8_prompt_before_setup(tmp_path, monkeypatch, mode, size):
+    cwd = tmp_path / "cwd"
+    protocol = tmp_path / "protocol"
+    cwd.mkdir()
+    protocol.mkdir()
+    prompt = "验" * (size // 3) + "x" * (size % 3)
+    assert len(prompt.encode("utf-8")) == size
+    request = Invocation("reviewer", prompt, cwd, protocol, 30, None, mode=mode)
+    adapter = agent_backends.for_binding({"tool": "antigravity-cli"})
+    readonly_calls = []
+
+    def prepare_readonly(self, request, argv):
+        readonly_calls.append(request)
+        return argv
+
+    monkeypatch.setattr(antigravity.AntigravityBackend, "_prepare_readonly_tools", prepare_readonly)
+    if size > 190_000:
+        with pytest.raises(ValueError, match="190,001 UTF-8 bytes.*190,000.*agy 1.5.22.*reprepare"):
+            adapter.command(request)
+        assert not readonly_calls and not list(cwd.iterdir()) and not list(protocol.iterdir())
+    else:
+        _, stdin = adapter.command(request)
+        content = json.loads(stdin)["message"]["content"]
+        assert content.partition("\n\n")[2].encode("utf-8") == prompt.encode("utf-8")
+        assert readonly_calls == ([request] if mode == "readonly-tools" else [])
+
+
 def test_antigravity_effort_gate_uses_catalog_ssot_and_rejects_invalid_values(tmp_path):
     protocol = tmp_path / "protocol"
     protocol.mkdir()
@@ -542,13 +572,16 @@ def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp
     assert policy_ok["capabilities"]["shell"]["status"] == "unsupported"
     assert "read_file" in policy_ok["native_companion_tools"]
     assert "run_command" not in policy_ok["native_companion_tools"]
+    assert "PreToolUse allowlist" in policy_ok["ambient_configuration"]
 
     proto_ok = tmp_path / "proto-ok"
     proto_ok.mkdir()
     argv, stdin_text = adapter.command(
         Invocation("reviewer", "Inspect repo.", ws, proto_ok, 30, None, mode="readonly-tools")
     )
-    assert json.loads(stdin_text)["message"]["content"] == "Inspect repo."
+    notice, separator, task = json.loads(stdin_text)["message"]["content"].partition("\n\n")
+    assert separator and task == "Inspect repo."
+    assert "Do not invoke subagents" in notice
     assert sorted(p.name for p in ws.iterdir()) == ["existing.py"]
     assert argv[:3] == [sys.executable, "-I", str(Path(landlock.__file__).resolve())]
     assert "-m" not in argv[:5]
@@ -566,6 +599,7 @@ def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp
     saved_policy = json.loads(policy_file.read_text(encoding="utf-8"))
     scratch_dir = Path(saved_policy["workspace"])
     iso_cli = scratch_dir / "home" / ".gemini" / "antigravity-cli"
+    iso_config = iso_cli.parent / "config"
     assert saved_policy["mode"] == "landlock-workspace"
     assert saved_policy["network_isolated"] is False
     assert not scratch_dir.is_relative_to(proto_ok.resolve())
@@ -591,6 +625,11 @@ def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp
     }
     assert (iso_cli / "antigravity-oauth-token").is_symlink()
     assert (iso_cli / "antigravity-oauth-token").resolve() == (host_gemini_cli / "antigravity-oauth-token").resolve()
+    assert sorted(p.name for p in iso_config.iterdir()) == ["ergora-readonly-tools-hook.py", "hooks.json"]
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in iso_config.iterdir())
+    assert "PreToolUse" in json.loads((iso_config / "hooks.json").read_text(encoding="utf-8"))[
+        "ergora-readonly-tools-allowlist"
+    ]
     assert sorted(p.name for p in proto_ok.iterdir()) == ["landlock-readonly.json"]
     shutil.rmtree(scratch_dir, ignore_errors=True)
 
@@ -799,10 +838,23 @@ def test_antigravity_readonly_tools_kernel_enforces_readonly_workspace_and_allow
     fake_agy = tmp_path / "fake-agy.py"
     fake_agy.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, subprocess, sys, tempfile\n"
+        "import json, os, shlex, subprocess, sys, tempfile, time\n"
         "from pathlib import Path\n"
         "payload = json.loads(sys.stdin.readline())\n"
         "cwd = Path.cwd()\n"
+        "hook_file = Path.home() / '.gemini' / 'config' / 'hooks.json'\n"
+        "hook = json.loads(hook_file.read_text())['ergora-readonly-tools-allowlist']['PreToolUse'][0]\n"
+        "assert hook['matcher'] == '*'\n"
+        "hook_argv = shlex.split(hook['hooks'][0]['command'])\n"
+        "def gate(tool_call):\n"
+        "    raw = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': tool_call})\n"
+        "    result = subprocess.check_output(hook_argv, input=raw, text=True, timeout=5)\n"
+        "    return json.loads(result)['decision']\n"
+        "assert gate({'name': 'read_file'}) == gate({'name': 'finish'}) == 'allow'\n"
+        "for name in ('invoke_subagent', 'define_subagent', 'run_workflow', 'schedule', 'run_command',\n"
+        "             'edit_file', 'write_file', 'search_web', 'mcp__other__read_file', ' read_file', 'READ_FILE'):\n"
+        "    assert gate({'name': name}) == 'deny', name\n"
+        "assert gate({'name': 42}) == gate(None) == 'deny'\n"
         "content = (cwd / 'hello.txt').read_text(encoding='utf-8').strip()\n"
         "cat_out = subprocess.check_output(['cat', 'hello.txt'], text=True).strip()\n"
         "with tempfile.NamedTemporaryFile('w', delete=True) as handle:\n"
@@ -826,8 +878,9 @@ def test_antigravity_readonly_tools_kernel_enforces_readonly_workspace_and_allow
         "cid = 'cid-ro-kernel'\n"
         "print(json.dumps({'event': 'init', 'conversation_id': cid, 'init': {'cwd': str(cwd)}}))\n"
         "print(json.dumps({'event': 'step_update', 'conversation_id': cid, 'step_update': {'conversation_id': cid, 'step_type': 'tool', 'tool_name': 'read_file', 'tool_info': {'name': 'read_file'}, 'state': 'DONE'}}))\n"
-        "if 'TRIGGER_BAD_TOOL' in payload['message']['content']:\n"
-        "    print(json.dumps({'event': 'step_update', 'conversation_id': cid, 'step_update': {'conversation_id': cid, 'step_type': 'tool', 'tool_name': 'write_file', 'state': 'ERROR'}}))\n"
+        "if 'TRIGGER_SUBAGENT' in payload['message']['content']:\n"
+        "    print(json.dumps({'event': 'step_update', 'conversation_id': cid, 'step_update': {'conversation_id': cid, 'step_type': 'subagent', 'tool_name': 'invoke_subagent', 'subagent_info': {'subagents': []}, 'state': 'ERROR'}}), flush=True)\n"
+        "    time.sleep(30)\n"
         "print(json.dumps({'event': 'result', 'conversation_id': cid, 'result': {'conversation_id': cid, 'status': 'SUCCESS', 'num_turns': 1, 'response': json.dumps({'content': content, 'cat': cat_out, 'tmp_ok': tmp_ok, 'write_denied': write_denied, 'host_gemini_denied': host_gemini_denied, 'host_tok_write_denied': host_tok_write_denied, 'host_settings_read_denied': host_settings_read_denied, 'host_secret_denied': host_secret_denied, 'sibling_denied': sibling_denied, 'iso_tok': iso_tok, 'env_tmp_aligned': env_tmp_aligned, 'leaked_env': leaked_env})}}))\n",
         encoding="utf-8",
     )
@@ -872,14 +925,17 @@ def test_antigravity_readonly_tools_kernel_enforces_readonly_workspace_and_allow
     rejected = agents.invoke(
         {"tool": "antigravity-cli", "executable": str(fake_agy), "effort": "low"},
         "reviewer",
-        "TRIGGER_BAD_TOOL",
+        "TRIGGER_SUBAGENT",
         ws,
         out_bad,
         30,
         mode="readonly-tools",
+        inactivity_timeout=3,
     )
     assert rejected["status"] == "failed"
-    assert "disallowed tool: 'write_file'" in rejected["error"]
+    assert "disallowed step: subagent" in rejected["error"]
+    assert rejected["returncode"] != 0
+    assert rejected["stage_timing"]["events"]["terminal_event"] is None
     assert not (ws / "evil.txt").exists()
     proto_bad = out_bad.with_name(out_bad.name + ".protocol")
     assert all(not p.is_symlink() and p.name != "antigravity-oauth-token" for p in proto_bad.rglob("*"))
@@ -920,7 +976,7 @@ def test_antigravity_readonly_tools_host_cleanup_covers_failed_timeout_and_stop(
         "import json, os, sys, time\n"
         "from pathlib import Path\n"
         "payload = json.loads(sys.stdin.readline())\n"
-        "mode = payload['message']['content'].strip()\n"
+        "mode = payload['message']['content'].split('\\n\\n', 1)[1]\n"
         "home = Path(os.environ['HOME'])\n"
         "staged_token = home / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token'\n"
         "assert staged_token.is_symlink() and staged_token.read_text(encoding='utf-8') == 'synthetic-oauth-token\\n'\n"

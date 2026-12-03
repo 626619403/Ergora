@@ -81,6 +81,10 @@ class AgentBackend(ABC):
         if mode not in self.invocation_modes:
             raise ValueError(f"{self.binding['tool']} does not support {mode} composition calls")
 
+    def check_prompt_size(self, mode: str, prompt_bytes: int) -> None:
+        """Check the complete compiled UTF-8 length against the selected mode's transport limit."""
+        return None
+
     def composition_policy(self, mode: str) -> dict:
         """Describe an admitted restricted mode; declaring its name is insufficient."""
         raise ValueError(f"{self.binding['tool']} has no composition capability contract for {mode}")

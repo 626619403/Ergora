@@ -31,8 +31,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-experiment-designer",
-        "version": "2.1.2",
-        "digest": "c9ac3f0d48103fa7f227b730b3a9520ed4140e459a20bd6c17caa0a013a4eeae"
+        "version": "2.1.3",
+        "digest": "67df550e025fae1edd3363bd0c7d2505f8e9f89b8637b7efc6e2dd341cd9b78a"
       },
       "role": "planner"
     },
@@ -191,5 +191,5 @@
     }
   ],
   "schema_version": 1,
-  "version": "1.1.4"
+  "version": "1.1.5"
 }

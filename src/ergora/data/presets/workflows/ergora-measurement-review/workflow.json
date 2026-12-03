@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-measurement-review",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Independently review the exact supplied optimization proposal/candidate and original measurement evidence.",
   "resources": [
     {
       "id": "ergora-measurement-review-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "539f90bfb214dad27f61984cc04b7a65a9d14024a6eccf0b28b846dd568d6392"
+      "sha256": "95bb3d78eac19a1ad5954f58d9c195266581977a3e2aed58401848ef394123cf"
     }
   ],
   "permissions": {
@@ -41,8 +41,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-measurement-reviewer",
-        "version": "2.0.3",
-        "digest": "9cdfb68c7baf5c7088d93162964a24984d77e32ead014362b205003cbf904bb0"
+        "version": "2.0.4",
+        "digest": "8f7c241fb1d2b4786f88fa40c3d3c19400d9a015d3e711b711614eb028dd5b25"
       },
       "role": "reviewer",
       "depends_on": [],

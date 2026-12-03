@@ -22,8 +22,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-optimization-inventory",
-        "version": "1.1.3",
-        "digest": "4f1ad78c96e20216ceeb4ad5e1148c8b85402d630ce1a49072a7779970abfdf9"
+        "version": "1.1.4",
+        "digest": "52cc0670bc1a99ea86ff328c0a18ff0be8aa2186d11c612c31053b8d7b89fdbb"
       }
     },
     {
@@ -37,8 +37,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-optimization-plan",
-        "version": "1.1.4",
-        "digest": "e5f0e6d1dc966d2f1c6993228dde462997b743b9ea7c3f4ff2f440ecb8f8feaf"
+        "version": "1.1.5",
+        "digest": "91c3878b12237f9cc3e4b6544bc12f7bdc185cc1d5c9c636be341eb4347419b6"
       }
     }
   ],
@@ -66,5 +66,5 @@
     }
   ],
   "schema_version": 1,
-  "version": "1.4.4"
+  "version": "1.4.5"
 }

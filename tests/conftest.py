@@ -10,6 +10,7 @@ installations) override `installation` locally at module scope while reusing
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fixtures.agents_support import (
@@ -89,6 +90,15 @@ from fixtures.workflow_support import (
     make_converter,
     make_evidence,
 )
+
+
+@pytest.fixture
+def supported_headless_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Exercise orchestration with the supported headless platform while retaining native launch gates.
+    from ergora.agents.backend_adapters import headless
+
+    if headless.sys.platform != "linux":
+        monkeypatch.setattr(headless, "sys", SimpleNamespace(platform="linux"))
 
 
 @pytest.fixture(scope="module")

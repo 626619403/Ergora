@@ -51,7 +51,7 @@ ergora run review verify-input ./reviews/candidate-01 \
 
 `verify-input` 会使用独立来源摘要重新读取完整材料，再与固定输入中的任务和 `input_digest` 核对。`manifest_digest` 保留任务中的原始选择声明；该命令不重新读取原始 manifest，也不独立认证其来源。首次 prepare 会直接检查原始 manifest 和编译后的图；共享时请提供可信的输入摘要。如果仅剩输入目录，可使用 `ergora workflow verify-input` 校验其自身完整性，而无需复核原始来源材料包。
 
-实际调用前，请先按[单叶调用](../definitions/workflows/leaf-calls.md)登记项目并配置可用后端，再运行原 `composition check-input` / `run-input`。例如，已登记项目 `demo` 可以显式选择 Codex：
+实际调用前，请先按[单叶调用](../definitions/workflows/leaf-calls.md)登记项目并配置可用后端，再运行原 `ergora workflow check-input` / `run-input`。例如，已登记项目 `demo` 可以显式选择 Codex：
 
 ```bash
 ergora workflow check-input demo ./reviews/domain-input \
@@ -133,7 +133,7 @@ ergora run review report demo ./reviews/candidate-01 \
 
 使用 `ergora workflow import ./finding-validation` 导入工作流，再通过 `ergora workflow prepare-manifest finding-validation 1.0.0 --grant ./validator-grant.json --directory ./reviews/validator-manifest` 冻结它。授权文件中填入相同的权限与限额并加上 `schema_version: 1`，从返回的 `digest` 获取 `VALIDATOR_MANIFEST_DIGEST`。
 
-使用 `composition inspect-run` 获取原始结果 SHA256 与完整的 `result.document.artifacts.response`。将选中的实例路径、运行 ID、结果 SHA256 以及从 0 开始的左闭右开 UTF-8 字节区间保存到 `finding.json` 中。对于字符位置 `start` 和 `end`，其字节偏移量分别为 `len(response[:start].encode("utf-8"))` 和 `len(response[:end].encode("utf-8"))`。
+使用 `ergora run graph leaf` 获取原始结果 SHA256 与完整的 `result.document.artifacts.response`。将选中的实例路径、运行 ID、结果 SHA256 以及从 0 开始的左闭右开 UTF-8 字节区间保存到 `finding.json` 中。对于字符位置 `start` 和 `end`，其字节偏移量分别为 `len(response[:start].encode("utf-8"))` 和 `len(response[:end].encode("utf-8"))`。
 
 ```json
 {

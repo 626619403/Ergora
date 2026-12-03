@@ -343,6 +343,45 @@ def _default_review_effort(
     return None
 
 
+def _is_fixed_antigravity_model(model: str | None) -> bool:
+    return model is not None and catalog.antigravity_model_effort_info(model) is not None
+
+
+def _validate_direct_antigravity_routing(normalized: dict[str, Any]) -> None:
+    """Validate only directly supplied Antigravity (model, effort) pairs.
+
+    Role-dependent routing_profile defaults and auto-filled GEMINI_REVIEW_DEFAULT_EFFORT
+    when review_model is omitted are left to actual-leaf workflow admission because
+    config normalization does not know which roles a workflow executes (and must remain
+    idempotent across re-normalization in start_run / save_profile).
+    """
+    backend = normalized["backend"]
+    model = normalized["model"]
+    effort = normalized["effort"]
+    review_backend = normalized["review_backend"]
+    review_model = normalized["review_model"]
+    review_effort = normalized["review_effort"]
+
+    if (backend == "antigravity-cli" or (backend is None and _is_fixed_antigravity_model(model))) and (
+        model is not None and effort is not None
+    ):
+        catalog.validate_antigravity_model_effort(model, effort)
+
+    inherit_primary = review_backend is None and backend == "antigravity-cli"
+    review_targets_agy = (
+        review_backend == "antigravity-cli"
+        or inherit_primary
+        or (review_backend is None and _is_fixed_antigravity_model(review_model))
+    )
+    if not review_targets_agy or review_effort is None:
+        return
+    if review_model is not None:
+        catalog.validate_antigravity_model_effort(review_model, review_effort)
+        return
+    if inherit_primary and model is not None and review_effort != GEMINI_REVIEW_DEFAULT_EFFORT:
+        catalog.validate_antigravity_model_effort(model, review_effort)
+
+
 def _normalize_routing(raw: Any) -> dict[str, Any]:
     if raw is None:
         return {
@@ -374,7 +413,7 @@ def _normalize_routing(raw: Any) -> dict[str, Any]:
     backend_reason = _optional_str(raw.get("backend_reason"), "routing.backend_reason", max_len=512)
     if allow_switch and backend_reason is None:
         raise ValueError("routing.allow_provider_switch requires a non-empty routing.backend_reason")
-    return {
+    normalized = {
         "backend": backend,
         "model": _optional_str(raw.get("model"), "routing.model", max_len=128),
         "effort": effort,
@@ -390,6 +429,8 @@ def _normalize_routing(raw: Any) -> dict[str, Any]:
         "allow_provider_switch": allow_switch,
         "backend_reason": backend_reason,
     }
+    _validate_direct_antigravity_routing(normalized)
+    return normalized
 
 
 def normalize_checkpoint_spec(target: str, spec: Any) -> dict[str, str]:

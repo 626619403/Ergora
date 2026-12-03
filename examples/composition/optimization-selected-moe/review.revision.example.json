@@ -67,8 +67,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-measurement-review",
-        "version": "2.0.3",
-        "digest": "fbb2840a4ea5b2603e10931cc35f8480b795f1eb538354052a66800392121ee2"
+        "version": "2.0.4",
+        "digest": "6c3cd25c53b07e854108d3d957d4e1a47632cebe25b8cbe8edab023c5597a939"
       }
     },
     {
@@ -106,5 +106,5 @@
     }
   ],
   "schema_version": 1,
-  "version": "1.3.9"
+  "version": "1.3.10"
 }

@@ -190,12 +190,6 @@ def _drive_run(ctx: ExecContext, run_id: str) -> dict[str, Any]:
     return _scheduler.drive_run(ctx, run_id, next_step_override=override)
 
 
-def _validate_readonly_leaf_permissions(leaves: list[dict[str, Any]], mode: str) -> None:
-    for leaf in leaves:
-        if leaf["readonly_safe"]:
-            agent_runs.check_restricted_permissions(leaf["permissions"], mode)
-
-
 def _build_initial_run_doc(
     run_id: str,
     config: dict[str, Any],
@@ -220,6 +214,7 @@ def _build_initial_run_doc(
         "leaves": metadata["leaves"],
         "node_states": _store.initial_node_states(metadata["leaves"]),
         "initial_context": metadata["initial_context"],
+        "admission": metadata["admission"],
         "feedback_notes": [],
         "decision_history": [],
         "round_history": [],
@@ -265,10 +260,19 @@ def start_run(
     grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
     previewed = workflow_definitions.preview(state.root, root_id, root_version, grant)
     preview_leaves = _scheduler.extract_leaves(previewed)
-    _validate_readonly_leaf_permissions(preview_leaves, config["mode"])
+    routes = _dispatch.preflight_readonly_leaves(project, previewed, preview_leaves, config)
     base_resolved_checkpoints = _checkpoints.resolve_checkpoint_map(config["checkpoints"], preview_leaves)
     effective_checkpoints = _apply_runtime_checkpoint_overrides(base_resolved_checkpoints, config, preview_leaves, opts)
-    initial_context = _store.snapshot_initial_context(config, project)
+    initial_context = _store.snapshot_initial_context(config, project, evidence_files=opts.evidence_files)
+    workspace_requested = any(
+        path == "workspace" or path.startswith("workspace/")
+        for leaf in preview_leaves if leaf["readonly_safe"]
+        for path in leaf["permissions"]["read"]
+    )
+    admission = _store.admission_report(
+        config, initial_context, routes, workspace_requested=workspace_requested,
+        route_diagnostics=_dispatch.route_admission_diagnostics(config, routes),
+    )
 
     run_id = uuid.uuid4().hex[:16]
     run_dir = _store.run_dir(state, run_id, create=True)
@@ -277,9 +281,9 @@ def start_run(
         with _store.state_lock(run_dir):
             manifest = workflow_definitions.prepare_manifest(state.root, root_id, root_version, grant, run_dir / "manifest")
             checked = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
-            leaves = _scheduler.extract_leaves(checked["composition"])
-            _validate_readonly_leaf_permissions(leaves, config["mode"])
-            resolved_checkpoints = _checkpoints.resolve_checkpoint_map(effective_checkpoints, leaves)
+            if (checked["manifest"]["preview_sha256"] != previewed["preview_sha256"]
+                    or checked["digest"] != manifest["digest"]):
+                raise ValueError("Frozen Autopilot manifest differs from the admitted preview")
             workflow_meta = {"id": root_id, "version": root_version, "preset": preset_id}
             run = _build_initial_run_doc(
                 run_id,
@@ -289,13 +293,16 @@ def start_run(
                     "project_revision": project_revision,
                     "workspace": pinned_workspace,
                     "workflow": workflow_meta,
-                    "manifest_digest": manifest["digest"],
+                    "manifest_digest": checked["digest"],
                     "preview_sha256": checked["manifest"]["preview_sha256"],
-                    "checkpoints": resolved_checkpoints,
-                    "leaves": leaves,
+                    "checkpoints": effective_checkpoints,
+                    "leaves": preview_leaves,
                     "initial_context": initial_context,
+                    "admission": admission,
                 },
             )
+            _dispatch.check_initial_prompt_capacity(run, checked["composition"])
+            _dispatch.verify_run_binding(state, run)
             _events.append_event(
                 run_dir,
                 "run_started",
@@ -305,6 +312,7 @@ def start_run(
                     "manifest_digest": manifest["digest"],
                     "mode": config["mode"],
                     "max_concurrency": config["budget"]["max_concurrency"],
+                    "diagnostics": admission["diagnostics"],
                 },
                 on_event=opts.on_event,
             )

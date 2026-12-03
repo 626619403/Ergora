@@ -98,6 +98,22 @@ def antigravity_model_effort_info(model: str) -> tuple[str, str] | None:
     return variant, tiers[-1]
 
 
+def validate_antigravity_model_effort(model: str | None, effort: str | None) -> None:
+    """Reject explicit Antigravity effort values that conflict with a fixed-effort model slug."""
+    if not isinstance(model, str) or not isinstance(effort, str):
+        return
+    clean_model = model.strip()
+    clean_effort = effort.strip()
+    if not clean_model or not clean_effort:
+        return
+    fixed = antigravity_model_effort_info(clean_model)
+    if fixed is not None and clean_effort != fixed[0]:
+        raise ValueError(
+            f"Antigravity model {clean_model!r} conflicts with --effort={clean_effort}. "
+            f"Use --effort={fixed[0]} or omit --effort."
+        )
+
+
 def _cross_provider_effort_cap(target_tool: str, model: object) -> str | None:
     """Return the cross-provider floor cap for target_tool and optional model."""
     if target_tool == "antigravity-cli":

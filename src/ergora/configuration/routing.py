@@ -48,12 +48,15 @@ def _model_catalog_entry(
     }
 
 
+_DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-neon-xhigh"
+
+
 MODEL_CATALOG: dict[str, dict[str, Any]] = {
     "codex": _model_catalog_entry(
         "codex",
         provider_family="gpt",
         supports_model=True,
-        suggested_models=["gpt-5.4", "gpt-5.3-codex", "o3"],
+        suggested_models=["gpt-6.2-sol", "gpt-5.4", "gpt-5.3-codex", "o3"],
     ),
     "claude-code": _model_catalog_entry(
         "claude-code",
@@ -65,7 +68,7 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
         "antigravity-cli",
         provider_family="gemini",
         supports_model=True,
-        suggested_models=["gemini-4-neon-xhigh", "gemini-2.5-pro", "gemini-2.5-flash"],
+        suggested_models=[_DEFAULT_ANTIGRAVITY_MODEL, "gemini-2.5-pro", "gemini-2.5-flash"],
     ),
     "deepseek-cli": _model_catalog_entry(
         "deepseek-cli",
@@ -120,9 +123,9 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         ),
         "description_zh": "调研、规划、审查与分析角色使用 antigravity-cli（Gemini），代码实现角色使用 codex（GPT）。",
         "roles": _profile_roles(
-            {"tool": "antigravity-cli", "effort": "xhigh"},
+            {"tool": "antigravity-cli", "model": _DEFAULT_ANTIGRAVITY_MODEL, "effort": "xhigh"},
             {"tool": "codex", "reasoning_effort": "max"},
-            {"tool": "antigravity-cli", "effort": "xhigh"},
+            {"tool": "antigravity-cli", "model": _DEFAULT_ANTIGRAVITY_MODEL, "effort": "xhigh"},
         ),
     },
     {
@@ -149,9 +152,9 @@ _RAW_PROFILES: tuple[dict[str, Any], ...] = (
         "description": "Assigns antigravity-cli to every specialist and implementation role.",
         "description_zh": "全部专家与实现角色统一绑定到 antigravity-cli（Gemini）。",
         "roles": _profile_roles(
-            {"tool": "antigravity-cli", "effort": "xhigh"},
-            {"tool": "antigravity-cli", "effort": "xhigh"},
-            {"tool": "antigravity-cli", "effort": "xhigh"},
+            {"tool": "antigravity-cli", "model": _DEFAULT_ANTIGRAVITY_MODEL, "effort": "xhigh"},
+            {"tool": "antigravity-cli", "model": _DEFAULT_ANTIGRAVITY_MODEL, "effort": "xhigh"},
+            {"tool": "antigravity-cli", "model": _DEFAULT_ANTIGRAVITY_MODEL, "effort": "xhigh"},
         ),
     },
     {

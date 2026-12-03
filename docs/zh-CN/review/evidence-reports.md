@@ -19,7 +19,7 @@ ergora workflow show ergora-optimization-report 1.0.1 --material
 
 ## 准备原始材料
 
-先通过原所有者读取机器可核验的证据，例如 [`composition inspect-run`](../definitions/workflows/leaf-calls.md#按精确-id-读取原组合运行) 返回的完整输入/prompt/结果、`review report --format json` 的完整覆盖观察、交接包中显式选中的完整材料，或[训练原实验与归档](../training/overview.md)。请保留原始 JSON/Markdown/日志，不要用报告替代它们；列表、摘要与有界窗口仅证明实际读取到的覆盖范围。
+先通过原所有者读取机器可核验的证据，例如 [`ergora run graph leaf`](../definitions/workflows/leaf-calls.md#按精确-id-读取原组合运行) 返回的完整输入/prompt/结果、`review report --format json` 的完整覆盖观察、交接包中显式选中的完整材料，或[训练原实验与归档](../training/overview.md)。请保留原始 JSON/Markdown/日志，不要用报告替代它们；列表、摘要与有界窗口仅证明实际读取到的覆盖范围。
 
 在 UTF-8 `report-task.md` 中写明受众、问题、报告范围、来源身份/时间以及全文或明确选段。为每项来源提供路径/URL/原 run ID、已核验 SHA256/Git OID 及核验原始字节的责任方；仅提供身份字符串时，作者须将其标注为操作员提供（字符串不能自证匹配）。将缺失附件、失败尝试、少数反对意见、未完成成员与未运行检查一并交予作者。性能与质量主张还须提供真实基线/候选、固定工作负载/配置/环境、原始数据、单位、样本/窗口以及独立正确性/质量覆盖。
 

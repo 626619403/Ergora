@@ -207,45 +207,86 @@ def open_windows_nofollow_fd(path: Path, *, share_write: bool) -> int:
             api.CloseHandle(native)
 
 
-def read_regular_bytes(path: Path, *, max_bytes: int | None = None) -> bytes:
-    """Read a bounded regular file while refusing symlinks and reparse points."""
-    descriptor, expected = _open_regular_fd(path)
-    with os.fdopen(descriptor, 'rb') as stream:
-        details = os.fstat(stream.fileno())
-        if not stat.S_ISREG(details.st_mode):
-            raise ValueError(f'Expected a regular file: {path.name}')
-        if expected is not None and (not os.path.samestat(expected, details) or is_link(path)):
-            raise ValueError(f'File identity changed during open: {path.name}')
-        if max_bytes is not None:
-            if details.st_size > max_bytes:
-                raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
-            raw = stream.read(max_bytes + 1)
-            if len(raw) > max_bytes:
-                raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
-            return raw
-        return stream.read()
-
-
-def _open_regular_fd(path: Path) -> tuple[int, os.stat_result | None]:
-    nofollow = getattr(os, 'O_NOFOLLOW', 0)
-    expected = None
-    windows = sys.platform == 'win32'
-    if windows or not nofollow:
-        expected = path.lstat()
-        if is_link(path) or not stat.S_ISREG(expected.st_mode):
-            raise ValueError(f'Expected a regular non-symlink file: {path.name}')
-    if windows:
-        # Directory-entry metadata can lack a file ID. The Win32 handle still checks the reparse tag.
-        identity = expected if expected is not None and expected.st_ino else None
-        return open_windows_nofollow_fd(path, share_write=True), identity
-    flags = os.O_RDONLY | nofollow | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+def _open_from_root(path: Path, leaf_flags: int) -> int:
+    """Open the selected file relative to pinned directory descriptors."""
+    directory_flags = getattr(os, 'O_PATH', os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(path.anchor, directory_flags)
     try:
-        descriptor = os.open(path, flags)
+        for part in path.parts[1:-1]:
+            child = os.open(part, directory_flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        return os.open(path.name, leaf_flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def read_regular_bytes(
+    path: Path, *, max_bytes: int | None = None, reject_symlink_ancestors: bool = False,
+) -> bytes:
+    """Read a bounded regular file, with optional no-follow checks on every path component."""
+    if reject_symlink_ancestors:
+        if not path.name or '..' in path.parts or (path.anchor and not path.is_absolute()):
+            raise ValueError('Expected a complete file path without traversal segments')
+        path = path.absolute()
+    descriptor, expected = _open_regular_fd(path, reject_symlink_ancestors)
+    return _read_regular_descriptor(descriptor, path, max_bytes, expected, reject_symlink_ancestors)
+
+
+def _check_fallback_path(path: Path, reject_symlink_ancestors: bool) -> None:
+    if reject_symlink_ancestors:
+        check_input_path(path, path.parent)
+    elif is_link(path):
+        raise ValueError(f'Refusing symlink or reparse point: {path.name}')
+
+
+def _open_regular_fd(path: Path, reject_symlink_ancestors: bool) -> tuple[int, os.stat_result | None]:
+    windows = sys.platform == 'win32'
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    flags = os.O_RDONLY | nofollow | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    pinned = (reject_symlink_ancestors and not windows and bool(nofollow)
+              and hasattr(os, 'O_DIRECTORY') and os.open in os.supports_dir_fd)
+    expected = None
+    if not pinned and (reject_symlink_ancestors or windows or not nofollow):
+        _check_fallback_path(path, reject_symlink_ancestors)
+        expected = path.lstat()
+        if not stat.S_ISREG(expected.st_mode):
+            raise ValueError(f'Expected a regular file: {path.name}')
+    if windows:
+        return open_windows_nofollow_fd(path, share_write=True), expected
+    try:
+        descriptor = _open_from_root(path, flags) if pinned else os.open(path, flags)
     except OSError as error:
         if error.errno == errno.ELOOP:
             raise ValueError(f'Refusing symlink path: {path.name}') from error
+        if pinned and error.errno == errno.ENOTDIR:
+            raise ValueError(f'Refusing symlink or non-directory ancestor: {path.name}') from error
         raise
     return descriptor, expected
+
+
+def _read_regular_descriptor(
+    descriptor: int, path: Path, max_bytes: int | None, expected: os.stat_result | None,
+    reject_symlink_ancestors: bool,
+) -> bytes:
+    try:
+        details = os.fstat(descriptor)
+        if not stat.S_ISREG(details.st_mode):
+            raise ValueError(f'Expected a regular file: {path.name}')
+        if expected is not None:
+            # Some Windows lstat results lack a file ID. The reparse and path checks still apply.
+            if (sys.platform != 'win32' or expected.st_ino) and not os.path.samestat(expected, details):
+                raise ValueError(f'File identity changed during open: {path.name}')
+            _check_fallback_path(path, reject_symlink_ancestors)
+        if max_bytes is not None and details.st_size > max_bytes:
+            raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
+        with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+            raw = stream.read(max_bytes + 1 if max_bytes is not None else -1)
+    finally:
+        os.close(descriptor)
+    if max_bytes is not None and len(raw) > max_bytes:
+        raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
+    return raw
 
 
 def decode_record(raw: bytes) -> dict:

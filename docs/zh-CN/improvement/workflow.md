@@ -31,7 +31,7 @@ flowchart TD
 |---|---|---|
 | Skill | [完整 Skill 候选](retrospectives.md) | 导入目录；固定同一可信套件；分别评价两侧并比较；`skill adopt` |
 | 项目记忆 | [记忆候选](retrospectives.md) | 使用完整 `memory.txt`、原始来源与原始修订号执行 `memory save` |
-| 工作流 | [完整根工作流候选](retrospectives.md) | 使用 `composition import` 导入新版本；预览原始权限；显式 freeze-manifest |
+| 工作流 | [完整根工作流候选](retrospectives.md) | 使用 `ergora workflow import` 导入新版本；预览原始权限；显式 freeze-manifest |
 
 ## 分别采用各类产出
 

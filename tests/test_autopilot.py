@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -10,16 +11,36 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fixtures.workflow_support import (
+    EXAMPLES,
+    write_bundle,
+)
+from fixtures.workflow_support import (
+    definition as workflow_definition,
+)
+from fixtures.workflow_support import (
+    leaf as workflow_leaf,
+)
+from fixtures.workflow_support import (
+    ref as workflow_ref,
+)
 
 import ergora.agents.runs as agent_runs
+import ergora.definitions.agents as agent_definitions
+import ergora.definitions.workflows as workflow_definitions
+from ergora.agents.backend_adapters import headless
 from ergora.autopilot import _dispatch, _scheduler, engine, profiles, supervisor
 from ergora.configuration import projects
-from ergora.interfaces import cli, tui
+from ergora.interfaces import autopilot_cli, cli, tui
+from ergora.runtime import landlock
 from ergora.storage.assets import canonical_sha256
 from ergora.storage.state import State
+
+pytestmark = pytest.mark.usefixtures("supported_headless_preflight")
 
 
 def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State, Path]:
@@ -31,6 +52,132 @@ def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State,
     (repo / "notes.md").write_text("Step latency baseline: 420ms.\n", encoding="utf-8")
     projects.create(state, project_id, repo)
     return state, repo
+
+
+@pytest.mark.parametrize(("review", "expected"), [
+    ({}, ("codex", "gpt-6.2-sol", "max")),
+    ({"review_backend": "antigravity-cli"}, ("antigravity-cli", None, "xhigh")),
+    ({"review_backend": "claude-code"}, ("claude-code", None, None)),
+    ({"review_backend": "antigravity-cli", "review_model": "gemini-4-neon-high", "review_effort": "high"},
+     ("antigravity-cli", "gemini-4-neon-high", "high")),
+])
+def test_review_routing_inherits_model_and_effort_only_for_same_backend(review, expected):
+    config = profiles.normalize_config({
+        "project": "demo-proj", "workflow": "training-optimization", "goal": "Review the proposal",
+        "routing": {"backend": "codex", "model": "gpt-6.2-sol", "effort": "max", **review},
+    })
+    route = _dispatch.routing_for_leaf(config["routing"], "reviewer")
+    assert tuple(route[key] for key in ("backend", "model", "effort")) == expected
+
+
+@pytest.mark.parametrize(("workflow", "budget", "sizes", "message"), [
+    ("training-flow-map", 64_000, (40_000, 40_000), r"root/map: Complete composition prompt exceeds"),
+    ("training-optimization", 250_000, (62_000, 62_000, 62_000),
+     r"root/analysis/design: Antigravity text-only compiled prompt.*190,000-byte limit"),
+])
+def test_initial_leaf_prompt_capacity_refuses_run_before_backend(tmp_path: Path, workflow, budget, sizes, message):
+    state, repo = _make_project(tmp_path)
+    names = [f"context-{index}.txt" for index in range(len(sizes))]
+    for name, size in zip(names, sizes, strict=True):
+        (repo / name).write_text("a" * size, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj", "workflow": workflow, "goal": "Map the supplied workload",
+                "budget": {"max_prompt_bytes": budget},
+                "inputs": {"context_files": names},
+            },
+            options=engine.StartOptions(auto_advance=False),
+        )
+    assert not list((state.root / "autopilot" / "runs").glob("*/run.json"))
+    assert not (state.root / "runs").exists()
+
+
+@pytest.mark.parametrize(("settings", "path", "tool", "detail"), [
+    ({"mode": "readonly-tools"}, "flow/map", "codex", "does not support readonly-tools"),
+    ({"mode": "task-mcp"}, "analysis/design", "antigravity-cli", "does not support task-mcp"),
+    ({"routing": {"review_effort": "max"}}, "measurement/review", "antigravity-cli", "conflicts with --effort=max"),
+    ({"routing": {"review_backend": "claude-code", "review_model": "claude-opus-4-6", "review_effort": "ultracode",
+                  "allow_provider_switch": True, "backend_reason": "Exercise the original reasoning floor"}},
+     "measurement/review", "claude-code", "requires effort at least xhigh"),
+])
+def test_mixed_autopilot_rejects_incompatible_leaf_before_creating_run(tmp_path, monkeypatch, settings, path, tool, detail):
+    state, _ = _make_project(tmp_path)
+    monkeypatch.setattr(agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Rejected start dispatched a leaf"))
+    with pytest.raises(ValueError, match=f"root/{path}.*{tool}.*{detail}"):
+        engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-optimization",
+                                            "goal": "Verify the mixed proposal admission", **settings})
+    assert not (state.root / "autopilot" / "runs").exists()
+    assert agent_runs.runs(state, "demo-proj") == []
+
+
+def test_mixed_autopilot_rejects_native_windows_antigravity_before_creating_run(tmp_path, monkeypatch):
+    windows_sys = sys if sys.platform == "win32" else SimpleNamespace(platform="win32")
+    monkeypatch.setattr(headless, "sys", windows_sys)
+    state, _ = _make_project(tmp_path)
+    monkeypatch.setattr(agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Rejected start dispatched a leaf"))
+    with pytest.raises(ValueError, match=r"root/analysis/design.*antigravity-cli.*native invocation requires Linux or WSL2"):
+        engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-optimization",
+                                            "goal": "Verify the native Windows route refusal"})
+    assert not (state.root / "autopilot" / "runs").exists()
+    assert agent_runs.runs(state, "demo-proj") == []
+
+
+def test_mixed_autopilot_admits_text_only_with_frozen_route_order(tmp_path):
+    state, _ = _make_project(tmp_path)
+    run = engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-optimization",
+                                              "goal": "Verify the mixed proposal admission"},
+                           options=engine.StartOptions(auto_advance=False))
+    assert run["status"] == "running"
+    assert [(row["path"], row["tool"]) for row in run["admission"]["routes"]] == [
+        ("root/flow/map", "codex"), ("root/analysis/design", "antigravity-cli"),
+        ("root/analysis/profile", "codex"), ("root/kernel/assess", "codex"),
+        ("root/measurement/review", "antigravity-cli"),
+    ]
+    assert all(row["source"] == "definition-selected" and row["mode"] == "text-only"
+               for row in run["admission"]["routes"])
+    assert engine.inspect_run(state, run["run_id"])["admission"] == run["admission"]
+    assert agent_runs.runs(state, "demo-proj") == []
+
+
+@pytest.mark.parametrize("source", ["operator-override", "routing-profile:all-gemini", "project-binding:performance-analyst"])
+def test_autopilot_preflight_reports_effective_leaf_binding(tmp_path, source):
+    state, _ = _make_project(tmp_path)
+    binding = {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"}
+    routing = {"allow_provider_switch": True, "backend_reason": "Confirm the selected route"}
+    if source == "operator-override":
+        routing.update(backend=binding["tool"], model=binding["model"], effort=binding["effort"])
+    elif source == "routing-profile:all-gemini":
+        routing.update(routing_profile="all-gemini", model=binding["model"])
+    else:
+        projects.bind_roles(state, "demo-proj", {"performance-analyst": binding}, expected_revision=1)
+        routing["use_project_bindings"] = True
+
+    run = engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-flow-map",
+                                              "goal": "Check this authorized provider switch", "routing": routing},
+                           options=engine.StartOptions(auto_advance=False))
+    assert run["admission"]["routes"] == [{"path": "root/map", "tool": binding["tool"], "model": binding["model"],
+                                          "source": source, "mode": "text-only"}]
+
+
+def test_autopilot_start_rejects_project_change_during_manifest_freeze(tmp_path, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    prepare = engine.workflow_definitions.prepare_manifest
+    events = []
+
+    def freeze_then_change_project(*args, **kwargs):
+        manifest = prepare(*args, **kwargs)
+        projects.set_correction_suggestions(state, "demo-proj", enabled=True, expected_revision=1)
+        return manifest
+
+    monkeypatch.setattr(engine.workflow_definitions, "prepare_manifest", freeze_then_change_project)
+    with pytest.raises(ValueError, match="Project revision changed"):
+        engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-flow-map",
+                                            "goal": "Verify the admitted project revision"},
+                         options=engine.StartOptions(auto_advance=False, on_event=events.append))
+    assert engine.list_runs(state, project_id="demo-proj") == []
+    assert events == []
 
 
 def _deny_session_write(*_args: Any, **_kwargs: Any) -> None:
@@ -146,9 +293,13 @@ def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(
         "  max_rounds: 3\n"
         "routing:\n"
         "  backend: codex\n"
-        "  model: primary-model\n"
-        "  review_backend: claude\n"
-        "  review_model: independent-reviewer-model\n"
+        "  model: gpt-6.2-sol\n"
+        "  effort: max\n"
+        "  review_backend: claude-code\n"
+        "  review_model: claude-opus-4-6\n"
+        "  review_effort: xhigh\n"
+        "  allow_provider_switch: true\n"
+        "  backend_reason: Test the explicitly selected independent reviewer\n"
         "inputs:\n"
         "  context_files:\n"
         "    - notes.md\n",
@@ -161,17 +312,18 @@ def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(
         calls.append(req)
         leaf = req["leaf"]
         if leaf["role"] == "reviewer":
-            assert req["routing"]["backend"] == "claude"
-            assert req["routing"]["model"] == "independent-reviewer-model"
+            assert req["routing"]["backend"] == "claude-code"
+            assert req["routing"]["model"] == "claude-opus-4-6"
             verdict = "request-changes" if req["round"] == 1 else "approve"
             summary = "Need baseline variance bars" if verdict == "request-changes" else "Verified A/B plan and metrics"
             return {"id": f"rev-r{req['round']}", "status": "succeeded", "result": {"verdict": verdict, "summary": summary}}
         assert req["routing"]["backend"] == "codex"
-        assert req["routing"]["model"] == "primary-model"
+        assert req["routing"]["model"] == "gpt-6.2-sol"
         return {
             "id": f"leaf-{leaf['short_path']}-r{req['round']}",
             "status": "succeeded",
-            "result": {"summary": f"Completed {leaf['short_path']} in round {req['round']}"},
+            "result": {"summary": f"Completed {leaf['short_path']} in round {req['round']}",
+                       "artifacts": {"response": "Custom fixture response"}},
         }
 
     run = engine.start_run(state, config_path=cfg_path, options=engine.StartOptions(leaf_runner=fake_runner))
@@ -179,6 +331,9 @@ def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(
     assert run["round"] == 2
     assert len(run["round_history"]) == 1
     assert any("Need baseline variance bars" in item["note"] for item in run["feedback_notes"])
+    review_prompt = next(req["task_text"] for req in calls if req["leaf"]["role"] == "reviewer")
+    assert "Unverified Custom Runner Response Excerpt:\nCustom fixture response" in review_prompt
+    assert "Verified Response (artifacts.response)" not in review_prompt
     assert run["acceptance_report"]["all_reviews_approved"] is True
     assert all(row["input_digest"] for row in run["acceptance_report"]["leaf_results"])
     assert any("Step latency baseline: 420ms." in call["task_text"] for call in calls)
@@ -201,6 +356,141 @@ def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(
             run["run_id"],
             "approve",
             engine.DecisionOptions(expected_decision_id=decision_id),
+        )
+
+
+def test_cli_freezes_operator_evidence_for_later_leaf_dispatch(tmp_path: Path, capsys, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    profile_config = {
+        "project": "demo-proj", "workflow": "training-optimization", "goal": "Review baseline",
+        "routing": {"backend": "codex", "model": "gpt-6.2-sol", "effort": "max", "allow_provider_switch": True,
+                    "backend_reason": "Verify evidence intake with one portable route"},
+    }
+    profiles.save_profile(state, "opt", profile_config)
+    outside = tmp_path / "private-host-location"
+    outside.mkdir()
+    handoff_file = outside / "baseline ) draft.md"
+    metrics_file = tmp_path / "baseline_draft.md"
+    baseline = "\ufeffBaseline latency −420 ms.\r\nTrailing whitespace  \r\n".encode()
+    metrics = b'{"median_ms":420}\n'
+    handoff_file.write_bytes(baseline)
+    metrics_file.write_bytes(metrics)
+    monkeypatch.chdir(tmp_path)
+
+    assert cli.main([
+        "--home", str(state.root), "workflow", "autopilot", "start", "--profile", "opt", "--no-advance",
+        "--evidence-file", str(handoff_file), "--evidence-file", str(metrics_file.relative_to(tmp_path)),
+    ]) == 0
+    run = json.loads(capsys.readouterr().out)
+    assert {row["tool"] for row in run["admission"]["routes"]} == {"codex"}
+    assert run["config"]["inputs"]["context_files"] == []
+    assert "evidence_files" not in run["config"]["inputs"]
+    assert "evidence_files" not in profiles.load_profile(state, "opt")["config"]["inputs"]
+    snapshots = run["initial_context"]["evidence_files"]
+    assert [item["name"] for item in snapshots] == ["baseline_draft.md", "baseline_draft.md"]
+    for item, original in zip(snapshots, (baseline, metrics), strict=True):
+        assert item["text"].encode("utf-8") == original
+        assert item["size"] == len(original)
+        assert item["sha256"] == hashlib.sha256(original).hexdigest()
+    assert run["admission"]["context"]["evidence_files"] == [
+        {key: row[key] for key in ("name", "sha256", "size")} for row in snapshots
+    ]
+    rendered = "\n".join(autopilot_cli.format_admission_lines(run["admission"]))
+    assert "Evidence (2):" in rendered
+    for item in snapshots:
+        assert f"{item['name']} ({item['size']} B, sha256={item['sha256'][:12]})" in rendered
+    assert all(item["code"] != "workspace_context_unavailable" for item in run["admission"]["diagnostics"])
+    assert outside.name not in json.dumps(run)
+
+    handoff_file.write_text("replacement content", encoding="utf-8")
+    metrics_file.unlink()
+    tasks = []
+
+    def fake_runner(request):
+        assert request["mode"] == "text-only"
+        tasks.append(request["task_text"].encode("utf-8"))
+        return {"status": "succeeded", "result": {"summary": "reviewed", "verdict": "approve"}}
+
+    resumed = engine.advance_run(State(state.root), run["run_id"], leaf_runner=fake_runner)
+    assert resumed["status"] == "awaiting_acceptance"
+    assert len(tasks) == len(run["leaves"])
+    for task in tasks:
+        for item, original in zip(snapshots, (baseline, metrics), strict=True):
+            marker = f"Operator Evidence ({item['name']}):\nSHA-256: {item['sha256']}\n".encode()
+            assert marker + original in task
+        assert str(outside).encode("utf-8") not in task
+        assert b"replacement content" not in task
+
+
+def test_operator_evidence_rejects_unadmitted_paths_and_shared_context_overflows(tmp_path: Path):
+    state, repo = _make_project(tmp_path)
+    config = {"project": "demo-proj", "workflow": "training-flow-map", "goal": "Review baseline"}
+    external = tmp_path / "external"
+    external.mkdir()
+    report = external / "baseline.md"
+    report.write_bytes(b"baseline\n")
+
+    def start(files: tuple[Path, ...], inputs=None):
+        return engine.start_run(
+            state, raw_config={**config, "inputs": inputs},
+            options=engine.StartOptions(auto_advance=False, evidence_files=files),
+        )
+
+    with pytest.raises(ValueError, match="ordinary relative paths"):
+        start((), {"context_files": [str(report)]})
+    with pytest.raises(ValueError, match="Unknown key.*evidence_files"):
+        start((), {"evidence_files": [str(report)]})
+    with pytest.raises(ValueError, match="traversal segments"):
+        start((external / ".." / "external" / "baseline.md",))
+    with pytest.raises(ValueError, match="regular file"):
+        start((external,))
+    with pytest.raises(ValueError, match="Combined context_files and --evidence-file"):
+        start((report,), {"context_files": ["notes.md"] * profiles.MAX_CONTEXT_FILES})
+
+    if os.name != "nt":
+        symlink = external / "leaf-link.md"
+        symlink.symlink_to(report)
+        ancestor = tmp_path / "parent-link"
+        ancestor.symlink_to(external, target_is_directory=True)
+        for path in (symlink, ancestor / report.name):
+            with pytest.raises(ValueError, match="symlink"):
+                start((path,))
+        fifo = external / "pipe"
+        os.mkfifo(fifo)
+        with pytest.raises(ValueError, match="regular file"):
+            start((fifo,))
+
+    for raw, error in ((b"\xff", "UTF-8"), (b"text\0", "NUL"), (b"x" * 65_537, "65536 byte limit")):
+        report.write_bytes(raw)
+        with pytest.raises(ValueError, match=error):
+            start((report,))
+    report.write_bytes(b"x" * 65_536)
+    for number in range(3):
+        (repo / f"repo-context-{number}.txt").write_bytes(b"x" * 65_536)
+    with pytest.raises(ValueError, match="Combined task_file, context_files and --evidence-file"):
+        start((report,), {
+            "task_file": "notes.md",
+            "context_files": [f"repo-context-{number}.txt" for number in range(3)],
+        })
+    assert engine.list_runs(state) == []
+
+
+def test_operator_evidence_counts_against_complete_leaf_prompt_limit(tmp_path: Path):
+    state, _ = _make_project(tmp_path)
+    report = tmp_path / "baseline.md"
+    report.write_bytes(b"x" * 32_768)
+
+    def unexpected_leaf(request):
+        pytest.fail(f"Over-capacity prompt reached leaf {request['leaf']['path']}")
+
+    with pytest.raises(ValueError, match="Complete composition prompt exceeds the input byte limit"):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj", "workflow": "training-flow-map", "goal": "Review baseline",
+                "budget": {"max_prompt_bytes": 32_768},
+            },
+            options=engine.StartOptions(evidence_files=(report,), leaf_runner=unexpected_leaf),
         )
 
 
@@ -947,6 +1237,67 @@ def _write_stub_cli(bin_dir: Path, name: str, body: str) -> Path:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real-subprocess verification")
+def test_native_codex_routing_diagnostic_uses_verified_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    state, _ = _make_project(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_stub_cli(
+        bin_dir, "codex",
+        "import json, sys\n"
+        "sys.stdin.read()\n"
+        "print(json.dumps({'type': 'turn.failed', 'error': {'message': 'workspace routing discovery failed'}}))\n"
+        "print('private network debug example', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+    )
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text('model_provider = "local-provider-name"\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    config_path = tmp_path / "routing.yaml"
+    config_path.write_text(
+        "project: demo-proj\nworkflow: training-flow-map\ngoal: Trace the supplied workload\n", encoding="utf-8",
+    )
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(config_path), "--stream"]) == 1
+    output = capsys.readouterr()
+    run = json.loads(output.out)
+    assert output.err.index("codex_ambient_provider_ignored") < output.err.index("leaf_dispatched")
+    assert output.err.count("codex_ambient_provider_ignored") == 1
+    assert "local-provider-name" not in output.err
+    assert run["status"] == "failed"
+    warnings = [item for item in run["admission"]["diagnostics"] if item["severity"] == "warning"]
+    assert [item["code"] for item in warnings] == ["codex_ambient_provider_ignored"]
+    assert "routing.codex_config" in warnings[0]["remediation"]
+    assert "local-provider-name" not in json.dumps(run["admission"])
+    assert "workspace routing discovery failed" in run["stop_reason"]
+    assert "routing.codex_config" in run["stop_reason"]
+    assert "private network debug example" not in run["stop_reason"]
+
+    node = run["node_states"]["root/map"]
+    target = _dispatch.LeafVerificationTarget(
+        "demo-proj", node["last_run_id"], node["last_input_digest"], "performance-analyst",
+    )
+    assert _dispatch.inspect_verified_leaf_outcome(state, target).summary == node["summary"]
+    timing = state.root / "runs" / node["last_run_id"] / "stage-timing.json"
+    timing.write_bytes(timing.read_bytes() + b"\n")
+    assert _dispatch.inspect_verified_leaf_outcome(state, target).summary == "failed"
+
+
+def test_verified_leaf_failure_keeps_the_specific_agent_error(tmp_path, monkeypatch):
+    specific = "Antigravity readonly-tools call attempted disallowed step: subagent"
+    observed = {
+        "run": {"status": "failed", "input_digest": "expected-input", "error": specific},
+        "stage_timing": {"state": "available", "available": True, "terminal_error": "startup_failed: event step_update"},
+    }
+    monkeypatch.setattr(agent_runs, "inspect_run", lambda *args: observed)
+    target = _dispatch.LeafVerificationTarget("demo-proj", "original-run", "expected-input", "reviewer")
+    outcome = _dispatch.inspect_verified_leaf_outcome(State(tmp_path), target)
+    assert outcome.status == "failed"
+    assert outcome.error == specific
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real-subprocess verification")
 def test_r4_native_subprocess_structured_result_verdict_and_evidence_propagation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -958,18 +1309,21 @@ def test_r4_native_subprocess_structured_result_verdict_and_evidence_propagation
     review_counter = tmp_path / "review-count.txt"
     review_mode_file = tmp_path / "review-mode.txt"
     review_mode_file.write_text("approve", encoding="utf-8")
+    design_response = "UPSTREAM_EVIDENCE_MARKER_42\n" + "测" * 9000 + "\nFULL_DESIGN_RESPONSE_END\n\n"
 
     _write_stub_cli(
         bin_dir,
         "codex",
         f"""import json, pathlib, sys
 prompt = sys.stdin.read()
+target = next(line.split()[2] for line in prompt.splitlines() if line.startswith("Target Leaf: "))
 with pathlib.Path({str(prompt_log)!r}).open("a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"tool": "codex", "prompt": prompt}}) + "\\n")
 out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
 result = {{
     "summary": "Controlled structured proposal summary",
-    "artifacts": {{"response": "UPSTREAM_EVIDENCE_MARKER_42: overlap reduces step latency by 12%"}},
+    "artifacts": {{"response": {{"root/flow/map": "null", "root/analysis/design": {design_response!r}}}.get(target,
+                               "Controlled evidence for " + target)}},
 }}
 out_path.write_text(json.dumps(result), encoding="utf-8")
 print(json.dumps({{"type": "turn.started"}}))
@@ -1032,8 +1386,20 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
 
     logged_prompts = [json.loads(line) for line in prompt_log.read_text(encoding="utf-8").splitlines()]
     assert len(logged_prompts) == 5
-    # Reviewer leaf must receive the real upstream response body, never a host result path
-    assert "UPSTREAM_EVIDENCE_MARKER_42" in logged_prompts[-1]["prompt"]
+    review_prompt = logged_prompts[-1]["prompt"]
+    design = run["node_states"]["root/analysis/design"]
+    assert design_response in review_prompt
+    assert (f"root/analysis/design [run={design['last_run_id']} input_sha256={design['last_input_digest']} "
+            f"result_sha256={design['output_sha256']}]" in review_prompt)
+    assert "[Response excerpt. Original length " in design["response_excerpt"]
+    assert "FULL_DESIGN_RESPONSE_END" not in design["response_excerpt"]
+    assert "result.json" not in review_prompt
+    profile_prompt = next(entry["prompt"] for entry in logged_prompts
+                          if "Target Leaf: root/analysis/profile" in entry["prompt"])
+    assert "FULL_DESIGN_RESPONSE_END" not in profile_prompt
+    assert "Structured Response Unavailable" in profile_prompt
+    assert "Verified Summary: Controlled structured proposal summary" in profile_prompt
+    assert "Verified Response (artifacts.response):\nnull" not in profile_prompt
 
     # Round-1 request-changes -> automatic round-2 retry -> approve over real subprocesses
     review_counter.unlink()
@@ -1042,6 +1408,65 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
     assert looped["status"] == "completed"
     assert looped["round"] == 2
     assert looped["acceptance_report"]["all_reviews_approved"] is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backend for original result verification")
+@pytest.mark.parametrize("fault", [
+    "result-missing", "result-tampered", "result-digest", "input-digest", "response-capacity", "prompt-capacity",
+    "backend-prompt-capacity",
+])
+def test_autopilot_blocks_unusable_upstream_before_reserving_next_attempt(tmp_path, monkeypatch, fault):
+    state, _ = _make_project(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capacity = 240_000 if fault == "backend-prompt-capacity" else profiles.DEFAULT_MAX_PROMPT_BYTES
+    response_bytes = {"response-capacity": capacity + 1, "prompt-capacity": capacity - 1024,
+                      "backend-prompt-capacity": 170_000}.get(fault, 100)
+    _write_stub_cli(bin_dir, "codex", f"""import json, pathlib, sys
+_ = sys.stdin.read()
+out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+body = "x" * {response_bytes}
+out_path.write_text(json.dumps({{"summary": "Original FlowMap summary", "artifacts": {{"response": body}}}}), encoding="utf-8")
+print(json.dumps({{"type": "turn.completed"}}))
+""")
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
+    run = engine.start_run(state, raw_config={
+        "project": "demo-proj", "workflow": "training-optimization", "goal": "Verify original upstream evidence",
+        "human_gates": ["analysis/design"], "budget": {"max_prompt_bytes": capacity},
+    })
+    assert run["status"] == "awaiting_decision"
+    producer = run["node_states"]["root/flow/map"]
+    source_id = producer["last_run_id"]
+    original = agent_runs.inspect_run(state, "demo-proj", source_id)
+    assert original["result"]["sha256"] == producer["output_sha256"]
+    run_dir = state.root / "autopilot" / "runs" / run["run_id"]
+    result = state.root / "runs" / source_id / "result.json"
+    if fault == "result-missing":
+        result.unlink()
+    elif fault == "result-tampered":
+        result.write_bytes(result.read_bytes() + b"\n")
+    elif fault in ("result-digest", "input-digest"):
+        field = "output_sha256" if fault == "result-digest" else "last_input_digest"
+        producer[field] = "0" * 64
+        engine._save_run_state(run_dir, run)
+    before_inputs = set((run_dir / "inputs").iterdir())
+    monkeypatch.setattr(agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Downstream backend dispatched"))
+    reason = {
+        "response-capacity": "exceeds its.*prompt limit",
+        "prompt-capacity": "cannot fit its complete prompt",
+        "backend-prompt-capacity": "cannot fit its complete prompt",
+    }.get(fault, "cannot verify upstream evidence")
+    with pytest.raises(ValueError, match=f"root/analysis/design.*{reason}.*root/flow/map.*Run {source_id}") as stopped:
+        engine.decide_run(state, run["run_id"], "approve", engine.DecisionOptions(
+            expected_decision_id=run["pending_decision"]["decision_id"],
+        ))
+    if fault == "backend-prompt-capacity":
+        assert "Antigravity text-only compiled prompt" in str(stopped.value)
+        assert "190,000-byte limit" in str(stopped.value)
+    after = engine.inspect_run(state, run["run_id"])
+    assert after["node_states"]["root/analysis/design"]["attempts"] == 0
+    assert after["in_flight_leaves"] == [] and set((run_dir / "inputs").iterdir()) == before_inputs
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX subprocess control & lost-parent recovery verification")
@@ -1105,6 +1530,8 @@ print(json.dumps({"structured_output": {"summary": "Approved", "decision": "appr
             "model": "gpt-6.2-sol",
             "review_backend": "claude-code",
             "review_model": "controlled-reviewer",
+            "effort": "max",
+            "review_effort": "xhigh",
             "allow_provider_switch": True,
             "backend_reason": "Controlled reviewer",
         },
@@ -1395,7 +1822,6 @@ print(json.dumps({{"type": "turn.completed"}}))
             "goal": "Lost parent verified promotion",
             "human_gates": ["analysis/design"],
             "budget": {"wall_seconds": 60, "leaf_timeout_seconds": 15, "max_rounds": 1},
-            "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
         },
         options=engine.StartOptions(auto_advance=False),
     )
@@ -1574,7 +2000,6 @@ print(json.dumps({{"type": "turn.completed"}}))
             "workflow": "training-optimization",
             "goal": "Resolved stop clears reconciliation",
             "budget": {"wall_seconds": 60, "leaf_timeout_seconds": 15, "max_rounds": 1},
-            "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
         },
         options=engine.StartOptions(auto_advance=False),
     )
@@ -1988,6 +2413,7 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
     assert final_par["node_states"]["root/kernel/assess"]["status"] == "pending"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity readonly-tools runs on Linux")
 def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1995,6 +2421,11 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
 ):
     state, repo = _make_project(tmp_path, "w6-proj")
     assert set(profiles.VALID_MODES) == {"text-only", "task-mcp", "readonly-tools"}
+    monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(True, 3, "linux", "fixture", 0, "fixture"))
+    readonly_routing = {
+        "backend": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh",
+        "allow_provider_switch": True, "backend_reason": "Select the supported read-only tools backend",
+    }
 
     expected_workspace = agent_runs.readonly_tools_workspace(state.project("w6-proj"))
 
@@ -2013,9 +2444,10 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     assert roundtripped["mode"] == "readonly-tools"
 
     # CLI --mode readonly-tools pins project_revision + workspace in state.json
-    base_yaml = tmp_path / "base.yaml"
-    base_yaml.write_text(
-        "project: w6-proj\nworkflow: training-flow-map\ngoal: CLI mode override\n",
+    base_json = tmp_path / "base.json"
+    base_json.write_text(
+        json.dumps({"project": "w6-proj", "workflow": "training-flow-map", "goal": "CLI mode override",
+                    "routing": readonly_routing}),
         encoding="utf-8",
     )
     assert cli.main([
@@ -2024,7 +2456,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
         "workflow",
         "autopilot",
         "start",
-        str(base_yaml),
+        str(base_json),
         "--mode",
         "readonly-tools",
         "--max-concurrency",
@@ -2072,6 +2504,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
             "workflow": "training-flow-map",
             "goal": "Verify run_input kwargs for readonly-tools",
             "mode": "readonly-tools",
+            "routing": readonly_routing,
         },
     )
     assert spy_run["status"] == "failed"
@@ -2089,6 +2522,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
             "workflow": "training-flow-map",
             "goal": "Detect workspace drift on resume",
             "mode": "readonly-tools",
+            "routing": readonly_routing,
         },
         options=engine.StartOptions(auto_advance=False),
     )
@@ -2140,6 +2574,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
             "workflow": "repository-governance",
             "goal": "Ensure readonly-tools never executes write leaves",
             "mode": "readonly-tools",
+            "routing": readonly_routing,
         },
         options=engine.StartOptions(auto_advance=False),
     )
@@ -2627,12 +3062,11 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     )
     rec_dir = state.root / "autopilot" / "runs" / rec_run["run_id"]
     rec_ctx = engine._ExecContext(state, rec_dir)
-    _, w1 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
-    _scheduler._execute_batch_and_commit(
-        engine._ExecContext(state, rec_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}}),
-        rec_run["run_id"],
-        w1,
+    first_ctx = engine._ExecContext(
+        state, rec_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}},
     )
+    _, w1 = _scheduler.next_batch_under_state_lock(first_ctx, rec_run["run_id"])
+    _scheduler._execute_batch_and_commit(first_ctx, rec_run["run_id"], w1)
     _, w2 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
     design_t, profile_t = w2
 
@@ -2653,11 +3087,15 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     assert mid_doc["node_states"]["root/analysis/profile"]["status"] == "pending"
 
     # Once design resolves on disk, next advance promotes design, runs profile, and completes the workflow.
+    result_sha256 = "a" * 64
+    design_input = engine.workflow_definitions.inspect_input(design_t.input_dir)
     resolved_design = {
-        "run": {"status": "succeeded", "input_digest": design_t.input_digest, "result_sha256": "sha-design"},
-        "input": {"available": True},
+        "run": {"id": design_t.agent_run_id, "status": "succeeded", "input_digest": design_t.input_digest,
+                "result_sha256": result_sha256, "role": design_t.leaf["role"], "policy": {"mode": "text-only"},
+                "project_revision": rec_run["project_revision"]},
+        "input": {"available": True, **design_input},
         "prompt": {"available": True},
-        "result": {"available": True, "sha256": "sha-design", "document": {"summary": "recovered design"}},
+        "result": {"available": True, "sha256": result_sha256, "document": {"summary": "recovered design"}},
     }
     monkeypatch.setattr(agent_runs, "inspect_run", lambda *_a, **_k: resolved_design)
     recovered = engine.advance_run(
@@ -2682,12 +3120,11 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     )
     crash_dir = state.root / "autopilot" / "runs" / crash_run["run_id"]
     crash_ctx = engine._ExecContext(state, crash_dir)
-    _, cw1 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
-    _scheduler._execute_batch_and_commit(
-        engine._ExecContext(state, crash_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}}),
-        crash_run["run_id"],
-        cw1,
+    first_ctx = engine._ExecContext(
+        state, crash_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}},
     )
+    _, cw1 = _scheduler.next_batch_under_state_lock(first_ctx, crash_run["run_id"])
+    _scheduler._execute_batch_and_commit(first_ctx, crash_run["run_id"], cw1)
     _, cw2 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
     c_design, c_profile = cw2
     with engine._state_lock(crash_dir):
@@ -2843,3 +3280,1283 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     }
     status_text = tui._terminal_status_line(tui_sess, "Running")
     assert "active=1[analysis/design(3.5s)]" in status_text
+
+
+def test_w6_d23_admission_display_cli_and_tui(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    state, _ = _make_project(tmp_path, "d23-proj")
+    base_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d23-proj",
+            "workflow": "training-optimization",
+            "goal": "Verify admission display",
+            "human_gates": ["flow/map"],
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+
+    sample_admission: dict[str, Any] = {
+        "mode": "text-only",
+        "context": {
+            "access": "frozen-prompt",
+            "task_text_provided": True,
+            "task_file": None,
+            "context_files": ["  path/a.py  ", "path/b.md"],
+            "evidence_files": [
+                {
+                    "name": "joint-score.json",
+                    "size": 571,
+                    "sha256": "4972feddba6743f6aa02021e859e051b280a1b580c9681c58ad1946fb6951f4a",
+                },
+            ],
+        },
+        "routes": [
+            {
+                "path": "flow/map",
+                "tool": "codex",
+                "source": "workflow-default",
+                "mode": "text-only",
+                "model": "gpt-6.2-sol",
+                "extra_ignored": "ok",
+            },
+            {
+                "path": "analysis/design",
+                "tool": "antigravity-cli",
+                "source": "project-binding",
+                "mode": "text-only",
+            },
+        ],
+        "diagnostics": [
+            {
+                "code": "workspace_context_unavailable",
+                "severity": "info",
+                "message": "  Workspace files are not readable in text-only mode without frozen files.  ",
+            },
+            {
+                "code": "codex_ambient_provider_ignored",
+                "severity": "warning",
+                "message": "Ambient user provider settings are not forwarded by default.",
+                "remediation": "Pass routing.codex_config to opt in explicitly.",
+            },
+        ],
+    }
+    run_with_admission = {**base_run, "admission": sample_admission}
+    legacy_run = {k: v for k, v in base_run.items() if k != "admission"}
+
+    # 1. Shared CLI admission formatter: full snapshot, separate evidence_files, empty/populated materials, truncation, ANSI guard
+    rendered = autopilot_cli.format_run_human(run_with_admission)
+    assert "Admission:" in rendered
+    assert "mode=text-only | access=frozen-prompt" in rendered
+    assert "task_text=yes | task_file=none | context_files=2 (path/a.py, path/b.md)" in rendered
+    materials_line = next(line for line in rendered.splitlines() if "Materials   :" in line)
+    assert "joint-score.json" not in materials_line
+    assert "Evidence (1):" in rendered
+    assert "joint-score.json (571 B, sha256=4972feddba67)" in rendered
+    assert "flow/map -> codex/gpt-6.2-sol (text-only, workflow-default)" in rendered
+    assert "analysis/design -> antigravity-cli (text-only, project-binding)" in rendered
+    assert "[INFO] workspace_context_unavailable: Workspace files are not readable" in rendered
+    assert "[WARNING] codex_ambient_provider_ignored: Ambient user provider settings" in rendered
+    assert "remediation: Pass routing.codex_config to opt in explicitly." in rendered
+
+    empty_ctx_lines = "\n".join(
+        autopilot_cli.format_admission_lines(
+            {
+                "mode": "readonly-tools",
+                "context": {
+                    "access": "custom-future-access",
+                    "task_text_provided": False,
+                    "task_file": "docs/task.md",
+                    "context_files": [],
+                },
+                "routes": [],
+                "diagnostics": [{"code": "fatal_check", "severity": "error", "message": "Check failed"}],
+            },
+            indent="",
+        )
+    )
+    assert "mode=readonly-tools | access=custom-future-access" in empty_ctx_lines
+    assert "task_text=no | task_file=docs/task.md | context_files=none" in empty_ctx_lines
+    assert "Evidence (" not in empty_ctx_lines
+    assert "Routes      : none" in empty_ctx_lines
+    assert "[ERROR] fatal_check: Check failed" in empty_ctx_lines
+
+    bounded = "\n".join(
+        autopilot_cli.format_admission_lines(
+            {
+                "mode": "task-mcp",
+                "context": {
+                    "access": "frozen-resources",
+                    "task_text_provided": True,
+                    "task_file": None,
+                    "context_files": [f"src/f{i}.py" for i in range(6)],
+                    "evidence_files": [
+                        {
+                            "name": f"ev-{i}.json\x1b[31m\nfake",
+                            "size": 100 + i,
+                            "sha256": f"{i:064x}",
+                        }
+                        for i in range(5)
+                    ],
+                },
+                "routes": [
+                    {"path": f"leaf/{i}", "tool": "codex", "source": "workflow-default", "mode": "task-mcp"}
+                    for i in range(5)
+                ],
+                "diagnostics": [
+                    {"code": f"diag_{i}", "severity": "info", "message": f"msg {i}\x1b[31m\nfake"}
+                    for i in range(4)
+                ],
+            },
+            indent="",
+            limits=autopilot_cli.AdmissionFormatLimits(
+                max_routes=2,
+                max_context_files=3,
+                max_evidence_files=2,
+                max_diagnostics=2,
+            ),
+        )
+    )
+    assert "+3 more" in bounded
+    assert "Evidence (5):" in bounded
+    assert "ev-0.json fake (100 B, sha256=000000000000)" in bounded
+    assert "+3 more evidence files" in bounded
+    assert "+3 more routes" in bounded
+    assert "+2 more diagnostics" in bounded
+    assert "\x1b" not in bounded
+
+    # Legacy / missing / None / malformed / degenerate admission never crashes and emits zero Admission lines
+    for bad_admission in (
+        None,
+        "invalid",
+        ["not", "dict"],
+        123,
+        {},
+        {"context": {}},
+        {"context": {"evidence_files": ["bad", {}, {"name": "   "}]}},
+    ):
+        assert autopilot_cli.format_admission_lines(bad_admission) == []
+    legacy_rendered = autopilot_cli.format_run_human(legacy_run)
+    assert "Admission:" not in legacy_rendered
+
+    # 2. CLI `start` and `status`: JSON contract preserved 100%, `--format human` renders Admission, `--stream` ndjson stays pure
+    cfg_file = tmp_path / "d23.yaml"
+    cfg_file.write_text(
+        "project: d23-proj\nworkflow: training-optimization\ngoal: CLI admission test\n",
+        encoding="utf-8",
+    )
+    current_run_ref: dict[str, Any] = {"run": run_with_admission}
+
+    def fake_start_run(st: State, *, profile_name=None, config_path=None, raw_config=None, options=None):
+        run = current_run_ref["run"]
+        if options is not None and options.on_event is not None:
+            options.on_event({"seq": 1, "timestamp": "2026-01-01T00:00:00Z", "event": "run_started",
+                              "details": {"diagnostics": run.get("admission", {}).get("diagnostics", [])}})
+        return dict(run)
+
+    monkeypatch.setattr(engine, "start_run", fake_start_run)
+    monkeypatch.setattr(engine, "inspect_run", lambda _st, _rid, **_kw: dict(current_run_ref["run"]))
+
+    # Default JSON start & status pass `run.admission` through untouched
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file)]) == 0
+    assert json.loads(capsys.readouterr().out)["admission"] == sample_admission
+
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "status", base_run["run_id"]]) == 0
+    assert json.loads(capsys.readouterr().out)["admission"] == sample_admission
+
+    # Human format for start & status (including status --events --format human)
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--format", "human"]) == 0
+    start_human = capsys.readouterr().out
+    assert "Admission:" in start_human
+    assert "Evidence (1):" in start_human
+    assert "joint-score.json (571 B, sha256=4972feddba67)" in start_human
+    assert "flow/map -> codex/gpt-6.2-sol (text-only, workflow-default)" in start_human
+    assert "remediation: Pass routing.codex_config to opt in explicitly." in start_human
+
+    assert cli.main([
+        "--home", str(state.root), "workflow", "autopilot", "status", base_run["run_id"], "--events", "--format", "human"
+    ]) == 0
+    status_human = capsys.readouterr().out
+    assert "Admission:" in status_human
+    assert "joint-score.json (571 B, sha256=4972feddba67)" in status_human
+    assert "workspace_context_unavailable" in status_human
+    assert "Events (latest seq #" in status_human
+
+    # `--stream` human emits Admission to stderr while keeping stdout clean JSON; `--stream --stream-format ndjson` keeps stderr strict NDJSON
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--stream"]) == 0
+    stream_human_cap = capsys.readouterr()
+    assert json.loads(stream_human_cap.out)["admission"] == sample_admission
+    assert "Admission:" in stream_human_cap.err and "codex_ambient_provider_ignored" in stream_human_cap.err
+    assert "Evidence (1):" in stream_human_cap.err and "joint-score.json (571 B, sha256=4972feddba67)" in stream_human_cap.err
+
+    assert cli.main([
+        "--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--stream", "--stream-format", "ndjson"
+    ]) == 0
+    stream_ndjson_cap = capsys.readouterr()
+    assert json.loads(stream_ndjson_cap.out)["admission"] == sample_admission
+    ndjson_lines = [json.loads(line) for line in stream_ndjson_cap.err.strip().splitlines()]
+    assert [entry["event"] for entry in ndjson_lines] == ["run_started"]
+    assert ndjson_lines[0]["details"]["diagnostics"] == sample_admission["diagnostics"]
+
+    # Legacy run without `admission`: `--format human` and `--stream` emit no Admission section
+    current_run_ref["run"] = legacy_run
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "status", base_run["run_id"], "--format", "human"]) == 0
+    assert "Admission:" not in capsys.readouterr().out
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--stream"]) == 0
+    legacy_stream = capsys.readouterr()
+    assert "admission" not in json.loads(legacy_stream.out)
+    assert "Admission:" not in legacy_stream.err
+
+    # 3. TUI snapshot threading + panel formatting + /autopilot status/start/panel (with and without admission)
+    events_doc = {"events": [], "latest_seq": 1}
+    snap_with = tui._snapshot_from_run_and_events(run_with_admission, events_doc)
+    assert snap_with["admission"] == sample_admission
+    panel_with = tui._format_autopilot_panel_text(snap_with)
+    assert "Admission:" in panel_with
+    assert "mode=text-only | access=frozen-prompt" in panel_with
+    assert "Evidence (1):" in panel_with
+    assert "joint-score.json (571 B, sha256=4972feddba67)" in panel_with
+    assert "flow/map -> codex/gpt-6.2-sol (text-only, workflow-default)" in panel_with
+    assert "[WARNING] codex_ambient_provider_ignored:" in panel_with
+    assert "remediation: Pass routing.codex_config to opt in explicitly." in panel_with
+    assert "\x1b" not in panel_with
+
+    snap_legacy = tui._snapshot_from_run_and_events(legacy_run, events_doc)
+    assert snap_legacy["admission"] is None
+    panel_legacy = tui._format_autopilot_panel_text(snap_legacy)
+    assert "Admission:" not in panel_legacy
+
+    # Hand-crafted snapshot missing the `admission` key altogether remains backward compatible
+    snap_missing_key = {k: v for k, v in snap_legacy.items() if k != "admission"}
+    assert tui._format_autopilot_panel_text(snap_missing_key) == panel_legacy
+
+    # Live TuiSession commands (`/autopilot panel`, `/autopilot status`, `/autopilot start`, `/status`)
+    supervisor.open_session(
+        state,
+        supervisor.OpenSessionOptions(session_id="tui-d23", run_id=base_run["run_id"]),
+    )
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="d23-proj", resume_session="tui-d23"), color=False)
+    current_run_ref["run"] = run_with_admission
+
+    assert "codex/gpt-6.2-sol" in tui_sess.handle_line("/autopilot panel").output
+    assert "workspace_context_unavailable" in tui_sess.handle_line("/autopilot status").output
+    assert "Admission:" in tui_sess.handle_line("/status").output
+
+    monkeypatch.setattr(
+        supervisor,
+        "handle_message",
+        lambda _st, _sid, _msg: {
+            "session_id": "tui-d23",
+            "intent": "start",
+            "reply": f"Started run {base_run['run_id']}",
+            "run_id": base_run["run_id"],
+        },
+    )
+    tui_start_out = tui_sess.handle_line("/autopilot start verify admission").output
+    assert "Admission:" in tui_start_out
+    assert "remediation: Pass routing.codex_config to opt in explicitly." in tui_start_out
+
+    current_run_ref["run"] = legacy_run
+    assert "Admission:" not in tui_sess.handle_line("/autopilot panel").output
+    assert "Admission:" not in tui_sess.handle_line("/autopilot start legacy").output
+
+
+def test_w6_d35_cli_failure_exit_codes_stream_error_and_codex_guidance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    from ergora.agents.backend_adapters.codex import CodexBackend
+
+    # 1. CodexBackend guidance uses live `ergora tools check` (never stale `tools doctor`)
+    guidance_text = " ".join(CodexBackend.guidance)
+    assert "ergora tools check PROJECT --probe" in guidance_text
+    assert "tools doctor" not in guidance_text
+
+    # 2. format_stream_event_line projects bounded, ANSI/control-char-sanitized error on failure/expiry events
+    long_dirty_err = "workspace routing failed\x1b[31m\r\n" + ("X" * 300) + "\x1b]52;c;ZGF0YQ==\x07"
+    failed_ev = {
+        "seq": 4,
+        "event": "leaf_failed",
+        "details": {"node": "root/flow/map", "short_node": "flow/map", "status": "failed", "error": long_dirty_err},
+    }
+    stream_line = autopilot_cli.format_stream_event_line(failed_ev)
+    assert "[#4] leaf_failed" in stream_line
+    assert "error=workspace routing failed " in stream_line
+    assert stream_line.endswith("...")
+    assert "\x1b" not in stream_line and "\n" not in stream_line and "\r" not in stream_line
+    assert len(stream_line.split("error=", 1)[1]) <= autopilot_cli._MAX_STREAM_ERROR_CHARS
+
+    expired_ev = {
+        "seq": 5,
+        "event": "run_expired",
+        "details": {"short_node": "flow/map", "reason": "Checkpoint expired\x1b[33m\ninjected"},
+    }
+    exp_line = autopilot_cli.format_stream_event_line(expired_ev)
+    assert "error=Checkpoint expired injected" in exp_line
+    assert "\x1b" not in exp_line and "\n" not in exp_line
+
+    # Non-failure events keep original formatting untouched
+    ok_ev = {"seq": 1, "event": "leaf_completed", "details": {"short_node": "flow/map", "error": "ignored"}}
+    assert "error=" not in autopilot_cli.format_stream_event_line(ok_ev)
+
+    # 3. CLI start/advance return exit code 1 on `failed`/`expired` (both json & human) while preserving stdout JSON;
+    #    status stays pure observation (exit code 0) even on `failed`/`expired`.
+    state, _ = _make_project(tmp_path, "d35-proj")
+    base_run = engine.start_run(
+        state,
+        raw_config={"project": "d35-proj", "workflow": "training-flow-map", "goal": "D35 exit code check"},
+        options=engine.StartOptions(auto_advance=False),
+    )
+    cfg_file = tmp_path / "d35.yaml"
+    cfg_file.write_text("project: d35-proj\nworkflow: training-flow-map\ngoal: D35 exit code check\n", encoding="utf-8")
+
+    active_run: dict[str, Any] = {"run": {**base_run, "status": "failed", "stop_reason": "Leaf map failed: bad routing"}}
+
+    def fake_start(st: State, *, profile_name=None, config_path=None, raw_config=None, options=None):
+        if options is not None and options.on_event is not None:
+            options.on_event(failed_ev)
+        return dict(active_run["run"])
+
+    def fake_advance(st: State, run_id: str, *, on_event=None, **_kw):
+        if on_event is not None:
+            on_event(failed_ev)
+        return dict(active_run["run"])
+
+    monkeypatch.setattr(engine, "start_run", fake_start)
+    monkeypatch.setattr(engine, "advance_run", fake_advance)
+    monkeypatch.setattr(engine, "inspect_run", lambda _st, _rid, **_kw: dict(active_run["run"]))
+
+    for terminal_status in ("failed", "expired"):
+        active_run["run"] = {**base_run, "status": terminal_status, "stop_reason": f"Terminal {terminal_status}"}
+
+        # start (default json) -> exit 1 + valid stdout JSON
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file)]) == 1
+        assert json.loads(capsys.readouterr().out)["status"] == terminal_status
+
+        # start (--format human) -> exit 1 + human text
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--format", "human"]) == 1
+        assert f"status={terminal_status}" in capsys.readouterr().out
+
+        # advance (default json & --format human) -> exit 1 + valid stdout JSON / human text
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "advance", base_run["run_id"]]) == 1
+        assert json.loads(capsys.readouterr().out)["status"] == terminal_status
+
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "advance", base_run["run_id"], "--format", "human"]) == 1
+        assert f"status={terminal_status}" in capsys.readouterr().out
+
+        # status -> pure observation, always exit 0 in both json & human formats
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "status", base_run["run_id"]]) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == terminal_status
+
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "status", base_run["run_id"], "--format", "human"]) == 0
+        assert f"status={terminal_status}" in capsys.readouterr().out
+
+    # --stream human projects sanitized error to stderr while stdout stays clean JSON; --stream-format ndjson stays strict NDJSON
+    active_run["run"] = {**base_run, "status": "failed", "stop_reason": "Leaf map failed: bad routing"}
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--stream"]) == 1
+    cap_human = capsys.readouterr()
+    assert json.loads(cap_human.out)["status"] == "failed"
+    assert "error=workspace routing failed " in cap_human.err
+    assert "\x1b" not in cap_human.err
+
+    assert cli.main([
+        "--home", str(state.root), "workflow", "autopilot", "advance", base_run["run_id"], "--stream", "--stream-format", "ndjson"
+    ]) == 1
+    cap_ndjson = capsys.readouterr()
+    assert json.loads(cap_ndjson.out)["status"] == "failed"
+    parsed_ndjson = [json.loads(line) for line in cap_ndjson.err.strip().splitlines()]
+    assert parsed_ndjson == [failed_ev]
+
+
+def _install_asymmetric_dag_workflow(
+    state: State,
+    tmp_path: Path,
+    workflow_id: str = "asymmetric-backfill-dag",
+    *,
+    slow_first: bool = False,
+) -> str:
+    agent = agent_definitions.import_bundle(state, EXAMPLES / "agents/architecture-reviewer")
+    agent_ref = workflow_ref(agent, "agent")
+    fast_a = workflow_leaf("fast-a", agent_ref)
+    fast_b = {**workflow_leaf("fast-b", agent_ref), "depends_on": ["fast-a"]}
+    slow_c = workflow_leaf("slow-c", agent_ref)
+    final_join = {**workflow_leaf("final-join", agent_ref), "depends_on": ["fast-b", "slow-c"]}
+    leaves = [slow_c, fast_a, fast_b, final_join] if slow_first else [fast_a, fast_b, slow_c, final_join]
+    doc = workflow_definition(workflow_id, leaves)
+    bundle_dir = write_bundle(tmp_path / f"{workflow_id}-bundle", doc, "Asymmetric DAG sliding-window test workflow.\n")
+    workflow_definitions.import_bundle(state, bundle_dir)
+    return workflow_id
+
+
+def _live_scheduler_threads() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.is_alive() and t.name.startswith(("ergora-leaf", "ergora-hb"))]
+
+
+def test_w6_d28_asymmetric_dag_sliding_window_backfill_and_wall_clock(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+
+    slow_c_started = threading.Event()
+    fast_b_committed = threading.Event()
+    slow_c_finished = threading.Event()
+    tick = [1000.0]
+    active_lock = threading.Lock()
+    active_count = [0]
+    max_active = [0]
+    fast_b_saw_in_flight: list[str] = []
+
+    def track_fast_b_commit(event: dict[str, Any]) -> None:
+        if event.get("event") == "leaf_completed" and event.get("details", {}).get("short_node") == "fast-b":
+            fast_b_committed.set()
+
+    def asymmetric_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        with active_lock:
+            active_count[0] += 1
+            max_active[0] = max(max_active[0], active_count[0])
+        try:
+            if short == "fast-a":
+                assert slow_c_started.wait(timeout=5.0), "fast-a and slow-c must launch concurrently"
+                tick[0] = 1001.0
+            elif short == "fast-b":
+                assert slow_c_started.is_set(), "slow-c must already be running when fast-b is backfilled"
+                assert not slow_c_finished.is_set(), "fast-b must launch before slow-c finishes"
+                live_doc = engine.inspect_run(state, req["run_id"])
+                fast_b_saw_in_flight.extend(item["short_node"] for item in live_doc["in_flight_leaves"])
+                tick[0] = 1003.0
+            elif short == "slow-c":
+                slow_c_started.set()
+                # Deterministic proof: slow-c refuses to finish until fast-b has ALREADY been backfilled, completed, and committed!
+                assert fast_b_committed.wait(timeout=5.0), "fast-b was not backfilled and committed while slow-c was in flight"
+                tick[0] = 1005.0
+                slow_c_finished.set()
+            elif short == "final-join":
+                assert fast_b_committed.is_set() and slow_c_finished.is_set()
+                tick[0] = 1006.0
+            else:
+                raise AssertionError(f"Unexpected leaf: {short}")
+            return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
+        finally:
+            with active_lock:
+                active_count[0] -= 1
+
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Prove sliding-window backfill for asymmetric DAG without wall-clock double-counting",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(
+            leaf_runner=asymmetric_runner,
+            clock=lambda: tick[0],
+            on_event=track_fast_b_commit,
+            heartbeat_interval_seconds=0,
+        ),
+    )
+
+    assert run["status"] == "completed"
+    assert run["round"] == 1
+    assert run["in_flight_leaves"] == []
+    assert run["in_flight"] is None
+    assert max_active[0] == 2
+    assert sorted(fast_b_saw_in_flight) == ["fast-b", "slow-c"]
+
+    for leaf_path in ("root/fast-a", "root/fast-b", "root/slow-c", "root/final-join"):
+        nstate = run["node_states"][leaf_path]
+        assert nstate["status"] == "completed"
+        assert nstate["attempts"] == 1
+        assert nstate["last_run_id"]
+        assert nstate["last_input_digest"]
+        assert nstate["output_sha256"]
+
+    assert run["execution_elapsed_seconds"] == 6.0
+    assert sum(run["node_states"][leaf["path"]]["elapsed_seconds"] for leaf in run["leaves"]) == 9.0
+
+    # Event journal proves fast-b was both dispatched alongside slow-c AND completed strictly before slow-c
+    events = engine.read_run_events(state, run["run_id"], after_seq=0, limit=200)["events"]
+    fast_b_dispatch = next(
+        ev for ev in events if ev["event"] == "leaf_dispatched" and ev["details"].get("short_node") == "fast-b"
+    )
+    assert sorted(fast_b_dispatch["details"]["active_leaves"]) == ["fast-b", "slow-c"]
+    done = {ev["details"]["short_node"]: ev["seq"] for ev in events if ev["event"] == "leaf_completed"}
+    final_join_dispatch = next(
+        ev["seq"] for ev in events if ev["event"] == "leaf_dispatched" and ev["details"].get("short_node") == "final-join"
+    )
+    assert done["fast-a"] < fast_b_dispatch["seq"] < done["fast-b"] < done["slow-c"] < final_join_dispatch
+    assert _live_scheduler_threads() == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backend for real D30 verification and cancellation")
+@pytest.mark.parametrize("fault", ["prompt-capacity", "response-capacity", "upstream-tampered"])
+def test_w6_d28_d30_backfill_pre_dispatch_rejection_reconciles_in_flight_leaf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    bin_dir = tmp_path / "d28-d30-bin"
+    bin_dir.mkdir()
+    capacity = 64_000
+    response_bytes = {"prompt-capacity": capacity - 512, "response-capacity": capacity + 1}.get(fault, 200)
+    slow_started_file = tmp_path / "slow-c.started"
+    slow_after_sleep_file = tmp_path / "slow-c.after_sleep"
+    phantom_spawn_file = tmp_path / "phantom.spawn"
+
+    _write_stub_cli(
+        bin_dir,
+        "codex",
+        f"""import json, pathlib, sys, time
+prompt = sys.stdin.read()
+target = next(line.split()[2] for line in prompt.splitlines() if line.startswith("Target Leaf: "))
+out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+if target == "root/slow-c":
+    pathlib.Path({str(slow_started_file)!r}).write_text("started", encoding="utf-8")
+    time.sleep(15)
+    pathlib.Path({str(slow_after_sleep_file)!r}).write_text("leaked", encoding="utf-8")
+    raise SystemExit(9)
+if target == "root/fast-a":
+    deadline = time.monotonic() + 10.0
+    while not pathlib.Path({str(slow_started_file)!r}).exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    body = "x" * {response_bytes}
+    out_path.write_text(
+        json.dumps({{"summary": "fast-a verified summary", "decision": "approve", "artifacts": {{"response": body}}}}),
+        encoding="utf-8",
+    )
+    print(json.dumps({{"type": "turn.completed"}}), flush=True)
+    raise SystemExit(0)
+pathlib.Path({str(phantom_spawn_file)!r}).write_text(target, encoding="utf-8")
+raise SystemExit(99)
+""",
+    )
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
+
+    def tamper_fast_a_on_commit(event: dict[str, Any]) -> None:
+        if fault != "upstream-tampered":
+            return
+        if event.get("event") == "leaf_completed" and event.get("details", {}).get("short_node") == "fast-a":
+            fast_a_run_id = event["details"]["agent_run_id"]
+            res_path = state.root / "runs" / fast_a_run_id / "result.json"
+            res_path.write_bytes(res_path.read_bytes() + b"\n")
+
+    t0 = time.monotonic()
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Reject backfilled leaf via D30 without leaking in-flight sibling",
+            "auto_accept": True,
+            "budget": {
+                "wall_seconds": 60,
+                "leaf_timeout_seconds": 20,
+                "max_prompt_bytes": capacity,
+                "max_concurrency": 2,
+                "max_rounds": 2,
+            },
+            "routing": {"backend": "codex", "model": "gpt-6.2-sol"},
+        },
+        options=engine.StartOptions(on_event=tamper_fast_a_on_commit, heartbeat_interval_seconds=0),
+    )
+    wall_observed = time.monotonic() - t0
+
+    assert slow_started_file.exists()
+    assert not slow_after_sleep_file.exists(), "In-flight slow-c subprocess was not terminated cleanly"
+    assert not phantom_spawn_file.exists(), "Rejected fast-b or downstream leaf must never spawn"
+
+    assert run["status"] == "failed"
+    assert run["round"] == 1
+    assert run["in_flight_leaves"] == []
+    assert run["in_flight"] is None
+
+    fast_a_state = run["node_states"]["root/fast-a"]
+    fast_b_state = run["node_states"]["root/fast-b"]
+    slow_c_state = run["node_states"]["root/slow-c"]
+    join_state = run["node_states"]["root/final-join"]
+
+    assert fast_a_state["status"] == "completed"
+    assert fast_a_state["attempts"] == 1
+    assert fast_b_state["attempts"] == 0
+    assert fast_b_state["last_run_id"] is None
+    assert fast_b_state["last_input_digest"] is None
+    assert fast_b_state["status"] == "failed"
+    assert join_state["attempts"] == 0
+    assert join_state["status"] == "pending"
+
+    # Original slow-c attempt is cleanly cancelled, committed, and auditable under agent_runs
+    assert slow_c_state["attempts"] == 1
+    assert slow_c_state["status"] == "cancelled"
+    assert slow_c_state["last_run_id"]
+    assert slow_c_state["last_input_digest"]
+    inspected_slow = agent_runs.inspect_run(state, "d28-proj", slow_c_state["last_run_id"])
+    assert inspected_slow["run"]["status"] == "cancelled"
+
+    # Zero phantom input directories created for rejected fast-b or final-join
+    run_dir = state.root / "autopilot" / "runs" / run["run_id"]
+    input_names = [child.name for child in (run_dir / "inputs").iterdir()]
+    assert len(input_names) == 2
+    assert all("fast-b" not in name and "final-join" not in name for name in input_names)
+
+    expected_reason = {
+        "prompt-capacity": "cannot fit its complete prompt",
+        "response-capacity": "prompt limit",
+        "upstream-tampered": "cannot verify upstream evidence",
+    }[fault]
+    assert "fast-b" in (run["stop_reason"] or "")
+    assert expected_reason in (run["stop_reason"] or "")
+    assert 0.0 < float(run["execution_elapsed_seconds"]) <= wall_observed + 0.5
+    assert _live_scheduler_threads() == []
+
+
+def _make_gate_runner(
+    called: list[str],
+    slow_started: threading.Event,
+    fast_a_committed: threading.Event,
+):
+    def runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        called.append(short)
+        if short == "fast-a":
+            assert slow_started.wait(timeout=5.0)
+            time.sleep(0.04)
+        elif short == "slow-c":
+            slow_started.set()
+            assert fast_a_committed.wait(timeout=5.0)
+            time.sleep(0.05)
+        return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
+
+    return runner
+
+
+def _make_node_commit_tracker(target_short: str, event_flag: threading.Event):
+    def on_event(event: dict[str, Any]) -> None:
+        if event.get("event") == "leaf_completed" and event.get("details", {}).get("short_node") == target_short:
+            event_flag.set()
+
+    return on_event
+
+
+def _wait_until_stopped(stop_fn, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if stop_fn():
+            return True
+        time.sleep(0.015)
+    return False
+
+
+def test_w6_d28_sliding_window_before_checkpoint_on_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    slow_started = threading.Event()
+    fast_a_committed = threading.Event()
+    called: list[str] = []
+    runner = _make_gate_runner(called, slow_started, fast_a_committed)
+
+    paused = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Respect before checkpoint on backfilled successor",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+            "checkpoints": {"fast-b": {"mode": "human", "when": "before"}},
+        },
+        options=engine.StartOptions(
+            leaf_runner=runner,
+            on_event=_make_node_commit_tracker("fast-a", fast_a_committed),
+            heartbeat_interval_seconds=0,
+        ),
+    )
+    assert paused["status"] == "awaiting_decision"
+    assert paused["round"] == 1
+    assert paused["pending_decision"]["short_node"] == "fast-b"
+    assert paused["pending_decision"]["phase"] == "before"
+    assert paused["in_flight_leaves"] == []
+    assert paused["node_states"]["root/fast-a"]["status"] == "completed"
+    assert paused["node_states"]["root/slow-c"]["status"] == "completed"
+    assert paused["node_states"]["root/fast-b"]["attempts"] == 0
+    assert "fast-b" not in called
+    resumed = engine.decide_run(
+        state,
+        paused["run_id"],
+        "approve",
+        engine.DecisionOptions(
+            expected_decision_id=paused["pending_decision"]["decision_id"],
+            leaf_runner=runner,
+            heartbeat_interval_seconds=0,
+        ),
+    )
+    assert resumed["status"] == "completed"
+    assert all(resumed["node_states"][leaf["path"]]["attempts"] == 1 for leaf in resumed["leaves"])
+    assert _live_scheduler_threads() == []
+
+
+def test_w6_d28_sliding_window_after_checkpoint_blocks_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    slow_started = threading.Event()
+    fast_a_committed = threading.Event()
+    called: list[str] = []
+    runner = _make_gate_runner(called, slow_started, fast_a_committed)
+
+    paused = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Respect after checkpoint on fast branch before backfilling successor",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+            "checkpoints": {"fast-a": {"mode": "human", "when": "after"}},
+        },
+        options=engine.StartOptions(
+            leaf_runner=runner,
+            on_event=_make_node_commit_tracker("fast-a", fast_a_committed),
+            heartbeat_interval_seconds=0,
+        ),
+    )
+    assert paused["status"] == "awaiting_decision"
+    assert paused["round"] == 1
+    assert paused["pending_decision"]["short_node"] == "fast-a"
+    assert paused["pending_decision"]["phase"] == "after"
+    assert paused["in_flight_leaves"] == []
+    assert paused["node_states"]["root/slow-c"]["status"] == "completed"
+    assert paused["node_states"]["root/fast-b"]["attempts"] == 0
+    assert "fast-b" not in called
+    resumed = engine.decide_run(
+        state,
+        paused["run_id"],
+        "approve",
+        engine.DecisionOptions(
+            expected_decision_id=paused["pending_decision"]["decision_id"],
+            leaf_runner=runner,
+            heartbeat_interval_seconds=0,
+        ),
+    )
+    assert resumed["status"] == "completed"
+    assert all(resumed["node_states"][leaf["path"]]["attempts"] == 1 for leaf in resumed["leaves"])
+    assert _live_scheduler_threads() == []
+
+
+def test_w6_d28_sliding_window_live_stop_mid_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    slow_started = threading.Event()
+    backfill_active = threading.Event()
+    cancelled: list[str] = []
+    cancel_lock = threading.Lock()
+
+    def stop_mid_backfill_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "fast-a":
+            assert slow_started.wait(timeout=5.0)
+            return {"status": "succeeded", "result": {"summary": "fast-a done", "verdict": "approve"}}
+        if short not in ("slow-c", "fast-b"):
+            raise AssertionError(f"Unexpected downstream leaf after STOP: {short}")
+        (slow_started if short == "slow-c" else backfill_active).set()
+        if _wait_until_stopped(req["stop_requested"]):
+            with cancel_lock:
+                cancelled.append(short)
+            return {"status": "cancelled", "error": f"stopped {short}"}
+        return {"status": "succeeded", "result": {"summary": "unexpected finish"}}
+
+    stop_init = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Live STOP while backfilled leaf and slow sibling are both active",
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 2},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    t_stop = threading.Thread(
+        target=engine.advance_run,
+        args=(state, stop_init["run_id"]),
+        kwargs={"leaf_runner": stop_mid_backfill_runner},
+        daemon=True,
+    )
+    t_stop.start()
+    assert backfill_active.wait(timeout=5.0)
+    live_mid = engine.inspect_run(state, stop_init["run_id"])
+    assert sorted(item["short_node"] for item in live_mid["in_flight_leaves"]) == ["fast-b", "slow-c"]
+    stop_ack = engine.stop_run(state, stop_init["run_id"], reason="Operator halted mid-backfill")
+    assert stop_ack["status"] == "stopping"
+    t_stop.join(timeout=5.0)
+    assert not t_stop.is_alive()
+    assert sorted(cancelled) == ["fast-b", "slow-c"]
+    stopped_final = engine.inspect_run(state, stop_init["run_id"])
+    assert stopped_final["status"] == "stopped"
+    assert stopped_final["stop_reason"] == "Operator halted mid-backfill"
+    assert stopped_final["round"] == 1
+    assert stopped_final["in_flight_leaves"] == []
+    assert stopped_final["node_states"]["root/fast-a"]["status"] == "completed"
+    assert stopped_final["node_states"]["root/final-join"]["attempts"] == 0
+    assert _live_scheduler_threads() == []
+
+
+def test_w6_d28_sliding_window_wall_budget_exhaustion_during_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    tick = [1000.0]
+    slow_started = threading.Event()
+
+    def budget_exhaust_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "fast-a":
+            assert slow_started.wait(timeout=5.0)
+            tick[0] = 1009.5
+            return {"status": "succeeded", "result": {"summary": "fast-a done", "verdict": "approve"}}
+        if short == "slow-c":
+            slow_started.set()
+            if _wait_until_stopped(req["stop_requested"]):
+                return {"status": "cancelled", "error": "cancelled on budget exhaustion"}
+            return {"status": "succeeded", "result": {"summary": "should have cancelled"}}
+        raise AssertionError(f"Leaf {short} must not start after wall_seconds exhaustion")
+
+    budget_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Exhaust wall_seconds during backfill",
+            "budget": {"wall_seconds": 10, "max_concurrency": 2, "max_rounds": 2},
+        },
+        options=engine.StartOptions(
+            leaf_runner=budget_exhaust_runner,
+            clock=lambda: tick[0],
+            heartbeat_interval_seconds=0,
+        ),
+    )
+    assert budget_run["status"] == "failed"
+    assert budget_run["round"] == 1
+    assert "budget_exhausted" in (budget_run["stop_reason"] or "")
+    assert budget_run["in_flight_leaves"] == []
+    assert budget_run["node_states"]["root/fast-b"]["attempts"] == 0
+    assert budget_run["node_states"]["root/slow-c"]["status"] == "cancelled"
+    assert budget_run["execution_elapsed_seconds"] == 9.5
+    assert _live_scheduler_threads() == []
+
+
+def test_w6_d28_sliding_window_round_transition_request_changes(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    round_events = {1: (threading.Event(), threading.Event()), 2: (threading.Event(), threading.Event())}
+
+    def multi_round_runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        rnd = int(req["round"])
+        slow_ev, fast_b_ev = round_events[rnd]
+        if short == "fast-a":
+            assert slow_ev.wait(timeout=5.0)
+        elif short == "fast-b":
+            fast_b_ev.set()
+        elif short == "slow-c":
+            slow_ev.set()
+            assert fast_b_ev.wait(timeout=5.0)
+        elif short == "final-join":
+            verdict = "request-changes" if rnd == 1 else "approve"
+            return {"status": "succeeded", "result": {"summary": f"round {rnd} {verdict}", "verdict": verdict}}
+        return {"status": "succeeded", "result": {"summary": f"r{rnd}:{short}", "verdict": "approve"}}
+
+    loop_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Clean round transition after sliding-window backfill",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 2},
+        },
+        options=engine.StartOptions(leaf_runner=multi_round_runner, heartbeat_interval_seconds=0),
+    )
+    assert loop_run["status"] == "completed"
+    assert loop_run["round"] == 2
+    assert len(loop_run["round_history"]) == 1
+    assert loop_run["in_flight_leaves"] == []
+    assert all(loop_run["node_states"][leaf["path"]]["attempts"] == 2 for leaf in loop_run["leaves"])
+    assert _live_scheduler_threads() == []
+
+
+def test_w6_d28_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    tick = [1000.0]
+    slow_started = threading.Event()
+    observed_fast_b: list[dict[str, Any]] = []
+    original_prepare = _dispatch.workflow_definitions.prepare_input_from_manifest
+
+    def slow_prepare(manifest_dir: Path, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = original_prepare(manifest_dir, path, *args, **kwargs)
+        if path == "root/fast-b":
+            tick[0] = 1011.0
+        return result
+
+    def runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "fast-a":
+            assert slow_started.wait(timeout=5.0)
+            tick[0] = 1004.0
+            return {"status": "succeeded", "result": {"summary": "fast-a done", "verdict": "approve"}}
+        if short == "slow-c":
+            slow_started.set()
+            if _wait_until_stopped(req["stop_requested"]):
+                return {"status": "cancelled", "error": "cancelled on post-prepare budget exhaustion"}
+            return {"status": "succeeded", "result": {"summary": "slow-c settled", "verdict": "approve"}}
+        if short == "fast-b":
+            observed_fast_b.append({"hard_timeout_seconds": req["hard_timeout_seconds"]})
+        raise AssertionError(f"Unexpected leaf launch after wall deadline crossed: {short}")
+
+    monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", slow_prepare)
+    result = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Reject backfill when input preparation crosses wall_seconds deadline",
+            "budget": {"wall_seconds": 10, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(
+            leaf_runner=runner,
+            clock=lambda: tick[0],
+            heartbeat_interval_seconds=0,
+        ),
+    )
+
+    assert observed_fast_b == []
+    assert result["status"] == "failed"
+    assert "budget_exhausted" in (result["stop_reason"] or "")
+    assert result["in_flight_leaves"] == []
+    assert result["execution_elapsed_seconds"] == 11.0
+    fast_b_state = result["node_states"]["root/fast-b"]
+    assert fast_b_state["attempts"] == 0
+    assert fast_b_state["last_run_id"] is None
+    assert fast_b_state["timeout_reason"] == "wall_timeout"
+    assert result["node_states"]["root/slow-c"]["status"] == "cancelled"
+    run_dir = state.root / "autopilot" / "runs" / result["run_id"]
+    input_names = [child.name for child in (run_dir / "inputs").iterdir()]
+    assert len(input_names) == 2
+    assert all("fast-b" not in name for name in input_names)
+    assert _live_scheduler_threads() == []
+
+
+@pytest.mark.parametrize(("dispatch_at", "expected_timeout"), [(8, 2), (9, 1), (11, None)])
+def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dispatch_at: int,
+    expected_timeout: int | None,
+):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    tick = [1000.0]
+    slow_started = threading.Event()
+    fast_b_launched = threading.Event()
+    observed_timeouts: list[tuple[float, int | None]] = []
+    original_prepare = _dispatch.workflow_definitions.prepare_input_from_manifest
+
+    def prepare_consuming_4s(manifest_dir: Path, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = original_prepare(manifest_dir, path, *args, **kwargs)
+        if path == "root/fast-b":
+            tick[0] = 1008.0
+        return result
+
+    def observe_reservation(entry: dict[str, Any]) -> None:
+        if entry["event"] == "leaf_dispatched" and entry["details"].get("node") == "root/fast-b":
+            tick[0] = 1000.0 + dispatch_at
+
+    def runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        if short == "fast-a":
+            assert slow_started.wait(timeout=20)
+            tick[0] = 1004.0
+        elif short == "fast-b":
+            observed_timeouts.append((req["hard_timeout_seconds"], req["timeout"]))
+            fast_b_launched.set()
+        elif short == "slow-c":
+            slow_started.set()
+            observe_until = time.monotonic() + 20
+            while not fast_b_launched.wait(timeout=0.02):
+                if req["stop_requested"]():
+                    return {"status": "cancelled", "error": "stopped after the original sibling timed out"}
+                assert time.monotonic() < observe_until
+        return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
+
+    monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", prepare_consuming_4s)
+    result = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Clamp backfilled leaf hard_timeout_seconds to post-prepare live remaining wall time",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 10, "leaf_timeout_seconds": 10, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(
+            leaf_runner=runner,
+            clock=lambda: tick[0],
+            heartbeat_interval_seconds=0,
+            on_event=observe_reservation,
+        ),
+    )
+
+    assert result["node_states"]["root/fast-b"]["attempts"] == 1
+    if expected_timeout is None:
+        assert result["status"] == "failed"
+        assert result["node_states"]["root/fast-b"]["timeout_reason"] == "wall_timeout"
+        assert "exhausted before leaf launch" in result["stop_reason"]
+        assert observed_timeouts == []
+    else:
+        assert result["status"] == "completed"
+        assert observed_timeouts == [(float(expected_timeout), expected_timeout)]
+    assert _live_scheduler_threads() == []
+
+
+def _make_dynamic_after_runner(
+    events: dict[str, threading.Event],
+    r2_fast_b_called: list[bool],
+):
+    def runner(req: dict[str, Any]) -> dict[str, Any]:
+        short = req["leaf"]["short_path"]
+        rnd = int(req["round"])
+        if rnd == 1:
+            if short == "fast-a":
+                assert events["r1_slow_started"].wait(timeout=5.0)
+            elif short in ("fast-b", "slow-c"):
+                events["r1_fast_b_started" if short == "fast-b" else "r1_slow_started"].set()
+                assert events["checkpoint_applied"].wait(timeout=5.0)
+            elif short == "final-join":
+                return {"status": "succeeded", "result": {"summary": "r1 revise", "verdict": "request-changes"}}
+            return {"status": "succeeded", "result": {"summary": f"r1:{short}", "verdict": "approve"}}
+        if short == "fast-a":
+            assert events["r2_slow_started"].wait(timeout=5.0)
+        elif short == "slow-c":
+            events["r2_slow_started"].set()
+            assert events["r2_fast_a_committed"].wait(timeout=5.0)
+        elif short == "fast-b":
+            r2_fast_b_called[0] = True
+        return {"status": "succeeded", "result": {"summary": f"r2:{short}", "verdict": "approve"}}
+
+    return runner
+
+
+@pytest.mark.parametrize("slow_first", [False, True])
+def test_w6_d28_dynamic_after_checkpoint_on_consumed_producer_applies_next_round(
+    tmp_path: Path,
+    slow_first: bool,
+):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(
+        state,
+        tmp_path,
+        workflow_id=f"asymmetric-dyn-after-{'slow-first' if slow_first else 'fast-first'}",
+        slow_first=slow_first,
+    )
+    events = {
+        "r1_slow_started": threading.Event(),
+        "r1_fast_b_started": threading.Event(),
+        "checkpoint_applied": threading.Event(),
+        "r2_slow_started": threading.Event(),
+        "r2_fast_a_committed": threading.Event(),
+    }
+    r2_fast_b_called = [False]
+    runner = _make_dynamic_after_runner(events, r2_fast_b_called)
+
+    def on_event(event: dict[str, Any]) -> None:
+        details = event.get("details", {})
+        if (
+            event.get("event") == "leaf_completed"
+            and details.get("short_node") == "fast-a"
+            and details.get("round") == 2
+        ):
+            events["r2_fast_a_committed"].set()
+
+    init_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Dynamic after checkpoint on consumed producer applies only to next round",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 2},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    box: dict[str, Any] = {}
+
+    def drive() -> None:
+        box["result"] = engine.advance_run(state, init_run["run_id"], leaf_runner=runner, on_event=on_event)
+
+    driver = threading.Thread(target=drive, daemon=True)
+    driver.start()
+    assert events["r1_fast_b_started"].wait(timeout=5.0)
+    updated = engine.set_checkpoint(
+        state,
+        init_run["run_id"],
+        "fast-a",
+        mode="human",
+        options=engine.CheckpointOptions(when="after"),
+    )
+    assert updated["checkpoint_changes"][-1]["applies_to"] == "next_round"
+    events["checkpoint_applied"].set()
+    driver.join(timeout=10.0)
+    assert not driver.is_alive()
+
+    paused_r2 = box["result"]
+    assert paused_r2["status"] == "awaiting_decision"
+    assert paused_r2["round"] == 2
+    assert len(paused_r2["round_history"]) == 1
+    assert paused_r2["pending_decision"]["short_node"] == "fast-a"
+    assert paused_r2["pending_decision"]["phase"] == "after"
+    assert r2_fast_b_called[0] is False
+    assert paused_r2["node_states"]["root/fast-b"]["attempts"] == 1
+    assert paused_r2["node_states"]["root/slow-c"]["status"] == "completed"
+
+    final_run = engine.decide_run(
+        state,
+        paused_r2["run_id"],
+        "approve",
+        engine.DecisionOptions(
+            expected_decision_id=paused_r2["pending_decision"]["decision_id"],
+            leaf_runner=runner,
+            heartbeat_interval_seconds=0,
+        ),
+    )
+    assert final_run["status"] == "completed"
+    assert final_run["round"] == 2
+    assert r2_fast_b_called[0] is True
+    assert all(final_run["node_states"][leaf["path"]]["attempts"] == 2 for leaf in final_run["leaves"])
+    assert _live_scheduler_threads() == []
+
+
+def test_w6_d28_prepare_phase2_exception_cleans_up_staged_input_dirs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    init_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Clean up staged input directories if Phase-2 preparation fails midway",
+            "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    run_dir, run = engine._load_run_state(state, init_run["run_id"])
+    ctx = engine._ExecContext(state, run_dir)
+    initial_leaves = [leaf for leaf in run["leaves"] if leaf["short_path"] in ("fast-a", "slow-c")]
+    original_prepare = _dispatch.workflow_definitions.prepare_input_from_manifest
+    call_count = [0]
+
+    def fail_on_second(manifest_dir: Path, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        call_count[0] += 1
+        if call_count[0] == 1:
+            return original_prepare(manifest_dir, path, *args, **kwargs)
+        raise OSError("Simulated Phase-2 disk error")
+
+    monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", fail_on_second)
+    with pytest.raises(OSError, match="Simulated Phase-2 disk error"):
+        _dispatch.prepare_tickets_locked(ctx, run, initial_leaves)
+
+    inputs_dir = run_dir / "inputs"
+    assert not inputs_dir.exists() or list(inputs_dir.iterdir()) == []
+    assert run["input_seq"] == 0
+    assert all(run["node_states"][leaf["path"]]["attempts"] == 0 for leaf in initial_leaves)
+    assert all(run["node_states"][leaf["path"]]["status"] == "pending" for leaf in initial_leaves)
+
+
+def test_w6_d28_d30_backfill_rejection_preserves_in_flight_needs_reconciliation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state, _ = _make_project(tmp_path, "d28-proj")
+    workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
+    slow_started = threading.Event()
+    captured: dict[str, dict[str, Any]] = {}
+    cap_lock = threading.Lock()
+    result_sha = "b" * 64
+    capacity = 64_000
+
+    def fake_run_input(_state: State, _project: str, input_dir: Path, **kwargs: Any) -> dict[str, Any]:
+        inspected_in = workflow_definitions.inspect_input(input_dir)
+        instance = str(inspected_in["request"]["instance"])
+        with cap_lock:
+            captured[kwargs["run_id"]] = {"instance": instance, "input": inspected_in}
+        if instance == "root/fast-a":
+            assert slow_started.wait(timeout=5.0)
+            return {"status": "succeeded"}
+        if instance == "root/slow-c":
+            slow_started.set()
+            assert _wait_until_stopped(kwargs["stop_requested"])
+            return {"status": "unknown", "error": "indeterminate slow-c attempt"}
+        raise AssertionError(f"Rejected leaf must never invoke backend: {instance}")
+
+    def fake_inspect_run(_state: State, _project: str, run_id: str) -> dict[str, Any]:
+        rec = captured[run_id]
+        run_meta = engine.inspect_run(state, init_run["run_id"])
+        return {
+            "run": {
+                "id": run_id,
+                "status": "succeeded",
+                "input_digest": rec["input"]["digest"],
+                "result_sha256": result_sha,
+                "role": "reviewer",
+                "policy": {"mode": "text-only"},
+                "project_revision": run_meta["project_revision"],
+            },
+            "input": {"available": True, **rec["input"]},
+            "prompt": {"available": True},
+            "result": {
+                "available": True,
+                "sha256": result_sha,
+                "document": {
+                    "summary": "fast-a oversized response",
+                    "decision": "approve",
+                    "artifacts": {"response": "x" * (capacity + 1)},
+                },
+            },
+        }
+
+    init_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "d28-proj",
+            "workflow": workflow_id,
+            "goal": "Preserve needs_reconciliation precedence over D30 backfill rejection",
+            "auto_accept": True,
+            "budget": {"wall_seconds": 60, "max_prompt_bytes": capacity, "max_concurrency": 2, "max_rounds": 1},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    monkeypatch.setattr(agent_runs, "run_input", fake_run_input)
+    monkeypatch.setattr(agent_runs, "inspect_run", fake_inspect_run)
+
+    settled = engine.advance_run(state, init_run["run_id"])
+    assert settled["status"] == "needs_reconciliation"
+    assert settled["reconciliation"]["node"] == "root/slow-c"
+    assert [entry["short_node"] for entry in settled["in_flight_leaves"]] == ["slow-c"]
+    assert settled["node_states"]["root/fast-a"]["status"] == "completed"
+    assert settled["node_states"]["root/fast-b"]["attempts"] == 0
+    assert settled["node_states"]["root/fast-b"]["status"] == "pending"
+    run_dir = state.root / "autopilot" / "runs" / settled["run_id"]
+    input_names = [child.name for child in (run_dir / "inputs").iterdir()]
+    assert len(input_names) == 2
+    assert all("fast-b" not in name for name in input_names)
+    assert _live_scheduler_threads() == []

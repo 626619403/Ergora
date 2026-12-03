@@ -143,6 +143,204 @@ export function effectiveCheckpointForLeaf(run, leafPath) {
   return { mode: run?.config?.default_gate || "auto", when: "before" };
 }
 
+export function admissionDiagnosticTone(severity) {
+  const level = typeof severity === "string" ? severity.trim().toLowerCase() : "";
+  if (["error", "critical", "fatal"].includes(level)) return "red";
+  if (["warning", "warn"].includes(level)) return "amber";
+  if (["ok", "passed", "success"].includes(level)) return "green";
+  return "gray";
+}
+
+function cleanText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function renderAdmissionMaterials(context) {
+  if (!context) return null;
+  const hasTaskText = typeof context.task_text_provided === "boolean";
+  const hasTaskFile = Object.prototype.hasOwnProperty.call(context, "task_file");
+  const hasContextFiles = Object.prototype.hasOwnProperty.call(context, "context_files");
+  if (!hasTaskText && !hasTaskFile && !hasContextFiles) return null;
+
+  const taskFile = cleanText(context.task_file);
+  const contextFiles = Array.isArray(context.context_files)
+    ? context.context_files.map((item) => cleanText(item)).filter(Boolean)
+    : [];
+
+  const chips = [
+    hasTaskText
+      ? badge(
+          `task_text: ${context.task_text_provided ? "yes" : "no"}`,
+          context.task_text_provided ? "green" : "gray",
+        )
+      : null,
+    hasTaskFile ? badge(taskFile ? "task_file: attached" : "task_file: none", "gray") : null,
+    hasContextFiles
+      ? badge(`context_files: ${contextFiles.length ? contextFiles.length : "none"}`, "gray")
+      : null,
+  ].filter(Boolean);
+
+  const maxListedFiles = 24;
+  const shownFiles = contextFiles.slice(0, maxListedFiles);
+  const extraFiles = contextFiles.length - shownFiles.length;
+  const detailLines = [];
+  if (taskFile) {
+    detailLines.push(`task_file: ${taskFile}`);
+  }
+  if (shownFiles.length) {
+    const fileList = extraFiles > 0 ? `${shownFiles.join(", ")}, +${extraFiles} more` : shownFiles.join(", ");
+    detailLines.push(`context_files: ${fileList}`);
+  }
+
+  return node(
+    "div",
+    { className: "autopilot-admission-materials", "data-autopilot-admission-materials": "1" },
+    chips.length ? node("div", { className: "autopilot-inline-badges" }, ...chips) : null,
+    ...detailLines.map((line) => node("div", { className: "autopilot-meta mono" }, line)),
+  );
+}
+
+function renderAdmissionEvidence(context) {
+  if (!context || !Array.isArray(context.evidence_files)) return null;
+  const items = context.evidence_files
+    .filter((item) => item && typeof item === "object" && !Array.isArray(item))
+    .map((item) => ({
+      name: cleanText(item.name),
+      size:
+        typeof item.size === "number" && Number.isInteger(item.size) && item.size >= 0
+          ? item.size
+          : null,
+      sha256: cleanText(item.sha256),
+    }))
+    .filter((item) => item.name || item.size !== null || item.sha256);
+  if (!items.length) return null;
+
+  const maxListedEvidence = 24;
+  const shown = items.slice(0, maxListedEvidence);
+  const extra = items.length - shown.length;
+  return node(
+    "div",
+    { className: "autopilot-admission-materials", "data-autopilot-admission-evidence": "1" },
+    node(
+      "div",
+      { className: "autopilot-inline-badges" },
+      badge(`evidence_files: ${items.length}`, "gray"),
+    ),
+    ...shown.map((item) => {
+      const meta = [];
+      if (item.size !== null) meta.push(`${item.size} B`);
+      if (item.sha256) meta.push(`sha256=${short(item.sha256)}`);
+      const label = meta.length ? `${item.name || "—"} (${meta.join(", ")})` : item.name || "—";
+      return node("div", { className: "autopilot-meta mono" }, label);
+    }),
+    extra > 0 ? node("div", { className: "autopilot-meta mono" }, `… +${extra} more evidence files`) : null,
+  );
+}
+
+export function renderAdmissionSection(run) {
+  const admission = run?.admission;
+  if (!admission || typeof admission !== "object" || Array.isArray(admission)) {
+    return null;
+  }
+  const mode = cleanText(admission.mode);
+  const context =
+    admission.context && typeof admission.context === "object" && !Array.isArray(admission.context)
+      ? admission.context
+      : null;
+  const access = context ? cleanText(context.access) : "";
+  const hasRoutesArray = Array.isArray(admission.routes);
+  const routes = hasRoutesArray
+    ? admission.routes.filter((item) => item && typeof item === "object" && !Array.isArray(item))
+    : [];
+  const diagnostics = Array.isArray(admission.diagnostics)
+    ? admission.diagnostics.filter((item) => item && typeof item === "object" && !Array.isArray(item))
+    : [];
+
+  const headerBadges = [
+    mode ? badge(`mode: ${mode}`, "gray") : null,
+    access ? badge(`access: ${access}`, "gray") : null,
+  ].filter(Boolean);
+
+  const materialsNode = renderAdmissionMaterials(context);
+  const evidenceNode = renderAdmissionEvidence(context);
+
+  const routesNode = routes.length
+    ? node(
+        "div",
+        { "data-autopilot-admission-routes": "1" },
+        table(
+          ["节点 / Leaf", "工具与模型 / Tool & Model", "模式 / Mode", "来源 / Source"],
+          routes.map((route) => {
+            const pathText = cleanText(route.path) || "—";
+            const toolText = cleanText(route.tool) || "—";
+            const modelText = cleanText(route.model);
+            const modeText = cleanText(route.mode) || "—";
+            const sourceText = cleanText(route.source) || "—";
+            return [
+              node("span", { className: "mono" }, pathText),
+              node("span", { className: "mono" }, modelText ? `${toolText} / ${modelText}` : toolText),
+              badge(modeText, "gray"),
+              node("span", { className: "autopilot-meta mono" }, sourceText),
+            ];
+          }),
+        ),
+      )
+    : hasRoutesArray
+      ? node("div", { className: "autopilot-meta", "data-autopilot-admission-routes": "0" }, "无可运行叶路由 / No runnable leaf routes")
+      : null;
+
+  const diagnosticsNode = diagnostics.length
+    ? node(
+        "div",
+        { className: "autopilot-admission-diagnostics", "data-autopilot-admission-diagnostics": "1" },
+        ...diagnostics.map((diag) => {
+          const severity = (cleanText(diag.severity) || "info").toLowerCase();
+          const code = cleanText(diag.code) || "diagnostic";
+          const message = cleanText(diag.message);
+          const remediation = cleanText(diag.remediation);
+          const tone = admissionDiagnosticTone(severity);
+          return node(
+            "div",
+            {
+              className: `autopilot-diagnostic-item tone-${tone}`,
+              "data-autopilot-diagnostic": code,
+              "data-severity": severity,
+            },
+            node(
+              "div",
+              { className: "autopilot-inline-badges" },
+              badge(severity, tone),
+              node("code", { className: "mono" }, code),
+            ),
+            message ? node("div", { className: "autopilot-diagnostic-message" }, message) : null,
+            remediation
+              ? node("div", { className: "autopilot-meta" }, `建议处理 / Remediation: ${remediation}`)
+              : null,
+          );
+        }),
+      )
+    : null;
+
+  if (!headerBadges.length && !materialsNode && !evidenceNode && !diagnosticsNode && !routesNode) {
+    return null;
+  }
+
+  return node(
+    "div",
+    { className: "autopilot-admission-card", "data-autopilot-admission": "1" },
+    node(
+      "div",
+      { className: "autopilot-card-head" },
+      node("strong", {}, "准入与路由回执 / Admission"),
+      headerBadges.length ? node("div", { className: "autopilot-inline-badges" }, ...headerBadges) : null,
+    ),
+    materialsNode,
+    evidenceNode,
+    diagnosticsNode,
+    routesNode,
+  );
+}
+
 function resetScopeIfNeeded() {
   const scope = app.bootstrap?.state_directory || "";
   if (viewState.scopeDir !== scope) {
@@ -1151,6 +1349,7 @@ function renderRunDetail(container, expectedScope, run) {
     metrics,
     actionControls,
     renderDecisionCard(container, expectedScope, run),
+    renderAdmissionSection(run),
     checkpointBar,
     node("h3", {}, "工作流叶子节点进度 / Leaf Progress"),
     table(

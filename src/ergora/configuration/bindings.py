@@ -30,7 +30,9 @@ def validate_agent_binding(role: str, binding: dict, *, formal: bool = False) ->
     if role not in components.CHOICES or tool not in components.CHOICES[role]:
         raise ValueError(f"Agent {tool!r} does not support role {role}; choices: {components.CHOICES.get(role, ())}")
     contracts.validate(binding, components.COMPONENTS[tool]["configuration"], f"{role} binding")
-    if tool == "deepseek-harness":
+    if tool == "antigravity-cli":
+        components.validate_antigravity_model_effort(binding.get("model"), binding.get("effort"))
+    elif tool == "deepseek-harness":
         _check_http_url(
             binding["base_url"],
             error_message="DeepSeek base_url requires HTTP(S), without credentials, query or fragment",

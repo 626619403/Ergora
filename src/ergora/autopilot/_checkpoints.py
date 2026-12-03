@@ -360,21 +360,35 @@ def checkpoint_still_gates_pending(pending: dict[str, Any], spec: dict[str, str]
     return spec["when"] in (pending["phase"], "both")
 
 
+def _completed_node_checkpoint_scope(
+    run: dict[str, Any],
+    canonical: str,
+    node_state: dict[str, Any],
+    spec: dict[str, str],
+) -> str:
+    pending = run.get("pending_decision")
+    if isinstance(pending, dict) and pending.get("node") == canonical and pending.get("phase") == "after":
+        return "current_round"
+    completed_round = int(node_state.get("completed_round") or run["round"])
+    if int(node_state.get("after_approved_round", 0)) >= completed_round:
+        return "next_round"
+    if spec["when"] in ("after", "both"):
+        cursor = int(run.get("cursor", 0))
+        leaf_idx = next((idx for idx, item in enumerate(run["leaves"]) if item["path"] == canonical), -1)
+        if leaf_idx >= cursor:
+            return "current_round"
+    return "next_round"
+
+
 def checkpoint_scope(run: dict[str, Any], canonical: str, spec: dict[str, str]) -> str:
     if canonical == profiles.FINAL_ACCEPT_GATE:
         return "current_round"
-    node_status = run["node_states"][canonical]["status"]
+    node_state = run["node_states"][canonical]
+    node_status = node_state["status"]
     if node_status == "dispatched":
         return "next_round" if spec["when"] == "before" else "current_round"
     if node_status == "completed":
-        if spec["when"] in ("after", "both"):
-            cursor = int(run.get("cursor", 0))
-            leaf_idx = next((idx for idx, item in enumerate(run["leaves"]) if item["path"] == canonical), -1)
-            if leaf_idx >= cursor:
-                return "current_round"
-        pending = run.get("pending_decision")
-        paused_after = isinstance(pending, dict) and pending.get("node") == canonical and pending.get("phase") == "after"
-        return "current_round" if paused_after else "next_round"
+        return _completed_node_checkpoint_scope(run, canonical, node_state, spec)
     return "current_round"
 
 

@@ -26,7 +26,7 @@ ergora workflow preview structure-review 1.0.0 \
   --grant ./preview-grant.json --admission ./execution.json
 ```
 
-For `standalone-graph`, use the same port values and limits intended for `run-graph`. Select both `manifest` and `manifest_digest` to check a particular frozen directory against the current preview. Optional `timeout`, `recoverable`, `pause_before_route` and `codex_config` select the corresponding graph options. The graph gate checks known backend configuration and compiles prompts whose leaf inputs are directly forwarded from the root. Producer-dependent and conditionally skipped leaves keep their execution-time admission checks. The report shows the exact static blocker and the requested backend and mode at admitted leaves. Output location, model authentication and live backend readiness belong to the actual execution path.
+For `standalone-graph`, use the same port values and limits intended for `ergora workflow run`. Select both `manifest` and `manifest_digest` to check a particular frozen directory against the current preview. Optional `timeout`, `recoverable`, `pause_before_route` and `codex_config` select the corresponding graph options. The graph gate checks known backend configuration and compiles prompts whose leaf inputs are directly forwarded from the root. Producer-dependent and conditionally skipped leaves keep their execution-time admission checks. The report shows the exact static blocker and the requested backend and mode at admitted leaves. Output location, model authentication and live backend readiness belong to the actual execution path.
 
 To preview the bounded Python fixed-review follow-up, supply `fixed_follow_up` with `branch`, `manifest`, `manifest_digest` and `inputs`. Select the original `pause_before_route` with `recoverable: true`. The preview uses the same local admission checks as `run_graph` and reports the selected branch, manifest digest, grant digest, inputs digest and output projection. Errors tied to a child instance retain the child path. Approval and the live check of the original Job remain part of executing the selected follow-up.
 
@@ -51,7 +51,7 @@ The command schedules read-only, text-only Agent leaves when their declared depe
 
 The graph coordinator records each original Agent attempt and run ID in `run.json` before launch, then checks the current stop, completed calls and result capacity again. An attempt stopped before the Agent runner starts is recorded as `not_dispatched`. One deadline covers the whole graph. By default, a failure fences new dispatch. A global cancellation or timeout also fences dispatch. On a fence, the coordinator waits for the original process owners to collect active calls. Ctrl+C requests cancellation through those owners. On Linux/WSL2, SIGTERM uses the same path.
 
-Read `run.json` in the selected directory for the original manifest, inputs, attempted Agent run IDs and named outputs. Use `composition inspect-run` to read each original leaf, including completed leaves from a failed or interrupted graph. The graph retains up to 8 MiB of complete verified leaf results and caps its final output at 8 MiB. Exceeding either limit fails the graph with the original leaf records available. `run-graph` takes an unused directory. A failed, cancelled or timed-out graph returns a nonzero exit code.
+Read `run.json` in the selected directory for the original manifest, inputs, attempted Agent run IDs and named outputs. Use `ergora run graph leaf` to read each original leaf, including completed leaves from a failed or interrupted graph. The graph retains up to 8 MiB of complete verified leaf results and caps its final output at 8 MiB. Exceeding either limit fails the graph with the original leaf records available. `ergora workflow run` takes an unused directory. A failed, cancelled or timed-out graph returns a nonzero exit code.
 
 ### Continue independent work after a declared failure
 
@@ -110,7 +110,7 @@ The command refuses an active coordinator, a terminal or explicitly stopped grap
 
 ### Decide on a recommended follow-up
 
-On Linux/WSL2, add `--pause-before-route root/choose` to the original `run-graph --recoverable` command. Use the exact instance path of one frozen `choose-agent` node. When its analyzer recommends a specialist, the graph holds that route and continues independent work under the original permissions, concurrency and deadline. After runnable work settles, it returns `awaiting_route_decision` with exit status zero. The analyzer's `none` recommendation completes the selector automatically.
+On Linux/WSL2, add `--pause-before-route root/choose` to the original `ergora workflow run --recoverable` command. Use the exact instance path of one frozen `choose-agent` node. When its analyzer recommends a specialist, the graph holds that route and continues independent work under the original permissions, concurrency and deadline. After runnable work settles, it returns `awaiting_route_decision` with exit status zero. The analyzer's `none` recommendation completes the selector automatically.
 
 Use `inspect-graph` to get `recovery.route_checkpoint.sha256` and the original recommendation. Read the analyzer by its original run ID, then record the decision in the original graph:
 
@@ -201,7 +201,7 @@ ergora workflow run PROJECT ./gated-review-manifest --manifest-digest MANIFEST_D
   --inputs ./graph-inputs.json --directory ./gated-review-run --max-prompt-bytes 1000000 --timeout 300
 ```
 
-The gate validates the original terminal proof against the exact candidate, receipt, authorized project revision, manifest, leaf and task reconstructed from the saved packet. Timeout, stop, unknown outcomes and missing or mismatched evidence block the reviewer. The graph's `proof` output records the verified receipt and fixed-results digests along with the review-input identities. The separate `result` output carries the single advisory review of the unchanged task. Inspect its saved Agent evidence with `composition inspect-run`. Check launch and recovery authority stay with the original check owner. [Observe the graph readback](#observe-an-original-graph-run)
+The gate validates the original terminal proof against the exact candidate, receipt, authorized project revision, manifest, leaf and task reconstructed from the saved packet. Timeout, stop, unknown outcomes and missing or mismatched evidence block the reviewer. The graph's `proof` output records the verified receipt and fixed-results digests along with the review-input identities. The separate `result` output carries the single advisory review of the unchanged task. Inspect its saved Agent evidence with `ergora run graph leaf`. Check launch and recovery authority stay with the original check owner. [Observe the graph readback](#observe-an-original-graph-run)
 
 #### Resume a fixed-check-gated review
 

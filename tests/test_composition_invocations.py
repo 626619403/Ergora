@@ -3767,6 +3767,38 @@ def test_command_cannot_claim_text_only_capability(prepared):
     assert agent_runs.runs(state, "demo") == []
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity restricted modes require Linux or WSL2")
+@pytest.mark.parametrize("mode", ["text-only", "readonly-tools"])
+def test_antigravity_prepared_leaf_rejects_oversize_prompt_before_creating_run(prepared, tmp_path, monkeypatch, mode):
+    from ergora.runtime import landlock
+
+    monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(
+        True, 1, "linux", "x86_64", 0x1FFF, "simulated abi v1"))
+    binding = {"tool": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh"}
+    state, _, short_input = prepared(binding=binding, permission=("read", ["workspace", "definitions"]))
+    short = workflows.inspect_input(short_input, material=True)
+    request = short["request"]
+    source = tmp_path / "large-prepared"
+    long = workflows.prepare_input(
+        state.root, request["root"]["id"], request["root"]["version"], request["instance"],
+        request["grant"], "证据".encode() * 35_000, source, 230_000,
+    )
+    size = long["request"]["prompt_bytes"]
+    assert size > 190_000
+    assert agent_runs.check_input(state, "demo", short_input, mode=mode)["binding"] == binding
+    leaf = next(instance for instance in short["composition"]["instances"] if instance["path"] == request["instance"])
+    with pytest.raises(ValueError, match=f"{size:,} UTF-8 bytes.*190,000"):
+        agent_runs.preflight_graph_leaf(leaf, None, binding=binding, mode=mode, prompt_bytes=size)
+
+    monkeypatch.setattr(processes, "run", lambda *args, **kwargs: pytest.fail("Rejected prompt must not start a process"))
+    for operation in (agent_runs.check_input, agent_runs.run_input):
+        with pytest.raises(ValueError, match=f"{size:,} UTF-8 bytes.*190,000"):
+            operation(state, "demo", source, mode=mode, input_digest=long["digest"])
+    assert agent_runs.runs(state, "demo") == []
+    assert not (state.root / "runs").exists()
+    assert workflows.inspect_input(source)["digest"] == long["digest"]
+
+
 def test_historical_input_does_not_bypass_current_admission_when_overriding_backend(prepared, monkeypatch):
     state, _, source = prepared()
     def reject(*args, **kwargs):
@@ -4373,9 +4405,9 @@ def test_freeze_rejects_unknown_required_flow_map_port(prepared):
 
     state, _, _ = prepared()
     workflows.install_preset(state, 'training-optimization')
-    original = workflows.get(state, 'ergora-training-analysis', '2.2.4')
+    original = workflows.get(state, 'ergora-training-analysis', '2.2.5')
     draft = deepcopy(original['definition'])
-    draft['version'] = '2.2.5'
+    draft['version'] = '2.2.6'
     next(node for node in draft['nodes'] if node['id'] == 'profile')['required_flow_map'] = 'misspelled'
     with pytest.raises(ValueError, match='Unknown required FlowMap input port'):
         workflows.revise(state, draft['id'], original['definition']['version'], original['digest'], draft,

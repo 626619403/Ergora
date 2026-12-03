@@ -294,7 +294,7 @@ def _codex_routing_guidance(
 
 class CodexBackend(AgentBackend):
     invocation_modes = ("native", "text-only", "task-mcp", "workspace-task-mcp")
-    guidance = ("Use codex login, then tools doctor PROJECT --probe; stored credentials do not verify account access or quota.",)
+    guidance = ("Use codex login, then ergora tools check PROJECT --probe; stored credentials do not verify account access or quota.",)
 
     def executable(self) -> str:
         return self.options.get("executable") or "codex"
@@ -385,6 +385,9 @@ class CodexBackend(AgentBackend):
             "env_http_headers_configured": env_headers_configured,
             "ambient_user_config_detected": ambient_detected,
             "ambient_model_provider": ambient_provider,
+            "ambient_custom_provider_ignored": (
+                ambient_provider is not None and ambient_provider not in _CODEX_BUILTIN_PROVIDERS
+            ),
             "warning": warning,
             "remediation": remediation,
         }

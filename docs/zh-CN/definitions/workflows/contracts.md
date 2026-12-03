@@ -66,7 +66,7 @@ Workflow 的 `choose-agent` 节点从其唯一依赖（同级分析器 Agent）�
 
 选择器的 `result` 包含所选本地 ID 或 `none`（例如 `{"choice":"structure"}`）。依赖条件分支或暴露其输出须使用 all-join：汇合将每个跳过分支的完整实例路径映射为 `{"status":"skipped"}`，将已执行分支的路径映射为常规 `{"result":...}` 包装。条件分支不能馈送另一分支，也不能充当另一选择器的分析器。正式任务准入会拒绝 `choose-agent`。详见[选择后续 Agent](compose.md#选择后续-agent)。
 
-`run.json` 中 `route_decisions` 的每条记录将选择器决定绑定到分析器的精确来源实例、原 run ID、输入摘要与结果摘要，并按声明顺序记录可选与跳过的完整实例路径及所选路径（或 null）。通过保存的分析器 run ID 与 `composition inspect-run` 可读取原输入与回复。
+`run.json` 中 `route_decisions` 的每条记录将选择器决定绑定到分析器的精确来源实例、原 run ID、输入摘要与结果摘要，并按声明顺序记录可选与跳过的完整实例路径及所选路径（或 null）。通过保存的分析器 run ID 与 `ergora run graph leaf` 可读取原输入与回复。
 
 ## 静态必需与建议审查声明
 
@@ -143,7 +143,7 @@ ergora workflow verify-manifest ./specialist-delivery-manifest
 
 工作节点完整继承并收窄权限链；每个原单元的所有路径必须完全落在其有效写范围（逻辑前缀 `workspace/`）内。Executor 继续拥有独立 checkout、依赖提交合并、路径门禁、确定性检查、取消围栏与可信提交。Agent 不能提交或移动 HEAD；无效结果不会传给后继。每位写者同时受原单元并发、执行器容量及全部结构祖先配额约束。
 
-`work-units` 是组合正式准入（`schema_version: 1`）内的工作单元合同，worker 使用 `.composition`，executor 使用 `requests-composition`。`composition check-input/run-input` 仍是独立只读叶接口。可写执行器在已登记的 Linux/WSL2 容器内使用 Git 与范围门禁；原生工作区工具保留其执行环境的操作系统访问权限。
+`work-units` 是组合正式准入（`schema_version: 1`）内的工作单元合同，worker 使用 `.composition`，executor 使用 `requests-composition`。`ergora workflow check-input` / `run-input` 仍是独立只读叶接口。可写执行器在已登记的 Linux/WSL2 容器内使用 Git 与范围门禁；原生工作区工具保留其执行环境的操作系统访问权限。
 
 实际工作输入包含全部祖先指令、上下文、Skill 正文/附件入口及已批准计划。`stage-artifacts` 传递全部声明阶段产物与可信检查/意见：profile 的 `artifacts_by_stage`、work 的可信 `test-results`、verify 的可信 `check-results`、回执中的全部检查引用，以及 review 的可信 `composition-review-decision`。这些正文全部内联；模型摘要不能替代本合同承诺的产物。日志、先前 prompt 与 MCP 审计等完整原件留在原回执索引、`task evidence` 与离线交接中，不作为下游结果递归重复复制；保留索引也不证明下游模型已读完整审计。
 

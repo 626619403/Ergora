@@ -31,7 +31,7 @@ In the console's “Retrospective improvement”, select the project and candida
 |---|---|---|
 |Skill|[Complete Skill candidate](retrospectives.md#generate-a-provenance-bound-skill-retrospective-candidate)|Import the directory; fix the same trusted suite; evaluate both sides and compare; `skill adopt`|
 |Project memory|[Memory candidate](retrospectives.md#generate-a-provenance-bound-memory-retrospective-candidate)|Run `memory save` with the complete `memory.txt`, original sources, and original revision|
-|Workflow|[Complete root candidate](retrospectives.md#generate-a-provenance-bound-workflow-retrospective-candidate)|`composition import` a new version; preview original permissions; explicitly freeze-manifest|
+|Workflow|[Complete root candidate](retrospectives.md#generate-a-provenance-bound-workflow-retrospective-candidate)|`ergora workflow import` a new version; preview original permissions; explicitly freeze-manifest|
 
 ## Adopt each output separately
 

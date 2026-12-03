@@ -37,7 +37,7 @@ _FORBIDDEN_DOM_SINK_PATTERNS = (
 
 
 @pytest.fixture
-def autopilot_console(tmp_path: Path):
+def autopilot_console(tmp_path: Path, supported_headless_preflight):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
@@ -384,10 +384,12 @@ def test_autopilot_supervisor_chat_and_sessions_round_trip(autopilot_console):
             "config": {"project": "demo", "workflow": "training-optimization", "human_gates": ["flow/map"]},
         },
     )
-    paused_run = client.post(
+    started = client.post(
         "/api/autopilot/runs",
         json={"profile": "sup-prof", "goal": "Chat bound run", "advance": True},
-    ).json()
+    )
+    assert started.status_code == 200, started.text
+    paused_run = started.json()
     run_id = paused_run["run_id"]
     assert paused_run["status"] == "awaiting_decision"
 
@@ -530,10 +532,12 @@ def test_autopilot_http_security_csrf_origin_and_auth_token(autopilot_console, t
         "/api/autopilot/profiles",
         json={"name": "sec-prof", "config": {"project": "demo", "workflow": "training-optimization"}},
     )
-    run_id = client.post(
+    started = client.post(
         "/api/autopilot/runs",
         json={"profile": "sec-prof", "goal": "Security check", "human_gates": ["flow/map"], "advance": True},
-    ).json()["run_id"]
+    )
+    assert started.status_code == 200, started.text
+    run_id = started.json()["run_id"]
 
     mutating_requests = [
         ("POST", "/api/autopilot/profiles", {"name": "x", "config": {"project": "demo", "workflow": "training-optimization"}}),
@@ -607,7 +611,13 @@ def test_autopilot_console_static_assets_and_security_hygiene(autopilot_console)
 
     css_text = (CONSOLE_DIR / "style.css").read_text(encoding="utf-8")
     assert "http://" not in css_text and "https://" not in css_text
-    for cls in (".autopilot-workspace", ".autopilot-decision-card", ".autopilot-chat-transcript", ".autopilot-checkpoint-bar"):
+    for cls in (
+        ".autopilot-workspace",
+        ".autopilot-decision-card",
+        ".autopilot-chat-transcript",
+        ".autopilot-checkpoint-bar",
+        ".autopilot-admission-card",
+    ):
         assert cls in css_text
 
 
@@ -1100,3 +1110,376 @@ console.log(JSON.stringify({{
     assert res["toneCompleted"] == "green"
     assert res["toneAwaiting"] == "amber"
     assert res["parsedGates"] == ["kernel/assess", "final_accept"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node binary not available")
+def test_autopilot_frontend_admission_display_xss_and_legacy_fallback():
+    assert NODE_BIN is not None
+    console_uri = CONSOLE_DIR.resolve().as_uri()
+    script = f"""
+class ClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return String(this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(c) {{ const p = new Set(this._parts()); p.add(c); this.el.className = [...p].join(' '); }}
+  remove(c) {{ this.el.className = this._parts().filter((x) => x !== c).join(' '); }}
+  contains(c) {{ return this._parts().includes(c); }}
+}}
+
+class FakeNode {{
+  constructor(tag, text = null) {{
+    this.tagName = tag ? tag.toUpperCase() : '#text';
+    this.nodeType = tag ? 1 : 3;
+    this._text = text === null ? '' : String(text);
+    this.children = [];
+    this.parentElement = null;
+    this.attributes = {{}};
+    this.listeners = new Map();
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.selected = false;
+    this.className = '';
+    this.classList = new ClassList(this);
+    this._connected = false;
+  }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur._connected) return true;
+      cur = cur.parentElement;
+    }}
+    return false;
+  }}
+  get textContent() {{
+    if (this.nodeType === 3) return this._text;
+    return this.children.map((c) => c.textContent).join('');
+  }}
+  set textContent(v) {{
+    if (this.nodeType === 3) {{ this._text = String(v); return; }}
+    this.children = [new FakeNode(null, String(v))];
+  }}
+  setAttribute(k, v) {{
+    this.attributes[k] = String(v);
+    if (k === 'class') this.className = String(v);
+  }}
+  getAttribute(k) {{
+    if (k === 'class') return this.className;
+    return this.attributes[k] ?? null;
+  }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined) {{
+        throw new Error('DOM append received null or undefined');
+      }}
+      const child = item instanceof FakeNode ? item : new FakeNode(null, item);
+      child.parentElement = this;
+      this.children.push(child);
+    }}
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentElement = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  addEventListener(type, fn) {{
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }}
+  async dispatch(type, event = {{}}) {{
+    const fns = this.listeners.get(type) || [];
+    for (const fn of fns) {{
+      await fn({{ target: this, currentTarget: this, preventDefault: () => {{}}, ...event }});
+    }}
+  }}
+  _matches(sel) {{
+    if (this.nodeType !== 1) return false;
+    const attrEq = sel.match(/^\\[([^=\\]]+)="([^"]*)"\\]$/);
+    if (attrEq) return this.getAttribute(attrEq[1]) === attrEq[2];
+    const attrOnly = sel.match(/^\\[([^=\\]]+)\\]$/);
+    if (attrOnly) return this.getAttribute(attrOnly[1]) !== null;
+    if (sel.startsWith('#')) return this.getAttribute('id') === sel.slice(1);
+    return this.tagName === sel.toUpperCase();
+  }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (n) => {{
+      for (const c of n.children) {{
+        if (c._matches(sel)) out.push(c);
+        if (c.nodeType === 1) walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+  querySelector(sel) {{ return this.querySelectorAll(sel)[0] || null; }}
+}}
+
+const body = new FakeNode('body');
+body._connected = true;
+const noticeEl = new FakeNode('div');
+noticeEl.setAttribute('id', 'notice');
+body.append(noticeEl);
+
+globalThis.Node = FakeNode;
+globalThis.HTMLElement = FakeNode;
+globalThis.sessionStorage = {{ getItem: () => null, setItem: () => {{}} }};
+globalThis.document = {{
+  body,
+  documentElement: {{ dataset: {{ theme: 'obsidian' }} }},
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => new FakeNode(null, text),
+  querySelector: (sel) => body.querySelector(sel),
+  querySelectorAll: (sel) => body.querySelectorAll(sel),
+}};
+
+const runWithAdmission = {{
+  run_id: '1111222233334444',
+  project: 'demo',
+  workflow: {{ id: 'training-opt', version: '1.0.0', preset: 'training-optimization' }},
+  status: 'running',
+  round: 1,
+  config: {{
+    default_gate: 'auto',
+    auto_accept: false,
+    budget: {{ wall_seconds: 600, leaf_timeout_seconds: 120, max_rounds: 3 }},
+  }},
+  initial_context: {{ goal: 'Admission test' }},
+  checkpoints: {{}},
+  leaves: [
+    {{ path: 'root/flow/map', short_path: 'flow/map', role: 'inspector', readonly_safe: true }},
+    {{ path: 'root/apply/patch', short_path: 'apply/patch', role: 'editor', readonly_safe: false }},
+  ],
+  node_states: {{
+    'root/flow/map': {{ status: 'pending', attempts: 0, summary: null, verdict: null }},
+    'root/apply/patch': {{ status: 'pending', attempts: 0, summary: null, verdict: null }},
+  }},
+  pending_decision: null,
+  acceptance_report: null,
+  execution_elapsed_seconds: 0.0,
+  events: [],
+  admission: {{
+    mode: 'text-only',
+    context: {{
+      access: 'frozen-prompt',
+      task_text_provided: true,
+      task_file: null,
+      context_files: ['  path/a.py  ', 'path/<img src=x onerror=alert(1)>.md'],
+      evidence_files: [
+        {{
+          name: '  joint-score.json  ',
+          size: 571,
+          sha256: '4972feddba6743f6aa02021e859e051b280a1b580c9681c58ad1946fb6951f4a',
+        }},
+        {{
+          name: '<img src=x onerror=alert(9)>.txt',
+          size: 42,
+          sha256: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+        }},
+      ],
+    }},
+    routes: [
+      {{ path: 'flow/map', tool: 'codex', source: 'workflow-default', mode: 'text-only', model: 'gpt-6.2-sol', unknown_extra: 1 }},
+      {{ path: 'analysis/design', tool: 'antigravity-cli', source: 'project-binding', mode: 'text-only' }},
+    ],
+    diagnostics: [
+      {{
+        code: 'workspace_context_unavailable',
+        severity: 'info',
+        message: '  Workspace files are unavailable <script>alert(1)</script>  ',
+      }},
+      {{
+        code: 'whitespace_only_msg',
+        severity: 'info',
+        message: '   \\t\\n  ',
+      }},
+      {{
+        code: 'codex_ambient_provider_ignored',
+        severity: 'warning',
+        message: 'Ambient provider detected',
+        remediation: 'Pass routing.codex_config <img src=x onerror=alert(2)>',
+      }},
+      {{
+        code: 'route_blocked',
+        severity: 'error',
+        message: 'Hard error diagnostic',
+      }},
+    ],
+  }},
+}};
+
+const legacyRun = {{
+  ...structuredClone(runWithAdmission),
+  run_id: '5555666677778888',
+}};
+delete legacyRun.admission;
+
+const fetchedUrls = [];
+globalThis.fetch = async (url, options = {{}}) => {{
+  fetchedUrls.push((options.method || 'GET') + ' ' + url);
+  if (url === '/api/autopilot/profiles') {{
+    return {{ ok: true, status: 200, json: async () => ({{ schema_version: 1, profiles: [] }}) }};
+  }}
+  if (url === '/api/autopilot/runs' || url.startsWith('/api/autopilot/runs?')) {{
+    return {{
+      ok: true,
+      status: 200,
+      json: async () => ({{
+        schema_version: 1,
+        runs: [
+          {{ run_id: runWithAdmission.run_id, project: 'demo', workflow: 'training-optimization', status: 'running', round: 1, pending_node: null }},
+          {{ run_id: legacyRun.run_id, project: 'demo', workflow: 'training-optimization', status: 'running', round: 1, pending_node: null }},
+        ],
+      }}),
+    }};
+  }}
+  if (url === '/api/autopilot/runs/1111222233334444') {{
+    return {{ ok: true, status: 200, json: async () => structuredClone(runWithAdmission) }};
+  }}
+  if (url === '/api/autopilot/runs/5555666677778888') {{
+    return {{ ok: true, status: 200, json: async () => structuredClone(legacyRun) }};
+  }}
+  if (url === '/api/autopilot/sessions') {{
+    return {{ ok: true, status: 200, json: async () => ({{ schema_version: 1, sessions: [] }}) }};
+  }}
+  throw new Error('Unexpected fetch: ' + url);
+}};
+
+const {{ app }} = await import("{console_uri}/state.js");
+const ap = await import("{console_uri}/autopilot.js");
+
+// 1. Direct helper checks: null/malformed/degenerate/legacy inputs return null
+const nullCasesAllNull = [
+  ap.renderAdmissionSection(null),
+  ap.renderAdmissionSection(undefined),
+  ap.renderAdmissionSection({{}}),
+  ap.renderAdmissionSection({{ admission: null }}),
+  ap.renderAdmissionSection({{ admission: 'bad' }}),
+  ap.renderAdmissionSection({{ admission: [] }}),
+  ap.renderAdmissionSection({{ admission: {{}} }}),
+  ap.renderAdmissionSection({{ admission: {{ context: {{}} }} }}),
+  ap.renderAdmissionSection({{ admission: {{ mode: '   ', context: {{ access: '  ', evidence_files: [] }} }} }}),
+].every((item) => item === null);
+
+// Empty context_files, attached task_file, unknown access string, empty routes array, absent evidence_files
+const minimalCard = ap.renderAdmissionSection({{
+  admission: {{
+    mode: 'readonly-tools',
+    context: {{ access: 'custom-access-mode', task_text_provided: false, task_file: 'docs/task.md', context_files: [] }},
+    routes: [],
+    diagnostics: [],
+  }},
+}});
+const minimalText = minimalCard ? minimalCard.textContent : '';
+const minimalHasEvidence = minimalCard?.querySelector('[data-autopilot-admission-evidence]') !== null;
+
+// 2. Full mounted view: renders admission for runWithAdmission, omits for legacyRun
+app.project = 'demo';
+app.bootstrap = {{ state_directory: '/tmp/home-d23', projects: [{{ id: 'demo' }}] }};
+const mainEl = new FakeNode('main');
+body.append(mainEl);
+mainEl.replaceChildren(...ap.autopilotView());
+await new Promise((r) => setTimeout(r, 25));
+
+const root = mainEl.querySelector('[data-autopilot-root]');
+const card = root.querySelector('[data-autopilot-admission]');
+const cardText = card ? card.textContent : '';
+const materialsText = card?.querySelector('[data-autopilot-admission-materials]')?.textContent || '';
+const evidenceText = card?.querySelector('[data-autopilot-admission-evidence]')?.textContent || '';
+const routeRows = card?.querySelector('tbody')?.querySelectorAll('tr').length ?? 0;
+const routesText = card?.querySelector('[data-autopilot-admission-routes]')?.textContent || '';
+const interactiveCount = card
+  ? card.querySelectorAll('button').length +
+    card.querySelectorAll('form').length +
+    card.querySelectorAll('input').length +
+    card.querySelectorAll('select').length
+  : -1;
+const warnItem = card?.querySelector('[data-autopilot-diagnostic="codex_ambient_provider_ignored"]');
+const errItem = card?.querySelector('[data-autopilot-diagnostic="route_blocked"]');
+const infoItem = card?.querySelector('[data-autopilot-diagnostic="workspace_context_unavailable"]');
+const wsDiagItem = card?.querySelector('[data-autopilot-diagnostic="whitespace_only_msg"]');
+const wsDiagHasMsgDiv = wsDiagItem?.children?.some((c) => c.className === 'autopilot-diagnostic-message') ?? false;
+const xssTagCount = card ? card.querySelectorAll('img').length + card.querySelectorAll('script').length : -1;
+
+// Switch to legacy run without admission -> admission card must disappear cleanly
+await root.querySelector('[data-autopilot-run-id="5555666677778888"]').dispatch('click');
+await new Promise((r) => setTimeout(r, 25));
+const legacyHasAdmission = root.querySelector('[data-autopilot-admission]') !== null;
+
+console.log(JSON.stringify({{
+  nullCasesAllNull,
+  minimalText,
+  minimalHasEvidence,
+  cardFound: card !== null,
+  cardText,
+  materialsText,
+  evidenceText,
+  routeRows,
+  routesText,
+  interactiveCount,
+  warnClass: warnItem?.className || '',
+  errClass: errItem?.className || '',
+  infoClass: infoItem?.className || '',
+  wsDiagHasMsgDiv,
+  xssTagCount,
+  legacyHasAdmission,
+  tones: {{
+    info: ap.admissionDiagnosticTone('info'),
+    warning: ap.admissionDiagnosticTone('warning'),
+    error: ap.admissionDiagnosticTone('error'),
+    unknown: ap.admissionDiagnosticTone('other'),
+  }},
+  fetchedUrls,
+}}));
+"""
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", script],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node admission test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    res = json.loads([line for line in proc.stdout.splitlines() if line.strip()][-1])
+    assert res["nullCasesAllNull"] is True
+    assert "mode: readonly-tools" in res["minimalText"]
+    assert "access: custom-access-mode" in res["minimalText"]
+    assert "task_text: no" in res["minimalText"]
+    assert "docs/task.md" in res["minimalText"]
+    assert "context_files: none" in res["minimalText"]
+    assert "No runnable leaf routes" in res["minimalText"]
+    assert res["minimalHasEvidence"] is False
+
+    assert res["cardFound"] is True
+    assert "mode: text-only" in res["cardText"]
+    assert "access: frozen-prompt" in res["cardText"]
+    assert "task_text: yes" in res["cardText"]
+    assert "task_file: none" in res["cardText"]
+    assert "context_files: 2" in res["materialsText"]
+    assert "context_files: path/a.py, path/<img src=x onerror=alert(1)>.md" in res["materialsText"]
+    # Evidence files render SEPARATELY from repo-relative context_files with byte size & short sha256
+    assert "joint-score.json" not in res["materialsText"]
+    assert "evidence_files: 2" in res["evidenceText"]
+    assert "joint-score.json (571 B, sha256=4972feddba67)" in res["evidenceText"]
+    assert "<img src=x onerror=alert(9)>.txt (42 B, sha256=abcdef012345)" in res["evidenceText"]
+    assert "<script>alert(1)</script>" in res["cardText"]
+    assert "Pass routing.codex_config <img src=x onerror=alert(2)>" in res["cardText"]
+    assert res["wsDiagHasMsgDiv"] is False
+
+    # Routes table reflects strictly run.admission.routes (does NOT invent writable apply/patch leaf!)
+    assert res["routeRows"] == 2
+    assert "flow/map" in res["routesText"]
+    assert "codex / gpt-6.2-sol" in res["routesText"]
+    assert "antigravity-cli" in res["routesText"]
+    assert "apply/patch" not in res["routesText"]
+
+    # Strictly read-only, zero XSS elements, proper severity tones
+    assert res["interactiveCount"] == 0
+    assert res["xssTagCount"] == 0
+    assert "tone-amber" in res["warnClass"]
+    assert "tone-red" in res["errClass"]
+    assert "tone-gray" in res["infoClass"]
+    assert res["legacyHasAdmission"] is False
+    assert res["tones"] == {"info": "gray", "warning": "amber", "error": "red", "unknown": "gray"}
+    assert all(req.startswith("GET ") for req in res["fetchedUrls"])
