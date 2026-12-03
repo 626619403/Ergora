@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,8 @@ from ergora.configuration import validation as contracts
 from ergora.storage.assets import inventory_tree, write_atomic_bytes
 
 MAX_SCOPE_BYTES = 16_000_000
+_MAX_RESOURCE_BYTES = 10_000_000
+_PAGE_BYTES = 65_536
 TOOLS = ["list", "read"]
 _SCHEMA = json.loads((DATA_ROOT / "schemas/task-mcp-scope.json").read_text(encoding="utf-8"))
 
@@ -222,8 +225,9 @@ def text_only_skill_attachment_diagnostic(
     }
 
 
-def _fixed_bytes(root: Path, name: str, expected: str, limit: int = 10_000_000) -> bytes:
-    """Never follow a replaced component or read a special/hard-linked file."""
+@contextmanager
+def _fixed_file(root: Path, name: str):
+    """Open one ordinary file without following replaced or linked components."""
     parts = definition_bundles.relative_path(name, "Task MCP").parts
     descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -236,28 +240,51 @@ def _fixed_bytes(root: Path, name: str, expected: str, limit: int = 10_000_000) 
             details = os.fstat(stream.fileno())
             if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
                 raise ValueError("Task MCP resources must be ordinary files without hard links")
-            content = stream.read(limit + 1)
-        if len(content) > limit or hashlib.sha256(content).hexdigest() != expected:
-            raise ValueError(f"Task MCP resource identity changed: {name}")
-        return content
+            yield stream, details.st_size
     finally:
         os.close(descriptor)
 
 
-def freeze(prepared: dict, run_id: str, destination: Path) -> dict:
+def _fixed_bytes(root: Path, name: str, expected: str, limit: int = _MAX_RESOURCE_BYTES) -> bytes:
+    with _fixed_file(root, name) as (stream, size):
+        if size > limit:
+            raise ValueError(f"Task MCP resource identity changed: {name}")
+        content = stream.read(size + 1)
+    if len(content) != size or hashlib.sha256(content).hexdigest() != expected:
+        raise ValueError(f"Task MCP resource identity changed: {name}")
+    return content
+
+
+def _snapshot_assets(scope: Path, run_id: str) -> Path:
+    if scope.name != f"{run_id}.scope.json":
+        raise ValueError("Task MCP scope path differs from its original run")
+    return scope.with_name(f"{run_id}.input") / "assets"
+
+
+def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: bool = False) -> dict:
     """Consume an already-verified input and freeze only the selected structural chain."""
     check_available()
     leaf = next(item for item in prepared["composition"]["instances"] if item["path"] == prepared["request"]["instance"])
-    projected = _projected_resources(Path(prepared["path"]) / "assets", leaf, {}, "Task MCP", require_uri=True)
+    assets = Path(prepared["path"]) / "assets"
+    if reference_input and assets.absolute() != _snapshot_assets(destination, run_id).absolute():
+        raise ValueError("Task MCP file-backed scope requires the original run input snapshot")
+    projected = _projected_resources(assets, leaf, {}, "Task MCP", require_uri=True)
     entries = {}
     for uri, item in projected.items():
-        content = _fixed_bytes(item["bundle"], item["name"], item["sha256"])
-        entries[uri] = {"sha256": item["sha256"], "size": len(content),
-                        "content_base64": base64.b64encode(content).decode("ascii"), "sources": item["sources"]}
+        if reference_input:
+            path = item["bundle"] / item["name"]
+            asset_path = path.relative_to(assets).as_posix()
+            name = (Path(f"{run_id}.input") / "assets" / asset_path).as_posix()
+            with _fixed_file(destination.parent, name) as (_, size):
+                entry = {"size": size, "asset_path": asset_path}
+        else:
+            content = _fixed_bytes(item["bundle"], item["name"], item["sha256"])
+            entry = {"size": len(content), "content_base64": base64.b64encode(content).decode("ascii")}
+        entries[uri] = {**entry, "sha256": item["sha256"], "sources": item["sources"]}
     document = {"schema_version": 1, "kind": "task-mcp-scope", "run_id": run_id,
                 "input_digest": prepared["digest"], "instance": leaf["path"], "tools": TOOLS,
                 "files": dict(sorted(entries.items()))}
-    ResourceView(document)
+    ResourceView(document, scope=destination)
     encoded = json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_SCOPE_BYTES:
         raise ValueError("Complete task MCP scope exceeds 16 MB; resources were not truncated")
@@ -271,29 +298,85 @@ def _is_inlined_in_prompt(uri: str, details: dict) -> bool:
     return any(uri in (source["uri"], source["uri"] + "/SKILL.md") for source in details["sources"])
 
 
-class ResourceView:
-    """A bounded, verified in-memory URI table. Tool arguments never address host files."""
+class _SnapshotResource:
+    """Verify an entire asset once, then check only the blocks touched by each byte range."""
 
-    def __init__(self, document: dict):
+    def __init__(self, root: Path, name: str, size: int, expected: str):
+        self.root, self.name, self.size = root, name, size
+        self.blocks: list[bytes] = []
+        digest = hashlib.sha256()
+        with self._open() as stream:
+            for offset in range(0, size, _PAGE_BYTES):
+                block = self._block(stream, offset)
+                digest.update(block)
+                self.blocks.append(hashlib.sha256(block).digest())
+        if digest.hexdigest() != expected:
+            raise ValueError("Task MCP snapshot resource differs from its scope identity")
+
+    @contextmanager
+    def _open(self):
+        with _fixed_file(self.root, self.name) as (stream, actual_size):
+            if actual_size != self.size:
+                raise ValueError("Task MCP snapshot resource size changed")
+            yield stream
+
+    def _block(self, stream, offset: int) -> bytes:
+        length = min(_PAGE_BYTES, self.size - offset)
+        block = os.pread(stream.fileno(), length, offset)
+        if len(block) != length:
+            raise ValueError("Task MCP snapshot resource size changed")
+        return block
+
+    def read(self, start: int, end: int) -> bytes:
+        with self._open() as stream:
+            if start == end:
+                return b""
+            first = start // _PAGE_BYTES
+            blocks = []
+            for index in range(first, (end - 1) // _PAGE_BYTES + 1):
+                block = self._block(stream, index * _PAGE_BYTES)
+                if hashlib.sha256(block).digest() != self.blocks[index]:
+                    raise ValueError("Task MCP snapshot resource block changed")
+                blocks.append(block)
+        start_in_block = start % _PAGE_BYTES
+        return b"".join(blocks)[start_in_block:start_in_block + end - start]
+
+
+class ResourceView:
+    """A bounded, verified URI table. Tool arguments never address host files."""
+
+    def __init__(self, document: dict, *, scope: Path | None = None):
         contracts.validate(document, _SCHEMA, "Task MCP scope")
-        self.document, self.contents = document, {}
+        self.document = document
+        self.contents: dict[str, bytes | _SnapshotResource] = {}
         total = 0
         for uri, details in document["files"].items():
             definition_bundles.relative_path(uri, "Task MCP")
+            size = details["size"]
+            total += size
+            if total > _MAX_RESOURCE_BYTES:
+                raise ValueError("Task MCP scope content is oversized or differs from its identity")
+            if "asset_path" in details:
+                if scope is None:
+                    raise ValueError("Task MCP file-backed scope requires its original run path")
+                relative = definition_bundles.relative_path(details["asset_path"], "Task MCP asset")
+                assets = _snapshot_assets(scope, document["run_id"])
+                name = (assets / relative).relative_to(scope.parent).as_posix()
+                self.contents[uri] = _SnapshotResource(scope.parent, name, size, details["sha256"])
+                continue
             content = base64.b64decode(details["content_base64"], validate=True)
-            total += len(content)
-            if total > 10_000_000 or len(content) != details["size"] or hashlib.sha256(content).hexdigest() != details["sha256"]:
+            if len(content) != size or hashlib.sha256(content).hexdigest() != details["sha256"]:
                 raise ValueError("Task MCP scope content is oversized or differs from its identity")
             self.contents[uri] = content
 
     @classmethod
     def load(cls, path: Path, expected: str):
         encoded = _fixed_bytes(path.parent, path.name, expected, MAX_SCOPE_BYTES)
-        return cls(json.loads(encoded))
+        return cls(json.loads(encoded), scope=path)
 
     def _list_entry(self, name: str) -> dict:
         raw = self.document["files"][name]
-        details = {key: value for key, value in raw.items() if key != "content_base64"}
+        details = {key: raw[key] for key in ("sha256", "size", "sources")}
         return {"uri": name, **details, "inlined_in_prompt": _is_inlined_in_prompt(name, raw)}
 
     def list(self, path: str = "", offset: int = 0, max_entries: int = 100) -> dict:
@@ -323,16 +406,19 @@ class ResourceView:
         if path not in self.contents:
             raise ValueError("Unknown task resource")
         content = self.contents[path]
-        contracts.validate(offset, {"type": "integer", "minimum": 0, "maximum": len(content)}, "Read offset")
-        contracts.validate(max_bytes, {"type": "integer", "minimum": 1, "maximum": 65536}, "Read page size")
-        chunk = content[offset:offset + max_bytes]
+        details = self.document["files"][path]
+        size = details["size"]
+        contracts.validate(offset, {"type": "integer", "minimum": 0, "maximum": size}, "Read offset")
+        contracts.validate(max_bytes, {"type": "integer", "minimum": 1, "maximum": _PAGE_BYTES}, "Read page size")
+        end = min(offset + max_bytes, size)
+        chunk = content[offset:end] if isinstance(content, bytes) else content.read(offset, end)
         try:
             text, encoding = chunk.decode("utf-8"), "utf-8"
         except UnicodeDecodeError:
             text, encoding = base64.b64encode(chunk).decode("ascii"), "base64"
-        return {"uri": path, "sha256": self.document["files"][path]["sha256"], "size": len(content),
+        return {"uri": path, "sha256": details["sha256"], "size": size,
                 "offset": offset, "encoding": encoding, "content": text,
-                "next_offset": offset + len(chunk) if offset + len(chunk) < len(content) else None}
+                "next_offset": end if end < size else None}
 
 
 def launch(scope: dict, audit: Path) -> dict:

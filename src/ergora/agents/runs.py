@@ -533,6 +533,10 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
                   record_lifecycle=False, deadline=None, observe_direct_child_start=False,
                   allow_omitted_response=False, inactivity_timeout=None, readonly_evidence_files=()):
     """One immutable snapshot, MCP lifecycle and native invocation evidence owner."""
+    reference_input = (
+        mode == "task-mcp" and document.get("id") is None and not supervised and not record_lifecycle
+        and prepared["request"]["input_origin"] == "operator-supplied"
+    )
     run_id = document.get("id") or uuid.uuid4().hex
     output = state.root / "runs" / run_id
     snapshot = output.with_name(run_id + ".input")
@@ -568,14 +572,16 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         active()
         if saved["digest"] != prepared["digest"]:
             raise ValueError("Composition input changed while copying the run snapshot")
-        if record_lifecycle:
+        if record_lifecycle or reference_input:
             confirm_original_input(saved, active=active)
         document.update(input_path=str(snapshot))
         native_mcp = None
         scope = None
         native_audit = None
         if mode in ("task-mcp", "workspace-task-mcp"):
-            scope = task_mcp.freeze(saved, run_id, output.with_name(run_id + ".scope.json"))
+            scope = task_mcp.freeze(
+                saved, run_id, output.with_name(run_id + ".scope.json"), reference_input=reference_input,
+            )
             active()
             document["task_mcp"] = {"scope": scope}
             _store(state, document)

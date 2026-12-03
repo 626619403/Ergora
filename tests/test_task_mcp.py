@@ -32,7 +32,7 @@ LIMITS = {"depth": 8, "instances": 128, "concurrency": 4, "material_bytes": 2621
 
 
 @pytest.fixture
-def scoped(tmp_path):
+def scoped(tmp_path, request):
     if sys.platform != "linux" or importlib.util.find_spec("mcp") is None:
         pytest.skip("Creating fixed task MCP scopes requires Linux and the task-mcp extra")
     repo = tmp_path / "repo"
@@ -43,7 +43,8 @@ def scoped(tmp_path):
     shutil.copytree(EXAMPLES / "agents/architecture-reviewer", source)
     appendix = source / "skills/architecture-evidence/references"
     appendix.mkdir()
-    (appendix / "leaf.bin").write_bytes(b"\xff\0Leaf attachment.\r\n")
+    leaf_bytes = b"\xff\0Leaf attachment.\r\n"
+    (appendix / "leaf.bin").write_bytes(leaf_bytes * getattr(request, "param", 1))
     (source / "undeclared.txt").write_text("This same-directory file is not a resource.")
     doc = json.loads((source / "agent.json").read_text())
     doc["resources"][-1]["digest"] = digest_tree(source / "skills/architecture-evidence")[0]
@@ -135,6 +136,93 @@ def test_pages_reassemble_exact_bytes_and_keep_complete_metadata(scoped):
             operation(**kwargs)
 
 
+@pytest.mark.parametrize("scoped", [6_000], indirect=True)
+def test_standalone_scope_uses_verified_original_snapshot(scoped, tmp_path, monkeypatch, capsys):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    state, prepared, inline = scoped
+    original = task_mcp.ResourceView.load(Path(inline["path"]), inline["sha256"])
+    binary = next(uri for uri in original.contents if uri.endswith("/leaf.bin"))
+    cross_block = {"path": binary, "offset": 65_530, "max_bytes": 20}
+    expected = original.read(**cross_block)
+
+    async def read_native(config, stderr):
+        async with (
+            stdio_client(StdioServerParameters(**config), errlog=stderr) as (reader, writer),
+            ClientSession(reader, writer) as session,
+        ):
+            await session.initialize()
+            tools = await session.list_tools()
+            assert sorted(tool.name for tool in tools.tools) == ["list", "read"]
+            listing = await session.call_tool("list", {})
+            assert not listing.is_error
+            assert json.loads(listing.content[0].text) == original.list()
+            assert (await session.call_tool("read", {"path": "workspace/README.md"})).is_error
+            ranged = await session.call_tool("read", cross_block)
+            assert not ranged.is_error and json.loads(ranged.content[0].text) == expected
+            for entry in original.list()["files"]:
+                if entry["inlined_in_prompt"]:
+                    continue
+                uri, offset = entry["uri"], 0
+                while offset is not None:
+                    result = await session.call_tool("read", {"path": uri, "offset": offset})
+                    assert not result.is_error
+                    page = json.loads(result.content[0].text)
+                    assert page == original.read(uri, offset)
+                    offset = page["next_offset"]
+
+    def local_agent(*args, task_mcp, **kwargs):
+        with (tmp_path / "snapshot-native.stderr").open("w", encoding="utf-8") as stderr:
+            asyncio.run(read_native(task_mcp, stderr))
+        return {"status": "succeeded", "returncode": 0}
+
+    monkeypatch.setattr(agents, "invoke", local_agent)
+    assert main(["--home", str(state.root), "workflow", "run-input", "demo", prepared["path"],
+                 "--mode", "task-mcp", "--input-digest", prepared["digest"]]) == 0
+    run = json.loads(capsys.readouterr().out)
+    assert not run["formal_execution_authorized"] and run["policy"]["requested_permissions"] == READ
+    scope = run["task_mcp"]["scope"]
+    scope_path = Path(scope["path"])
+    document = json.loads(scope_path.read_bytes())
+    assert document["input_digest"] == prepared["digest"] == scope["input_digest"]
+    assert all("asset_path" in entry and "content_base64" not in entry for entry in document["files"].values())
+    assert scope_path.stat().st_size < Path(inline["path"]).stat().st_size // 4
+    native_audit = Path(run["task_mcp"]["native"]["receipt"]).read_bytes()
+    coverage = task_mcp.verify_reads(document, native_audit)["attachments"]
+    assert {uri for uri, row in coverage.items() if row["size"] == row["covered_bytes"]} == {
+        entry["uri"] for entry in original.list()["files"] if not entry["inlined_in_prompt"]
+    }
+    assert task_mcp.verify_cleanup(native_audit, scope["sha256"])["state"] == "closed"
+
+    detached = tmp_path / "detached"
+    detached.mkdir()
+    snapshot = Path(run["input_path"])
+    cold_snapshot = detached / snapshot.name
+    shutil.copytree(snapshot, cold_snapshot)
+    cold_scope = detached / scope_path.name
+    shutil.copyfile(scope_path, cold_scope)
+    assert workflows.inspect_input(cold_snapshot)["digest"] == prepared["digest"]
+    view = task_mcp.ResourceView.load(cold_scope, scope["sha256"])
+    assert view.list() == original.list() and view.read(**cross_block) == expected
+    mismatched_scope = cold_scope.with_name("0" * 32 + ".scope.json")
+    shutil.copyfile(cold_scope, mismatched_scope)
+    with pytest.raises(ValueError, match="original run"):
+        task_mcp.ResourceView.load(mismatched_scope, scope["sha256"])
+
+    changed = cold_snapshot / "assets" / document["files"][binary]["asset_path"]
+    with changed.open("r+b") as stream:
+        stream.seek(65_536)
+        value = stream.read(1)[0]
+        stream.seek(65_536)
+        stream.write(bytes([value ^ 0xff]))
+    with pytest.raises(ValueError, match="block changed"):
+        view.read(**cross_block)
+    with pytest.raises(ValueError, match="scope identity"):
+        task_mcp.ResourceView.load(cold_scope, scope["sha256"])
+    assert task_mcp.ResourceView.load(Path(inline["path"]), inline["sha256"]).read(**cross_block) == expected
+
+
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo"])
 def test_modified_resource_links_and_special_files_are_rejected(scoped, tmp_path, kind):
     _, prepared, _ = scoped
@@ -197,9 +285,9 @@ def test_attachment_delivery_requires_continuous_actual_read_ranges(scoped, tmp_
     document = json.loads(Path(scope['path']).read_bytes())
     attachments = [uri for uri in document['files'] if uri.endswith(('attachment.txt', 'leaf.bin'))]
 
-    async def exercise():
+    async def exercise(stderr):
         async with (
-            stdio_client(StdioServerParameters(**task_mcp.launch(scope, audit))) as (reader, writer),
+            stdio_client(StdioServerParameters(**task_mcp.launch(scope, audit)), errlog=stderr) as (reader, writer),
             ClientSession(reader, writer) as session,
         ):
             await session.initialize()
@@ -216,7 +304,8 @@ def test_attachment_delivery_requires_continuous_actual_read_ranges(scoped, tmp_
                 assert not response.is_error
         return task_mcp.verify_reads(document, audit.read_bytes())
 
-    coverage = asyncio.run(exercise())['attachments']
+    with (tmp_path / "resource-ranges.stderr").open("w", encoding="utf-8") as stderr:
+        coverage = asyncio.run(exercise(stderr))['attachments']
     assert coverage.keys() == set(attachments)
     assert all(item['size'] == item['covered_bytes'] for item in coverage.values())
 
