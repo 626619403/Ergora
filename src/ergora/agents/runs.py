@@ -50,8 +50,7 @@ _MAX_SESSION_TURNS = 10_000
 _PROCESS_START_FIELDS = frozenset({'process_start_receipt', 'process_start_sha256'})
 _RECALL_HEADING = '\n\nProject observations with provenance (verify their applicability):\n'
 _TEMPLATE_ROLE_HEADING = '\n\nTemplate role requirements (return exactly one matching JSON object):\n'
-# Leave room for agy's line labels within its measured 46,080-byte read limit.
-_READONLY_EVIDENCE_CHUNK_BYTES = 40_000
+_READONLY_EVIDENCE_CHUNK_BYTES = workflow_definitions.READONLY_EVIDENCE_FILE_BYTES
 _READONLY_EVIDENCE_CHUNK_LINES = 500
 
 
@@ -379,33 +378,6 @@ def _original_evidence_response(state: State, project_id: str, reference: Origin
     return response.encode("utf-8")
 
 
-def _check_readonly_evidence_index_size(size: int) -> None:
-    if size > _READONLY_EVIDENCE_CHUNK_BYTES:
-        raise ValueError("Original evidence index exceeds the native read limit; select fewer results")
-
-
-def _readonly_evidence_part(source: int, part: int, offset: int, size: int) -> dict[str, Any]:
-    return {"name": f"source-{source}-part-{part}.txt", "offset": offset, "size": size, "sha256": "0" * 64}
-
-
-def _minimum_readonly_evidence_index(
-    project: str, references: tuple[OriginalEvidenceRef, ...],
-) -> tuple[dict[str, Any], int]:
-    """Account for every selected source and its smallest possible part before reading results."""
-    sources = []
-    manifest = {"schema_version": 1, "kind": "readonly-original-evidence", "project": project, "sources": sources}
-    index_bytes = len(native_sources.encode(manifest))
-    for index, reference in enumerate(references, start=1):
-        # A verified response is nonempty, so its index always contains at least one part.
-        source = {"run_id": reference.run_id, "input_digest": reference.input_digest,
-                  "result_sha256": reference.result_sha256, "response_bytes": 1,
-                  "response_sha256": "0" * 64, "parts": [_readonly_evidence_part(index, 1, 0, 1)]}
-        index_bytes += len(native_sources.encode(source)) + (1 if sources else 0)
-        _check_readonly_evidence_index_size(index_bytes)
-        sources.append(source)
-    return manifest, index_bytes
-
-
 def _admit_readonly_evidence(
     state: State, document: dict[str, Any], references: tuple[OriginalEvidenceRef, ...],
 ) -> tuple[tuple[str, bytes], ...]:
@@ -421,29 +393,32 @@ def _admit_readonly_evidence(
             or document["policy"]["mode"] != "readonly-tools"):
         raise ValueError("Original evidence reads require an Antigravity reviewer in readonly-tools mode")
     workflow_definitions.check_original_evidence_selection(references)
-    manifest, index_bytes = _minimum_readonly_evidence_index(document["project"], references)
+    limit = _READONLY_EVIDENCE_CHUNK_BYTES
+    manifest, index_bytes = workflow_definitions.minimum_readonly_evidence_index(
+        document["project"], references, limit=limit,
+    )
     files: list[tuple[str, bytes]] = []
     for index, (reference, source) in enumerate(zip(references, manifest["sources"], strict=True), start=1):
         raw = _original_evidence_response(state, document["project"], reference)
         minimum_source_bytes = len(native_sources.encode(source))
         source["response_bytes"] = len(raw)
         index_bytes += len(native_sources.encode(source)) - minimum_source_bytes
-        _check_readonly_evidence_index_size(index_bytes)
+        workflow_definitions.check_readonly_evidence_index_size(index_bytes, limit)
         parts = source["parts"]
         minimum_part_bytes = len(native_sources.encode(parts.pop()))
         offset = 0
         for part, payload in enumerate(_readonly_evidence_chunks(raw), start=1):
-            entry = _readonly_evidence_part(index, part, offset, len(payload))
+            entry = workflow_definitions.readonly_evidence_part(index, part, offset, len(payload))
             # Replace the first reserved part. Each additional part also adds a comma.
             index_bytes += len(native_sources.encode(entry)) + (1 if parts else -minimum_part_bytes)
-            _check_readonly_evidence_index_size(index_bytes)
+            workflow_definitions.check_readonly_evidence_index_size(index_bytes, limit)
             entry["sha256"] = hashlib.sha256(payload).hexdigest()
             parts.append(entry)
             files.append((entry["name"], payload))
             offset += len(payload)
         source["response_sha256"] = hashlib.sha256(raw).hexdigest()
     payload = native_sources.encode(manifest)
-    _check_readonly_evidence_index_size(len(payload))
+    workflow_definitions.check_readonly_evidence_index_size(len(payload), limit)
     document["readonly_evidence"] = {**manifest, "manifest_sha256": hashlib.sha256(payload).hexdigest()}
     return (("manifest.json", payload), *files)
 

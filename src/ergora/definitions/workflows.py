@@ -18,7 +18,7 @@ import ergora.definitions.bundles as definition_bundles
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions.graph_contracts import fixed_check_review
-from ergora.storage.assets import canonical_sha256, inventory_tree, publish_directory
+from ergora.storage.assets import canonical_json_bytes, canonical_sha256, inventory_tree, publish_directory
 from ergora.storage.state import State, file_lock
 
 _PRESETS = DATA_ROOT / "presets"
@@ -1195,9 +1195,39 @@ class OriginalEvidenceRef:
     result_sha256: str
 
 
+# Reserve space for the native reader's line labels in each evidence file.
+READONLY_EVIDENCE_FILE_BYTES = 40_000
+
+
 def check_original_evidence_selection(references: tuple[OriginalEvidenceRef, ...]) -> None:
     if len({reference.run_id for reference in references}) != len(references):
         raise ValueError("Original evidence run IDs must be unique")
+
+
+def check_readonly_evidence_index_size(size: int, limit: int) -> None:
+    if size > limit:
+        raise ValueError("Original evidence index exceeds the native read limit; select fewer results")
+
+
+def readonly_evidence_part(source: int, part: int, offset: int, size: int) -> dict[str, Any]:
+    return {"name": f"source-{source}-part-{part}.txt", "offset": offset, "size": size, "sha256": "0" * 64}
+
+
+def minimum_readonly_evidence_index(
+    project: str, references: tuple[OriginalEvidenceRef, ...], *, limit: int = READONLY_EVIDENCE_FILE_BYTES,
+) -> tuple[dict[str, Any], int]:
+    """Count the smallest possible response per source. Use an empty project for the preparation bound."""
+    sources: list[dict[str, Any]] = []
+    manifest = {"schema_version": 1, "kind": "readonly-original-evidence", "project": project, "sources": sources}
+    index_bytes = len(canonical_json_bytes(manifest))
+    for index, reference in enumerate(references, start=1):
+        source = {"run_id": reference.run_id, "input_digest": reference.input_digest,
+                  "result_sha256": reference.result_sha256, "response_bytes": 1, "response_sha256": "0" * 64,
+                  "parts": [readonly_evidence_part(index, 1, 0, 1)]}
+        index_bytes += len(canonical_json_bytes(source)) + (1 if sources else 0)
+        check_readonly_evidence_index_size(index_bytes, limit)
+        sources.append(source)
+    return manifest, index_bytes
 
 
 def compile_input(composition: dict, instance: str, task: bytes, max_prompt_bytes: int, *,
@@ -1376,6 +1406,8 @@ def prepare_input(root: Path, identity: str, version: str, instance: str, grant:
     """Atomically export a complete, bounded, operator-supplied leaf input; never run it."""
     composition = preview(root, identity, version, grant)
     request, prompt = compile_input(composition, instance, task, max_prompt_bytes, original_evidence=original_evidence)
+    if original_evidence:
+        minimum_readonly_evidence_index("", original_evidence)
     return _prepare_bundle(root, composition, destination,
         {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}, inspect_input)
 
@@ -1425,5 +1457,7 @@ def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destin
         raise ValueError("Composition manifest changed before input admission")
     request, prompt = compile_input(composition, instance, task, max_prompt_bytes, input_origin=input_origin,
                                     original_evidence=original_evidence)
+    if original_evidence:
+        minimum_readonly_evidence_index("", original_evidence)
     return _prepare_bundle(root, composition, destination,
         {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}, inspect_input)

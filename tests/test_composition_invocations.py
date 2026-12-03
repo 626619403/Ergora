@@ -4018,6 +4018,31 @@ def test_original_evidence_is_validated_offline_and_refused_by_cycle_analysis(pr
     assert not (state.root / "runs").exists()
 
 
+@pytest.mark.parametrize("from_manifest", [False, True], ids=["library", "manifest"])
+def test_prepare_rejects_original_evidence_index_exceeding_read_limit(prepared, tmp_path, from_manifest):
+    state, _, source = prepared(permission=("read", ["workspace", "definitions"]))
+    request = workflows.inspect_input(source)["request"]
+    root = request["root"]
+    target = tmp_path / "evidence-input"
+    task = b"Review the selected proposal results."
+    references = tuple(workflows.OriginalEvidenceRef(f"run-{i:04d}", "a" * 64, "b" * 64) for i in range(200))
+    if from_manifest:
+        manifest = tmp_path / "manifest"
+        workflows.prepare_manifest(state.root, root["id"], root["version"], request["grant"], manifest)
+        with pytest.raises(ValueError, match="Original evidence index exceeds the native read limit"):
+            workflows.prepare_input_from_manifest(
+                manifest, request["instance"], task, target, 30000, original_evidence=references,
+            )
+    else:
+        with pytest.raises(ValueError, match="Original evidence index exceeds the native read limit"):
+            workflows.prepare_input(
+                state.root, root["id"], root["version"], request["instance"], request["grant"], task,
+                target, 30000, original_evidence=references,
+            )
+    assert not target.exists()
+    assert not (state.root / "runs").exists()
+
+
 def test_historical_input_does_not_bypass_current_admission_when_overriding_backend(prepared, monkeypatch):
     state, _, source = prepared()
     def reject(*args, **kwargs):
