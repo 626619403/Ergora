@@ -168,6 +168,13 @@ def _binding_with_url(layer: str, url: str) -> dict[str, str]:
     raise AssertionError(f"Unexpected layer: {layer}")
 
 
+_LAYER_URL_ERRORS = {
+    "memory": "ReMe endpoint requires HTTPS",
+    "reviewer": "DeepSeek base_url requires HTTP",
+    "tracker": "Tracker API requires HTTPS",
+}
+
+
 @pytest.mark.parametrize(
     "bad_url",
     [
@@ -177,6 +184,9 @@ def _binding_with_url(layer: str, url: str) -> dict[str, str]:
         "https://reme.example.com/api\x00",
         "https://reme.example.com/api\x1f",
         "https://reme.example.com/api\x7f",
+        "https://reme.example.com/api\x80",
+        "https://reme.example.com/api\x85",
+        "https://reme.example.com/api\x9f",
         " https://reme.example.com/api",
         "https://reme.example.com/api ",
         "https://reme.example.com/api\u00a0",
@@ -201,10 +211,79 @@ def test_other_http_bindings_use_the_url_guard(layer, suffix, error):
 
 @pytest.mark.parametrize("layer", ["memory", "reviewer", "tracker"])
 @pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://reme.example.com/api?",
+        "https://reme.example.com/api#",
+        "https://reme.example.com/api?#",
+        "https://reme.example.com/api?/",
+        "https://reme.example.com/api#/",
+        "https://reme.example.com?",
+        "https://reme.example.com#",
+        "https://reme.example.com/api?k=v",
+        "https://reme.example.com/api#frag",
+        "https://reme.example.com/api\x80",
+        "https://reme.example.com/api\x9f",
+        "https://api.example.test|backup/v1",
+        "https://api.example.com\\evil/v1",
+        "https://api_host.example.com/v1",
+        "https://api<bad>.example.com/v1",
+        "https://api{bad}.example.com/v1",
+        "https://api^bad.example.com/v1",
+        "https://api`bad.example.com/v1",
+        "https://api\"bad.example.com/v1",
+        "https://a..b.example.com/api",
+        "https://.example.com/api",
+        "https://example.com./api",
+        "https://-example.com/api",
+        "https://example-.com/api",
+        f"https://{'a' * 64}.example.com/api",
+        f"https://{'.'.join(['a' * 63] * 4)}/api",
+        "https://999.999.999.999/api",
+        "https://127.1/api",
+        "https://0177.0.0.1/api",
+        "https://2130706433/api",
+        "https://api.example.\u212aom/api",
+        "https://bücher.example.com/api",
+        "https://::1/api",
+        "https://[gggg::1]/api",
+        "https://[::1|bad]/api",
+        "https://[::1%eth0]/api",
+        "https://[fe80::1%25eth0]/api",
+        "https://[127.0.0.1]/api",
+        "https://[::1]extra/api",
+        "https://[::1/api",
+        "https://@reme.example.com/api",
+        "https://:@reme.example.com/api",
+        "https://reme.example.com:0/api",
+        "https://[::1]:0/api",
+        "https://reme.example.com:/api",
+        "https://[::1]:/api",
+        "https://reme.example.com:65536/api",
+        "https://reme.example.com:abc/api",
+    ],
+)
+def test_validate_binding_rejects_empty_delimiters_malformed_hosts_c1_and_bad_ports(layer, bad_url):
+    with pytest.raises(ValueError, match=_LAYER_URL_ERRORS[layer]):
+        bindings.validate_binding(layer, _binding_with_url(layer, bad_url))
+
+
+@pytest.mark.parametrize("layer", ["memory", "reviewer", "tracker"])
+@pytest.mark.parametrize(
     "valid_url",
     [
         "https://reme.example.com/api",
+        "https://reme.example.com/api/v1%20test%3Fok",
+        "https://reme.example.com:8443/api/v1%20test%3Fok%23frag",
+        "https://127.0.0.1:8443/api",
+        "https://[2001:db8::1]/api",
+        "https://[2001:db8::1]:8443/api/v1%20test%3Fok",
+        "https://xn--bcher-kva.example.com/api",
+        "https://3com.example-1.com/api",
         "http://127.0.0.1:8080/api",
+        "http://[::1]:8080/api",
+        "http://localhost:8080/api",
+        "http://localhost/api",
     ],
 )
 def test_validate_binding_accepts_valid_https_and_loopback_http_urls(layer, valid_url):

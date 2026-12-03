@@ -1,8 +1,9 @@
 """Validate project layer bindings using their component and domain contracts."""
 
+import ipaddress
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
@@ -12,18 +13,62 @@ _TRACKER_APIS = {
     "github": "https://api.github.com",
     "gitlab": "https://gitlab.com/api/v4",
 }
+_URL_CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
+_DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _valid_ipv6_netloc(url: SplitResult, host: str) -> bool:
+    _, closed, tail = url.netloc[1:].partition("]")
+    if not closed or (tail and not tail.startswith(":")) or "%" in host:
+        return False
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_http_host(url: SplitResult) -> bool:
+    host = url.hostname
+    if not host or len(host) > 253 or not url.netloc.isascii() or url.netloc.endswith(":"):
+        return False
+    if url.netloc.startswith("["):
+        return _valid_ipv6_netloc(url, host)
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        labels = host.split(".")
+        return all(_DNS_LABEL_RE.fullmatch(label) is not None for label in labels) and not labels[-1].isdigit()
+    return True
 
 
 def _check_http_url(url_text: str, *, error_message: str, loopback_http_only: bool = False) -> None:
-    if not isinstance(url_text, str) or not url_text or re.search(r"[\s\x00-\x1f\x7f]", url_text):
+    if (
+        not isinstance(url_text, str)
+        or not url_text
+        or _URL_CONTROL_OR_SPACE_RE.search(url_text)
+        or "?" in url_text
+        or "#" in url_text
+    ):
         raise ValueError(error_message)
-    url = urlsplit(url_text)
+    try:
+        url = urlsplit(url_text)
+        port = url.port
+    except ValueError as error:
+        raise ValueError(error_message) from error
     bad_scheme = url.scheme not in ("http", "https")
     if loopback_http_only and url.scheme == "http" and url.hostname not in ("127.0.0.1", "::1", "localhost"):
         bad_scheme = True
-    if bad_scheme or not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment:
+    if (
+        bad_scheme
+        or url.username is not None
+        or url.password is not None
+        or port == 0
+        or not _valid_http_host(url)
+        or url.query
+        or url.fragment
+    ):
         raise ValueError(error_message)
-    _ = url.port
 
 
 def validate_agent_binding(role: str, binding: dict, *, formal: bool = False) -> None:
