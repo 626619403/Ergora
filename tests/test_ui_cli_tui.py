@@ -290,6 +290,81 @@ def test_pet_download_refuses_mixed_dns_answers_before_connecting(monkeypatch):
         )
 
 
+def test_validate_remote_pet_url_rejects_control_chars_and_non_public_ips(monkeypatch):
+    def forbid_dns(*_args, **_kwargs):
+        pytest.fail("DNS must not be queried for URLs containing control characters or whitespace")
+
+    monkeypatch.setattr(socket, "getaddrinfo", forbid_dns)
+    for bad_url in (
+        "https://raw.githubusercontent.com/foo/bar\r\nX-Inject: 1",
+        "https://raw.githubusercontent.com/foo/bar\npet.json",
+        "https://raw.githubusercontent.com/foo/bar\tpet.json",
+        "https://raw.githubusercontent.com/foo/bar pet.json",
+        " https://raw.githubusercontent.com/foo/bar/pet.json",
+        "https://raw.githubusercontent.com/foo/bar\x00pet.json",
+        "https://raw.githubusercontent.com/foo/bar\x7fpet.json",
+        "https://raw.githubusercontent.com/foo/bar\x80pet.json",
+        "https://raw.githubusercontent.com/foo/bar\x9fpet.json",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a;../secret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/..;foo/secret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/pet.json;foo=bar",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/pet.json;",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/%2e%2e/secret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/%252e%252e/secret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/..\\secret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/..%5csecret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/%3bfoo/secret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/./secret",
+        "https://raw.githubusercontent.com/org/repo/main/pets/a/%2e/secret",
+        "https://@raw.githubusercontent.com/org/repo/main/pets/a/pet.json",
+        "https://:@raw.githubusercontent.com/org/repo/main/pets/a/pet.json",
+    ):
+        with pytest.raises(ValueError, match="Remote pet download URL"):
+            animation_importer.validate_remote_pet_url(bad_url)
+
+    valid_url = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/a/pet.json"
+    for rejected_ip in (
+        "224.0.0.1",
+        "ff02::1",
+        "::ffff:127.0.0.1",
+        "::ffff:224.0.0.1",
+        "2002:7f00:0001::1",
+        "64:ff9b::7f00:1",
+        "fe80::1%eth0",
+        "fec0::1",
+        "fec0:0:0:ffff::1",
+        "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    ):
+        family = socket.AF_INET6 if ":" in rejected_ip else socket.AF_INET
+        sockaddr = (rejected_ip, 443, 0, 0) if family == socket.AF_INET6 else (rejected_ip, 443)
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda _h, _p, *, _f=family, _sa=sockaddr, **_kw: [(_f, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", _sa)],
+        )
+        with pytest.raises(ValueError, match="Refusing non-public IP"):
+            animation_importer.validate_remote_pet_url(valid_url)
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _h, _p, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (None, 443))],
+    )
+    with pytest.raises(ValueError, match="Refusing non-public IP"):
+        animation_importer.validate_remote_pet_url(valid_url)
+
+    for allowed_ip in ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"):
+        family = socket.AF_INET6 if ":" in allowed_ip else socket.AF_INET
+        sockaddr = (allowed_ip, 443, 0, 0) if family == socket.AF_INET6 else (allowed_ip, 443)
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda _h, _p, *, _f=family, _sa=sockaddr, **_kw: [(_f, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", _sa)],
+        )
+        parsed = animation_importer.validate_remote_pet_url(valid_url)
+        assert parsed.hostname == "raw.githubusercontent.com"
+
+
 def test_gif_and_codex_pet_directory_import(tmp_path: Path):
     if importlib.util.find_spec("PIL") is None:
         dummy = tmp_path / "sample.gif"

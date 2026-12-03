@@ -11,7 +11,6 @@ preserved on every locally imported pack.
 from __future__ import annotations
 
 import io
-import ipaddress
 import json
 import re
 import socket
@@ -24,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ergora.improvement.research import pinned_opener
+from ergora.improvement.research import URL_CONTROL_OR_WHITESPACE_RE, is_public_unicast_ip, pinned_opener
 from ergora.interfaces.animations import (
     ANIMATION_SCHEMA_VERSION,
     MAX_STARTUP_DURATION_MS,
@@ -765,8 +764,23 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise ValueError(f"HTTP redirects are disabled for remote pet downloads (got {code})")
 
 
-def _resolve_remote_pet_url(url: str) -> tuple[urllib.parse.ParseResult, list[tuple]]:
-    parsed = urllib.parse.urlparse(url)
+def _has_unsafe_remote_pet_path(path: str) -> bool:
+    current = path
+    while True:
+        if ";" in current or "\\" in current or any(segment in {".", ".."} for segment in current.split("/")):
+            return True
+        decoded = urllib.parse.unquote(current)
+        if decoded == current:
+            return False
+        current = decoded
+
+
+def _resolve_remote_pet_url(url: str) -> tuple[urllib.parse.SplitResult, list[tuple]]:
+    if not isinstance(url, str) or URL_CONTROL_OR_WHITESPACE_RE.search(url):
+        raise ValueError(
+            f"Remote pet download URL must target an allowed HTTPS host ({sorted(ALLOWED_REMOTE_HOSTS)}): {url!r}"
+        )
+    parsed = urllib.parse.urlsplit(url)
     host = (parsed.hostname or "").lower()
     if (
         parsed.scheme != "https"
@@ -776,7 +790,7 @@ def _resolve_remote_pet_url(url: str) -> tuple[urllib.parse.ParseResult, list[tu
         or parsed.port not in (None, 443)
         or parsed.query
         or parsed.fragment
-        or ".." in parsed.path.split("/")
+        or _has_unsafe_remote_pet_path(parsed.path)
     ):
         raise ValueError(
             f"Remote pet download URL must target an allowed HTTPS host ({sorted(ALLOWED_REMOTE_HOSTS)}): {url!r}"
@@ -788,13 +802,13 @@ def _resolve_remote_pet_url(url: str) -> tuple[urllib.parse.ParseResult, list[tu
     if not infos:
         raise ValueError(f"No IP addresses resolved for remote host {host!r}")
     for info in infos:
-        ip_obj = ipaddress.ip_address(info[4][0])
-        if not ip_obj.is_global:
-            raise ValueError(f"Refusing non-public IP {ip_obj} resolved for {host!r}")
+        raw_ip = info[4][0]
+        if not isinstance(raw_ip, str) or not is_public_unicast_ip(raw_ip):
+            raise ValueError(f"Refusing non-public IP {raw_ip!r} resolved for {host!r}")
     return parsed, infos
 
 
-def validate_remote_pet_url(url: str) -> urllib.parse.ParseResult:
+def validate_remote_pet_url(url: str) -> urllib.parse.SplitResult:
     """Validate the HTTPS host, port, path and public address resolution."""
     parsed, _ = _resolve_remote_pet_url(url)
     return parsed

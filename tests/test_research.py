@@ -334,6 +334,147 @@ def test_pinned_https_handler_preserves_default_certificate_and_hostname_checks(
     assert observed == [("example.test", ssl.CERT_REQUIRED, True)]
 
 
+def test_pinned_opener_disables_environment_proxies_by_default(source_project, monkeypatch):
+    import socket
+    from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
+
+    _, base, _, _, _ = source_project
+    port = int(base.rsplit(":", 1)[1])
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(key, "http://127.0.0.1:9")
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(key, "")
+
+    captured_proxies: list[ProxyHandler] = []
+    real_build_opener = research.build_opener
+
+    def spy_build_opener(*args):
+        captured_proxies.extend(item for item in args if isinstance(item, ProxyHandler))
+        return real_build_opener(*args)
+
+    monkeypatch.setattr(research, "build_opener", spy_build_opener)
+    addresses = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))]
+    opener = research.pinned_opener(addresses, HTTPRedirectHandler())
+    assert len(captured_proxies) == 1
+    assert captured_proxies[0].proxies == {}  # pyright: ignore[reportAttributeAccessIssue]
+    handlers = opener.handlers  # pyright: ignore[reportAttributeAccessIssue]
+    handle_open = opener.handle_open  # pyright: ignore[reportAttributeAccessIssue]
+    assert not any(isinstance(item, ProxyHandler) for item in handlers)
+    assert not any(isinstance(item, ProxyHandler) for item in handle_open["http"])
+    assert not any(isinstance(item, ProxyHandler) for item in handle_open["https"])
+
+    with opener.open(Request(f"http://rebind.example:{port}/page"), timeout=5) as response:
+        assert b"Version one" in response.read()
+
+    https_handler = next(item for item in handlers if isinstance(item, HTTPSHandler))
+    seen_https: list[tuple[str, str, str]] = []
+
+    def fake_do_open(_connection_type, request, **_options):
+        seen_https.append((request.host, request.type, request.selector))
+        return SimpleNamespace(code=200, msg="OK", info=lambda: {})
+
+    monkeypatch.setattr(https_handler, "do_open", fake_do_open)
+    opener.open(Request("https://example.test/resource"), timeout=5)
+    assert seen_https == [("example.test", "https", "/resource")]
+
+    explicit_proxy = ProxyHandler({"http": "http://127.0.0.1:9"})
+    proxied = research.pinned_opener([], HTTPRedirectHandler(), proxy_handler=explicit_proxy)
+    proxied_handlers = [
+        item for item in proxied.handlers if isinstance(item, ProxyHandler)  # pyright: ignore[reportAttributeAccessIssue]
+    ]
+    assert proxied_handlers == [explicit_proxy]
+    assert explicit_proxy.proxies == {"http": "http://127.0.0.1:9"}  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_is_public_unicast_ip_and_resolve_target_reject_non_public_addresses(monkeypatch):
+    import ipaddress
+    import socket
+
+    rejected = (
+        "224.0.0.1",
+        "ff02::1",
+        "100.64.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "::",
+        "::ffff:127.0.0.1",
+        "::ffff:224.0.0.1",
+        "2002:7f00:0001::1",
+        "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+        "2001:0000:0808:0808:0000:ffff:80ff:fffe",
+        "2001:0000:7f00:0001:0000:ffff:f7f7:f7f7",
+        "64:ff9b::7f00:1",
+        "64:ff9b:1::808:808",
+        "fe80::1%eth0",
+        "2606:2800:220:1:248:1893:25c8:1946%eth0",
+        "fec0::1",
+        "fec0:0:0:ffff::1",
+        "feff::1",
+        "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    )
+    for addr in rejected:
+        assert research.is_public_unicast_ip(addr) is False, addr
+        assert research.is_public_unicast_ip(ipaddress.ip_address(addr)) is False, addr
+        family = socket.AF_INET6 if ":" in addr else socket.AF_INET
+        sockaddr = (addr, 443, 0, 0) if family == socket.AF_INET6 else (addr, 443)
+        monkeypatch.setattr(
+            research.socket,
+            "getaddrinfo",
+            lambda _h, _p, *, _f=family, _sa=sockaddr, **_kw: [(_f, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", _sa)],
+        )
+        with pytest.raises(ValueError, match="Private source addresses"):
+            research._resolve_target("https://example.test/page")
+
+    for invalid in ("", "not-an-ip", "8.8.8.8/24"):
+        assert research.is_public_unicast_ip(invalid) is False, invalid
+
+    for allowed in ("8.8.8.8", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"):
+        assert research.is_public_unicast_ip(allowed) is True, allowed
+        assert research.is_public_unicast_ip(ipaddress.ip_address(allowed)) is True, allowed
+        family = socket.AF_INET6 if ":" in allowed else socket.AF_INET
+        sockaddr = (allowed, 443, 0, 0) if family == socket.AF_INET6 else (allowed, 443)
+        expected = [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)]
+        monkeypatch.setattr(research.socket, "getaddrinfo", lambda _h, _p, *, _res=expected, **_kw: _res)
+        assert research._resolve_target("https://example.test/page") == expected
+
+
+def test_resolve_target_rejects_ipv6_site_local_address(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        research.socket,
+        "getaddrinfo",
+        lambda _h, _p, **_kw: [(socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("fec0::1", 443, 0, 0))],
+    )
+    with pytest.raises(ValueError, match="Private source addresses require explicit allow_private"):
+        research._resolve_target("https://example.test/page")
+
+
+def test_resolve_target_rejects_control_characters_and_whitespace(monkeypatch):
+    def forbid_dns(*_args, **_kwargs):
+        pytest.fail("DNS must not be queried for URLs containing control characters or whitespace")
+
+    monkeypatch.setattr(research.socket, "getaddrinfo", forbid_dns)
+    for bad_url in (
+        "https://example.test/path\r\nX-Inject: 1",
+        "https://example.test/path\nnext",
+        "https://example.test/path\tnext",
+        "https://example.test/path with space",
+        " https://example.test/path",
+        "https://example.test/path\x00tail",
+        "https://example.test/path\x7ftail",
+        "https://example.test/path\x80tail",
+        "https://example.test/path\x9ftail",
+        "https://@example.test/path",
+        "https://:@example.test/path",
+    ):
+        with pytest.raises(ValueError, match="control characters"):
+            research._resolve_target(bad_url)
+    with pytest.raises(ValueError, match="control characters"):
+        research._resolve_target(None)  # type: ignore[arg-type]
+
+
 def test_next_observation_repairs_an_incomplete_snapshot(source_project):
     state, base, _, _, _ = source_project
     first = research.run(state, "demo", [base + "/page"], allow_private=True)

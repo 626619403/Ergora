@@ -24,6 +24,52 @@ from ergora.configuration import catalog as components
 from ergora.storage.assets import fsync_directory
 from ergora.storage.state import State, file_lock, now
 
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")
+URL_CONTROL_OR_WHITESPACE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
+_INVALID_SOURCE_URL_MSG = "Source requires an HTTP(S) URL without credentials, control characters or fragment"
+
+
+def _is_public_unicast_base(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return ip.is_global and not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _is_public_unicast_ipv6(ip: ipaddress.IPv6Address) -> bool:
+    if ip.scope_id is not None or ip.is_site_local or ip in _NAT64_LOCAL_USE:
+        return False
+    if ip.ipv4_mapped is not None:
+        return is_public_unicast_ip(ip.ipv4_mapped)
+    if ip in _NAT64_WELL_KNOWN:
+        return is_public_unicast_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if (ip.sixtofour is not None and not is_public_unicast_ip(ip.sixtofour)) or (
+        ip.teredo is not None and not all(is_public_unicast_ip(addr) for addr in ip.teredo)
+    ):
+        return False
+    return _is_public_unicast_base(ip)
+
+
+def is_public_unicast_ip(address: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True only when *address* is a globally routable public unicast IP."""
+    if isinstance(address, str):
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return False
+    elif isinstance(address, ipaddress.IPv4Address | ipaddress.IPv6Address):
+        ip = address
+    else:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        return _is_public_unicast_ipv6(ip)
+    return _is_public_unicast_base(ip)
+
 
 def _connect_pinned(addresses: list[tuple], timeout, source_address=None) -> socket.socket:
     last_error = None
@@ -47,14 +93,17 @@ def _connect_pinned(addresses: list[tuple], timeout, source_address=None) -> soc
 
 
 def _resolve_target(url: str, allow_private: bool = False) -> list[tuple]:
+    if not isinstance(url, str) or len(url) > 4096 or URL_CONTROL_OR_WHITESPACE_RE.search(url):
+        raise ValueError(_INVALID_SOURCE_URL_MSG)
     parsed = urlsplit(url)
-    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password
-            or parsed.fragment or len(url) > 4096):
-        raise ValueError("Source requires an HTTP(S) URL without credentials or fragment")
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.fragment):
+        raise ValueError(_INVALID_SOURCE_URL_MSG)
     addresses = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
     if not addresses:
         raise ValueError("Source host resolved to no addresses")
-    if not allow_private and any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
+    if not allow_private and any(not isinstance(row[4][0], str) or not is_public_unicast_ip(row[4][0]) for row in addresses):
         raise ValueError("Private source addresses require explicit allow_private")
     return addresses
 
@@ -84,8 +133,8 @@ def pinned_opener(addresses: list[tuple], no_redirect: HTTPRedirectHandler, *, p
         def https_open(self, req):
             return self.do_open(PinnedHTTPSConnection, req, context=getattr(self, "_context", None))
 
-    proxy_handlers = [] if proxy_handler is None else [proxy_handler]
-    return build_opener(*proxy_handlers, no_redirect, PinnedHTTPHandler(), PinnedHTTPSHandler())
+    active_proxy = ProxyHandler({}) if proxy_handler is None else proxy_handler
+    return build_opener(active_proxy, no_redirect, PinnedHTTPHandler(), PinnedHTTPSHandler())
 
 
 def _fetch_source(url, allow_private, max_bytes, filename, sender, deadline, controller_pid, gate=None):
