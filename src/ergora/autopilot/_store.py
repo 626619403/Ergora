@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ergora.autopilot import profiles
+from ergora.autopilot import _owner_receipts, profiles
 from ergora.autopilot._types import (
     MAX_CONTEXT_FILE_BYTES,
     MAX_EVIDENCE_FILE_BYTES,
@@ -37,6 +37,7 @@ EVIDENCE_TRUST_LEVEL_MISSING = "missing"
 REVIEW_STAGE_MEASURED_ADOPTION = "measured-adoption"
 MEASURED_ADOPTION_STATUS_MISSING = "missing_evidence"
 MEASURED_ADOPTION_STATUS_UNAVAILABLE = "unavailable_requires_trusted_readback"
+_OWNER_RUN_VIEW = "autopilot-owner-run-view"
 
 
 def validate_run_id(run_id: str) -> str:
@@ -110,7 +111,7 @@ def read_stop_reason(directory: Path, run: dict[str, Any]) -> str | None:
     return "stopped by operator"
 
 
-def save_run_state(directory: Path, run: dict[str, Any]) -> dict[str, Any]:
+def save_run_state(directory: Path, run: dict[str, Any], *, owner_opening: bool = False) -> dict[str, Any]:
     body = {k: v for k, v in run.items() if k != "state_sha256"}
     body["updated_at"] = now()
     digest = canonical_sha256(body)
@@ -118,21 +119,54 @@ def save_run_state(directory: Path, run: dict[str, Any]) -> dict[str, Any]:
     encoded = canonical_json_bytes(persisted) + b"\n"
     if len(encoded) > MAX_RUN_STATE_BYTES:
         raise ValueError(f"Autopilot run state exceeds {MAX_RUN_STATE_BYTES} byte limit")
-    write_atomic_bytes(directory / "state.json", encoded, mode=0o600)
+    control = _owner_receipts.directory(directory)
+    if control is not None:
+        _owner_receipts.commit(control, persisted, opening=owner_opening)
+        _write_owner_view(directory, persisted)
+    else:
+        if "owner_clock" in persisted or _owner_receipts.requires_owner_receipts(directory):
+            raise ValueError("Owner-backed Autopilot state requires its original owner receipts")
+        write_atomic_bytes(directory / "state.json", encoded, mode=0o600)
     return persisted
 
 
-def load_run_state(state: State, run_id: str) -> tuple[Path, dict[str, Any]]:
-    safe_id = validate_run_id(run_id)
-    directory = run_dir(state, safe_id, create=False)
+def _write_owner_view(directory: Path, snapshot: dict[str, Any]) -> None:
+    view = {
+        "schema_version": 1, "kind": _OWNER_RUN_VIEW, "run_id": snapshot["run_id"],
+        "project": snapshot["project"], "round": snapshot["round"], "status": snapshot["status"],
+    }
+    write_atomic_bytes(directory / "state.json", canonical_json_bytes(view) + b"\n", mode=0o600)
+
+
+def recommit_run_reservation(directory: Path, pending: _owner_receipts.PendingReservation) -> None:
+    """Publish the original projection after its unchanged owner step commits."""
+    _owner_receipts.recommit_reservation(pending)
+    _write_owner_view(directory, pending.snapshot)
+
+
+def _read_run_projection(directory: Path, safe_id: str) -> Any:
     state_path = directory / "state.json"
     if not state_path.exists() and not state_path.is_symlink():
         raise ValueError(f"Unknown Autopilot run: {safe_id}")
     raw = read_regular_bytes(state_path, max_bytes=MAX_RUN_STATE_BYTES)
     try:
-        record = parse_json(raw.decode("utf-8"), f"Autopilot run {safe_id}", finite=True, bounded=True)
+        return parse_json(raw.decode("utf-8"), f"Autopilot run {safe_id}", finite=True, bounded=True)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
         raise ValueError(f"Corrupted Autopilot run state {safe_id}: {error}") from error
+
+
+def load_run_state(state: State, run_id: str) -> tuple[Path, dict[str, Any]]:
+    safe_id = validate_run_id(run_id)
+    directory = run_dir(state, safe_id, create=False)
+    control = _owner_receipts.directory(directory)
+    if control is None and _owner_receipts.requires_owner_receipts(directory):
+        raise ValueError(f"Autopilot run {safe_id} requires its original owner receipts; the frozen manifest binds them")
+    record = (_read_run_projection(directory, safe_id) if control is None else
+              _owner_receipts.current(control)[2]["snapshot"])
+    if control is None and isinstance(record, dict) and (
+        record.get("kind") == _OWNER_RUN_VIEW or "owner_clock" in record
+    ):
+        raise ValueError(f"Autopilot run {safe_id} requires its original owner receipts; the view cannot recover them")
     if (
         not isinstance(record, dict)
         or record.get("kind") != "autopilot-run"

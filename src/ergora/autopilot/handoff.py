@@ -10,13 +10,13 @@ import os
 import re
 import stat
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TypeGuard
 
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _store, engine, profiles, specialist_selection
+from ergora.autopilot import _checkpoints, _dispatch, _owner_receipts, _scheduler, _store, engine, profiles, specialist_selection
 from ergora.autopilot._types import MAX_EVIDENCE_FILE_BYTES, MAX_EVIDENCE_FILES
 from ergora.storage.assets import (
     canonical_json_bytes,
@@ -447,6 +447,7 @@ class _VerifiedRunAcceptance:
     report: dict[str, Any]
     acceptance_source: str
     evidence_trust: dict[str, Any] | None
+    owner_head_sha256: str | None = None
 
     @property
     def all_reviews_approved(self) -> bool:
@@ -459,6 +460,25 @@ class _LeafVerificationContext:
     run: dict[str, Any]
     evidence_trust: dict[str, Any] | None
     skipped_paths: frozenset[str]
+    owner_backed: bool = False
+
+
+@dataclass(frozen=True)
+class _VerifiedLeaf:
+    receipt: dict[str, Any]
+    rendered_evidence: list[str]
+    task: bytes
+    dispatch_round: int
+    envelope: dict[str, Any] | None
+
+
+def _upstream_reference(receipt: dict[str, Any]) -> dict[str, str]:
+    return {
+        "instance": receipt["node"],
+        "run_id": receipt["agent_run_id"],
+        "input_digest": receipt["input_digest"],
+        "result_sha256": receipt["result_sha256"],
+    }
 
 
 def _trust_fields_match(candidate: dict[str, Any], expected: dict[str, Any]) -> bool:
@@ -641,6 +661,12 @@ def _verify_manifest_on_disk(
         raise ValueError(f"Autopilot run {run['run_id']} is missing its frozen manifest directory")
     checked = workflow_definitions.inspect_manifest(manifest_dir, material=True, include_inventory=True)
     manifest_root = _extract_verified_manifest_root(checked, run)
+    if checked.get("owner_run_id") != (run["run_id"] if "owner_clock" in run else None):
+        raise ValueError(f"Autopilot run {run['run_id']} differs from its original owner manifest")
+    omitted = specialist_selection.verify_frozen_selection(checked, run)
+    if "owner_clock" in run:
+        leaves = _scheduler.extract_leaves(checked["composition"])
+        return {leaf["path"]: leaf for leaf in leaves}, manifest_root, omitted
     instances = (checked.get("composition") or {}).get("instances")
     if not isinstance(instances, list):
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest has malformed composition")
@@ -653,7 +679,6 @@ def _verify_manifest_on_disk(
             manifest_agents[inst_path] = inst
     if not manifest_agents:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest contains no agent leaves")
-    omitted = specialist_selection.verify_frozen_selection(checked, run)
     return manifest_agents, manifest_root, omitted
 
 
@@ -824,17 +849,37 @@ def _verify_frozen_leaf_task(
             )
 
 
+def _verify_original_task(
+    verify_ctx: _LeafVerificationContext, leaf: dict[str, Any], supplied: dict[str, Any], nstate: dict[str, Any],
+) -> tuple[int, bytes]:
+    if not verify_ctx.owner_backed:
+        if supplied.get("leaf_envelope") is not None:
+            raise ValueError(f"Owner-bound leaf {leaf['path']} requires its original owner receipts")
+        expected_sha = _validate_sha256(supplied["request"].get("task_sha256"), f"Leaf {leaf['path']} task_sha256")
+        text = _read_verified_leaf_task_text(verify_ctx.state, nstate["last_run_id"], expected_sha, leaf["path"])
+        _verify_frozen_leaf_task(text, leaf["path"], verify_ctx)
+        return 0, b""
+    dispatch_round = nstate.get("completed_round")
+    if not _is_exact_int(dispatch_round) or supplied.get("leaf_envelope") is None:
+        raise ValueError(f"Leaf {leaf['path']} has no structured input for its original dispatch round")
+    return dispatch_round, _dispatch.read_bound_leaf_task(supplied, verify_ctx.run, leaf, dispatch_round)
+
+
 def _verify_single_leaf_receipt(
     verify_ctx: _LeafVerificationContext,
     leaf: dict[str, Any],
     report_row: dict[str, Any],
-) -> dict[str, Any]:
+    *,
+    used_as_producer: bool,
+) -> _VerifiedLeaf:
     state = verify_ctx.state
     run = verify_ctx.run
     leaf_path = str(leaf["path"])
     nstate = (run.get("node_states") or {}).get(leaf_path)
     if not isinstance(nstate, dict) or nstate.get("status") != "completed" or report_row.get("status") != "completed":
         raise ValueError(f"Leaf {leaf_path} is not completed in run {run['run_id']}")
+    if verify_ctx.owner_backed and nstate.get("used_custom_runner") is True:
+        raise ValueError(f"Leaf {leaf_path} is missing original Agent evidence from its custom runner")
 
     agent_run_id = nstate.get("last_run_id")
     if not isinstance(agent_run_id, str) or _SAFE_ID_RE.fullmatch(agent_run_id) is None:
@@ -869,6 +914,7 @@ def _verify_single_leaf_receipt(
         or run_meta.get("input_digest") != input_digest
         or run_meta.get("result_sha256") != expected_sha
         or not input_obs.get("available")
+        or input_obs.get("digest") != input_digest
         or input_req.get("instance") != leaf_path
         or input_req.get("preview_sha256") != run.get("preview_sha256")
         or not prompt_obs.get("available")
@@ -877,13 +923,11 @@ def _verify_single_leaf_receipt(
     ):
         raise ValueError(f"Leaf {leaf_path} failed independent agent_runs.inspect_run verification ({agent_run_id})")
 
-    expected_task_sha = _validate_sha256(input_req.get("task_sha256"), f"Leaf {leaf_path} task_sha256")
-    task_text = _read_verified_leaf_task_text(state, agent_run_id, expected_task_sha, leaf_path)
-    _verify_frozen_leaf_task(task_text, leaf_path, verify_ctx)
+    dispatch_round, task = _verify_original_task(verify_ctx, leaf, input_obs, nstate)
 
     raw_binding = run_meta.get("binding")
     binding: dict[str, Any] = raw_binding if isinstance(raw_binding, dict) else {}
-    return {
+    receipt = {
         "node": leaf_path,
         "short_node": str(leaf["short_path"]),
         "role": str(leaf["role"]),
@@ -900,6 +944,11 @@ def _verify_single_leaf_receipt(
         "summary": nstate.get("summary"),
         "verified": True,
     }
+    rendered = (
+        _dispatch.render_original_upstream(_upstream_reference(receipt), result_doc, leaf["role"])
+        if verify_ctx.owner_backed and used_as_producer else []
+    )
+    return _VerifiedLeaf(receipt, rendered, task, dispatch_round, input_obs.get("leaf_envelope"))
 
 
 def _authoritative_required_paths(
@@ -1181,8 +1230,9 @@ def _verify_all_leaf_receipts(
         run=run,
         evidence_trust=acceptance.evidence_trust,
         skipped_paths=frozenset(skipped_paths),
+        owner_backed=acceptance.owner_head_sha256 is not None,
     )
-    receipts = [_verify_single_leaf_receipt(verify_ctx, leaf, row_by_node[str(leaf["path"])]) for leaf in leaves]
+    receipts = _verified_leaf_results(verify_ctx, leaves, manifest_agents, row_by_node)
     if skipped_paths and isinstance(run.get("node_states"), dict):
         leaked_skipped = sorted(skipped_paths & set(run["node_states"]))
         if leaked_skipped:
@@ -1197,6 +1247,60 @@ def _verify_all_leaf_receipts(
     return receipts
 
 
+def _verified_leaf_results(
+    verify_ctx: _LeafVerificationContext, leaves: list[dict[str, Any]],
+    manifest_agents: dict[str, dict[str, Any]], report_rows: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    used = {path for leaf in manifest_agents.values() for path in leaf.get("depends_on", ())}
+    originals = {
+        leaf["path"]: _verify_single_leaf_receipt(
+            verify_ctx, leaf, report_rows[leaf["path"]], used_as_producer=leaf["path"] in used,
+        )
+        for leaf in leaves
+    }
+    if verify_ctx.owner_backed:
+        for leaf in leaves:
+            _verify_owner_dependencies(verify_ctx, leaf, manifest_agents[leaf["path"]], originals)
+    return [item.receipt for item in originals.values()]
+
+
+def _verify_owner_dependencies(
+    verify_ctx: _LeafVerificationContext, leaf: dict[str, Any],
+    manifest_leaf: dict[str, Any], originals: dict[str, _VerifiedLeaf],
+) -> None:
+    run = verify_ctx.run
+    original = originals[leaf["path"]]
+    envelope = original.envelope
+    assert envelope is not None
+    paths = [path for path in manifest_leaf["depends_on"] if path not in verify_ctx.skipped_paths]
+    if leaf.get("depends_on") != paths:
+        raise ValueError(f"Leaf {leaf['path']} dependencies differ from the ordered frozen graph")
+    producers = [originals[path] for path in paths]
+    if any(producer.dispatch_round > original.dispatch_round for producer in producers):
+        raise ValueError(f"Leaf {leaf['path']} cites a producer dispatched in a future round")
+    if envelope["upstream"] != [_upstream_reference(producer.receipt) for producer in producers]:
+        raise ValueError(f"Leaf {leaf['path']} frozen upstream receipts differ from its exact original producers")
+    _verify_owner_parameters(verify_ctx, leaf["path"], envelope["inputs_extra"])
+    rendered = ["", _dispatch.UPSTREAM_HEADING] if producers else []
+    for producer in producers:
+        rendered.extend(producer.rendered_evidence)
+    _dispatch.verify_leaf_task_prefix(original.task, run, manifest_leaf, original.dispatch_round, rendered)
+
+
+def _verify_owner_parameters(verify_ctx: _LeafVerificationContext, leaf_path: str, extra: dict[str, Any]) -> None:
+    run = verify_ctx.run
+    frozen = canonical_json_bytes(extra)
+    initial = run["initial_context"]["extra"]
+    configured = run["config"]["inputs"]["extra"]
+    if canonical_json_bytes(initial) != frozen or canonical_json_bytes(configured) != frozen:
+        raise ValueError(f"Leaf {leaf_path} frozen parameters differ from the Autopilot run")
+    trust = verify_ctx.evidence_trust or {}
+    if extra.get("review_stage") == REVIEW_STAGE_MEASURED_ADOPTION and (
+        trust.get("review_stage") != REVIEW_STAGE_MEASURED_ADOPTION or trust.get("measured_adoption_eligible") is not True
+    ):
+        raise ValueError(f"Leaf {leaf_path} declares measured adoption without verified eligible evidence trust")
+
+
 def _verify_live_run_for_handoff(
     state: State,
     run: dict[str, Any],
@@ -1204,6 +1308,8 @@ def _verify_live_run_for_handoff(
 ) -> tuple[_VerifiedRunAcceptance, list[dict[str, Any]], str]:
     run_dir = _run_dir(state, safe_run_id)
     acceptance = _verify_run_acceptance(run, safe_run_id)
+    owner_head = _owner_receipts.confirm_acceptance(run_dir, run)
+    acceptance = replace(acceptance, owner_head_sha256=owner_head)
     manifest_agents, manifest_root, omitted = _verify_manifest_on_disk(run_dir, run)
     skipped = omitted if omitted is not None else _declared_skipped_leaf_paths(run, manifest_agents, manifest_root)
     verified_receipts = _verify_all_leaf_receipts(state, run, acceptance, manifest_agents, skipped)
@@ -1445,6 +1551,8 @@ def export_execution_handoff(
 
     run = engine.inspect_run(state, safe_run_id)
     acceptance, verified_receipts, receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
+    if acceptance.owner_head_sha256 is not None and safe_kind != "training-experiment":
+        raise ValueError("Owner-backed Autopilot handoff requires the specialist training-experiment kind")
     report = {**acceptance.report, "all_reviews_approved": acceptance.all_reviews_approved}
 
     if safe_kind == "training-experiment":
@@ -1484,6 +1592,8 @@ def export_execution_handoff(
         "leaf_receipts": verified_receipts,
         "payload": kind_payload,
     }
+    if acceptance.owner_head_sha256 is not None:
+        body["owner_head_sha256"] = acceptance.owner_head_sha256
     handoff_sha256 = canonical_sha256(body)
     record = {**body, "handoff_sha256": handoff_sha256}
     encoded = canonical_json_bytes(record) + b"\n"
@@ -1555,6 +1665,7 @@ def _verify_handoff_matches_run(
     record: dict[str, Any],
     run: dict[str, Any],
     verified_receipts_sha256: str,
+    owner_head_sha256: str | None,
 ) -> None:
     safe_run_id = str(run["run_id"])
     if (
@@ -1564,6 +1675,7 @@ def _verify_handoff_matches_run(
         or record.get("run_state_sha256") != run.get("state_sha256")
         or record.get("round") != run.get("round")
         or record.get("receipts_sha256") != verified_receipts_sha256
+        or record.get("owner_head_sha256") != owner_head_sha256
     ):
         raise ValueError(f"Autopilot handoff {record['handoff_id']} does not match live completed run {safe_run_id}")
 
@@ -1578,7 +1690,7 @@ def inspect_handoff(state: State, run_id: str, handoff_id: str) -> dict[str, Any
         raise ValueError(f"Unknown Autopilot handoff: {safe_hid}")
     record = _read_handoff_record(path, safe_run_id, safe_hid)
     acceptance, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
-    _verify_handoff_matches_run(record, run, verified_receipts_sha256)
+    _verify_handoff_matches_run(record, run, verified_receipts_sha256, acceptance.owner_head_sha256)
     recorded = record.get("acceptance")
     if (
         not isinstance(recorded, dict)
@@ -1600,14 +1712,16 @@ def list_handoffs(state: State, run_id: str) -> list[dict[str, Any]]:
         return []
     entries: list[dict[str, Any]] = []
     verified_receipts_sha256: str | None = None
+    owner_head_sha256 = None
     for path in sorted(directory.iterdir()):
         if path.name.startswith(".") or path.name.startswith("evidence-") or path.suffix != ".json":
             continue
         handoff_id = _validate_handoff_id(path.stem)
         record = _read_handoff_record(path, safe_run_id, handoff_id)
         if verified_receipts_sha256 is None:
-            _, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
-        _verify_handoff_matches_run(record, run, verified_receipts_sha256)
+            acceptance, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
+            owner_head_sha256 = acceptance.owner_head_sha256
+        _verify_handoff_matches_run(record, run, verified_receipts_sha256, owner_head_sha256)
         entries.append(
             {
                 "handoff_id": record["handoff_id"],

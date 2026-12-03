@@ -16,12 +16,12 @@ from typing import Any
 import pytest
 
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _store, engine, handoff, profiles, specialist_selection
+from ergora.autopilot import _dispatch, _owner_receipts, _scheduler, _store, engine, handoff, profiles, specialist_selection
 from ergora.configuration import projects
 from ergora.definitions import packages
 from ergora.interfaces import cli
 from ergora.storage.assets import canonical_json_bytes, canonical_sha256
-from ergora.storage.state import State
+from ergora.storage.state import State, file_lock
 
 
 def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State, Path]:
@@ -1812,3 +1812,439 @@ def test_ordinary_frozen_workflow_cannot_claim_another_preset(tmp_path, monkeypa
     with pytest.raises(ValueError, match="differs from the frozen workflow root"):
         engine.advance_run(state, run["run_id"])
     assert not prompt_log.exists()
+
+
+def _specialist_handoff_config() -> dict[str, Any]:
+    return {
+        **_training_run_config(auto_accept=True, workflow="training-optimization-specialists"),
+        "specialist_groups": ["kernels-compile", "parallel-memory"],
+    }
+
+
+def _start_owner_run(
+    state: State, tmp_path: Path, capsys: pytest.CaptureFixture[str], *, auto_advance: bool,
+) -> dict[str, Any]:
+    config = _specialist_handoff_config()
+    config["auto_accept"] = False
+    config["budget"]["max_concurrency"] = 2
+    config["checkpoints"] = {"specialists/kernels-compile": {"mode": "human", "when": "after"}}
+    source = tmp_path / "specialist.json"
+    source.write_text(json.dumps(config), encoding="utf-8")
+    arguments = ["--home", str(state.root), "workflow", "autopilot", "start", str(source), "--owner-receipts"]
+    if not auto_advance:
+        arguments.append("--no-advance")
+    assert cli.main(arguments) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for Autopilot start")
+def test_specialist_cli_keeps_ordinary_run_when_owner_receipts_are_not_requested(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    monkeypatch.setattr(_owner_receipts, "clock_domain", lambda: pytest.fail("Ordinary start probed owner clock"))
+    source = tmp_path / "specialist.json"
+    source.write_text(json.dumps(_specialist_handoff_config()), encoding="utf-8")
+    assert cli.main([
+        "--home", str(state.root), "workflow", "autopilot", "start", str(source), "--no-advance",
+    ]) == 0
+    run = json.loads(capsys.readouterr().out)
+    run_dir, persisted = _store.load_run_state(state, run["run_id"])
+    assert persisted["kind"] == "autopilot-run"
+    assert "owner_clock" not in persisted
+    assert not (run_dir / "owner-receipts").exists()
+
+
+@pytest.mark.parametrize("invalid", ["preset", "mode", "auto", "version", "clock"])
+def test_owner_start_rejects_unsupported_selection_before_run_allocation(tmp_path, monkeypatch, capsys, invalid):
+    state, _ = _make_project(tmp_path)
+    config = _specialist_handoff_config()
+    config["auto_accept"] = False
+    if invalid == "preset":
+        config["workflow"] = "training-optimization"
+    elif invalid == "mode":
+        config["mode"] = "task-mcp"
+    elif invalid == "auto":
+        config["auto_accept"] = True
+    elif invalid == "version":
+        config["workflow_version"] = "0.0.1"
+    else:
+        def unavailable():
+            raise ValueError("Autopilot owner receipts require a verifiable Linux boot and monotonic clock domain")
+
+        monkeypatch.setattr(_owner_receipts, "clock_domain", unavailable)
+    source = tmp_path / "specialist.json"
+    source.write_text(json.dumps(config), encoding="utf-8")
+    assert cli.main([
+        "--home", str(state.root), "workflow", "autopilot", "start", str(source), "--owner-receipts",
+    ]) == 2
+    assert "owner receipts" in capsys.readouterr().err.lower() or invalid == "version"
+    assert not (state.root / "autopilot" / "runs").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+def test_owner_run_reconciles_original_result_and_stops_after_clock_domain_changes(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+    run_id = admitted["run_id"]
+    run_dir, _ = _store.load_run_state(state, run_id)
+    ctx = engine._ExecContext(state, run_dir)
+    _, tickets = _scheduler.next_batch_under_state_lock(ctx, run_id)
+    ticket, = tickets
+    outcome, _ = _dispatch.execute_dispatch_unlocked(ctx, ticket)
+    assert outcome.status == "succeeded"
+    before = prompt_log.read_bytes()
+    clock = admitted["owner_clock"]
+    changed = {**clock, "monotonic_offset": [clock["monotonic_offset"][0] + 1, clock["monotonic_offset"][1]]}
+    monkeypatch.setattr(_owner_receipts, "clock_domain", lambda: changed)
+    with pytest.raises(ValueError, match="Original Autopilot clock domain changed"):
+        engine.advance_run(state, run_id)
+    inspect = engine.inspect_run(state, run_id)
+    assert inspect["node_states"][ticket.leaf["path"]]["status"] == "completed"
+    assert inspect["node_states"][ticket.leaf["path"]]["last_run_id"] == ticket.agent_run_id
+    assert prompt_log.read_bytes() == before
+    assert engine.stop_run(state, run_id)["status"] == "stopped"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+@pytest.mark.parametrize("keep_marker", [True, False])
+def test_owner_run_ticket_refuses_native_launch_when_owner_receipts_disappear(tmp_path, monkeypatch, capsys, keep_marker):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+    run_id = admitted["run_id"]
+    run_dir, _ = _store.load_run_state(state, run_id)
+    control = run_dir / "owner-receipts"
+    marker = run_dir / "manifest" / "autopilot-owner.json"
+    original_invoke = _dispatch._invoke_agent_backend
+    attempted = []
+
+    def invoke_after_receipt_loss(ctx, ticket, stop_fn):
+        _, _, step = _owner_receipts.current(control)
+        assert step["change"] == "reservation"
+        assert ticket.owner_manifest_digest == admitted["manifest_digest"]
+        attempted.append(ticket.agent_run_id)
+        control.rename(tmp_path / "unavailable-owner")
+        if not keep_marker:
+            marker.rename(tmp_path / "unavailable-marker.json")
+        try:
+            result = original_invoke(ctx, ticket, stop_fn)
+            assert result.status == "failed"
+            assert result.error is not None and "requires its original owner receipts" in result.error
+            assert not prompt_log.exists()
+            return result
+        finally:
+            (tmp_path / "unavailable-owner").rename(control)
+            if not keep_marker:
+                (tmp_path / "unavailable-marker.json").rename(marker)
+
+    monkeypatch.setattr(_dispatch, "_invoke_agent_backend", invoke_after_receipt_loss)
+    failed = engine.advance_run(state, run_id)
+    assert failed["status"] == "failed"
+    assert attempted == [failed["node_states"]["root/probe/inventory"]["last_run_id"]]
+    assert not prompt_log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+@pytest.mark.parametrize(("keep_owner_clock", "keep_marker"), [(True, True), (False, True), (False, False)])
+def test_owner_run_loss_cannot_downgrade_to_legacy_handoff(tmp_path, monkeypatch, capsys, keep_owner_clock, keep_marker):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    run = _start_owner_run(state, tmp_path, capsys, auto_advance=True)
+    run_id = run["run_id"]
+    while run["status"] in ("awaiting_decision", "awaiting_acceptance"):
+        run = engine.decide_run(
+            state, run_id, "approve", engine.DecisionOptions(expected_decision_id=run["pending_decision"]["decision_id"]),
+        )
+    assert run["status"] == "completed"
+    run_dir, committed = _store.load_run_state(state, run_id)
+    manifest = run_dir / "manifest"
+    assert workflow_definitions.inspect_manifest(manifest)["owner_run_id"] == run_id
+    (run_dir / "owner-receipts").rename(tmp_path / "unavailable-owner")
+    with pytest.raises(ValueError, match="requires its original owner receipts"):
+        _owner_receipts.confirm_acceptance(run_dir, committed)
+    replacement = {key: value for key, value in committed.items() if key != "state_sha256"}
+    if not keep_owner_clock:
+        replacement.pop("owner_clock")
+    if not keep_marker:
+        # The original leaf input still proves that this run cannot use the legacy verifier.
+        (manifest / "autopilot-owner.json").rename(tmp_path / "unavailable-marker.json")
+        ordinary_digest = workflow_definitions.inspect_manifest(manifest)["digest"]
+        replacement["manifest_digest"] = ordinary_digest
+        replacement["acceptance_report"]["manifest_digest"] = ordinary_digest
+    replacement["state_sha256"] = canonical_sha256(replacement)
+    (run_dir / "state.json").write_text(json.dumps(replacement), encoding="utf-8")
+    error = "requires its original owner receipts" if keep_marker else "Owner-bound leaf .* requires its original owner receipts"
+    with pytest.raises(ValueError, match=error):
+        handoff.export_execution_handoff(state, run_id, kind="training-experiment")
+    assert not (run_dir / "handoffs").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+def test_owner_run_binds_retained_revision_and_acceptance_after_projection_failure(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    run_input = _dispatch.agent_runs.run_input
+    launches = []
+
+    def inspect_first_launch(state, project, input_dir, **kwargs):
+        if not launches:
+            run_dir = input_dir.parent.parent
+            # First probe is the only runnable leaf. Its model call runs outside the coordinator lock.
+            with file_lock(run_dir / ".state.lock", blocking=False):
+                _, receipts = _owner_receipts.history(run_dir / "owner-receipts")
+                original = next(item for item in receipts if item["change"] == "reservation")["original"]["attempts"]
+                assert [(item["agent_run_id"], item["input_digest"]) for item in original] == [
+                    (kwargs["run_id"], kwargs["input_digest"]),
+                ]
+        launches.append(kwargs["run_id"])
+        return run_input(state, project, input_dir, **kwargs)
+
+    monkeypatch.setattr(_dispatch.agent_runs, "run_input", inspect_first_launch)
+    paused = _start_owner_run(state, tmp_path, capsys, auto_advance=True)
+    run_id = paused["run_id"]
+    run_dir, _ = _store.load_run_state(state, run_id)
+    control = run_dir / "owner-receipts"
+    stop_before_view = run_dir / "state.json"
+    previous_view = stop_before_view.read_bytes()
+    assert json.loads(previous_view)["kind"] == "autopilot-owner-run-view"
+    previous_prompts = prompt_log.read_bytes()
+    prior_memory = paused["node_states"]["root/specialists/parallel-memory"]
+    save_view = _store.write_atomic_bytes
+
+    def fail_projection(path, data, **kwargs):
+        if path == stop_before_view:
+            assert _owner_receipts.current(control)[2]["change"] == "revision"
+            raise OSError("owner revision committed before projection")
+        return save_view(path, data, **kwargs)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(_store, "write_atomic_bytes", fail_projection)
+        with pytest.raises(OSError, match="owner revision committed"):
+            engine.decide_run(
+                state, run_id, "revise", engine.DecisionOptions(
+                    note="Recheck compiler evidence", expected_decision_id=paused["pending_decision"]["decision_id"],
+                ),
+            )
+
+    assert stop_before_view.read_bytes() == previous_view
+    assert prompt_log.read_bytes() == previous_prompts
+    recovered = engine.inspect_run(state, run_id)
+    assert recovered["round"] == 2
+    revision = _owner_receipts.current(control)[2]["original"]
+    assert revision["checkpoint"]["decision_id"] == paused["pending_decision"]["decision_id"]
+    retained = next(item for item in revision["retained"] if item["node"] == "root/specialists/parallel-memory")
+    assert retained == {
+        "node": "root/specialists/parallel-memory", "round": 1, "agent_run_id": prior_memory["last_run_id"],
+        "input_digest": prior_memory["last_input_digest"], "result_sha256": prior_memory["output_sha256"],
+    }
+    compiler_review = engine.advance_run(state, run_id)
+    assert compiler_review["pending_decision"]["short_node"] == "specialists/kernels-compile"
+    final_review = engine.decide_run(
+        state, run_id, "approve",
+        engine.DecisionOptions(expected_decision_id=compiler_review["pending_decision"]["decision_id"]),
+    )
+    assert final_review["status"] == "awaiting_acceptance"
+    accepted = engine.decide_run(
+        state, run_id, "approve",
+        engine.DecisionOptions(expected_decision_id=final_review["pending_decision"]["decision_id"]),
+    )
+    assert accepted["status"] == "completed"
+    assert launches.count(prior_memory["last_run_id"]) == 1
+    head, receipts = _owner_receipts.history(control)
+    assert receipts[-1]["change"] == "acceptance"
+    assert receipts[-1]["original"]["checkpoint"]["decision_id"] == final_review["pending_decision"]["decision_id"]
+    assert retained in receipts[-1]["original"]["selected"]
+    assert all("snapshot" not in step for step in receipts)
+    assert len(list(control.glob("projection-*.json"))) == 1
+
+    # A stale view and an unavailable progress journal do not change the committed selection.
+    stop_before_view.write_bytes(previous_view)
+    (run_dir / "events.jsonl").rename(tmp_path / "old-events.jsonl")
+    assert cli.main([
+        "--home", str(state.root), "workflow", "autopilot", "handoff", "export", run_id, "--kind", "training-experiment",
+    ]) == 0
+    exported = json.loads(capsys.readouterr().out)
+    assert exported["owner_head_sha256"] == head
+    assert exported["execution_authorized"] is False
+    assert handoff.inspect_handoff(state, run_id, exported["handoff_id"]) == exported
+    assert handoff.list_handoffs(state, run_id)[0]["handoff_sha256"] == exported["handoff_sha256"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+@pytest.mark.parametrize("cut", ["head", "projection", "retirement"])
+def test_owner_run_reservation_publication_cut_retains_original_and_stop(tmp_path, monkeypatch, capsys, cut):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+    run_id = admitted["run_id"]
+    run_dir, _ = _store.load_run_state(state, run_id)
+    projection = run_dir / "state.json"
+    control = run_dir / "owner-receipts"
+    original_view = projection.read_bytes()
+    opening_seq, opening_head, _ = _owner_receipts.current(control)
+    save_view = _store.write_atomic_bytes
+    retire = _owner_receipts._retire_projections
+    monkeypatch.setattr(
+        _dispatch.agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Publication cut launched an Agent"),
+    )
+
+    def fail_head(selected, sequence, _digest):
+        assert selected == control and sequence == opening_seq + 1
+        raise OSError("original reservation written before head")
+
+    def fail_projection(path, data, **kwargs):
+        if path == projection:
+            assert _owner_receipts.current(control)[2]["change"] == "reservation"
+            raise OSError("original reservation committed before projection")
+        return save_view(path, data, **kwargs)
+
+    def fail_retirement(selected, keep):
+        if _owner_receipts._read_head(selected)[0] > opening_seq:
+            raise OSError("original reservation committed before projection retirement")
+        return retire(selected, keep)
+
+    with monkeypatch.context() as crash:
+        if cut == "head":
+            crash.setattr(_owner_receipts, "_publish_head", fail_head)
+        elif cut == "retirement":
+            crash.setattr(_owner_receipts, "_retire_projections", fail_retirement)
+        else:
+            crash.setattr(_store, "write_atomic_bytes", fail_projection)
+        with pytest.raises(OSError, match="original reservation"):
+            engine.advance_run(state, run_id)
+
+    assert not prompt_log.exists()
+    assert projection.read_bytes() == original_view
+    witness, = control.glob(f"step-{opening_seq + 1:08d}-*.json")
+    original_bytes = witness.read_bytes()
+    assert witness.stem.rsplit("-", 1)[-1] == hashlib.sha256(original_bytes).hexdigest()
+    step = json.loads(original_bytes)
+    attempt, = step["original"]["attempts"]
+    assert "snapshot" not in step
+    stored_projections = list(control.glob("projection-*.json"))
+    assert len(stored_projections) == (1 if cut == "projection" else 2)
+    assert any(path.stem.endswith(step["projection_sha256"]) for path in stored_projections)
+    original_id = attempt["agent_run_id"]
+    original_input = attempt["input_digest"]
+    original_deadline = attempt["window_deadline"]
+    assert original_deadline is not None
+    assert workflow_definitions.inspect_input(Path(attempt["input_dir"]))["digest"] == original_input
+    if cut == "head":
+        assert _owner_receipts.current(control)[1] == opening_head
+    else:
+        recovered = engine.inspect_run(state, run_id)
+        pending, = recovered["in_flight_leaves"]
+        assert (pending["agent_run_id"], pending["input_digest"], pending["window_deadline"]) == (
+            original_id, original_input, original_deadline,
+        )
+        after_lookup = engine.advance_run(state, run_id)
+        assert after_lookup["status"] == "needs_reconciliation"
+        assert after_lookup["in_flight_leaves"] == recovered["in_flight_leaves"]
+    stopped = engine.stop_run(state, run_id, reason="Stop the original pending reservation")
+    assert stopped["status"] == "stopped"
+    assert engine.advance_run(state, run_id)["status"] == "stopped"
+    assert witness.read_bytes() == original_bytes
+    assert len(list(control.glob("projection-*.json"))) == 1
+    assert not prompt_log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Original reservation recovery uses the Linux boot clock")
+@pytest.mark.parametrize("outcome", ["retry", "input-conflict", "native-conflict", "expired"])
+def test_owner_run_retries_only_the_unchanged_unsent_reservation(tmp_path, monkeypatch, capsys, outcome):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+    run_id = admitted["run_id"]
+    run_dir, _ = _store.load_run_state(state, run_id)
+    control = run_dir / "owner-receipts"
+    opening_seq, opening_sha, _ = _owner_receipts.current(control)
+
+    def fail_head(directory, sequence, _digest):
+        assert (directory, sequence) == (control, opening_seq + 1)
+        raise OSError("reservation recorded before head")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(_owner_receipts, "_publish_head", fail_head)
+        with pytest.raises(OSError, match="reservation recorded before head"):
+            engine.advance_run(state, run_id)
+
+    witness, = control.glob(f"step-{opening_seq + 1:08d}-*.json")
+    step = json.loads(witness.read_bytes())
+    attempt, = step["original"]["attempts"]
+    step_sha = witness.stem.rsplit("-", 1)[-1]
+    assert step["previous_sha256"] == opening_sha
+    assert not prompt_log.exists()
+    run_input = _dispatch.agent_runs.run_input
+    launches = []
+
+    def inspect_launch(state, project, directory, **kwargs):
+        if not launches:
+            with file_lock(run_dir / ".state.lock", blocking=False):
+                assert _owner_receipts.current(control)[:2] == (opening_seq + 1, step_sha)
+            assert directory == Path(attempt["input_dir"])
+            assert (kwargs["run_id"], kwargs["input_digest"], kwargs["deadline"]) == (
+                attempt["agent_run_id"], attempt["input_digest"], attempt["window_deadline"],
+            )
+        launches.append(kwargs["run_id"])
+        return run_input(state, project, directory, **kwargs)
+
+    monkeypatch.setattr(_dispatch.agent_runs, "run_input", inspect_launch)
+    if outcome == "retry":
+        paused = engine.advance_run(state, run_id)
+        assert paused["pending_decision"]["short_node"] == "specialists/kernels-compile"
+        assert launches.count(attempt["agent_run_id"]) == 1
+        _, committed = _owner_receipts.history(control)
+        assert committed[opening_seq] == step
+        assert paused["node_states"][attempt["node"]]["last_run_id"] == attempt["agent_run_id"]
+    else:
+        if outcome == "input-conflict":
+            task = Path(attempt["input_dir"]) / "task.txt"
+            task.write_bytes(task.read_bytes() + b"Different local task\n")
+            error = "complete stored material, task or prompt"
+        elif outcome == "native-conflict":
+            storage = state.root / "runs"
+            storage.mkdir(exist_ok=True)
+            (storage / f"{attempt['agent_run_id']}.protocol").mkdir()
+            error = "already has native Agent evidence"
+        else:
+            monkeypatch.setattr(_dispatch, "measure_tick", lambda _clock: attempt["window_deadline"] + 1)
+            error = "original Autopilot reservation deadline expired"
+        with pytest.raises(ValueError, match=error):
+            engine.advance_run(state, run_id)
+        assert _owner_receipts.current(control)[:2] == (opening_seq, opening_sha)
+        assert list(control.glob(f"step-{opening_seq + 1:08d}-*.json")) == [witness]
+        assert not launches
+        assert not prompt_log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Owner receipts require a verifiable Linux clock domain")
+def test_owner_run_reader_retries_a_projection_retired_after_its_head_read(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    run = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
+    run_id = run["run_id"]
+    run_dir, _ = _store.load_run_state(state, run_id)
+    control = run_dir / "owner-receipts"
+    previous_sequence, _, _ = _owner_receipts.current(control)
+    old_projection, = control.glob("projection-*.json")
+    read_projection = _owner_receipts._read_projection
+    retired_during_read = False
+
+    def retire_before_read(directory, sequence, step):
+        nonlocal retired_during_read
+        if not retired_during_read:
+            retired_during_read = True
+            assert sequence == previous_sequence
+            engine.set_checkpoint(
+                state, run_id, "probe/inventory", mode="human", options=engine.CheckpointOptions(when="before"),
+            )
+            assert not old_projection.exists()
+        return read_projection(directory, sequence, step)
+
+    monkeypatch.setattr(_owner_receipts, "_read_projection", retire_before_read)
+    recovered = engine.inspect_run(state, run_id)
+    assert retired_during_read
+    assert recovered["checkpoints"]["root/probe/inventory"] == {"mode": "human", "when": "before"}
+    assert _owner_receipts.current(control)[0] == previous_sequence + 1
+    assert len(list(control.glob("projection-*.json"))) == 1

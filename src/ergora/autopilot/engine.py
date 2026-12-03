@@ -13,7 +13,16 @@ from typing import Any
 import ergora.agents.mcp as task_mcp
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _dispatch, _events, _scheduler, _store, profiles, specialist_selection
+from ergora.autopilot import (
+    _checkpoints,
+    _dispatch,
+    _events,
+    _owner_receipts,
+    _scheduler,
+    _store,
+    profiles,
+    specialist_selection,
+)
 from ergora.autopilot._types import (
     DEFAULT_EVENT_READ_LIMIT,
     MAX_CONTEXT_FILE_BYTES,
@@ -267,31 +276,6 @@ def _validate_required_coverage_leaves(raw_coverage: dict[str, Any], by_path: di
     return paths
 
 
-def _filter_specialist_leaves(
-    preview_leaves: list[dict[str, Any]],
-    skipped_leaf_paths: list[str],
-) -> list[dict[str, Any]]:
-    if not skipped_leaf_paths:
-        return list(preview_leaves)
-    skipped_set = set(skipped_leaf_paths)
-    kept: list[dict[str, Any]] = []
-    kept_paths: set[str] = set()
-    for leaf in preview_leaves:
-        if leaf["path"] in skipped_set:
-            continue
-        filtered = {
-            **leaf,
-            "depends_on": [dep for dep in leaf.get("depends_on", ()) if dep not in skipped_set],
-        }
-        kept.append(filtered)
-        kept_paths.add(filtered["path"])
-    for leaf in kept:
-        broken = [dep for dep in leaf["depends_on"] if dep not in kept_paths]
-        if broken:
-            raise ValueError(f"Filtered specialist leaf {leaf['path']} has broken dependency edge(s): {', '.join(broken)}")
-    return kept
-
-
 def _select_specialist_groups(
     optional_groups: dict[str, Any],
     requested_groups: list[str] | None,
@@ -343,7 +327,7 @@ def _admit_specialist_fanout(
         raise ValueError(f"Invalid specialist-fanout min_specialists: {raw_min!r}")
     selected_groups, skipped_groups = _select_specialist_groups(optional_groups, requested_groups, raw_min)
     skipped_leaf_paths = [group_leaf_paths[group] for group in skipped_groups]
-    effective_leaves = _filter_specialist_leaves(preview_leaves, skipped_leaf_paths)
+    effective_leaves = _scheduler.filter_specialist_leaves(preview_leaves, skipped_leaf_paths)
     coverage_doc: dict[str, Any] = {
         "coverage_status": "specialist-fanout",
         "kind": "specialist-fanout",
@@ -689,6 +673,30 @@ def _prepare_start_admission(
     }
 
 
+def _owner_start_clock(state: State, config: dict[str, Any], options: StartOptions) -> dict[str, Any] | None:
+    if not options.owner_receipts:
+        return None
+    if (
+        config["workflow"] != _owner_receipts.SPECIALIST_PRESET or config["mode"] != "text-only"
+        or config["auto_accept"] or options.leaf_runner is not None or options.clock is not None
+    ):
+        raise ValueError("Owner receipts require the exact training-optimization-specialists preset, text-only and manual acceptance")
+    return _owner_receipts.admission_clock(state.root)
+
+
+def _require_owner_admission(admitted: dict[str, Any], preset_id: str | None) -> None:
+    final_gate = admitted["checkpoints"].get(profiles.FINAL_ACCEPT_GATE)
+    if preset_id != _owner_receipts.SPECIALIST_PRESET or final_gate != {"mode": "human", "when": "after"}:
+        raise ValueError("Owner receipts require the exact admitted specialist graph and a manual final checkpoint")
+
+
+def _save_opening(run_dir: Path, run: dict[str, Any]) -> dict[str, Any]:
+    if "owner_clock" not in run:
+        return _store.save_run_state(run_dir, run)
+    _owner_receipts.create(run_dir)
+    return _store.save_run_state(run_dir, run, owner_opening=True)
+
+
 def start_run(
     state: State,
     *,
@@ -701,6 +709,7 @@ def start_run(
     opts = options or StartOptions()
     base_config = _load_base_config(state, profile_name, config_path, raw_config)
     config = _apply_start_overrides(base_config, opts)
+    owner_clock = _owner_start_clock(state, config, opts)
     project = state.project(config["project"])
     project_revision = int(project["revision"])
     pinned_workspace = (
@@ -712,21 +721,25 @@ def start_run(
     try:
         admitted = _prepare_start_admission(state, config, project, opts, staging)
         root_id, root_version, preset_id = admitted["root_id"], admitted["root_version"], admitted["preset_id"]
+        if owner_clock is not None:
+            _require_owner_admission(admitted, preset_id)
         grant, previewed = admitted["grant"], admitted["previewed"]
         admission = admitted["admission"]
 
         run_id = uuid.uuid4().hex[:16]
         run_dir = _store.run_dir(state, run_id, create=True)
         with _store.state_lock(run_dir):
+            owner_run_id = run_id if owner_clock is not None else None
             manifest_dir = run_dir / "manifest"
             manifest = workflow_definitions.prepare_manifest(
-                admitted["definitions_root"], root_id, root_version, grant, manifest_dir,
+                admitted["definitions_root"], root_id, root_version, grant, manifest_dir, owner_run_id=owner_run_id,
             )
             checked = workflow_definitions.inspect_manifest(manifest_dir, material=True, include_inventory=True)
             if (
                 checked["manifest"]["preview_sha256"] != previewed["preview_sha256"]
                 or checked["digest"] != manifest["digest"]
                 or checked["manifest"]["root"]["digest"] != admitted["coverage"]["root_digest"]
+                or checked.get("owner_run_id") != owner_run_id
             ):
                 raise ValueError("Frozen Autopilot manifest differs from the admitted preview")
             workflow_meta = {"id": root_id, "version": root_version, "preset": preset_id}
@@ -774,7 +787,9 @@ def start_run(
                 },
                 on_event=opts.on_event,
             )
-            persisted = _store.save_run_state(run_dir, run)
+            if owner_clock is not None:
+                run["owner_clock"] = owner_clock
+            persisted = _save_opening(run_dir, run)
             state_persisted = True
         staging.close()
         if not opts.auto_advance:
@@ -789,7 +804,7 @@ def start_run(
         )
         return _drive_run(ctx, run_id)
     except Exception:
-        if run_dir is not None and not state_persisted:
+        if run_dir is not None and not state_persisted and _owner_receipts.directory(run_dir) is None:
             shutil.rmtree(run_dir, ignore_errors=True)
         raise
     finally:
@@ -831,6 +846,8 @@ def set_checkpoint(
         canonical = _checkpoints.resolve_checkpoint_target(target, run["leaves"])
         spec_input: Any = {"mode": mode, **({"when": opts.when} if opts.when is not None else {})}
         spec = profiles.normalize_checkpoint_spec(canonical, spec_input)
+        if "owner_clock" in run and canonical == profiles.FINAL_ACCEPT_GATE and spec["mode"] != "human":
+            raise ValueError("Owner-backed Autopilot final acceptance must remain manual")
         scope = _checkpoints.checkpoint_scope(run, canonical, spec)
         released_pending = _checkpoints.release_pending_checkpoint_if_unblocked(run, canonical, spec)
         change_record = {
@@ -911,6 +928,8 @@ def decide_run(
         pending = run.get("pending_decision")
         if run["status"] not in ("awaiting_decision", "awaiting_acceptance") or pending is None:
             raise ValueError(f"Autopilot run {run_id} has no pending human decision (status={run['status']})")
+        if "owner_clock" in run and action in ("approve", "revise") and opts.expected_decision_id is None:
+            raise ValueError("Owner-backed Autopilot decisions require the original decision ID")
         if opts.expected_decision_id is not None and pending["decision_id"] != opts.expected_decision_id:
             raise ValueError(
                 f"Stale or duplicate decision_id {opts.expected_decision_id!r}; current pending is {pending['decision_id']!r}"

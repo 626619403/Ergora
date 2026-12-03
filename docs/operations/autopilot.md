@@ -42,6 +42,14 @@ You can also launch directly from a file without saving a profile:
 ergora workflow autopilot start ./autopilot.yaml
 ```
 
+For a local Linux specialist run, `--owner-receipts` records original reservations, retained attempts and final acceptance. Use the exact `training-optimization-specialists` preset in `text-only` mode with manual final acceptance. Approve or revise with the current `--decision-id`. The training handoff records the committed owner head and still requires separate formal execution authorization.
+
+```bash
+ergora workflow autopilot start --profile opt-train --owner-receipts --no-advance
+```
+
+Use a trusted local control home. New dispatch and reservation recovery require the original Linux boot and monotonic clock domain. You can still inspect the original run and issue STOP after a clock change.
+
 To attach an external operator-selected read-only UTF-8 evidence file at start time (for example, freezing inputs and inspecting admission with `--no-advance` before running leaves):
 
 ```bash

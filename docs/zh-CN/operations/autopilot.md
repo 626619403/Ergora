@@ -42,6 +42,14 @@ ergora workflow autopilot start --profile opt-train --goal "降低注意力层�
 ergora workflow autopilot start ./autopilot.yaml
 ```
 
+在本地 Linux 运行专家提案时，`--owner-receipts` 会记录原预留、修订保留的尝试与最终批准。使用精确的 `training-optimization-specialists` 预设、`text-only` 模式和人工终审。批准或修订时提供当前的 `--decision-id`。训练交接记录已提交的 owner head，正式执行仍需单独授权。
+
+```bash
+ergora workflow autopilot start --profile opt-train --owner-receipts --no-advance
+```
+
+使用受信任的本地控制目录。新派发和预留恢复要求原 Linux 启动与单调时钟域。时钟变化后仍可查看原 Run 和发出 STOP。
+
 如需在启动时附带一份操作者显式选定的只读外部 UTF-8 证据文件（例如配合 `--no-advance` 先冻结输入并核查准入回执，暂不推进叶节点）：
 
 ```bash

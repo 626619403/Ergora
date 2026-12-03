@@ -1,0 +1,432 @@
+"""Bounded coordinator receipts for owner-backed specialist Autopilot runs."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ergora.agents.native_sources import artifact
+from ergora.autopilot._types import MAX_RUN_STATE_BYTES
+from ergora.definitions.workflows import has_owner_manifest_marker
+from ergora.runtime import budget_clock
+from ergora.storage.assets import (
+    canonical_json_bytes,
+    canonical_sha256,
+    fsync_directory,
+    is_link,
+    parse_json,
+    write_atomic_bytes,
+)
+
+_SHA256 = re.compile(r"[a-f0-9]{64}")
+_PROJECTION_NAME = re.compile(r"projection-[0-9]{8,}-[a-f0-9]{64}\.json")
+_MAX_STEP_BYTES = MAX_RUN_STATE_BYTES + 131_072
+_HEAD = "head.json"
+SPECIALIST_PRESET = "training-optimization-specialists"
+_RESERVATION_FIELDS = frozenset({"updated_at", "state_sha256", "input_seq", "cursor", "node_states", "in_flight", "in_flight_leaves"})
+
+
+@dataclass(frozen=True)
+class PendingReservation:
+    control: Path
+    previous_head: tuple[int, str]
+    sha256: str
+    projection_name: str
+    snapshot: dict[str, Any]
+    attempts: list[dict[str, Any]]
+
+
+def directory(run_dir: Path) -> Path | None:
+    selected = run_dir / "owner-receipts"
+    try:
+        if is_link(selected):
+            raise ValueError("Autopilot owner receipts require an ordinary control directory")
+    except FileNotFoundError:
+        return None
+    if not selected.is_dir():
+        raise ValueError("Autopilot owner receipts require an ordinary control directory")
+    return selected
+
+
+def clock_domain() -> dict[str, Any]:
+    """Identify the Linux clock used by original owner-backed leaf deadlines."""
+    if sys.platform != "linux":
+        raise ValueError("Autopilot owner receipts require a verifiable Linux boot and monotonic clock domain")
+    try:
+        boot, _ = budget_clock.read_clock()
+        namespace = Path("/proc/self/ns/time").stat()
+        with Path("/proc/self/timens_offsets").open(encoding="ascii") as source:
+            rows = [line.split() for line in source.read(1024).splitlines()]
+        offsets = [row for row in rows if row and row[0] == "monotonic"]
+        if not boot or len(offsets) != 1 or len(offsets[0]) != 3:
+            raise ValueError("Missing Linux clock identity")
+        offset = [int(value) for value in offsets[0][1:]]
+        if not 0 <= offset[1] < 1_000_000_000:
+            raise ValueError("Invalid Linux monotonic offset")
+    except (OSError, ValueError) as error:
+        raise ValueError("Autopilot owner receipts require a verifiable Linux boot and monotonic clock domain") from error
+    return {"boot_id": boot, "time_namespace": [namespace.st_dev, namespace.st_ino], "monotonic_offset": offset}
+
+
+def admission_clock(home: Path) -> dict[str, Any]:
+    clock = clock_domain()
+    for directory in (home, home / "autopilot", home / "autopilot" / "runs"):
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            continue
+        if is_link(directory) or not directory.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("Autopilot owner receipts require owner-controlled local storage")
+    return clock
+
+
+def require_clock(expected: Any) -> None:
+    if not isinstance(expected, dict) or clock_domain() != expected:
+        raise ValueError("Original Autopilot clock domain changed; new dispatch is blocked")
+
+
+def create(run_dir: Path) -> None:
+    (run_dir / "owner-receipts").mkdir(mode=0o700)
+    fsync_directory(run_dir)
+
+
+def _address(sequence: Any, digest: Any) -> tuple[int, str]:
+    if type(sequence) is not int or sequence < 1 or not isinstance(digest, str) or _SHA256.fullmatch(digest) is None:
+        raise ValueError("Invalid Autopilot owner receipt address")
+    return sequence, digest
+
+
+def _step_name(sequence: int, digest: str) -> str:
+    return f"step-{sequence:08d}-{digest}.json"
+
+
+def _projection_name(sequence: int, digest: str) -> str:
+    return f"projection-{sequence:08d}-{digest}.json"
+
+
+def _read(control: Path, name: str, limit: int, *, durable: bool = False) -> tuple[bytes, dict[str, Any]]:
+    raw = artifact(control, name, limit, confirm_durable=durable)
+    value = parse_json(raw.decode("utf-8"), "Autopilot owner receipt", finite=True, bounded=True)
+    if not isinstance(value, dict):
+        raise ValueError("Invalid Autopilot owner receipt")
+    return raw, value
+
+
+def _read_step(control: Path, sequence: int, digest: str, *, durable: bool = False) -> dict[str, Any]:
+    raw, step = _read(control, _step_name(sequence, digest), _MAX_STEP_BYTES, durable=durable)
+    if (
+        hashlib.sha256(raw).hexdigest() != digest or step.get("schema_version") != 2
+        or step.get("sequence") != sequence or step.get("run_id") != control.parent.name
+        or type(step.get("round")) is not int or step["round"] < 1 or not isinstance(step.get("original"), dict)
+    ):
+        raise ValueError("Autopilot owner receipt differs from its committed identity")
+    _address(sequence, step.get("projection_sha256"))
+    return step
+
+
+def _read_head(control: Path) -> tuple[int, str]:
+    _, head = _read(control, _HEAD, 1024)
+    return _address(head.get("sequence"), head.get("sha256"))
+
+
+def _read_projection(control: Path, sequence: int, step: dict[str, Any], *, durable: bool = False) -> dict[str, Any]:
+    raw, projection = _read(
+        control, _projection_name(sequence, step["projection_sha256"]), MAX_RUN_STATE_BYTES, durable=durable,
+    )
+    if (
+        hashlib.sha256(raw).hexdigest() != step["projection_sha256"]
+        or projection.get("run_id") != step["run_id"] or projection.get("round") != step["round"]
+    ):
+        raise ValueError("Autopilot recovery projection differs from its committed owner receipt")
+    return projection
+
+
+def current(control: Path) -> tuple[int, str, dict[str, Any]]:
+    # A lockless reader may still have the previous head when the writer retires its projection.
+    for _ in range(3):
+        sequence, digest = _read_head(control)
+        step = _read_step(control, sequence, digest)
+        try:
+            projection = _read_projection(control, sequence, step)
+        except (OSError, ValueError):
+            if _read_head(control) == (sequence, digest):
+                raise
+            continue
+        if _read_head(control) == (sequence, digest):
+            return sequence, digest, {**step, "snapshot": projection}
+    raise ValueError("Autopilot owner head changed while reading its recovery projection")
+
+
+def history(control: Path) -> tuple[str, list[dict[str, Any]]]:
+    sequence, head = _read_head(control)
+    step = _read_step(control, sequence, head)
+    receipts = [step]
+    while sequence > 1:
+        sequence, digest = _address(sequence - 1, step.get("previous_sha256"))
+        step = _read_step(control, sequence, digest)
+        receipts.append(step)
+    if step.get("previous_sha256") is not None or step.get("change") != "opening":
+        raise ValueError("Autopilot owner receipt history has no original opening")
+    receipts.reverse()
+    _verify_rounds(receipts)
+    return head, receipts
+
+
+def _verify_rounds(receipts: list[dict[str, Any]]) -> None:
+    expected = 1
+    for step in receipts:
+        kind = step["change"]
+        if kind == "revision":
+            prior = step["original"].get("from_round")
+            if type(prior) is not int or prior != expected:
+                raise ValueError("Autopilot owner revision does not follow its original round")
+            expected += 1
+        if kind not in {"opening", "revision", "reservation", "acceptance", "progress"} or step["round"] != expected:
+            raise ValueError("Autopilot owner step differs from its original round")
+
+
+def _completed(run: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"node": path, "round": node["completed_round"], "agent_run_id": node["last_run_id"],
+         "input_digest": node["last_input_digest"], "result_sha256": node["output_sha256"]}
+        for path, node in sorted(run["node_states"].items()) if node["status"] == "completed"
+    ]
+
+
+def _new_reservations(before: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any]]:
+    existing = {item["agent_run_id"] for item in before["in_flight_leaves"]}
+    return [item for item in run["in_flight_leaves"] if item["agent_run_id"] not in existing]
+
+
+def _opening_scope(run: dict[str, Any]) -> dict[str, Any]:
+    return {
+        name: run[name] for name in ("project", "project_revision", "manifest_digest", "preview_sha256", "owner_clock")
+    }
+
+
+def _change(before: dict[str, Any] | None, run: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    if before is None:
+        return "opening", _opening_scope(run)
+    if _opening_scope(run) != _opening_scope(before) or run["leaves"] != before["leaves"]:
+        raise ValueError("Autopilot owner receipt differs from its original admitted scope")
+    checkpoint = before["pending_decision"]
+    if run["round"] != before["round"]:
+        return "revision", {
+            "checkpoint": checkpoint, "from_round": before["round"], "retained": _completed(run),
+        }
+    if run["status"] == "completed" and before["status"] != "completed":
+        picked = _completed(run)
+        if not isinstance(checkpoint, dict) or checkpoint.get("kind") != "final_acceptance":
+            raise ValueError("An owner-backed handoff requires its original manual acceptance checkpoint")
+        decisions = run["decision_history"]
+        if not decisions or decisions[-1]["decision_id"] != checkpoint["decision_id"] or decisions[-1]["action"] != "approve":
+            raise ValueError("Autopilot owner acceptance differs from its original decision")
+        if {item["node"] for item in picked} != {leaf["path"] for leaf in run["leaves"]}:
+            raise ValueError("The original acceptance did not settle the complete leaf selection")
+        return "acceptance", {
+            "checkpoint": checkpoint, "source": "human_final_accept", "selected": picked,
+        }
+    reserved = _new_reservations(before, run)
+    if reserved:
+        return "reservation", {"attempts": reserved}
+    return "progress", {}
+
+
+def _publish_original(control: Path, name: str, data: bytes, limit: int) -> None:
+    try:
+        write_atomic_bytes(control / name, data, exclusive=True)
+    except FileExistsError:
+        if artifact(control, name, limit, confirm_durable=True) != data:
+            raise ValueError("Uncommitted Autopilot owner file differs from its original bytes") from None
+
+
+def _publish_head(control: Path, sequence: int, digest: str) -> None:
+    write_atomic_bytes(control / _HEAD, canonical_json_bytes({"sequence": sequence, "sha256": digest}) + b"\n")
+
+
+def _pending_file(control: Path, sequence: int) -> Path | None:
+    for prefix in ("step", "projection"):
+        matching = next(control.glob(f"{prefix}-{sequence:08d}-*.json"), None)
+        if matching is not None:
+            return matching
+    return None
+
+
+def _retire_projections(control: Path, keep: str | None) -> None:
+    retired = False
+    for path in control.iterdir():
+        # Interrupted atomic publication can also leave its staging link behind.
+        if path.name != keep and (_PROJECTION_NAME.fullmatch(path.name) or path.name.startswith(".pending-")):
+            path.unlink()
+            retired = True
+    if retired:
+        fsync_directory(control)
+
+
+def commit(control: Path, snapshot: dict[str, Any], *, opening: bool = False) -> None:
+    """Publish under the coordinator's state lock before projecting or permitting a send."""
+    if opening:
+        previous, digest, before, committed_projection = 0, None, None, None
+        if (control / _HEAD).exists():
+            raise ValueError("The Autopilot owner opening already exists")
+    else:
+        previous, digest, step = current(control)
+        before = step["snapshot"]
+        committed_projection = _projection_name(previous, step["projection_sha256"])
+    sequence = previous + 1
+    change, original = _change(before, snapshot)
+    if _pending_file(control, sequence) is not None and snapshot["status"] not in ("stopped", "stopping"):
+        raise ValueError("An Autopilot owner step is uncommitted at the current head")
+    projection = canonical_json_bytes(snapshot) + b"\n"
+    if len(projection) > MAX_RUN_STATE_BYTES:
+        raise ValueError("Autopilot recovery projection exceeds its byte limit")
+    projection_sha = hashlib.sha256(projection).hexdigest()
+    projection_name = _projection_name(sequence, projection_sha)
+    record = {
+        "schema_version": 2, "sequence": sequence, "previous_sha256": digest, "change": change,
+        "run_id": snapshot["run_id"], "round": snapshot["round"], "projection_sha256": projection_sha,
+        "original": original,
+    }
+    raw = canonical_json_bytes(record) + b"\n"
+    if len(raw) > _MAX_STEP_BYTES:
+        raise ValueError("Autopilot owner step exceeds its byte limit")
+    step_sha = hashlib.sha256(raw).hexdigest()
+    _retire_projections(control, committed_projection)
+    _publish_original(control, projection_name, projection, MAX_RUN_STATE_BYTES)
+    _publish_original(control, _step_name(sequence, step_sha), raw, _MAX_STEP_BYTES)
+    _publish_head(control, sequence, step_sha)
+    _retire_projections(control, projection_name)
+
+
+def _never_committed(control: Path, head: str, attempts: list[dict[str, Any]]) -> bool:
+    original_head, receipts = history(control)
+    ids = {item["agent_run_id"] for item in attempts}
+    return original_head == head and len(ids) == len(attempts) and not any(
+        item["agent_run_id"] in ids
+        for step in receipts if step["change"] == "reservation"
+        for item in step["original"]["attempts"]
+    )
+
+
+def _require_reservation_only(before: dict[str, Any], pending: dict[str, Any]) -> None:
+    original = {key: value for key, value in before.items() if key not in _RESERVATION_FIELDS}
+    retry = {key: value for key, value in pending.items() if key not in _RESERVATION_FIELDS}
+    body = {key: value for key, value in pending.items() if key != "state_sha256"}
+    if original != retry or pending.get("state_sha256") != canonical_sha256(body):
+        raise ValueError("Uncommitted Autopilot reservation differs from the original policy or state identity")
+
+
+def _require_dispatched_nodes(snapshot: dict[str, Any], attempts: list[dict[str, Any]]) -> None:
+    for attempt in attempts:
+        node = snapshot["node_states"][attempt["node"]]
+        if (
+            node.get("status") != "dispatched" or node.get("last_run_id") != attempt["agent_run_id"]
+            or node.get("last_input_digest") != attempt["input_digest"]
+            or node.get("last_task_sha256") != attempt.get("task_sha256")
+            or attempt.get("used_custom_runner") is not False
+        ):
+            raise ValueError("Uncommitted Autopilot leaf differs from its original reserved attempt")
+
+
+def pending_reservation(run_dir: Path, run: dict[str, Any]) -> PendingReservation | None:
+    """Read the exact next reservation under the coordinator's state lock."""
+    control = directory(run_dir)
+    if control is None:
+        return None
+    sequence, head, committed = current(control)
+    next_sequence = sequence + 1
+    steps = list(control.glob(f"step-{next_sequence:08d}-*.json"))
+    projections = list(control.glob(f"projection-{next_sequence:08d}-*.json"))
+    if not steps and not projections:
+        return None
+    before = committed["snapshot"]
+    if len(steps) != 1 or len(projections) != 1 or before["in_flight_leaves"] or before["status"] != "running":
+        raise ValueError("Uncommitted Autopilot work cannot be recovered as one original reservation batch")
+    _, step_sha = _address(next_sequence, steps[0].stem.rsplit("-", 1)[-1])
+    step = _read_step(control, next_sequence, step_sha, durable=True)
+    projection_name = _projection_name(next_sequence, step["projection_sha256"])
+    if step["previous_sha256"] != head or step["change"] != "reservation" or projections[0].name != projection_name:
+        raise ValueError("Uncommitted Autopilot reservation does not follow its original head or projection")
+    if run["state_sha256"] != before["state_sha256"]:
+        raise ValueError("Autopilot state changed before the original reservation could be recovered")
+    snapshot = _read_projection(control, next_sequence, step, durable=True)
+    _require_reservation_only(before, snapshot)
+    attempts = step["original"].get("attempts")
+    if not attempts or attempts != snapshot["in_flight_leaves"] or not _never_committed(control, head, attempts):
+        raise ValueError("Cannot prove that the uncommitted Autopilot reservations were never committed for sending")
+    _require_dispatched_nodes(snapshot, attempts)
+    return PendingReservation(control, (sequence, head), step_sha, projection_name, snapshot, attempts)
+
+
+def recommit_reservation(pending: PendingReservation) -> None:
+    """Commit the verified original step while the same coordinator lock is still held."""
+    if _read_head(pending.control) != pending.previous_head:
+        raise ValueError("Autopilot owner head changed before original reservation recovery")
+    _publish_head(pending.control, pending.previous_head[0] + 1, pending.sha256)
+    _retire_projections(pending.control, pending.projection_name)
+
+
+def requires_owner_receipts(run_dir: Path) -> bool:
+    return has_owner_manifest_marker(run_dir / "manifest")
+
+
+def require_reserved(run_dir: Path, identity: dict[str, Any], *, manifest_digest: str | None) -> None:
+    control = directory(run_dir)
+    if control is None:
+        if manifest_digest is not None or requires_owner_receipts(run_dir):
+            raise ValueError("Autopilot Agent dispatch requires its original owner receipts")
+        return
+    _, _, step = current(control)
+    if (
+        manifest_digest is None or step["snapshot"]["manifest_digest"] != manifest_digest
+        or not requires_owner_receipts(run_dir)
+    ):
+        raise ValueError("Autopilot Agent dispatch differs from its original owner manifest")
+    require_clock(step["snapshot"].get("owner_clock"))
+    attempts = step["snapshot"]["in_flight_leaves"]
+    if not any(all(item[key] == value for key, value in identity.items()) for item in attempts):
+        raise ValueError("Autopilot Agent dispatch has no matching committed owner reservation")
+
+
+def _retained_attempts(active: dict[str, dict], selected: list[dict]) -> dict[str, dict]:
+    retained: dict[str, dict] = {}
+    for receipt in selected:
+        path = receipt["node"]
+        attempt = active.get(path)
+        if attempt is None or path in retained or any(
+            receipt[key] != attempt[key] for key in ("round", "agent_run_id", "input_digest")
+        ):
+            raise ValueError("Autopilot owner selection cites a leaf outside its original reservation")
+        retained[path] = attempt
+    return retained
+
+
+def confirm_acceptance(run_dir: Path, run: dict[str, Any]) -> str | None:
+    control = directory(run_dir)
+    if control is None:
+        if "owner_clock" in run or requires_owner_receipts(run_dir):
+            raise ValueError("Autopilot handoff requires its original owner receipts")
+        return None
+    head, receipts = history(control)
+    terminal = receipts[-1]
+    projection_sha = hashlib.sha256(canonical_json_bytes(run) + b"\n").hexdigest()
+    if (
+        terminal["change"] != "acceptance" or terminal["projection_sha256"] != projection_sha
+        or receipts[0]["original"] != _opening_scope(run)
+    ):
+        raise ValueError("Autopilot handoff has no matching committed owner acceptance")
+    active: dict[str, dict] = {}
+    for step in receipts:
+        original = step["original"]
+        if step["change"] == "reservation":
+            active.update({item["node"]: item for item in original["attempts"]})
+        if step["change"] == "revision":
+            active = _retained_attempts(active, original["retained"])
+    if _retained_attempts(active, terminal["original"]["selected"]).keys() != active.keys():
+        raise ValueError("Autopilot acceptance differs from the complete original reservation selection")
+    return head

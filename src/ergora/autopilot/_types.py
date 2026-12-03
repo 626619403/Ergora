@@ -72,6 +72,7 @@ class StartOptions:
     on_event: EventCallback | None = None
     heartbeat_interval_seconds: float | None = None
     evidence_files: tuple[Path, ...] = ()
+    owner_receipts: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ class DispatchTicket:
     expected_workspace: dict[str, Any] | None = None
     leaf_cap_enforced: bool = False
     window_deadline: float | None = None
+    owner_manifest_digest: str | None = None
 
 
 @dataclass(frozen=True)

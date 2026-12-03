@@ -561,6 +561,10 @@ def _register_run_parsers(ops: Any) -> None:
     start_cmd.add_argument("--max-rounds", type=int, help="Override max proposal/review revision rounds")
     start_cmd.add_argument("--checkpoint-ttl", type=int, help="Optional checkpoint expiration window in seconds")
     start_cmd.add_argument("--no-advance", action="store_true", help="Freeze manifest and stop before advancing leaves")
+    start_cmd.add_argument(
+        "--owner-receipts", action="store_true",
+        help="Record original owner receipts for a Linux text-only specialist run with manual final acceptance",
+    )
     _add_output_format_argument(start_cmd)
     _add_stream_arguments(start_cmd)
 
@@ -747,6 +751,7 @@ def _handle_start(state: State, args: Any) -> int:
         auto_advance=not bool(args.no_advance),
         on_event=on_event,
         evidence_files=tuple(args.evidence_file or ()),
+        owner_receipts=bool(getattr(args, "owner_receipts", False)),
     )
     run = engine.start_run(state, profile_name=args.profile, config_path=args.config, options=options)
     code = _execution_exit_code(run)

@@ -18,10 +18,20 @@ import ergora.definitions.bundles as definition_bundles
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions.graph_contracts import fixed_check_review
-from ergora.storage.assets import canonical_json_bytes, canonical_sha256, inventory_tree, publish_directory
+from ergora.storage.assets import (
+    canonical_json_bytes,
+    canonical_sha256,
+    inventory_tree,
+    parse_json,
+    publish_directory,
+    read_regular_bytes,
+)
 from ergora.storage.state import State, file_lock
 
 _PRESETS = DATA_ROOT / "presets"
+_LEAF_ENVELOPE = "leaf-envelope.json"
+_OWNER_MANIFEST_MARKER = "autopilot-owner.json"
+_RECEIPT_FIELDS = {"instance", "run_id", "input_digest", "result_sha256"}
 _REFERENCE = contracts.WORKFLOW_DEFINITION["$defs"]["reference"]
 _DEFINITION_REF = {
     **_REFERENCE,
@@ -1323,6 +1333,85 @@ def _manifest_fields(composition: dict) -> dict:
             "root": composition["root"], "grant": composition["grant"], "preview_sha256": composition["preview_sha256"]}
 
 
+def _read_leaf_envelope(path: Path, resource: dict, request: dict) -> dict:
+    if request["input_origin"] != "operator-supplied" or resource["executable_bits"]:
+        raise ValueError("Leaf envelope requires a non-executable operator-supplied input file")
+    limit = contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"]["maximum"]
+    raw = read_regular_bytes(path, max_bytes=limit, reject_symlink_ancestors=True)
+    if hashlib.sha256(raw).hexdigest() != resource["sha256"]:
+        raise ValueError("Leaf envelope changed during input verification")
+    try:
+        envelope = parse_json(raw.decode("utf-8"), "Leaf envelope", finite=True, bounded=True)
+    except RecursionError as error:
+        raise ValueError("Leaf envelope exceeds the JSON nesting limit") from error
+    if (
+        not isinstance(envelope, dict)
+        or set(envelope) != {"parent_run_id", "instance", "dispatch_round", "inputs_extra", "upstream"}
+        or not isinstance(envelope["parent_run_id"], str)
+        or re.fullmatch(r"[a-f0-9]{12,64}", envelope["parent_run_id"]) is None
+        or envelope["instance"] != request["instance"]
+        or type(envelope["dispatch_round"]) is not int
+        or envelope["dispatch_round"] < 1
+        or not isinstance(envelope["inputs_extra"], dict)
+        or not isinstance(envelope["upstream"], list)
+        or canonical_json_bytes(envelope) != raw
+    ):
+        raise ValueError("Invalid frozen leaf envelope")
+    instance_pattern = contracts.COMPOSITION_INPUT["properties"]["instance"]["pattern"]
+    seen = {request["instance"]}
+    for item in envelope["upstream"]:
+        if (
+            not isinstance(item, dict)
+            or set(item) != _RECEIPT_FIELDS
+            or any(not isinstance(item[name], str) for name in _RECEIPT_FIELDS)
+            or len(item["instance"]) > contracts.COMPOSITION_INPUT["properties"]["instance"]["maxLength"]
+            or re.fullmatch(instance_pattern, item["instance"]) is None
+            or item["instance"] in seen
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", item["run_id"]) is None
+            or any(re.fullmatch(r"[a-f0-9]{64}", item[name]) is None for name in ("input_digest", "result_sha256"))
+        ):
+            raise ValueError("Invalid or duplicate upstream leaf envelope reference")
+        seen.add(item["instance"])
+    return envelope
+
+
+def _input_envelope(source: Path, files: dict, directories: list[str], request: dict, required: set[str]) -> dict | None:
+    if _LEAF_ENVELOPE in directories:
+        raise ValueError("A frozen leaf envelope must be a regular file")
+    if _LEAF_ENVELOPE not in files:
+        return None
+    required.add(_LEAF_ENVELOPE)
+    return _read_leaf_envelope(source / _LEAF_ENVELOPE, files[_LEAF_ENVELOPE], request)
+
+
+def has_owner_manifest_marker(source: Path) -> bool:
+    """Detect an owner-mode marker independently of the replaceable run projection."""
+    marker = source / _OWNER_MANIFEST_MARKER
+    return marker.exists() or marker.is_symlink()
+
+
+def _owner_marker_bytes(run_id: Any) -> bytes:
+    if not isinstance(run_id, str) or re.fullmatch(r"[a-f0-9]{16}", run_id) is None:
+        raise ValueError("Invalid Autopilot owner Run ID in frozen manifest")
+    return canonical_json_bytes({"schema_version": 1, "run_id": run_id})
+
+
+def _manifest_owner(source: Path, files: dict, directories: list[str], required: set[str]) -> str | None:
+    if _OWNER_MANIFEST_MARKER in directories:
+        raise ValueError("A frozen Autopilot owner marker must be a regular file")
+    if _OWNER_MANIFEST_MARKER not in files:
+        return None
+    entry = files[_OWNER_MANIFEST_MARKER]
+    raw = read_regular_bytes(source / _OWNER_MANIFEST_MARKER, max_bytes=128, reject_symlink_ancestors=True)
+    if entry["executable_bits"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+        raise ValueError("Invalid Autopilot owner marker in frozen manifest")
+    marker = parse_json(raw.decode("utf-8"), "Autopilot owner marker", finite=True, bounded=True)
+    if not isinstance(marker, dict) or raw != _owner_marker_bytes(marker.get("run_id")):
+        raise ValueError("Invalid Autopilot owner marker in frozen manifest")
+    required.add(_OWNER_MANIFEST_MARKER)
+    return marker["run_id"]
+
+
 def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include_inventory: bool = False) -> dict:
     """One complete-tree verifier for a static graph and its prepared leaf inputs."""
     source = source.expanduser().absolute()
@@ -1334,6 +1423,8 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include
         raise ValueError("Composition bundle requires " + ", ".join(sorted(required)))
     request = definition_bundles.read_json(source / filename, files[filename]["sha256"])
     contracts.validate(request, contracts.COMPOSITION_INPUT if leaf_input else contracts.COMPOSITION_MANIFEST, "Composition bundle")
+    envelope = _input_envelope(source, files, directories, request, required) if leaf_input else None
+    owner_run_id = _manifest_owner(source, files, directories, required) if not leaf_input else None
     assets = source / "assets"
     root = request["root"]
     document = library(assets).get(root["id"], root["version"], material=True)
@@ -1372,6 +1463,8 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include
     return {"digest": digest, "request" if leaf_input else "manifest": request, "path": str(source),
             **({"composition": composition} if material else {}),
             **({"inventory": files, "directories": directories} if include_inventory else {}),
+            **({"owner_run_id": owner_run_id} if owner_run_id is not None else {}),
+            **({"leaf_envelope": envelope} if material and envelope is not None else {}),
             **({"prompt": prompt.decode("utf-8")} if material and leaf_input and prompt is not None else {})}
 
 
@@ -1471,10 +1564,14 @@ def prepare_input(root: Path, identity: str, version: str, instance: str, grant:
         {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}, inspect_input)
 
 
-def prepare_manifest(root: Path, identity: str, version: str, grant: dict, destination: Path) -> dict:
+def prepare_manifest(root: Path, identity: str, version: str, grant: dict, destination: Path, *,
+                     owner_run_id: str | None = None) -> dict:
     """Freeze the complete static composition without inventing future input/port values."""
     composition = preview(root, identity, version, grant)
-    return _prepare_bundle(root, composition, destination, {"manifest.json": _encoded(_manifest_fields(composition))}, inspect_manifest)
+    documents = {"manifest.json": _encoded(_manifest_fields(composition))}
+    if owner_run_id is not None:
+        documents[_OWNER_MANIFEST_MARKER] = _owner_marker_bytes(owner_run_id)
+    return _prepare_bundle(root, composition, destination, documents, inspect_manifest)
 
 
 def frozen_manifest(root: Path, preview_sha256: str, *, material: bool = False) -> dict:
@@ -1502,7 +1599,8 @@ def freeze_manifest(root: Path, identity: str, version: str, grant: dict, previe
 
 def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destination: Path, max_prompt_bytes: int, *,
                                 input_origin: str = "operator-supplied", manifest_digest: str | None = None,
-                                original_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> dict:
+                                original_evidence: tuple[OriginalEvidenceRef, ...] = (),
+                                leaf_envelope: dict | None = None) -> dict:
     """Use a complete static package only after fresh admission of its original graph."""
     checked = inspect_manifest(source, material=True)
     if manifest_digest is not None and checked["digest"] != manifest_digest:
@@ -1518,5 +1616,7 @@ def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destin
                                     original_evidence=original_evidence)
     if original_evidence:
         minimum_readonly_evidence_index("", original_evidence)
-    return _prepare_bundle(root, composition, destination,
-        {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}, inspect_input)
+    documents = {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}
+    if leaf_envelope is not None:
+        documents[_LEAF_ENVELOPE] = canonical_json_bytes(leaf_envelope)
+    return _prepare_bundle(root, composition, destination, documents, inspect_input)

@@ -141,6 +141,48 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
     return leaves
 
 
+def filter_specialist_leaves(
+    preview_leaves: list[dict[str, Any]],
+    skipped_leaf_paths: list[str],
+) -> list[dict[str, Any]]:
+    if not skipped_leaf_paths:
+        return list(preview_leaves)
+    skipped_set = set(skipped_leaf_paths)
+    kept: list[dict[str, Any]] = []
+    kept_paths: set[str] = set()
+    for leaf in preview_leaves:
+        if leaf["path"] in skipped_set:
+            continue
+        filtered = {
+            **leaf,
+            "depends_on": [dep for dep in leaf.get("depends_on", ()) if dep not in skipped_set],
+        }
+        kept.append(filtered)
+        kept_paths.add(filtered["path"])
+    for leaf in kept:
+        broken = [dep for dep in leaf["depends_on"] if dep not in kept_paths]
+        if broken:
+            raise ValueError(f"Filtered specialist leaf {leaf['path']} has broken dependency edge(s): {', '.join(broken)}")
+    return kept
+
+
+def owner_dispatch_leaves(
+    composition: dict[str, Any], run: dict[str, Any], selected: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Resolve the committed admission's active paths against the frozen graph."""
+    graph = extract_leaves(composition)
+    paths = [leaf["path"] for leaf in run["leaves"]]
+    active = set(paths)
+    resolved = filter_specialist_leaves(graph, [leaf["path"] for leaf in graph if leaf["path"] not in active])
+    if paths != [leaf["path"] for leaf in resolved]:
+        raise ValueError("Owner-backed Autopilot leaf order differs from its frozen graph")
+    for saved, frozen in zip(run["leaves"], resolved, strict=True):
+        if saved["depends_on"] != frozen["depends_on"]:
+            raise ValueError(f"Autopilot leaf {saved['path']} dependencies differ from its frozen graph")
+    by_path = {leaf["path"]: leaf for leaf in resolved}
+    return [by_path[leaf["path"]] for leaf in selected]
+
+
 def finalize_stopped(
     run_dir: Path,
     run: dict[str, Any],
@@ -850,6 +892,7 @@ def _prepare_backfill_tickets_locked(
             ctx,
             run,
             selected,
+            frozen_leaves=owner_dispatch_leaves,
             window_started=window_started,
         )
     except (ValueError, OSError) as error:
@@ -919,7 +962,7 @@ def _prepare_wave_tickets_locked(
     batch_leaves: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], list[DispatchTicket]]:
     try:
-        tickets = _dispatch.prepare_tickets_locked(ctx, run, batch_leaves)
+        tickets = _dispatch.prepare_tickets_locked(ctx, run, batch_leaves, frozen_leaves=owner_dispatch_leaves)
     except (agent_graphs.FlowMapBlocked, PromptCapacityError) as error:
         err_text = str(error)
         rejected = _match_rejected_leaf(batch_leaves, err_text)
