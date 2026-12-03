@@ -1675,6 +1675,22 @@ def test_selected_specialists_freeze_and_handoff_without_operator_definitions(tm
 
     permuted_dir = state.root / "autopilot" / "runs" / permuted["run_id"]
     permuted_state = (permuted_dir / "state.json").read_bytes()
+
+    def omit_selection_summary(doc):
+        doc["config"].pop("specialist_groups")
+        doc["admission"]["coverage"].pop("selection_sha256")
+
+    _resign_run_state(state, permuted["run_id"], omit_selection_summary)
+    with pytest.raises(ValueError, match="Invalid frozen specialist selection admission"):
+        engine.advance_run(state, permuted["run_id"])
+    assert not prompt_log.exists()
+
+    (permuted_dir / "state.json").write_bytes(permuted_state)
+    _resign_run_state(state, permuted["run_id"], lambda doc: doc["leaves"].pop())
+    with pytest.raises(ValueError, match="admitted leaves differ from their frozen selection"):
+        engine.advance_run(state, permuted["run_id"])
+
+    (permuted_dir / "state.json").write_bytes(permuted_state)
     _resign_run_state(state, permuted["run_id"], replace_groups)
     with pytest.raises(ValueError, match="does not match the original preset coverage or specialist_groups"):
         engine.advance_run(state, permuted["run_id"])
@@ -1732,6 +1748,25 @@ def test_selected_specialists_freeze_and_handoff_without_operator_definitions(tm
     approved = engine.decide_run(state, run["run_id"], "approve",
                                  engine.DecisionOptions(expected_decision_id=awaiting["pending_decision"]["decision_id"]))
     assert approved["status"] == "completed"
+    approved_state = (run_dir / "state.json").read_bytes()
+    invalid_projections = [
+        {"kind": "generic-base"},
+        {"selected_groups": ["kernels-compile", "kernels-compile"]},
+        {"skipped_groups": []},
+        {"active_specialist_leaves": 4},
+        {"declared_leaves": ["root/fake/leaf"]},
+    ]
+    for invalid in invalid_projections:
+        (run_dir / "state.json").write_bytes(approved_state)
+        _resign_run_state(state, run["run_id"], lambda doc, fields=invalid: doc["admission"]["coverage"].update(fields))
+        with pytest.raises(ValueError, match="coverage differs from its frozen selection"):
+            handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
+    (run_dir / "state.json").write_bytes(approved_state)
+    _resign_run_state(state, run["run_id"], lambda doc: doc["admission"].update(coverage=["invalid"]))
+    with pytest.raises(ValueError, match="Autopilot admission coverage.*object"):
+        handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
+    (run_dir / "state.json").write_bytes(approved_state)
+
     exported = handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
     assert exported["execution_authorized"] is False
     assert [item["node"] for item in exported["leaf_receipts"]] == [item["path"] for item in agents]
@@ -1756,3 +1791,24 @@ def test_selected_specialists_freeze_and_handoff_without_operator_definitions(tm
     assert observed == {**exported, "path": str(cold_record)}
     assert engine.advance_run(state, run["run_id"])["status"] == "completed"
     assert prompt_log.read_bytes() == logged
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends")
+def test_ordinary_frozen_workflow_cannot_claim_another_preset(tmp_path, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    prompt_log = _install_stub_backends(tmp_path, monkeypatch)
+    preset = "training-optimization-specialists"
+    workflow_definitions.install_preset(state, preset)
+    run = engine.start_run(
+        state, raw_config=_training_run_config(workflow="ergora-specialist-design"),
+        options=engine.StartOptions(auto_advance=False),
+    )
+
+    def claim_preset(doc):
+        doc["config"]["workflow"] = preset
+        doc["workflow"]["preset"] = preset
+
+    _resign_run_state(state, run["run_id"], claim_preset)
+    with pytest.raises(ValueError, match="differs from the frozen workflow root"):
+        engine.advance_run(state, run["run_id"])
+    assert not prompt_log.exists()

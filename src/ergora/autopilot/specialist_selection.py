@@ -7,7 +7,14 @@ from hashlib import sha256
 from pathlib import Path
 
 from ergora.definitions import agents, workflows
-from ergora.storage.assets import canonical_json_bytes, canonical_sha256, manifest_digest, parse_json
+from ergora.definitions.bundles import DefinitionLibrary
+from ergora.storage.assets import (
+    canonical_json_bytes,
+    canonical_sha256,
+    manifest_digest,
+    parse_json,
+    read_regular_bytes,
+)
 from ergora.storage.state import State
 
 _SELECTION_FILE = "specialist-selection.json"
@@ -134,62 +141,128 @@ def _verified_source(
     return definition
 
 
-def _selection_proof(library, root: dict, expected_sha: str) -> dict:
-    file = library.read_file(root["id"], root["version"], root["digest"], _SELECTION_FILE)
-    if not file["complete"] or file["sha256"] != expected_sha:
+def _selection_proof(path: Path, details: dict, expected_sha: str) -> dict:
+    if details["sha256"] != expected_sha or details["executable_bits"] != 0:
         raise ValueError("Frozen specialist selection provenance differs from the admitted digest")
-    raw = base64.b64decode(file["content_base64"], validate=True)
-    proof = parse_json(raw.decode("utf-8"), "Specialist selection provenance", finite=True, bounded=True)
+    raw = read_regular_bytes(path, max_bytes=65_536, reject_symlink_ancestors=True)
+    if sha256(raw).hexdigest() != expected_sha:
+        raise ValueError("Frozen specialist selection provenance differs from the admitted digest")
+    try:
+        proof = parse_json(raw.decode("utf-8"), "Specialist selection provenance", finite=True, bounded=True)
+    except RecursionError as error:
+        raise ValueError("Invalid frozen specialist selection provenance") from error
     if (not isinstance(proof, dict) or type(proof.get("schema_version")) is not int or proof["schema_version"] != 1
             or set(proof) != {"schema_version", "source_root", "coverage_sha256", "selected_groups",
                               "source_root_definition", "source_fanout_definition"}
             or not isinstance(proof["source_root_definition"], str)
-            or not isinstance(proof["source_fanout_definition"], str)):
+            or not isinstance(proof["source_fanout_definition"], str)
+            or canonical_json_bytes(proof) != raw):
         raise ValueError("Invalid frozen specialist selection provenance")
     return proof
 
 
-def verify_frozen_selection(manifest_dir: Path, manifest: dict, run: dict) -> set[str] | None:
-    """Read omitted source paths after verifying the frozen selection."""
-    coverage_doc = (run.get("admission") or {}).get("coverage") or {}
-    expected_sha = coverage_doc.get("selection_sha256")
-    config = run["config"]
-    groups = config.get("specialist_groups")
-    if expected_sha is None and groups is None:
-        return None
-    root = manifest["root"]
-    library = workflows.library(manifest_dir / "assets")
-    selected = library.get(root["id"], root["version"])
-    if expected_sha is None and _SELECTION_FILE not in selected["files"]:
-        return None
-    if coverage_doc.get("skipped_leaf_paths") != []:
-        raise ValueError("Frozen specialist selection declares an invalid skipped specialist leaf")
-    if (not isinstance(expected_sha, str) or not isinstance(groups, list)
-            or coverage_doc.get("root_digest") != root["digest"] or selected["digest"] != root["digest"]):
-        raise ValueError("Invalid frozen specialist selection admission")
-    proof = _selection_proof(library, root, expected_sha)
+def _admission_fields(run: dict) -> tuple[dict, dict, str | None]:
+    config, workflow, admission = run.get("config"), run.get("workflow"), run.get("admission")
+    if not isinstance(config, dict) or not isinstance(workflow, dict):
+        raise ValueError("Autopilot configuration and workflow metadata must be objects")
+    if admission is not None and not isinstance(admission, dict):
+        raise ValueError("Autopilot admission must be an object")
+    coverage = admission.get("coverage") if admission is not None else None
+    if coverage is not None and not isinstance(coverage, dict):
+        raise ValueError("Autopilot admission coverage must be an object")
+    preset = workflow.get("preset")
+    if preset is not None and not isinstance(preset, str):
+        raise ValueError("Invalid Autopilot workflow preset")
+    return config, coverage or {}, preset
+
+
+def _verified_selection(proof: dict, config: dict, preset: str | None) -> tuple[dict, dict]:
     source = proof["source_root"]
     if (not isinstance(source, dict) or set(source) != {"kind", "id", "version", "digest"}
             or source["kind"] != "workflow"):
         raise ValueError("Invalid frozen specialist selection source reference")
-    preset = run["workflow"].get("preset")
     coverage = workflows.preset_coverage_for_root(source, preset_id=preset, include_historical=True)
     if coverage is None:
         raise ValueError("Frozen specialist selection has no authoritative source coverage")
-    selection = _selection(source, coverage, groups)
+    selection = _selection(source, coverage, config.get("specialist_groups", []))
     if any(proof[key] != value for key, value in selection.items()):
         raise ValueError("Frozen specialist selection does not match the original preset coverage or specialist_groups")
-    if (config["workflow"] != (preset or source["id"])
+    if (config.get("workflow") != (preset or source["id"])
             or config.get("workflow_version") not in (None, source["version"])):
         raise ValueError("Frozen specialist selection does not match the original workflow request")
-    parent = _verified_source(selected, source, proof["source_root_definition"], selection_file=True)
+    return selection, coverage
+
+
+def _verified_parent(
+    library: DefinitionLibrary, selected: dict, proof: dict, coverage: dict, selection: dict,
+) -> dict:
+    parent = _verified_source(selected, selection["source_root"], proof["source_root_definition"], selection_file=True)
     original_child = _fanout_node(parent)["ref"]
     selected_child = _fanout_node(selected["definition"])["ref"]
     fanout = library.get(selected_child["id"], selected_child["version"])
     original = _verified_source(fanout, original_child, proof["source_fanout_definition"])
-    if (fanout["definition"] != _selected_fanout(original, coverage, selection)
-            or selected["definition"] != _selected_root(parent, selected_child, selection)
-            or manifest["grant"] != {"schema_version": 1,
-                                     "permissions": parent["permissions"], "limits": parent["limits"]}):
-        raise ValueError("Frozen specialist selection differs from its exact source topology or grant")
-    return {item["leaf_path"] for name, item in coverage["optional_domain_groups"].items() if name not in groups}
+    if (fanout["digest"] != selected_child["digest"] or fanout["definition"] != _selected_fanout(original, coverage, selection)
+            or selected["definition"] != _selected_root(parent, selected_child, selection)):
+        raise ValueError("Frozen specialist selection differs from its exact source topology")
+    return parent
+
+
+def _matches_groups(reported: object, expected: set[str]) -> bool:
+    return (isinstance(reported, list) and len(reported) == len(expected)
+            and all(isinstance(group, str) for group in reported) and set(reported) == expected)
+
+
+def _verify_coverage(
+    coverage_doc: dict, coverage: dict, groups: list[str], composition: dict, admitted_leaves: object,
+) -> set[str]:
+    available = coverage["optional_domain_groups"]
+    active = set(groups)
+    omitted = available.keys() - active
+    leaves = [item["path"] for item in composition["instances"] if item["kind"] == "agent"]
+    expected = {item["path"] for item in coverage["required_leaves"]} | {available[name]["leaf_path"] for name in active}
+    counts = {"active_specialist_leaves": len(active), "total_available_specialists": len(available),
+              "min_specialists": coverage["min_specialists"]}
+    if (coverage_doc.get("kind") != "specialist-fanout" or coverage_doc.get("coverage_status") != "specialist-fanout"
+            or not _matches_groups(coverage_doc.get("selected_groups"), active)
+            or not _matches_groups(coverage_doc.get("skipped_groups"), omitted)
+            or any(type(coverage_doc.get(key)) is not int or coverage_doc[key] != value for key, value in counts.items())
+            or coverage_doc.get("declared_leaves") != leaves or set(leaves) != expected):
+        raise ValueError("Autopilot admission coverage differs from its frozen selection")
+    if (not isinstance(admitted_leaves, list) or any(not isinstance(item, dict) for item in admitted_leaves)
+            or [item.get("path") for item in admitted_leaves] != leaves):
+        raise ValueError("Autopilot admitted leaves differ from their frozen selection")
+    return {available[name]["leaf_path"] for name in omitted}
+
+
+def verify_frozen_selection(checked: dict, run: dict) -> set[str] | None:
+    """Read omitted source paths after verifying the frozen selection."""
+    config, coverage_doc, preset = _admission_fields(run)
+    expected_sha = coverage_doc.get("selection_sha256")
+    manifest = checked["manifest"]
+    root = manifest["root"]
+    manifest_dir = Path(checked["path"])
+    library = workflows.library(manifest_dir / "assets")
+    member = library.store / "objects" / root["digest"] / _SELECTION_FILE
+    details = checked["inventory"].get(member.relative_to(manifest_dir).as_posix())
+    if details is None:
+        if expected_sha is not None:
+            raise ValueError("Invalid frozen specialist selection admission")
+        if preset is not None:
+            coverage = workflows.preset_coverage(preset)
+            if coverage is not None and coverage["kind"] == "specialist-fanout":
+                workflows.preset_coverage_for_root(root, preset_id=preset, include_historical=True)
+        return None
+    if (not isinstance(expected_sha, str) or not isinstance(config.get("specialist_groups"), list)
+            or coverage_doc.get("root_digest") != root["digest"]):
+        raise ValueError("Invalid frozen specialist selection admission")
+    if coverage_doc.get("skipped_leaf_paths") != []:
+        raise ValueError("Frozen specialist selection declares an invalid skipped specialist leaf")
+    proof = _selection_proof(member, details, expected_sha)
+    selection, coverage = _verified_selection(proof, config, preset)
+    selected = library.get(root["id"], root["version"])
+    if selected["digest"] != root["digest"]:
+        raise ValueError("Frozen specialist selection root differs from its manifest")
+    parent = _verified_parent(library, selected, proof, coverage, selection)
+    if manifest["grant"] != {"schema_version": 1, "permissions": parent["permissions"], "limits": parent["limits"]}:
+        raise ValueError("Frozen specialist selection differs from its exact source grant")
+    return _verify_coverage(coverage_doc, coverage, selection["selected_groups"], checked["composition"], run.get("leaves"))

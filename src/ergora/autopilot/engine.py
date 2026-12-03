@@ -722,7 +722,7 @@ def start_run(
             manifest = workflow_definitions.prepare_manifest(
                 admitted["definitions_root"], root_id, root_version, grant, manifest_dir,
             )
-            checked = workflow_definitions.inspect_manifest(manifest_dir, material=True)
+            checked = workflow_definitions.inspect_manifest(manifest_dir, material=True, include_inventory=True)
             if (
                 checked["manifest"]["preview_sha256"] != previewed["preview_sha256"]
                 or checked["digest"] != manifest["digest"]
@@ -747,7 +747,7 @@ def start_run(
                     "advisory_blocker_handoffs": admitted["advisory_blocker_handoffs"],
                 },
             )
-            specialist_selection.verify_frozen_selection(manifest_dir, checked["manifest"], run)
+            specialist_selection.verify_frozen_selection(checked, run)
             _dispatch.check_initial_prompt_capacity(run, checked["composition"])
             admission["prompt_budgets"] = _dispatch.compute_initial_prompt_budgets(run, checked["composition"])
             _dispatch.verify_run_binding(state, run)

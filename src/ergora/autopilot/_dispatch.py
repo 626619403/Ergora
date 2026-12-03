@@ -1225,10 +1225,10 @@ def prepare_tickets_locked(
     for leaf in leaves:
         agent_runs.check_restricted_permissions(leaf["permissions"], mode)
     manifest_dir = ctx.run_dir / "manifest"
-    manifest = workflow_definitions.inspect_manifest(manifest_dir, material=True)
+    manifest = workflow_definitions.inspect_manifest(manifest_dir, material=True, include_inventory=True)
     if manifest["digest"] != run["manifest_digest"]:
         raise ValueError("Frozen Autopilot manifest differs from the original admission")
-    specialist_selection.verify_frozen_selection(manifest_dir, manifest["manifest"], run)
+    specialist_selection.verify_frozen_selection(manifest, run)
     composition = manifest["composition"]
     _verify_frozen_flow_map_bindings(composition, leaves)
     limit = int(run["config"]["budget"]["max_prompt_bytes"])

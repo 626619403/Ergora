@@ -639,7 +639,7 @@ def _verify_manifest_on_disk(
     _reject_symlink_chain(manifest_dir, "Autopilot manifest", include_self=True)
     if not manifest_dir.exists():
         raise ValueError(f"Autopilot run {run['run_id']} is missing its frozen manifest directory")
-    checked = workflow_definitions.inspect_manifest(manifest_dir, material=True)
+    checked = workflow_definitions.inspect_manifest(manifest_dir, material=True, include_inventory=True)
     manifest_root = _extract_verified_manifest_root(checked, run)
     instances = (checked.get("composition") or {}).get("instances")
     if not isinstance(instances, list):
@@ -653,7 +653,7 @@ def _verify_manifest_on_disk(
             manifest_agents[inst_path] = inst
     if not manifest_agents:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest contains no agent leaves")
-    omitted = specialist_selection.verify_frozen_selection(manifest_dir, checked["manifest"], run)
+    omitted = specialist_selection.verify_frozen_selection(checked, run)
     return manifest_agents, manifest_root, omitted
 
 
