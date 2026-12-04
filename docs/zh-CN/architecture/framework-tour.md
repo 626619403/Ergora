@@ -96,17 +96,20 @@ ergora workflow install-preset engineering-review-orthogonal
 
 `workflow lock` 写出 `workflow.lock.json`（`kind: "workflow-requirements"`，`schema_version: 1`）。文件记录 `root`（`ergora-orthogonal-review@1.0.1`）、根授权 `grant`、`preview_sha256`，以及全部五个精确包摘要（四个审查 Agent 与一个根工作流）及其内嵌 Skill 摘要。
 
-2. 在 `grant.json` 约束下预览组合，冻结不可变清单，并在空白主目录中测试离线同步。
+2. 用 `jq` 从锁文件提取预设的精确授权与预览摘要，再用两者冻结清单。离线同步时，同一锁文件会校验该清单。
 
 ```bash
+jq '.grant' ./workflow.lock.json > ./grant.json
+preview_sha=$(jq -r '.preview_sha256' ./workflow.lock.json)
 ergora workflow preview ergora-orthogonal-review 1.0.1 --grant ./grant.json
 ergora workflow freeze-manifest ergora-orthogonal-review 1.0.1 \
-  --grant ./grant.json --preview-sha256 PREVIEW_SHA256
-ergora workflow verify-manifest "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256"
+  --grant ./grant.json --preview-sha256 "$preview_sha" > ./manifest-receipt.json
+manifest_dir=$(jq -r '.path' ./manifest-receipt.json)
+ergora workflow verify-manifest "$manifest_dir"
 ERGORA_HOME=./cold-home ergora workflow sync --check \
-  --source "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" ./workflow.lock.json
+  --source "$manifest_dir" ./workflow.lock.json
 ERGORA_HOME=./cold-home ergora workflow sync \
-  --source "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" ./workflow.lock.json
+  --source "$manifest_dir" ./workflow.lock.json
 ```
 
 `workflow preview` 展开六个实例（`root`、`root/architecture`、`root/code-quality`、`root/correctness`、`root/test-quality` 与 `root/gather`）并返回 `preview_sha256`。`workflow freeze-manifest` 在 `$ERGORA_HOME/composition-manifests/PREVIEW_SHA256/` 下写出 `manifest.json`（`kind: "composition-manifest"`，`execution_authorized: false`）、`composition.json` 与 `assets/`。`workflow sync` 直接从该本地清单目录将全部五个锁定包安装到冷定义库。
@@ -115,7 +118,7 @@ ERGORA_HOME=./cold-home ergora workflow sync \
 
 ```bash
 ergora workflow prepare-from-manifest \
-  "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" root/architecture \
+  "$manifest_dir" root/architecture \
   --task ./task.md --directory ./leaf-input --max-prompt-bytes 120000
 ergora workflow verify-input ./leaf-input
 ```
@@ -171,13 +174,14 @@ ergora ops reference verify
 
 `DefinitionLibrary` 存储不可变的 Agent 与 Workflow 包及其完整的普通文件资产树。[工作流编译器](../../../src/ergora/definitions/workflows.py)解析精确的 `id@version` 与摘要引用、祖先指令与 Skill、逐层收窄的权限、容量上限、控制依赖以及具名端口。结构祖先提供指令与资源。控制依赖决定执行顺序。具名端口传递输出。新增资源不会扩大原始授权。
 
-Ergora 随包内置 36 个预设（`ergora workflow presets`），覆盖治理、重构、大型变更、正交与领域审查、证据与优化报告、复盘以及 19 个训练优化方向。[离线工作流包](../../../src/ergora/definitions/packages.py)（`workflow lock` 与 `workflow sync`）无需网络即可导出与重装精确依赖闭包。`workflow plan-revisions` 按依赖顺序生成受影响父级草稿，再由 `workflow revise` 发布新版本。[路由预览](../../../src/ergora/interfaces/composition_preview.py)（`workflow preview --admission`）对独立图、正式任务或单叶执行静态准入检查，同时保持实时就绪度为 `not_queried`。[组合与冻结工作流](../definitions/workflows/compose.md) · [工作流修订](../definitions/workflows/revisions.md)
+Ergora 随包内置 36 个预设（`ergora workflow presets`），覆盖治理、重构、大型变更、正交与领域审查、证据与优化报告、复盘以及 19 个训练优化方向。[离线工作流包](../../../src/ergora/definitions/packages.py)（`workflow lock` 与 `workflow sync`）无需网络即可导出与重装精确依赖闭包。`workflow plan-revisions` 按依赖顺序生成受影响父级草稿，再由 `workflow revise` 发布新版本。[路由预览](../../../src/ergora/interfaces/composition_preview.py)（`workflow preview --admission`）对独立图、开发任务或单叶执行静态准入检查，同时保持实时就绪度为 `not_queried`。[组合与冻结工作流](../definitions/workflows/compose.md) · [工作流修订](../definitions/workflows/revisions.md)
 
 ### 独立工作流图与单叶调用
 
 `ergora workflow run` 按摘要运行冻结清单，使用精确根输入、统一总截止时间与全新运行目录。只要依赖就绪且项目、根与祖先并发上限有余量，只读叶节点即可启动。[图运行器](../../../src/ergora/agents/graphs.py)在分派前先在 `run.json` 中预留每次尝试。默认情况下，失败会阻断新分派；STOP 与到期会阻断分派并排空归属子调用。
 
 - **声明的分支失败策略**：根工作流可在 `completion.continue_after_failure` 中命名直接 Agent 并声明 `optional_outputs`。正常非零退出（1 到 255）会阻塞强依赖方，无关分支可在同一截止时间内完成。[分支失败策略](../definitions/workflows/compose.md#在声明的分支失败后继续独立工作)
+- 独立图中的 `operation: "tool"` 节点通过 `agents.workflow_tools` 解析 `kernel.generate` 或 `review.hotspots`。请求须来自选定的根输入，并通过 `--allow-tool` 授权该能力。
 - **条件路由与监督暂停**：`choose-agent` 依据已核验分析结果选择单个同级 Agent 或 `none`。启用 `--recoverable --pause-before-route` 后，图在预留前暂停并返回 `awaiting_route_decision`，供 `run graph recover` 记录 `--route-action follow-up`、`--route-action finish` 或 `--route-action select --route-branch`。Python `ergora.agents.graphs.run_graph` 还可绑定 `fixed_follow_up=PinnedFixedReview(...)`，`--packaging-consultation` 则固定 `ergora-structure-reviewer@1.0.4` 与 `ergora-dependency-reviewer@1.0.2`。[决定是否采用建议后续](../definitions/workflows/compose.md#决定是否采用建议的后续专家)
 - **验证门禁与 FlowMap 门禁**：`verify-evidence` 通过已登记参考安装读取原始验证定位符。`verify-fixed-check` 在启动固定正确性审查者之前，等待独立授权的固定检查作业完成。在 `ergora-training-proposal@4.2.19` 中，FlowMap 门禁在预留剖析叶之前校验源码与基线摘要。[受固定检查门控的审查](../definitions/workflows/compose.md#用已完成的固定检查门控建议性审查) · [训练提案](../training/proposals.md#围绕瓶颈组织完整提案)
 - **离线检查与恢复**：`run graph inspect` 以只读方式打开控制数据库，报告已保存尝试、路由与恢复见证。在 Linux / WSL2 上，`run graph recover` 获取原协调者锁、重构已完成端口，并仅启动此前未预留的就绪叶节点。`run graph leaf` 按精确运行 ID 读取完整输入、调用提示词、`process_start`、可选 DeepSeek Harness `native_usage` 与完整 `result.json`。[单叶调用](../definitions/workflows/leaf-calls.md)
@@ -187,14 +191,16 @@ Ergora 随包内置 36 个预设（`ergora workflow presets`），覆盖治理�
 
 `ergora workflow autopilot` 从简短的 YAML、TOML 或 JSON 文件，或从 `$ERGORA_HOME/autopilot/profiles/` 中的已保存配置启动工作流。[Autopilot 引擎](../../../src/ergora/autopilot/engine.py)编译并冻结清单，再在冻结的墙钟、静默、单叶、并发与轮次预算内通过 `agents.runs` 运行只读 DAG 叶节点。
 
-- **滑窗调度与人工检查点**：[调度器](../../../src/ergora/autopilot/_scheduler.py)按 `budget.max_concurrency` 并行分派就绪分支。操作者可在任意节点前或后插入暂停点（`human_gates`、`checkpoints` 或 `autopilot checkpoint`），再使用带比较并交换（CAS）`decision_id` 令牌的 `autopilot decide` 处理卡片。缺少显式批准结论的审查意见默认安全失败。
-- **专家子集与外部证据输入**：针对 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.1`），`specialist_groups` 将筛查聚焦到选定领域组，`autopilot.handoff` 在回读时保留精确的历史专家覆盖信息。操作者可在启动时通过 `--evidence-file` 附加有界 UTF-8 文件，准入元数据不会记录宿主机绝对路径。
+- 调度器在 `budget.max_concurrency` 上限内分派就绪分支。使用编译后 Agent 叶节点的完整路径或唯一后缀，可在执行前后设置检查点，也可通过 `final_accept` 在本轮结束后暂停。`root/gather` 等结构性汇合节点不能作为检查点目标。启动时配置 `human_gates` 或 `checkpoints`，运行中使用 `autopilot checkpoint` 调整。使用 `autopilot decide` 和待决策卡片的 `decision_id` 处理该卡片。[调度器](../../../src/ergora/autopilot/_scheduler.py)
+- 只有 `required`（必需）审查者给出 `request-changes` 才可在 `budget.max_rounds` 内触发自动修订。自动验收要求至少有一位必需审查者，且每位都明确给出 `approve`。建议性结论供操作者参考。交接时会核验冻结清单中每位审查者的回执，包括 `advisory`（建议性）审查者。
+- **专家子集与外部证据输入**：针对 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.1`），`specialist_selection.py` 将 `specialist_groups` 选定的组编译成派生的根工作流包和扇出工作流包。交接时根据源定义和选定组核验冻结的 `specialist-selection.json`。操作者可在启动时通过 `--evidence-file` 附加有界 UTF-8 文件，准入元数据不会记录宿主机绝对路径。
+- 在本地 Linux 上，此专家预设支持 `--owner-receipts`，要求叶节点使用 `text-only` 模式且由人工最终验收。`_owner_receipts.py` 通过 `previous_sha256` 串联按 SHA-256 寻址的记录，并用 `head.json` 发布已提交的链头。恢复时可在原时钟域与截止时间内重新提交原有的待提交预留记录。这类运行导出时仅接受 `--kind training-experiment`，交接包绑定该链头。
 - **进度事件、Web 控制台与 TUI**：Autopilot 将事件追加到 `events.jsonl`。`autopilot events --after SEQ --limit COUNT` 读取一页事件，`--ndjson` 改变这一页的输出格式。使用 `autopilot start`、`advance` 或 `decide` 的 `--stream` 时，CLI 将实时事件写到标准错误。Obsidian Web 控制台（`ergora ui web`）通过 [autopilot_http](../../../src/ergora/interfaces/autopilot_http.py) 读取有界尾窗。交互式终端界面（`ergora ui terminal`，由 [Supervisor](../../../src/ergora/autopilot/supervisor.py) 驱动）读取同一份状态。
 - **不授权执行的交接包**：已完成运行导出绑定 SHA-256 的交接包（`autopilot handoff export --kind training-experiment|development-work`），其中硬锁定 `execution_authorized: false`。`autopilot handoff attach-evidence` 记录后置执行文件并标明 `evidence_trust_level: "operator_attestation"`，`autopilot handoff verify` 离线核验摘要。请求工作区写入、Shell 或网络权限的叶节点会以 `workspace_handoff_required` 安全拒收。[Autopilot 指南](../operations/autopilot.md) · [交互式 TUI](../operations/tui-and-themes.md)
 
 ### 正式开发与代码审查
 
-当交付需要经批准的计划、精确的 Git 候选与可信检查时，选择 `ergora run development`。[开发用例](../../../src/ergora/development/application.py)核验已登记仓库、基线、权限、不可续期预算，以及可选工单、记忆、共享案例（`project memory shared`）或 Skill 快照。提交使用 `composition-task-admission` 信封与 `PreparationDAGWorkflow`，后者扩展随包 Temporal `DevelopmentWorkflow`。[开发执行边界](execution/development.md) · [正式任务](../development/tasks.md)
+当交付需要经批准的计划、精确的 Git 候选与可信检查时，选择 `ergora run development`。[开发用例](../../../src/ergora/development/application.py)核验已登记仓库、基线、权限、不可续期预算，以及可选工单、记忆、共享案例（`project memory shared`）或 Skill 快照。提交使用 `composition-task-admission` 信封与 `PreparationDAGWorkflow`，后者扩展随包 Temporal `DevelopmentWorkflow`。[开发执行边界](execution/development.md) · [开发任务](../development/tasks.md)
 
 1. **`inventory`**：检查精确的起始 Git 对象，写出规范盘点来源。
 2. **`plan`**：构建计划 DAG，计算计划回执摘要，等待原所有者通过 `ergora run development approve` 批准该精确请求。
@@ -203,7 +209,7 @@ Ergora 随包内置 36 个预设（`ergora workflow presets`），覆盖治理�
 5. **`verify`**：针对该候选运行已登记固定检查，核验完整报告、来源绑定与进程证据。
 6. **`review`**：汇总绑定到候选的必选与建议审查意见，返回携带原始证据的 `REVIEW_READY`。显式 `export` 导出本地分支供人工合并审查。
 
-在 Linux / WSL2 上，独立固定检查通过 `ergora run development candidate-check`、`candidate-check-status` 与 `candidate-check-stop` 运行，并与 Campaign 共用只读[动作观测器](../../../src/ergora/runtime/action_observations.py)。独立 PR 与 MR 审查无需创建正式任务，直接通过 `ergora run review`（`prepare`、`collect`、`hotspots`、`prepare-input`、`verify`、`report`）运行。[审查材料](../review/materials.md) · [运行与恢复](../development/run-and-recover.md)
+在 Linux / WSL2 上，独立固定检查通过 `ergora run development candidate-check`、`candidate-check-status` 与 `candidate-check-stop` 运行，并与 Campaign 共用只读[动作观测器](../../../src/ergora/runtime/action_observations.py)。独立 PR 与 MR 审查无需创建开发任务，直接通过 `ergora run review`（`prepare`、`collect`、`hotspots`、`prepare-input`、`verify`、`report`）运行。[审查材料](../review/materials.md) · [运行与恢复](../development/run-and-recover.md)
 
 ### 训练实验、本地 GPU 池与 Campaign
 
@@ -240,9 +246,9 @@ Ergora 随包内置 36 个预设（`ergora workflow presets`），覆盖治理�
 
 | 领域 | `0.2.0` 已交付 | 尚未交付（规划中） |
 |---|---|---|
-| 工作流定义与包管理 | 36 个随包预设、不可变 `DefinitionLibrary`、离线 `workflow lock` 与 `workflow sync`、冻结清单与 `plan-revisions`。 | 通用编译期组合规格（无需手写派生工作流即可按子集裁剪专家）。声明式黑盒工具定义。 |
+| 工作流定义与包管理 | 36 个随包预设、不可变 `DefinitionLibrary`、离线 `workflow lock` 与 `workflow sync`、冻结清单、`plan-revisions` 与已注册的 `operation: "tool"` 能力。 | 通用的子集组合规格，以及用于定义新工具实现的可移植声明。 |
 | 独立叶节点与代码审查 | `text-only`、Linux `task-mcp` 与 Linux Landlock `readonly-tools` 模式。独立 Antigravity 审查者的冻结 `--original-evidence` 输入。离线 Python AST `run review hotspots`。 | 审查包的本地内容寻址存储（CAS）去重。 |
-| Autopilot 与交互界面 | 滑窗并发 DAG 执行、可插拔检查点、有界 HTTP 事件尾部、精确历史专家覆盖、不授权执行的交接包、TUI 与 Obsidian Web 控制台。 | 面向跨轮选择权威性的 Autopilot 控制目录哈希链提交日志。持久多轮外循环契约。 |
+| Autopilot 与交互界面 | 滑窗并发 DAG 执行、可插拔检查点、有界 HTTP 事件尾部、编译后的专家子集、本地 Linux 专家运行可选的所有者回执链、不授权执行的交接包、TUI 与 Obsidian Web 控制台。 | 衔接提案、单独授权的执行与后续轮次的持久外循环。 |
 | 正式执行与 Campaign | 六阶段 Temporal 交付、固定检查作业、托管训练、本地 GPU 池与守护者、只读集群观测以及持久 Temporal Campaign。 | 通用 Repeat 循环、任意混合阶段图、单任务多原生六阶段实例，以及可执行的受保护人工设计批准通道。 |
 
 静态定义、预设数量、后端认证与 CI 检查不能证明模型质量、真实 GPU 加速或目标主机执行表现。完整原生开发、`task-mcp`、Landlock `readonly-tools` 与持久 Codex 会话运行在 Linux / WSL2 上。Windows 支持原生控制平面、静态定义与文档列明的 Windows 后端。[受支持范围](current.md) · [Windows 指南](../install/windows.md) · [当前计划](../PLAN.md)

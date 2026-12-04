@@ -128,7 +128,7 @@ def test_url_token_strict_json_and_agent_card_security_validation():
     for bad in (float("nan"), float("inf"), float("-inf"), 0, -1, True):
         with pytest.raises(ValueError):
             a2a_client.A2AClient("http://127.0.0.1:9999", _TEST_TOKEN, timeout=bad)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="invalid port"):
+    with pytest.raises(ValueError, match="Invalid port"):
         a2a_client.check_origin_url("http://127.0.0.1:99999")
     with pytest.raises(ValueError, match="control"):
         a2a_client.check_origin_url("http://127.0.0.1:8080\n")
@@ -145,6 +145,22 @@ def test_url_token_strict_json_and_agent_card_security_validation():
         }
     )
     assert fake_task.merge_authorized is False
+
+
+@pytest.mark.parametrize("origin", [
+    "http://localhost:0",
+    "https://agents.example.com|other",
+    "https://agents.example.com:",
+    "https://[fe80::1%25eth0]",
+])
+def test_check_origin_url_rejects_malformed_authorities(origin):
+    with pytest.raises(ValueError):
+        a2a_client.check_origin_url(origin)
+
+
+def test_check_origin_url_preserves_exact_origin_spelling():
+    origin = "HTTPS://Agents.Example.COM:0443"
+    assert a2a_client.check_origin_url(origin + "/") == origin
 
 
 @pytest.mark.parametrize(
@@ -411,6 +427,9 @@ def test_independent_process_codex_peer_end_to_end_and_real_cancel_stop(tmp_path
             assert time.monotonic() < deadline, "Timed out waiting for A2A peer ready file"
             time.sleep(0.05)
 
+        assert stat.S_IMODE(ready_file.stat().st_mode) == 0o600
+        assert not list(tmp_path.glob(f"ready.json.tmp.{peer_proc.pid}"))
+        assert not list(tmp_path.glob(".pending-*"))
         ready = json.loads(ready_file.read_text(encoding="utf-8"))
         assert ready["pid"] == peer_proc.pid
         assert ready["pid"] != os.getpid()

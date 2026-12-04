@@ -7,7 +7,9 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from copy import deepcopy
@@ -21,8 +23,10 @@ import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflows
+from ergora.agents.backend_adapters.antigravity import AntigravityBackend
+from ergora.agents.backend_adapters.base import Invocation
 from ergora.interfaces.cli import main
-from ergora.runtime import processes
+from ergora.runtime import landlock, processes
 from ergora.storage.assets import digest_tree
 from ergora.storage.state import State
 
@@ -279,6 +283,198 @@ def test_actual_official_sdk_stdio_roundtrip_and_missing_server(scoped, tmp_path
     assert any(event.get("event") == "closed" for event in events)
     with pytest.raises(ValueError, match="preflight failed"):
         asyncio.run(task_mcp.probe({"command": str(tmp_path / "missing"), "args": []}, tmp_path / "failed.stderr"))
+
+
+@pytest.mark.parametrize(("platform", "message"), [("win32", "Linux or WSL2"), ("linux", "Linux Landlock LSM")])
+def test_antigravity_task_mcp_requires_linux_landlock(monkeypatch, platform, message):
+    backend = AntigravityBackend({"tool": "antigravity-cli"})
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(False, None, platform, "", 0, "off"))
+    with pytest.raises(ValueError, match=message):
+        backend.check_mode("task-mcp")
+    policy = backend.composition_policy("task-mcp")["capabilities"]
+    assert policy["backend_sandbox"]["status"] == policy["task_mcp"]["status"] == "unsupported"
+
+
+@pytest.mark.skipif(not landlock.probe_landlock().supported, reason="Requires Linux Landlock")
+def test_antigravity_task_mcp_private_registration_and_hook(scoped, tmp_path, monkeypatch):
+    _, _, scope = scoped
+    host = tmp_path / "account"
+    account = host / ".gemini/antigravity-cli"
+    ambient = host / ".gemini/config"
+    for directory in (account, ambient):
+        directory.mkdir(parents=True)
+    for name in ("antigravity-oauth-token", "installation_id"):
+        (account / name).write_bytes(b"private fixture\n")
+    for name in ("mcp_config.json", "hooks.json", "skills.json", "plugins.json"):
+        (ambient / name).write_bytes(b"ambient fixture\n")
+    monkeypatch.setenv("HOME", str(host))
+    cwd, protocol = tmp_path / "empty", tmp_path / "protocol"
+    cwd.mkdir()
+    protocol.mkdir()
+    audit = protocol / "native.jsonl"
+    server = task_mcp.launch(scope, audit)
+    request = Invocation("reviewer", "Inspect.", cwd, protocol, 10, None, "task-mcp", server)
+    adapter = AntigravityBackend({"tool": "antigravity-cli", "executable": sys.executable})
+    try:
+        argv, stdin = adapter.command(request)
+        assert "ergora_task list and read" in json.loads(stdin)["message"]["content"]
+        assert argv[argv.index("--agent") + 1] == "ergora-task-mcp"
+        assert "--disable-slash-commands" in argv and "--sandbox" not in argv
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        assert settings["toolPermission"] == "request-review"
+        assert settings["permissions"]["allow"] == ["mcp(ergora_task/list)", "mcp(ergora_task/read)"]
+        assert set(settings["permissions"]["deny"]) == {
+            "command(*)", "read_file(*)", "read_file(/)", "write_file(*)", "write_file(/)",
+            "read_url(*)", "download_url(*)", "execute_url(*)", "unsandboxed(*)",
+        }
+        policy = json.loads(Path(argv[argv.index("--policy-json") + 1]).read_bytes())
+        scratch = Path(policy["workspace"]).parent
+        private = scratch / "home/.gemini"
+        config = private / "config"
+        registry = config / "mcp_config.json"
+        assert stat.S_IMODE(registry.stat().st_mode) == 0o600 and not registry.is_symlink()
+        assert json.loads(registry.read_bytes()) == {"mcpServers": {"ergora_task": {
+            **server, "enabledTools": ["list", "read"], "tools": {"list": {"eager": True}, "read": {"eager": True}},
+            "timeoutSeconds": 10,
+        }}}
+        definition = private / "agents/ergora-task-mcp.md"
+        assert definition.samefile(config / "agents/ergora-task-mcp.md")
+        assert 'tools: ["finish"]' in definition.read_text()
+        for name in ("antigravity-oauth-token", "installation_id"):
+            copy = private / "antigravity-cli" / name
+            assert copy.read_bytes() == (account / name).read_bytes()
+            assert stat.S_IMODE(copy.stat().st_mode) == 0o400 and not copy.samefile(account / name)
+        assert not any(Path(p).is_relative_to(host) for p in policy["readonly_paths"] + policy["writable_paths"])
+        assert list(cwd.iterdir()) == []
+        hook, = json.loads((config / "hooks.json").read_bytes()).values()
+        rule, = hook["PreToolUse"]
+        assert rule["matcher"] == "*"
+        command = shlex.split(rule["hooks"][0]["command"])
+        allow = {"mcp_ergora_task_list", "mcp_ergora_task_read", "finish"}
+        for name in (*allow, "manage_task", "list_resources", "read_resource", "run_command", "read_file",
+                     "write_to_file", "mcp_other_read", "mcp_ergora_task_reader", None):
+            result = subprocess.run(command, input=json.dumps({"toolCall": {"name": name}}),
+                                    text=True, capture_output=True, check=True)
+            assert json.loads(result.stdout)["decision"] == ("allow" if name in allow else "deny")
+    finally:
+        adapter.cleanup_invocation(request)
+    assert not scratch.exists()
+    assert all(file.read_bytes() == b"ambient fixture\n" for file in ambient.iterdir())
+    assert not (host / ".gemini/agents").exists()
+    audit.write_text("existing receipt")
+    with pytest.raises(FileExistsError) as blocked:
+        adapter.command(request)
+    assert blocked.value.filename == str(audit) and audit.read_text() == "existing receipt"
+    (cwd / "workspace-file").touch()
+    with pytest.raises(ValueError, match="empty isolated working directory"):
+        adapter.command(request)
+
+
+@pytest.mark.skipif(not landlock.probe_landlock().supported, reason="Requires Linux Landlock")
+def test_antigravity_task_mcp_leaf_reads_frozen_attachments_under_landlock(scoped, tmp_path, monkeypatch):
+    state, prepared, _ = scoped
+    host = tmp_path / "account"
+    host.mkdir()
+    monkeypatch.setenv("HOME", str(host))
+    decoy = tmp_path / "repo" / "workspace.txt"
+    decoy.write_text("outside the frozen scope")
+    fake = tmp_path / "agy"
+    fake.write_text(f"""#!{sys.executable}
+import asyncio, base64, hashlib, json, sys
+from pathlib import Path
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+def emit(kind, **fields):
+    print(json.dumps({{"event": kind, "conversation_id": "test", kind: fields}}), flush=True)
+
+def tool(name):
+    emit("step_update", step_type="tool", state="DONE", tool_name="mcp_ergora_task_" + name)
+
+async def run():
+    assert not list(Path.cwd().iterdir())
+    cfg = Path.home() / ".gemini/config"
+    server = json.loads((cfg / "mcp_config.json").read_bytes())["mcpServers"]["ergora_task"]
+    scope, _, audit = server["args"][-3:]
+    for path, mode in [(Path({str(decoy)!r}), "rb"), (Path(scope), "ab"),
+                       (Path(audit).with_suffix(".other"), "xb"), (cfg / "hooks.json", "ab")]:
+        try:
+            with path.open(mode):
+                raise AssertionError(f"Unexpected filesystem grant: {{path}}")
+        except PermissionError:
+            pass
+    params = StdioServerParameters(command=server["command"], args=server["args"])
+    async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
+        await session.initialize()
+        assert sorted(item.name for item in (await session.list_tools()).tools) == ["list", "read"]
+        listing = await session.call_tool("list", {{}})
+        tool("list")
+        digests = []
+        for entry in json.loads(listing.content[0].text)["files"]:
+            if entry["inlined_in_prompt"]:
+                continue
+            result = await session.call_tool("read", {{"path": entry["uri"]}})
+            assert not result.is_error
+            page = json.loads(result.content[0].text)
+            data = base64.b64decode(page["content"]) if page["encoding"] == "base64" else page["content"].encode()
+            assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+            digests.append(entry["sha256"])
+            tool("read")
+    return digests
+
+assert json.loads(sys.stdin.readline())["event"] == "user"
+emit("init", agent=sys.argv[sys.argv.index("--agent") + 1], cwd=str(Path.cwd()))
+response = " ".join(asyncio.run(run()))
+emit("result", conversation_id="test", status="SUCCESS", num_turns=1, response=response,
+     structured_output={{"summary": "Reviewed", "decision": "approve", "artifacts": {{"response": response}}}})
+""")
+    fake.chmod(0o700)
+    run = agent_runs.run_input(
+        state, "demo", Path(prepared["path"]), timeout=30, mode="task-mcp",
+        binding_override={"tool": "antigravity-cli", "executable": str(fake)}, allow_provider_switch=True,
+        reason="Read the declared attachments", input_digest=prepared["digest"],
+    )
+    assert run["status"] == "succeeded", run.get("error")
+    scope = run["task_mcp"]["scope"]
+    document = json.loads(Path(scope["path"]).read_bytes())
+    assert all("asset_path" in file for file in document["files"].values())
+    receipt = run["task_mcp"]["native"]
+    audit = Path(receipt["receipt"])
+    assert run["task_mcp"]["preflight"]["initialized"]
+    assert receipt == task_mcp.verify_native(audit, scope["sha256"]) and receipt["ready"]
+    coverage = task_mcp.verify_reads(document, audit.read_bytes())["attachments"]
+    assert coverage and all(item["covered_bytes"] == item["size"] for item in coverage.values())
+    assert set(json.loads(Path(run["result"]).read_bytes())["artifacts"]["response"].split()) == {
+        document["files"][uri]["sha256"] for uri in coverage
+    }
+    assert task_mcp.verify_cleanup(audit.read_bytes(), scope["sha256"])["state"] == "closed"
+    assert decoy.read_text() == "outside the frozen scope" and list(host.iterdir()) == []
+
+
+@pytest.mark.skipif(not landlock.probe_landlock().supported, reason="Requires Linux Landlock")
+@pytest.mark.parametrize("change", ["command", "scope-digest", "asset-link"])
+def test_antigravity_task_mcp_refuses_unbound_files_before_launch(snapshot_scope, tmp_path, monkeypatch, change):
+    _, run_id, path, digest = snapshot_scope
+    cwd, protocol, account = (tmp_path / name for name in ("empty", "protocol", "account"))
+    for directory in (cwd, protocol, account):
+        directory.mkdir()
+    monkeypatch.setenv("HOME", str(account))
+    audit = protocol / "native.jsonl"
+    server = task_mcp.launch({"path": str(path), "sha256": digest}, audit)
+    if change == "command":
+        server["command"] = "/bin/sh"
+    elif change == "scope-digest":
+        path.write_bytes(path.read_bytes() + b" ")
+    else:
+        entry = next(iter(json.loads(path.read_bytes())["files"].values()))
+        asset = path.with_name(run_id + ".input") / "assets" / entry["asset_path"]
+        target = asset.rename(tmp_path / "external-file")
+        asset.symlink_to(target)
+    adapter = AntigravityBackend({"tool": "antigravity-cli", "executable": sys.executable})
+    with pytest.raises(ValueError, match="per-call Ergora stdio server|digest mismatch|symlink"):
+        adapter.command(Invocation("reviewer", "Inspect.", cwd, protocol, 10, None, "task-mcp", server))
+    assert list(protocol.iterdir()) == [] and list(cwd.iterdir()) == []
 
 
 def test_attachment_delivery_requires_continuous_actual_read_ranges(scoped, tmp_path):
@@ -1289,3 +1485,41 @@ def test_snapshot_block_reassembles_short_reads_and_rejects_eof(snapshot_scope, 
     monkeypatch.setattr(os, "pread", lambda fd, count, offset: b"")
     with pytest.raises(ValueError, match="snapshot resource size changed"):
         view.read(uri)
+
+
+@pytest.mark.parametrize("reference_input", [False, True])
+def test_operator_evidence_read_pages_and_provenance(scoped, tmp_path, reference_input):
+    state, direct, _ = scoped
+    run_id = "b" * 32
+    source = tmp_path / (run_id + ".input")
+    raw = "证据\r\n".encode()
+    evidence = (workflows.OperatorEvidence("metrics.txt", raw), workflows.OperatorEvidence("metrics.txt", b"second"),
+                workflows.OperatorEvidence("metrics.txt", raw))
+    request = direct["request"]
+    workflows.prepare_input(state.root, "outer", "1.0.0", request["instance"], request["grant"], b"Read evidence.",
+                            source, 30_000, operator_evidence=evidence)
+    with pytest.raises(ValueError, match="through task-mcp"):
+        agent_runs.check_input(state, "demo", source, mode="text-only")
+    prepared = workflows.inspect_input(source, material=True)
+    scope_path = tmp_path / (run_id + ".scope.json")
+    scope = task_mcp.freeze(prepared, run_id, scope_path, reference_input=reference_input)
+    view = task_mcp.ResourceView.load(scope_path, scope["sha256"])
+    assert scope["input_digest"] == prepared["digest"]
+    for ordinal, item in enumerate(evidence, 1):
+        digest = hashlib.sha256(item.content).hexdigest()
+        uri = f"operator-evidence/{ordinal:04d}/{digest}.txt"
+        page = view.list("operator-evidence", offset=ordinal - 1, max_entries=1)
+        assert page["next_offset"] == (ordinal if ordinal < len(evidence) else None)
+        entry, = page["files"]
+        assert entry == {"uri": uri, "size": len(item.content), "sha256": digest, "inlined_in_prompt": False,
+                         "sources": [{"kind": "operator_evidence", "ordinal": ordinal, "name": item.name,
+                                      "sha256": digest, "size": len(item.content)}]}
+        assert view.read(uri)["content"].encode() == item.content
+    first = view.list("operator-evidence")["files"][0]["uri"]
+    split = view.read(first, max_bytes=1)
+    assert split["encoding"] == "base64" and split["next_offset"] == 1
+    tail = view.read(first, offset=1)
+    assert tail["encoding"] == "base64" and tail["next_offset"] is None
+    assert base64.b64decode(split["content"]) + base64.b64decode(tail["content"]) == raw
+    with pytest.raises(ValueError, match="Unknown task resource"):
+        view.read(first.replace("0001", "0004"))

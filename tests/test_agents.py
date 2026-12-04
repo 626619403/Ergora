@@ -3257,13 +3257,13 @@ def test_w8_p3_uninlined_skill_attachments_and_remediation_matrix(tmp_path, monk
     # Backend x OS remediation matrix: never suggest task-mcp or readonly-tools where unsupported.
     for platform_name in ("win32", "darwin"):
         monkeypatch.setattr(sys, "platform", platform_name)
-        for tool in ("codex", "claude-code", "deepseek-harness"):
+        for tool in ("codex", "claude-code", "deepseek-harness", "antigravity-cli"):
             non_linux_rem = task_mcp.text_only_skill_attachment_remediation(tool)
             assert "task-mcp" not in non_linux_rem
             assert "readonly-tools" not in non_linux_rem
             assert "SKILL.md" in non_linux_rem
             assert "Linux/WSL2" in non_linux_rem
-        for tool in ("antigravity-cli", "deepseek-cli", "command", "mini-swe-agent"):
+        for tool in ("deepseek-cli", "command", "mini-swe-agent"):
             non_linux_no_mcp = task_mcp.text_only_skill_attachment_remediation(tool)
             assert "task-mcp" not in non_linux_no_mcp
             assert "readonly-tools" not in non_linux_no_mcp
@@ -3273,13 +3273,13 @@ def test_w8_p3_uninlined_skill_attachments_and_remediation_matrix(tmp_path, monk
             assert f"{tool} does not expose fixed Skill attachments" in non_linux_no_mcp
 
     monkeypatch.setattr(sys, "platform", "linux")
-    for tool in ("codex", "claude-code", "deepseek-harness"):
+    for tool in ("codex", "claude-code", "deepseek-harness", "antigravity-cli"):
         linux_mcp_rem = task_mcp.text_only_skill_attachment_remediation(tool)
         assert "task-mcp" in linux_mcp_rem
         assert "readonly-tools" not in linux_mcp_rem
         assert "SKILL.md" in linux_mcp_rem
 
-    for tool in ("antigravity-cli", "deepseek-cli", "command", "mini-swe-agent"):
+    for tool in ("deepseek-cli", "command", "mini-swe-agent"):
         linux_no_mcp_rem = task_mcp.text_only_skill_attachment_remediation(tool)
         assert "task-mcp" not in linux_no_mcp_rem
         assert "readonly-tools" not in linux_no_mcp_rem
@@ -3362,14 +3362,14 @@ def test_w8_p3_check_input_text_only_skill_attachment_diagnostic_is_non_blocking
     assert "root/review" in diag["message"] and "skills/demo-skill/references/guide.md" in diag["message"]
     assert "task-mcp" in diag["remediation"] and "readonly-tools" not in diag["remediation"]
 
-    # Linux + antigravity-cli text-only never suggests task-mcp or readonly-tools.
+    # Antigravity can deliver fixed attachments through its scoped server on Linux.
     linux_agy = agent_runs.check_input(
         state, "demo", Path(prepared_with["path"]), mode="text-only",
         backend="antigravity-cli", allow_provider_switch=True, reason="test agy remediation",
     )
     agy_diag = linux_agy["diagnostics"][0]
     assert agy_diag["code"] == "text_only_unreadable_skill_attachments"
-    assert "task-mcp" not in agy_diag["remediation"]
+    assert "--mode task-mcp with antigravity-cli" in agy_diag["remediation"]
     assert "readonly-tools" not in agy_diag["remediation"]
     assert "SKILL.md" in agy_diag["remediation"]
 
@@ -3525,8 +3525,8 @@ def test_w8_d46_linux_task_mcp_remediation_reflects_optional_dependency(tmp_path
         state, "demo", Path(prepared["path"]), mode="text-only",
         backend="antigravity-cli", allow_provider_switch=True, reason="test mcp missing",
     )["diagnostics"][0]["remediation"]
-    assert "optional MCP extra" in agy_missing and "SKILL.md" in agy_missing
-    assert "task-mcp" not in agy_missing and "readonly-tools" not in agy_missing
+    assert "pip install 'ergora[task-mcp]'" in agy_missing and "SKILL.md" in agy_missing
+    assert "--mode task-mcp with antigravity-cli" in agy_missing and "readonly-tools" not in agy_missing
 
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **kw: object() if name == "mcp" else real_find_spec(name, *a, **kw))
     codex_present = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only", backend="codex")["diagnostics"][0]["remediation"]
@@ -3535,7 +3535,7 @@ def test_w8_d46_linux_task_mcp_remediation_reflects_optional_dependency(tmp_path
         state, "demo", Path(prepared["path"]), mode="text-only",
         backend="antigravity-cli", allow_provider_switch=True, reason="test mcp present",
     )["diagnostics"][0]["remediation"]
-    assert "optional MCP extra" not in agy_present and "task-mcp" not in agy_present
+    assert agy_present.startswith("Use --mode task-mcp with antigravity-cli") and "ergora[task-mcp]" not in agy_present
 
 
 @pytest.mark.parametrize("sealed", [False, True])

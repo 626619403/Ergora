@@ -119,7 +119,7 @@ ergora run development resume-start my-project TASK_ID --revision 1 --intent-sha
 
 先保存不可变意图，再执行原准入与 claim；实际启动前保存 attempt，最后保存原生回执。`prepared` 可经显式 resume 复用同一租约继续准入；`unknown` 仅可按原 workflow ID 查询原输入并补齐回执，即便 `NOT_FOUND` 也不允许重发。写入检查点后、实际 RPC 前崩溃同样保持 `unknown` 并需人工对账。发现已有运行会拒绝而非接管，后续历史消失也不会自动重启。原始 start 在 Temporal memo 中写入本次提交意图摘要，`unknown` 恢复会核对该标记，缺失或不符均拒绝采用。提交竞态返回 `AlreadyStarted` 会持久拒绝而不接管其他入口的运行。原输入按规范 JSON 摘要精确比对（区分 true/1/1.0），不匹配、RPC 失败及合同/登记漂移均显式报错。切勿更换任务 ID 绕过 `unknown` 或擅自释放租约。已有回执上的重复操作继续返回原 run ID。
 
-意图、派发检查点、回执及所有权拒绝记录存于执行状态目录 `ergora/task-submissions/TASK_ID.{intent,attempt,result,rejection}.json`，须与创建记录、任务目录及原运行状态一同保留。准备阶段保留当前项目修订并无阻塞获取原同 ID 锁，仅保存意图后释放控制库写锁；网络阶段仅持原任务锁。1–60 秒超时分别适用于准备与网络阶段，父进程各另留 5 秒，预检另计。超时仅回收提交客户端，持久执行器拥有实际 Agent，因此客户端超时不证明停止。不完整环境会显式失败，不自动启动服务或修改执行权限。
+意图、派发检查点、回执及所有权拒绝记录存于执行状态目录 `ergora/task-submissions/TASK_ID.{intent,attempt,result,rejection}.json`，须与创建记录、任务目录及原运行状态一同保留。准备阶段保留当前项目修订并无阻塞获取原同 ID 锁，仅保存意图后释放控制库写锁；发送方在查询 Temporal 和启动工作流时释放任务锁，在登记尝试和保存已核实的运行标识时分别获取任务锁。1–60 秒超时分别适用于准备与网络阶段，父进程各另留 5 秒，预检另计。超时仅回收提交客户端，持久执行器拥有实际 Agent，因此客户端超时不证明停止。不完整环境会显式失败，不自动启动服务或修改执行权限。
 
 API：`POST .../tasks/TASK_ID/start`（正文 `revision`/`creation_sha256`/`timeout`）、`GET .../tasks/TASK_ID/submission`、`POST .../tasks/TASK_ID/resume-start`（正文 `revision`/`intent_sha256`/`timeout`），写请求保留同源保护与 `X-Ergora-Request: 1`。同任务并发准备或创建/恢复遇活跃锁时及时返回 busy；并发读可返回 `prepared`/`unknown` 快照而不等待另一请求完成。操作结束后先读 submission 与当前项目修订再决定是否显式恢复；重复 start 不会隐式重试未派发准入，`unknown` 不重发。其他项目不会因本次网络等待被阻塞控制库写锁。HTTP 成功响应仍须核查状态，`unknown`/`rejected` 不是提交成功。
 
@@ -234,7 +234,7 @@ ergora run development resume-reconcile my-project TASK_ID --revision 1 --intent
 
 `original_outcome` 保留真实原结果：即使原结果是 `CANCEL_UNCONFIRMED`，确认清理也不会将其改为 `BLOCKED` 或开发成功；`execution_success: null` 不对候选验收作任何宣称。适用原生释放时保留原结果摘要，其他闭合清理使用独立清理证据摘要，切勿手工编辑所有者/账本或删证据绕过冲突。变更 CLI 仅在 `reconciled` 时返回 0，HTTP 成功亦须核查状态。
 
-API：`GET .../tasks/TASK_ID/reconciliation`、`POST .../tasks/TASK_ID/reconcile`（`revision`/`run_id`/`confirm`/`timeout`）、`POST .../tasks/TASK_ID/resume-reconcile`（`revision`/`intent_sha256`/`confirm`/`timeout`），`confirm` 须严格为 true，写请求保留同源保护与 `X-Ergora-Request: 1`。Linux/WSL2 使用已登记完整运行时；每阶段 1–60 秒，父进程另加 5 秒，本地预检另计。原任务锁保护该任务，远程阶段不持控制库写锁。
+API：`GET .../tasks/TASK_ID/reconciliation`、`POST .../tasks/TASK_ID/reconcile`（`revision`/`run_id`/`confirm`/`timeout`）、`POST .../tasks/TASK_ID/resume-reconcile`（`revision`/`intent_sha256`/`confirm`/`timeout`），`confirm` 须严格为 true，写请求保留同源保护与 `X-Ergora-Request: 1`。Linux/WSL2 使用已登记完整运行时；每阶段 1–60 秒，父进程另加 5 秒，本地预检另计。原任务锁保护围栏检查点、清理证据及租约释放。Temporal 读取和适配器轮询在锁外进行。
 
 请将执行状态中的 `ergora/task-reconciliations/TASK_ID.{intent,attempt,evidence,result}.json` 连同原任务/创建/提交、requests/receipts/artifacts/fence 及 `ingress/leases.sqlite3` 一同备份。缺失证据或数据库时保持未知状态，不得通过新建账本重建所有权。
 

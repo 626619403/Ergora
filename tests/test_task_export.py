@@ -28,7 +28,7 @@ from fixtures.task_runtime_support import (
 import ergora.configuration.projects as projects
 import ergora.development.application as tasks
 import ergora.development.native as development_native
-from ergora.storage.state import State
+from ergora.storage.state import State, file_lock
 
 pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Formal task operations use Linux/WSL2')
 
@@ -228,8 +228,9 @@ def test_remote_export_wait_does_not_reserve_the_control_database(export_task, e
             time.sleep(.05)
         assert projects.bind(state, 'other-project', 'memory', {'tool': 'sqlite'}, 1)['revision'] == 2
         assert not pending.done()
-        with pytest.raises(ValueError, match='temporarily unavailable|locked|would block'):
-            export(export_task)
+        with file_lock(_root(export_task) / 'ergora/task-creations/new-task.lock', blocking=False):
+            assert not pending.done()
+        assert export(export_task)['status'] == 'prepared'
         assert projects.bind(state, 'other-project', 'memory', {'tool': 'sqlite'}, 2)['revision'] == 3
         assert pending.result(timeout=15)['status'] == 'exported'
 

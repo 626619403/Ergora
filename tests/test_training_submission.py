@@ -677,7 +677,7 @@ def test_native_create_winner_forbids_skip_without_rewriting_its_request(prepare
                 process.communicate(timeout=20)
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='Start RPC retains the original submission lock')
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux native submission and skip share the original effect registry')
 def test_rpc_winner_forbids_skip_before_a_native_job_exists(prepared, service, skip_admission_process):
     state, _, runtime, _, _, digest = prepared
     service[0]('held-start')
@@ -693,7 +693,8 @@ def test_rpc_winner_forbids_skip_before_a_native_job_exists(prepared, service, s
             assert not (runtime / 'training/jobs/alpha').exists()
             skipped = launch()
             _, stderr = skipped.communicate(timeout=10)
-            assert skipped.returncode != 0 and 'BlockingIOError' in stderr
+            assert skipped.returncode != 0 and 'no prior or unresolved effect opportunity' in stderr
+            assert 'alpha.attempt.json' in stderr and not started.done()
             assert not (runtime / 'ergora/training-submissions/alpha.skip.json').exists()
         finally:
             service[1].with_suffix('.continue').touch()

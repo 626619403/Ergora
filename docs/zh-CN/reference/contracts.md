@@ -71,7 +71,7 @@ Ergora 通过显式 JSON 契约与内容寻址 SHA-256 回执协调多个 Agent 
 ```mermaid
 flowchart LR
   P["preview.json（preview_sha256）"] --> M["manifest-receipt.json（digest）"]
-  M --> F["flow-prepare.json（digest 与 prompt_bytes）"]
+  M --> F["flow-prepare.json（path、digest 与 request.prompt_bytes）"]
   F --> A["check-input（composition-admission）"]
   A --> R["run-input（id 与 status）"]
   R --> I["run graph leaf（input、prompt、result）"]
@@ -81,7 +81,7 @@ flowchart LR
 |---|---|---|
 | `ergora workflow preview` | `preview_sha256`、`instances`、`permissions` | 冻结前展开的静态工作流图与权限 |
 | `ergora workflow freeze-manifest` | `path`、`digest`、`manifest.execution_authorized` | 绑定 `--preview-sha256` 的不可变清单（提案预设为 `execution_authorized: false`） |
-| `ergora workflow prepare-from-manifest` | `digest`、`directory`、`prompt_bytes` | 冻结后的叶节点提示词、继承 Skill 与 `task.json` 输入包 |
+| `ergora workflow prepare-from-manifest` | `path`、`digest`、`request.prompt_bytes` | `path` 指向已准备的目录。`task.txt` 保存原始任务字节，`prompt.txt` 保存编译后的提示词。`request.prompt_bytes` 为该提示词的字节数。 |
 | `ergora workflow check-input` | `kind: "composition-admission"`、`role`、`policy.mode`、`formal_execution_authorized` | 不联网调用模型的静态准入核验 |
 | `ergora workflow run-input` | `id`、`kind`、`status`、`role`、`model`、`input_digest` | 单次叶节点调用回执（其中 `id` 传给 `ergora run graph leaf`） |
 | `ergora run graph leaf` | `run.status`、`input.available`、`prompt.input_compared`、`result.available`、`result.document.artifacts.response` | 离线完整审计记录，核对原始输入、提示词与结构化输出 |

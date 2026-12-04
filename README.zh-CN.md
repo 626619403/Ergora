@@ -67,7 +67,7 @@ Ergora `0.2.0` 适用于在单机上对可信项目进行小规模试用。Linux
 
 ## 理解与扩展
 
-从[架构](docs/zh-CN/architecture/current.md)、[源码所有权地图](docs/zh-CN/architecture/module-map.md)和[组件变更协议](docs/zh-CN/architecture/component-change-protocols.md)开始。[格式合同](docs/zh-CN/architecture/contracts/formats.md)和[内容身份](docs/zh-CN/architecture/contracts/identities.md)描述各自独立的持久输入与摘要。贡献者应阅读根[协作规则](AGENTS.md)和[当前计划](docs/zh-CN/PLAN.md)。
+从[设计原理](docs/zh-CN/design/overview.md)、[架构](docs/zh-CN/architecture/current.md)、[源码所有权地图](docs/zh-CN/architecture/module-map.md)和[组件变更协议](docs/zh-CN/architecture/component-change-protocols.md)开始。[格式合同](docs/zh-CN/architecture/contracts/formats.md)和[内容身份](docs/zh-CN/architecture/contracts/identities.md)描述各自独立的持久输入与摘要。贡献者应阅读根[协作规则](AGENTS.md)和[当前计划](docs/zh-CN/PLAN.md)。
 
 独立的[编辑器比较示例](examples/editor-comparison/README.md)有自己的 Node 构建要求。随包参考运行时资源可通过 `ergora ops reference verify` 核验。
 

@@ -14,6 +14,7 @@ from typing import Any
 import ergora.definitions.bundles as definition_bundles
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
+from ergora.definitions.workflows import operator_evidence_uri
 from ergora.storage.assets import inventory_tree, write_atomic_bytes
 
 MAX_SCOPE_BYTES = 16_000_000
@@ -289,6 +290,19 @@ def _snapshot_assets(scope: Path, run_id: str) -> Path:
     return scope.with_name(f"{run_id}.input") / "assets"
 
 
+def _scope_resources(assets: Path, leaf: dict, request: dict) -> dict:
+    projected = _projected_resources(assets, leaf, {}, "Task MCP", for_scope=True)
+    for ordinal, evidence in enumerate(request.get("operator_evidence", ()), 1):
+        uri = evidence["uri"]
+        if (uri != operator_evidence_uri(ordinal, evidence["sha256"]) or evidence["ordinal"] != ordinal
+                or uri in projected):
+            raise ValueError("Task MCP operator evidence URI differs from its unique sealed member")
+        source = {key: evidence[key] for key in ("ordinal", "name", "sha256", "size")}
+        projected[uri] = {"bundle": assets, "name": uri, "sha256": evidence["sha256"],
+                          "sources": [{"kind": "operator_evidence", **source}]}
+    return projected
+
+
 def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: bool = False) -> dict:
     """Consume an already-verified input and freeze only the selected structural chain."""
     check_available()
@@ -299,7 +313,7 @@ def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: b
             raise ValueError("Task MCP file-backed scope requires the original run input snapshot")
         os.close(_open_fixed_dir(destination.parent))
         os.close(_open_fixed_dir(assets))
-    projected = _projected_resources(assets, leaf, {}, "Task MCP", for_scope=True)
+    projected = _scope_resources(assets, leaf, prepared["request"])
     entries = {}
     for uri, item in projected.items():
         if reference_input:
@@ -326,7 +340,22 @@ def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: b
 
 def _is_inlined_in_prompt(uri: str, details: dict) -> bool:
     """Return True when a scope URI is already delivered verbatim in the sealed prompt."""
-    return any(uri in (source["uri"], source["uri"] + "/SKILL.md") for source in details["sources"])
+    return any("definition" in source and uri in (source["uri"], source["uri"] + "/SKILL.md")
+               for source in details["sources"])
+
+
+def _check_resource_sources(uri: str, details: dict) -> None:
+    sources = details["sources"]
+    evidence = [source for source in sources if source.get("kind") == "operator_evidence"]
+    if not evidence and not uri.startswith("operator-evidence/"):
+        return
+    if len(evidence) != 1 or len(sources) != 1:
+        raise ValueError("Task MCP operator evidence requires its own read-only source")
+    source = evidence[0]
+    if (uri != operator_evidence_uri(source["ordinal"], source["sha256"])
+            or source["sha256"] != details["sha256"] or source["size"] != details["size"]
+            or details.get("asset_path", uri) != uri):
+        raise ValueError("Task MCP operator evidence differs from its sealed source")
 
 
 class _SnapshotResource:
@@ -388,6 +417,7 @@ class ResourceView:
         total = 0
         for uri, details in document["files"].items():
             definition_bundles.relative_path(uri, "Task MCP")
+            _check_resource_sources(uri, details)
             size = details["size"]
             total += size
             if total > _MAX_RESOURCE_BYTES:
@@ -462,14 +492,12 @@ def launch(scope: dict, audit: Path) -> dict:
 
 
 _LIST_TOOL_DESCRIPTION = (
-    "List this call's declared fixed resources; entries with inlined_in_prompt=true "
-    "(instructions, context, SKILL.md) are already verbatim in the prompt, while "
-    "inlined_in_prompt=false entries are additional Skill attachments; paginate with next_offset."
+    "List this call's read-only resources. Entries with inlined_in_prompt=true are already in the prompt. "
+    "Additional resources include Skill attachments and frozen operator evidence. Paginate with next_offset."
 )
 _READ_TOOL_DESCRIPTION = (
-    "Read a declared resource by virtual URI, at most 64 KiB; prioritize "
-    "inlined_in_prompt=false Skill attachments unless byte verification of an inlined file "
-    "is required; no host paths."
+    "Read up to 64 KiB of a scoped resource by virtual URI. Use inlined_in_prompt=false entries "
+    "to retrieve Skill attachments and frozen operator evidence. Paginate with next_offset."
 )
 
 
@@ -736,7 +764,7 @@ def _validated_read_range(files: dict, event: dict) -> tuple[str, tuple[int, int
 
 
 def verify_reads(scope: dict, audit: bytes) -> dict:
-    """Require continuous byte delivery of attachments absent from the inline prompt.
+    """Require continuous byte delivery of resources absent from the inline prompt.
 
     The original invocation owns the scope/audit identities. These successful
     server responses prove delivered ranges, not that a model understood them.
@@ -757,7 +785,7 @@ def verify_reads(scope: dict, audit: bytes) -> dict:
                 break
             end = max(end, finish)
         if not intervals or end != required[uri]['size']:
-            raise ValueError('Required Skill attachment was not completely read: ' + uri)
+            raise ValueError('Required scoped resource was not completely read: ' + uri)
         coverage[uri] = {'sha256': required[uri]['sha256'], 'size': required[uri]['size'], 'covered_bytes': end}
     return {'schema_version': 1, 'kind': 'complete-resource-coverage', 'attachments': coverage,
             'basis': 'Complete sealed inline material and continuous successful native read responses'}

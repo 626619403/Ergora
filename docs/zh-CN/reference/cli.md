@@ -44,7 +44,7 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora ops state backup` | 对 `$ERGORA_HOME` 执行停写后的离线可校验备份 | `--offline` |
 | `ergora ops state verify-backup` | 校验离线备份目录的摘要与结构完整性 | 备份路径 |
 | `ergora ops state restore` | 将已校验备份恢复到空的原始 `$ERGORA_HOME` | `--offline` |
-| `ergora ops state recovery-scope` | 查看某项正式任务的完整恢复范围 | `--task`、`--expected` |
+| `ergora ops state recovery-scope` | 查看某项开发任务的完整恢复范围 | `--task`、`--expected` |
 | `ergora ops services` | 查看并管理本地控制面与参考服务 | 子命令 `--help` |
 
 运维细节请参阅 [备份与恢复](../operations/backup-recovery.md) 与 [诊断与管理服务](../operations/services.md)。
@@ -78,7 +78,7 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora project issue show` | 以只读上下文方式读取单条 GitHub 或 GitLab 工单 | 项目 ID、工单编号 |
 | `ergora project issue capture` | 保存一条不可变的内容寻址工单快照 | `--revision` |
 | `ergora project issue snapshots` / `snapshot` | 列出已保存快照或按 SHA-256 读取单条快照 | `--limit`、`--after` |
-| `ergora project issue link-task` / `links` | 将已保存的工单快照显式关联到正式任务 | `--creation-sha256`、`--revision`、`--reason` |
+| `ergora project issue link-task` / `links` | 将已保存的工单快照显式关联到开发任务 | `--creation-sha256`、`--revision`、`--reason` |
 
 详见 [注册项目](../projects/registration.md) 与 [项目工单](../projects/issues.md)。
 
@@ -87,10 +87,14 @@ ergora [--version] [--home HOME] <command> [args...]
 | 命令 | 用途 | 关键参数 |
 |---|---|---|
 | `ergora workflow autopilot` | 通过可复用配置档、可插拔 `auto`/`human` 节点检查点与模板监管者自动运行工作流 | `profile`、`start`、`advance`、`status`、`events`、`runs`、`decide`、`stop`、`checkpoint`、`chat`、`handoff` |
+| `ergora workflow autopilot init` | 将起始 YAML 写到标准输出，或创建配置文件 | `--workflow PRESET`、`--out FILE` |
+| `ergora workflow agents list` | 列出已保存的 Agent 定义 | `--role`、`--specialty` |
 | `ergora workflow templates list` | 列出内置模板（`repository-governance`、`large-change`、`training-optimization`） | — |
 | `ergora workflow templates copy` | 将指定模板包及 `agent-contract.json` 复制到目标目录 | 模板 ID、目标目录 |
 | `ergora workflow templates agents` | 查看某模板所需的角色能力要求 | 模板 ID |
 | `ergora workflow presets` | 列出内置工作流组合预设 | — |
+| `ergora workflow lock` | 为随包预设或已安装工作流写入精确的包摘要与授权 | `--preset PRESET` 或 `ID VERSION --grant FILE`，`-o LOCKFILE` |
+| `ergora workflow sync` | 核验锁文件并离线安装缺少的包 | `LOCKFILE`、`--source MANIFEST_DIR_OR_ZIP`，`--check` 仅核验 |
 | `ergora workflow install-preset` | 导入预设工作流及其版本化专家 Agent | 预设 ID |
 | `ergora workflow list` / `show` | 列出或查看已保存的工作流组合定义 | `--material` |
 | `ergora workflow preview` | 在授权上限下展开图结构与权限（输出 `preview_sha256`） | `--grant`、`--admission` |
@@ -103,20 +107,22 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora run graph leaf` | 按运行 ID 离线核查原始输入、提示词与结果回执 | `--max-result-bytes` |
 | `ergora workflow revise` / `plan-revisions` | 修订版本化定义并评估下游影响 | `--base-digest`、`--document`、`--check`、`--impact` |
 
+Autopilot 的 `start`、`advance`、`status` 与 `decide` 默认输出 JSON。在 JSON 模式下可用 `--compact` 省略大段内联文本，也可用 `--format human` 查看摘要。`stop` 与各个 `handoff` 子命令也接受 `--format json` 和 `--format human`。`chat` 默认输出便于阅读的文本，使用 `--format json` 可取得结构化回复。
+
 详见 [新手入门指南](../getting-started.md) 与 [单叶调用与回查](../definitions/workflows/leaf-calls.md)。
 
-## 6. 正式任务、Agent、训练与活动编排
+## 6. 开发任务、Agent、训练与活动编排
 
 | 命令分组 | 主要子命令 | 用途 |
 |---|---|---|
 | `ergora run development` | `prepare`、`preview`、`create`、`creation`、`start`、`status`、`approve`、`cancel`、`export` | 预览、创建、执行并恢复正式六阶段开发任务 |
-| `ergora run agent` | `definition`、`run`、`sessions`、`session`、`continue`、`stop`、`runs`、`output` | 管理专家 Agent 定义并按项目绑定调用后端（`--prompt FILE`） |
+| `ergora run agent` | `run`、`sessions`、`session`、`continuation-receipt`、`continue`、`stop`、`runs`、`output` | 按项目绑定调用后端（`--prompt FILE`），查看 Agent 运行与会话 |
 | `ergora run training` | `baseline-preview`、`init-baseline`、`runner-preview`、`register-runner`、`prepare`、`start`、`execute`、`cancel`、`stop-status` | 管理版本化基线、可信运行器、配对实验与有限控制器 |
 | `ergora tools native forgekernel` | `plan`、`prepare`、`list`、`run`、`status` | 运行有界本地内核优化活动（`ForgeKernel`） |
 | `ergora ops gpu-pool` | `inspect`、`request`、`cancel`、`release`、`reconcile`、`close` | 管理带子进程收割保护的显式本地 GPU 租约 |
 | `ergora run campaign` | `preview`、`create`、`status`、`observe-check`、`record-acceptance`、`publish-acceptance`、`receive-notice`、`rollover`、`stop`、`worker` | 运行基于 Temporal 的持久多任务活动与固定检查目标 |
 
-详见 [训练总览](../training/overview.md)、[正式任务](../development/tasks.md) 与 [持久活动编排](../improvement/campaigns.md)。
+详见 [训练总览](../training/overview.md)、[开发任务](../development/tasks.md) 与 [持久活动编排](../improvement/campaigns.md)。
 
 ## 7. 审查、交接、记忆、Skill 与研究
 

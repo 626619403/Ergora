@@ -33,6 +33,19 @@ Start here to learn Ergora's mental model before running real tasks.
 |Three-way separation of proposal, execution, and human adoption by `evidence_sha256`|[Proposals, execution, and gates](concepts/proposals-execution-and-gates.md)|
 |Two-step lock contracts, honest Goal Mode scope, original-ID recovery, and offline backups|[Goal Mode and recovery](concepts/goal-mode-and-recovery.md)|
 
+## Design principles
+
+Read these six chapters from small to large to understand why Ergora's layers, contracts, code layout, and boundaries are designed the way they are.
+
+|Layer|Guide|
+|---|---|
+|First principles, layered architecture, and deliberate non-goals|[Design philosophy](design/overview.md)|
+|Atomic storage, SHA-256 content identity, monotonic clocks, GPU leases, and Landlock|[Storage and safety foundations](design/storage-and-identity.md)|
+|Immutable Skills, Agents, nested Workflows, inheritance, and `CompositionSpec` freezing|[Modular composition](design/composition-and-definitions.md)|
+|Heterogeneous per-leaf routing, unified read-only MCP resources, KV prefix caching, and `LoopNode`|[Execution and data plane](design/execution-and-data-plane.md)|
+|Authoritative Owner Receipts, independent review gates, evidence handoffs, and crash recovery|[Authority, evidence, and recovery](design/authority-evidence-and-handoff.md)|
+|14-subpackage topology, executable AST governance gates, and the dual-loop RSI Observer|[Code organization, governance, and RSI](design/interfaces-governance-and-rsi.md)|
+
 ## Run a formal development task
 
 Follow [template journeys](development/templates.md) for governance, large changes and refactoring, then use the relevant operation:

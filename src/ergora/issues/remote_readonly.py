@@ -12,14 +12,13 @@ from __future__ import annotations
 import os
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from ergora.issues.backends import GitHubBackend, _HTTPStatusError
+from ergora.storage.urls import parse_http_url
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 _TOKEN_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 DEFAULT_GITHUB_API_URL = "https://api.github.com"
 DEFAULT_GITHUB_TOKEN_ENV = "GITHUB_TOKEN"  # noqa: S105  # Environment variable name, not a secret
@@ -52,30 +51,19 @@ def _validate_token_env(token_env: str | None) -> str | None:
 
 
 def _validate_api_url(api_url: str, *, allow_custom_api_url: bool) -> tuple[str, bool]:
-    if not isinstance(api_url, str) or not api_url:
-        raise ValueError("api_url must be a non-empty URL string")
-    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch.isspace() for ch in api_url):
-        raise ValueError(f"api_url contains forbidden whitespace or control characters: {api_url!r}")
-    parsed = urlsplit(api_url)
-    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
-        raise ValueError("api_url must not contain embedded credentials, query strings, or fragments")
     try:
-        port = parsed.port
-    except ValueError:
-        raise ValueError(f"Invalid port in api_url: {api_url!r}") from None
-    host = (parsed.hostname or "").lower()
-    if not host:
-        raise ValueError(f"Invalid api_url host: {api_url!r}")
+        parsed = parse_http_url(api_url)
+    except ValueError as error:
+        raise ValueError(f"Invalid GitHub API URL: {error}") from None
     is_https = parsed.scheme == "https"
-    is_loopback_http = parsed.scheme == "http" and host in _LOOPBACK_HOSTS
 
     if not allow_custom_api_url:
-        if not is_https or host != "api.github.com" or port not in (None, 443) or parsed.path not in ("", "/"):
+        if not is_https or parsed.hostname != "api.github.com" or parsed.port not in (None, 443) or parsed.path not in ("", "/"):
             raise ValueError(
-                f"Untrusted GitHub API URL {api_url!r}; default allows only https://api.github.com "
+                "Untrusted GitHub API URL; default allows only https://api.github.com "
                 "(pass allow_custom_api_url=True / --allow-custom-api-url for GitHub Enterprise HTTPS or loopback)"
             )
-    elif not is_https and not is_loopback_http:
+    elif not is_https and not parsed.is_loopback:
         raise ValueError("Custom GitHub API URL must use https:// (or http:// strictly on loopback)")
 
     return api_url.rstrip("/"), is_https

@@ -778,8 +778,24 @@ def test_binding_revisions_and_cli_web_share_durable_state(console):
     Path(result["output"], "stdout.txt").write_text("Z" * 70000)
     bounded = client.get(f"/api/projects/demo/agent-runs/{result['id']}/output").json()["streams"]["stdout"]
     assert len(bounded["text"]) == 65536 and bounded["truncated"]
-    assert client.get(f"/api/projects/other/agent-runs/{result['id']}/output").status_code == 400
+    assert client.get(f"/api/projects/other/agent-runs/{result['id']}/output").status_code == 404
     assert client.get("/api/projects/other/dashboard").json()["agent_runs"] == []
+
+
+def test_agent_lookup_status_for_missing_and_over_limit_sessions(console, monkeypatch):
+    from ergora.agents import runs
+
+    client, state, _ = console
+    url = "/api/projects/demo/agent-sessions/"
+    assert client.get(url + "missing").status_code == 404
+    assert client.get("/api/projects/demo/agent-runs/missing/output").status_code == 404
+
+    monkeypatch.setattr(runs, "_MAX_SESSION_TURNS", 1)
+    for ident in ("first", "second"):
+        runs._store(state, {"id": ident, "project": "demo", "session": {"id": "first"}})
+    response = client.get(url + "first")
+    assert response.status_code == 400
+    assert "1-turn observation limit" in response.json()["error"]
 
 
 def test_correction_suggestion_preference_http_and_cli_share_project_revision(console, capsys):
@@ -1121,7 +1137,7 @@ def test_native_history_http_and_cli_read_the_same_saved_run_without_mutating_it
               "history_revision": page["revision"]}
     following = client.get(url, params=cursor)
     assert following.status_code == 200 and following.json()["native_history"]["offset"] == page["next_offset"]
-    assert client.get(url.replace("/demo/", "/other/"), params=cursor).status_code == 400
+    assert client.get(url.replace("/demo/", "/other/"), params=cursor).status_code == 404
     assert archive.read_bytes() == raw
     with state.connect() as db:
         assert db.execute("SELECT document FROM agent_runs WHERE id=?", (run_id,)).fetchone()[0] == encoded

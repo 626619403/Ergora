@@ -1,10 +1,11 @@
-"""Bounded coordinator receipts for owner-backed specialist Autopilot runs."""
+"""Bounded coordinator receipts for owner-backed Autopilot runs."""
 
 from __future__ import annotations
 
 import hashlib
 import os
 import re
+import stat
 import sys
 from contextlib import suppress
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ergora.agents.native_sources import artifact
-from ergora.autopilot._types import MAX_RUN_STATE_BYTES
+from ergora.autopilot._types import MAX_RUN_STATE_BYTES, StartOptions
 from ergora.autopilot.profiles import FINAL_ACCEPT_GATE
 from ergora.definitions.workflows import has_owner_manifest_marker
 from ergora.runtime import budget_clock
@@ -36,7 +37,6 @@ _MAX_HISTORY_STEPS = 4096
 _MAX_HISTORY_BYTES = 16 * 1024 * 1024
 _STOP_STEPS = 2  # One stopping transition and one stopped transition.
 _HEAD = "head.json"
-SPECIALIST_PRESET = "training-optimization-specialists"
 _RESERVATION_FIELDS = frozenset({"updated_at", "state_sha256", "input_seq", "cursor", "node_states", "in_flight", "in_flight_leaves"})
 
 
@@ -91,17 +91,62 @@ def clock_domain() -> dict[str, Any]:
     return {"boot_id": boot, "time_namespace": [namespace.st_dev, namespace.st_ino], "monotonic_offset": offset}
 
 
+def _check_storage_directory(path: Path, label: str) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise ValueError(
+            f"OWNER_STORAGE_UNREADABLE [{label}] Restore directory access or select an accessible private Ergora home."
+        ) from None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"OWNER_STORAGE_LINK [{label}] Select an Ergora home with no symlinks in its storage path.")
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"OWNER_STORAGE_NOT_DIRECTORY [{label}] Select an Ergora home with ordinary directories.")
+    if label == "ancestor":
+        return
+    if info.st_uid != os.geteuid():
+        raise ValueError(f"OWNER_STORAGE_WRONG_OWNER [{label}] Select a private Ergora home owned by the current user.")
+    if info.st_mode & 0o022:
+        raise ValueError(
+            f"OWNER_STORAGE_WRITABLE [{label}] Remove group and other write access (for example chmod 700) "
+            "or select a private Ergora home."
+        )
+
+
 def admission_clock(home: Path) -> dict[str, Any]:
-    clock = clock_domain()
-    check_input_path(home / "autopilot", home)
-    for directory in (home, home / "autopilot", home / "autopilot" / "runs"):
-        try:
-            info = directory.lstat()
-        except FileNotFoundError:
-            continue
-        if is_link(directory) or not directory.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise ValueError("Autopilot owner receipts require owner-controlled local storage")
+    if sys.platform != "linux":
+        raise ValueError("OWNER_PLATFORM_UNSUPPORTED [clock] Run Autopilot owner receipts on Linux or WSL2.")
+    try:
+        clock = clock_domain()
+    except (OSError, ValueError, AttributeError):
+        raise ValueError(
+            "OWNER_CLOCK_UNAVAILABLE [clock] Run Autopilot owner receipts with a readable Linux boot and monotonic clock."
+        ) from None
+    for parent in reversed(home.parents):
+        _check_storage_directory(parent, "ancestor")
+    for label in ("home", "autopilot", "autopilot/runs"):
+        selected = home if label == "home" else home / label
+        _check_storage_directory(selected, label)
     return clock
+
+def require_manual_final(gate: dict[str, str] | None) -> None:
+    if gate != {"mode": "human", "when": "after"}:
+        raise ValueError("Owner receipts require manual final acceptance after all leaves")
+
+
+def admit(home: Path, config: dict, leaves: list[dict], options: StartOptions) -> dict[str, Any] | None:
+    """Admit the resolved Autopilot DAG and effective checkpoint policy before allocating a run."""
+    if not options.owner_receipts:
+        return None
+    if config["mode"] != "text-only" or options.leaf_runner is not None or options.clock is not None:
+        raise ValueError("Owner receipts require text-only mode with the native runner and clock")
+    require_manual_final(config["checkpoints"].get(FINAL_ACCEPT_GATE))
+    for leaf in leaves:
+        if not leaf["readonly_safe"]:
+            raise ValueError(f"Owner receipts require readonly-safe leaves. Leaf {leaf['path']} requires workspace authorization")
+    return admission_clock(home)
 
 
 def require_clock(expected: Any) -> None:
@@ -258,9 +303,12 @@ def _new_reservations(before: dict[str, Any], run: dict[str, Any]) -> list[dict[
 
 
 def _opening_scope(run: dict[str, Any]) -> dict[str, Any]:
-    return {
+    scope = {
         name: run[name] for name in ("project", "project_revision", "manifest_digest", "preview_sha256", "owner_clock")
     }
+    if "render_policy" in run:
+        scope["render_policy"] = run["render_policy"]
+    return scope
 
 
 def _acceptance_original(run: dict[str, Any], checkpoint: Any) -> dict[str, Any]:

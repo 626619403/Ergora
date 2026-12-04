@@ -43,17 +43,35 @@ jobs:
           if os.environ['CAMPAIGN_TEMPORAL_ONLY'] == 'true':
               include = include[:1]
           else:
-              include.append({'os': 'windows-latest', 'python': '3.12', 'group': 'all'})
+              include.extend({'os': 'windows-latest', 'python': '3.12', 'group': f'shard-{index}', 'shard': index}
+                             for index in range(3))
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
               stream.write('matrix=' + json.dumps({'include': include}) + '\n')
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install build==1.6.0 setuptools==78.1.1 wheel==0.45.1
+      - run: python scripts/ci/build_wheel.py --outdir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portability-wheel
+          path: |
+            dist/*.whl
+            dist/wheel-provenance.json
+          if-no-files-found: error
   native:
-    needs: plan
+    needs: [plan, build]
     name: ${{ inputs.campaign_temporal && 'Campaign Temporal Worker replacement' || format('Native ({0}, {1}, group {2})', matrix.os, matrix.python, matrix.group) }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || 20 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || 30 }}
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
@@ -62,17 +80,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Build and install wheel
+      - uses: actions/download-artifact@v4
+        with:
+          name: portability-wheel
+          path: dist
+      - name: Verify and install the shared wheel
         shell: bash
         run: |
-          python -m pip install build
-          python -m build --wheel
-          python -m pip install "$(python -c 'import glob; print(glob.glob("dist/*.whl")[0])')[dev,web,gepa,temporal,task-mcp]"
+          wheel="$(python -c 'from pathlib import Path; from scripts.ci.build_wheel import PROVENANCE, git_output, wheel_binding; wheel, = Path("dist").glob("*.whl"); wheel_binding(wheel, wheel.with_name(PROVENANCE), git_output("rev-parse", "HEAD")); print(wheel.as_posix())')"
+          python -m pip install "$wheel[dev,web,gepa,temporal,task-mcp]"
+          printf 'ERGORA_CI_WHEEL=%s\n' "$wheel" >> "$GITHUB_ENV"
       - name: Packaged reference identity
         run: python -m ergora ops reference verify
-      - name: Native application regression
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.campaign_temporal }}
+      - name: Early Windows smoke
+        if: runner.os == 'Windows' && matrix.group == 'shard-0'
+        run: python scripts/ci/run.py --smoke --output ci-results/smoke
+      - name: Linux application regression
+        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || !inputs.campaign_temporal)
         run: python scripts/ci/run.py --group ${{ matrix.group }} --output ci-results
+      - name: Windows application regression
+        if: runner.os == 'Windows'
+        run: python scripts/ci/run.py --shards 3 --shard ${{ matrix.shard }} --output ci-results/regression
       - name: Require Campaign Worker replacement with real Temporal
         if: github.event_name == 'workflow_dispatch' && inputs.campaign_temporal && runner.os == 'Linux' && matrix.group == '0'
         timeout-minutes: 4
@@ -100,7 +128,7 @@ jobs:
               --require-test tests/test_campaigns.py::test_worker_arms_original_fixed_wait_and_reconciles_after_replacement \
               --output "$evidence/regression"
       - name: Windows PowerShell 5.1 installer and upgrade
-        if: runner.os == 'Windows' && !cancelled()
+        if: runner.os == 'Windows' && matrix.group == 'shard-0' && !cancelled()
         shell: powershell
         run: |
           try { .\tests\windows-installation.ps1 }

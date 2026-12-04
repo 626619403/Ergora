@@ -16,7 +16,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fixtures.agents_support import create_agent_project
 
+from ergora.agents import native_sources
+from ergora.agents import runs as agent_runs
+from ergora.autopilot import engine, handoff, profiles
 from ergora.interfaces import animation_importer, animations, brand, cli, keybindings, tui, ui_cli
 from ergora.storage.state import State
 
@@ -607,6 +611,197 @@ def test_cli_theme_pet_and_ergonomic_commands_json_cleanliness(tmp_path: Path, c
     with pytest.raises(SystemExit) as exc_info:
         cli.main([])
     assert exc_info.value.code == 2
+
+
+@pytest.fixture
+def multi_leaf_autopilot_run():
+    context = "Check the training input and record whether the baseline is reproducible.\n" * 90
+    source = "def estimate_rate(samples):\n    return sum(samples) / len(samples)\n" * 80
+    evidence = "Échantillon: baseline=410.2 ms, candidate=396.8 ms, samples=64\n" * 80
+    excerpt = "Step metrics shifted after warmup. Compare steady-state medians and variance.\n" * 95
+    paths = [f"root/specialist-{index}/review" for index in range(12)]
+    return {
+        "run_id": "0123456789abcdef",
+        "project": "demo",
+        "workflow": {"preset": "training-optimization", "id": "review", "version": "1"},
+        "round": 1,
+        "status": "awaiting_acceptance",
+        "state_sha256": "f" * 64,
+        "leaves": [{"path": path} for path in paths],
+        "initial_context": {
+            "goal": "Compare training latency",
+            "context_files": [{"source": "review.md", "text": context}],
+            "source_excerpts": [{
+                "path": "measure.py", "start_line": 1, "end_line": 160,
+                "source_commit": "a" * 40, "file_sha256": "b" * 64, "text": source,
+            }],
+            "evidence_files": [{"name": "trials.log", "size": len(evidence.encode()), "sha256": "c" * 64, "text": evidence}],
+        },
+        "node_states": {
+            path: {
+                "status": "completed", "last_run_id": f"leaf-{index}", "output_sha256": "d" * 64,
+                "response_excerpt": f"Révision du spécialiste {index}\n{excerpt}",
+            }
+            for index, path in enumerate(paths)
+        },
+    }
+
+
+@pytest.mark.parametrize(("operation", "entry_point", "arguments"), [
+    ("start", "start_run", ["--profile", "demo"]),
+    ("status", "inspect_run", ["0123456789abcdef"]),
+    ("advance", "advance_run", ["0123456789abcdef"]),
+    ("decide", "decide_run", ["0123456789abcdef", "approve"]),
+])
+def test_autopilot_compact_stdout_bytes(
+    operation, entry_point, arguments, multi_leaf_autopilot_run, monkeypatch, tmp_path, capsys, record_property,
+):
+    run = multi_leaf_autopilot_run
+    State(tmp_path)
+    monkeypatch.setattr(engine, entry_point, lambda *args, **kwargs: run)
+    argv = ["--home", str(tmp_path), "workflow", "autopilot", operation, *arguments]
+    expected_full = json.dumps(run, ensure_ascii=False, indent=2) + "\n"
+    assert cli.main(argv) == 0
+    assert capsys.readouterr().out == expected_full
+    assert cli.main([*argv, "--format", "json", "--compact"]) == 0
+    compact_text = capsys.readouterr().out
+    full_bytes, compact_bytes = len(expected_full.encode("utf-8")), len(compact_text.encode("utf-8"))
+    record_property("full_json_bytes", full_bytes)
+    record_property("compact_json_bytes", compact_bytes)
+    assert compact_bytes < full_bytes / 4
+    _assert_compact_run_handles(run, json.loads(compact_text))
+    assert cli.main(argv) == 0
+    assert capsys.readouterr().out == expected_full
+
+
+def _assert_compact_run_handles(run, compact):
+    assert compact.keys() == run.keys()
+    assert compact["state_sha256"] == run["state_sha256"]
+    context = compact["initial_context"]
+    original = run["initial_context"]
+    assert context["goal"] == original["goal"]
+    for field in ("context_files", "source_excerpts", "evidence_files"):
+        full = original[field][0]
+        handle = context[field][0]
+        assert handle["omitted"] is True and handle["identity_kind"] == "frozen_input"
+        assert "text" not in handle
+        assert {key: handle[key] for key in full if key != "text"} == {
+            key: value for key, value in full.items() if key != "text"
+        }
+        size = handle["size"] if field == "evidence_files" else handle["text_bytes"]
+        assert size == len(full["text"].encode("utf-8"))
+    for path, node in compact["node_states"].items():
+        original = run["node_states"][path]
+        assert node["response_excerpt"] == {
+            "omitted": True, "identity_kind": "display_excerpt",
+            "excerpt_bytes": len(original["response_excerpt"].encode("utf-8")),
+            "last_run_id": original["last_run_id"], "output_sha256": original["output_sha256"],
+        }
+
+
+def test_autopilot_full_decision_id_and_human_mutation_output(multi_leaf_autopilot_run, monkeypatch, tmp_path, capsys):
+    decision_id = "12345678abcdef00"
+    decision = {
+        "decision_id": decision_id, "short_node": "final_accept", "phase": "after", "summary": "Review result",
+        "options": ["approve", "revise", "abort"],
+    }
+    run = {**multi_leaf_autopilot_run, "pending_decision": decision}
+    assert f"decision={decision_id}" in engine.format_event_line({
+        "event": "decision_required", "details": {"decision_id": decision_id},
+    })
+    snapshot = {
+        "run_id": run["run_id"], "workflow": "training-optimization", "phase": run["status"],
+        "round": 1, "max_rounds": 1, "mode": "text-only", "max_concurrency": 1, "completed_leaves": 12,
+        "total_leaves": 12, "elapsed_seconds": 1.0, "pending_checkpoint": decision,
+    }
+    assert f"decision={decision_id}" in tui._format_autopilot_panel_text(snapshot)
+
+    def decide(_state, _run_id, _action, options, **_kwargs):
+        assert options.expected_decision_id == decision_id
+        return run
+
+    monkeypatch.setattr(engine, "decide_run", decide)
+    monkeypatch.setattr(engine, "stop_run", lambda *args, **kwargs: {**run, "status": "stopped"})
+    prefix = ["--home", str(tmp_path), "workflow", "autopilot"]
+    decide_args = [*prefix, "decide", run["run_id"], "approve", "--decision-id", decision_id, "--format", "human"]
+    assert cli.main(decide_args) == 0
+    assert f"Decision ID: {decision_id}" in capsys.readouterr().out
+    assert cli.main([*decide_args, "--compact"]) == 2
+    assert "--compact requires --format json" in capsys.readouterr().err
+    assert cli.main([*prefix, "stop", run["run_id"], "--format", "human"]) == 0
+    assert "status=stopped" in capsys.readouterr().out
+
+
+def test_autopilot_status_leaves_missing_home_untouched(tmp_path, capsys):
+    home = tmp_path / "missing-home"
+    assert cli.main(["--home", str(home), "workflow", "autopilot", "status", "a" * 16]) == 2
+    assert capsys.readouterr().err
+    assert not home.exists()
+
+
+def test_autopilot_init_valid_yaml_exclusive_output_and_no_state(tmp_path, capsys):
+    home = tmp_path / "unused-home"
+    prefix = ["--home", str(home), "workflow", "autopilot", "init"]
+    assert cli.main(prefix) == 0
+    stdout = capsys.readouterr().out
+    config = profiles.parse_config_bytes(stdout.encode(), ".yaml", require_goal=True)
+    assert config["workflow"] == "training-optimization"
+
+    path = tmp_path / "starter.yaml"
+    command = [*prefix, "--workflow", "engineering-review", "--out", str(path)]
+    assert cli.main(command) == 0
+    assert capsys.readouterr().out == ""
+    created = path.read_bytes()
+    assert profiles.load_config_file(path, require_goal=True)["workflow"] == "engineering-review"
+    assert cli.main(command) == 2
+    assert "Refusing to overwrite existing config" in capsys.readouterr().err
+    assert path.read_bytes() == created
+    assert cli.main([*prefix, "--workflow", "unknown-preset"]) == 2
+    assert "Unknown workflow preset" in capsys.readouterr().err
+    assert set(tmp_path.iterdir()) == {path}
+
+
+@pytest.mark.parametrize(("operation", "entry_point", "tail", "expected"), [
+    ("export", "export_execution_handoff", ["--kind", "training-experiment"], "Handoff ho-sample"),
+    ("list", "list_handoffs", [], "Recorded handoffs: 1"),
+    ("inspect", "inspect_handoff", ["ho-sample"], "Handoff ho-sample"),
+    ("attach-evidence", "attach_execution_evidence",
+     ["ho-sample", "--correctness", "failed", "--evidence-file", "evidence.log"], "Recorded evidence sample"),
+    ("verify", "verify_evidence_packet", [], "Evidence sample: failed (0/1 files verified)"),
+])
+def test_autopilot_handoff_human_format_and_default_json(
+    operation, entry_point, tail, expected, monkeypatch, tmp_path, capsys,
+):
+    State(tmp_path)
+    record = {
+        "handoff_id": "ho-sample", "handoff_kind": "training-experiment", "evidence_id": "sample",
+        "path": "record.json", "evidence_files": ["evidence.log"], "verified": False,
+        "status": "failed", "verified_files": 0, "file_count": 1,
+    }
+    result = [record] if operation == "list" else record
+    monkeypatch.setattr(handoff, entry_point, lambda *args, **kwargs: result)
+    target = "packet.json" if operation == "verify" else "0123456789abcdef"
+    argv = ["--home", str(tmp_path), "workflow", "autopilot", "handoff", operation, target, *tail]
+    code = int(operation == "verify")
+    expected_json = {"schema_version": 1, "handoffs": result} if operation == "list" else result
+    assert cli.main(argv) == code
+    assert capsys.readouterr().out == json.dumps(expected_json, ensure_ascii=False, indent=2) + "\n"
+    assert cli.main([*argv, "--format", "human"]) == code
+    assert expected in capsys.readouterr().out
+
+
+def test_session_observation_distinguishes_missing_records_from_turn_limit(tmp_path, monkeypatch):
+    state, _ = create_agent_project(tmp_path)
+    with pytest.raises(native_sources.RunNotFound):
+        agent_runs.output(state, "demo", "missing")
+    with pytest.raises(native_sources.RunNotFound):
+        agent_runs.inspect_session(state, "demo", "missing")
+
+    monkeypatch.setattr(agent_runs, "_MAX_SESSION_TURNS", 1)
+    for ident in ("first", "second"):
+        agent_runs._store(state, {"id": ident, "project": "demo", "session": {"id": "first"}})
+    with pytest.raises(agent_runs.ObservationLimitError, match="1-turn observation limit"):
+        agent_runs.inspect_session(state, "demo", "first")
 
 
 def test_ui_resume_uses_the_original_native_session_id(

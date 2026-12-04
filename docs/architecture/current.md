@@ -11,8 +11,10 @@ The [source ownership map](module-map.md) locates every code owner across the 14
 Ergora `0.2.0` ships these capabilities on top of its core control plane:
 
 - **Offline workflow packages**: 36 bundled presets, immutable `DefinitionLibrary` bundles, exact `workflow lock` and `workflow sync` (`workflow-requirements.json`), frozen manifests (`composition-manifest.json`), and prepared leaf inputs (`composition-input.json`).
+- Standalone workflows can declare `operation: "tool"` for the installed `kernel.generate` and `review.hotspots` capabilities. The graph runner requires a selected root input and an explicit `--allow-tool` for that capability.
 - **Read-only leaf execution modes**: `text-only` inlining, Linux `task-mcp` (`task-mcp-scope.json`) for declared Skill attachments, Linux Landlock `readonly-tools` for live checkout reads, and frozen `--original-evidence` inputs for standalone Antigravity reviewers.
 - **Autopilot and interactive interfaces**: `ergora workflow autopilot` runs config-driven DAGs with sliding-window scheduling, pluggable checkpoints, bounded HTTP event tails, and exact historical specialist coverage. It exports non-authorizing handoff bundles (`execution_authorized: false`). The interactive TUI (`ergora ui terminal`) and Obsidian Dark Web Console (`ergora ui web`) share the same state.
+- For `training-optimization-specialists`, `specialist_selection.py` compiles the requested `specialist_groups` into a frozen workflow. On local Linux, `--owner-receipts` supports this preset with `text-only` leaves and manual final acceptance. `_owner_receipts.py` chains reservations, retained attempts, and acceptance by SHA-256. The `training-experiment` handoff binds the committed head.
 - **Formal delivery and code review**: six-stage Temporal development (`ergora run development`), separately authorized fixed-check Jobs, offline Git review packets (`ergora run review prepare`), and pure-stdlib Python diff-hunk AST branch hotspots (`ergora run review hotspots`, `authority_effect: "none"`).
 - **Training, resources, campaigns, and improvement**: `ergora run training` manages experiments and finite controllers with a local GPU pool (`ergora ops gpu-pool`) and read-only cluster checks (`ergora ops cluster`). `ergora run campaign` runs durable Temporal campaigns, `ergora project memory shared` reads shared Markdown cases, and `ergora run evaluation` compares Skill suites offline.
 
@@ -20,12 +22,12 @@ Ergora `0.2.0` ships these capabilities on top of its core control plane:
 
 Ergora ships as package version `0.2.0`. It tracks the control-plane SQLite schema (consolidated baseline `1`) and structured format schemas separately. Read [state migrations](state-migrations.md) for schema rules.
 
-Four GitHub Actions workflows check every repository change:
+All four GitHub Actions workflows support manual dispatch. Their automatic triggers differ.
 
-- **Portability CI** (`.github/workflows/portability.yml`): builds and installs the wheel on Linux (`scripts/ci/linux-groups.json`) and Windows (with PowerShell 5.1 checks). It also runs `ergora ops reference verify` across all 283 bundled reference files.
-- **Quality Gates** (`.github/workflows/quality-gates.yml`): runs static lint, complexity targets, Pyright, architecture boundaries, and repository governance tests.
-- **Campaign Temporal CI** (`.github/workflows/campaign-temporal.yml`): runs real Temporal Campaign Worker replacement tests against a SHA-256-pinned Temporal CLI binary.
-- **Docs CI** (`.github/workflows/docs.yml`): builds the strict bilingual MkDocs Material site (`mkdocs build --strict`) and deploys GitHub Pages from `main`.
+- **Portability CI** (`portability.yml`) builds one wheel on Ubuntu. The standard Linux and Windows jobs install that wheel and verify the bundled reference with `ergora ops reference verify`. It runs on pull requests and on pushes to `main`, `master`, `refactor/**`, `feat/windows-support`, or `feat/evolution-console`. Pushes changing only `docs/**.md`, `docs/delivery/evidence/*.json`, `README.md`, or `AGENTS.md` are skipped.
+- **Quality Gates** (`quality-gates.yml`) runs lint, complexity, Pyright, architecture, and governance checks on pull requests and on pushes to `main` or `dev/current`.
+- **Campaign Temporal CI** (`campaign-temporal.yml`) tests Campaign Worker replacement with the pinned Temporal CLI. Pull requests and pushes to `main` or `dev/current` trigger it for changes to `src/ergora/campaigns/**`, `src/ergora/runtime/**`, `tests/conftest.py`, `tests/test_campaigns.py`, `scripts/ci/**`, `pyproject.toml`, `src/ergora/data/reference/platform/downloads/temporal-cli.json`, or the workflow file.
+- **Docs CI** (`docs.yml`) builds the bilingual site in strict mode on pull requests that change `docs/**`, `mkdocs.yml`, `scripts/docs/**`, `pyproject.toml`, or the workflow file. Pushes to `main` and `v*` tags also trigger builds. Pages deploys on pushes to `main` or manual dispatch on `main`.
 
 Deterministic tests in `tests/test_repo_governance.py` and `tests/test_architecture_boundaries.py` (read [ADR 0007](decisions/0007-agent-harness-and-two-tier-documentation.md) and [ADR 0008](decisions/0008-subpackage-topology-and-write-ownership-gates.md)) enforce six repository gates:
 
@@ -40,19 +42,18 @@ Deterministic tests in `tests/test_repo_governance.py` and `tests/test_architect
 
 These planned capabilities are not yet delivered in `0.2.0`:
 
-- **Hash-chained Autopilot commit log**: durable cross-round selection authority and crash-boundary replay in the Autopilot control directory remain planned work.
-- **Generalized compile-time composition spec**: declarative subset specialist selection without hand-authored derived workflows remains planned work.
-- **Declarative black-box tool definitions**: portable workflow-level tool declarations remain planned work.
+- A general composition spec for selecting subsets in arbitrary workflows remains planned.
+- Portable declarations for new tool implementations remain planned.
 - **Local review-packet CAS deduplication**: content-addressed local storage deduplication across review packets remains planned work.
 - **Durable multi-round outer loop contract**: automatic durable chaining across Autopilot proposals, formal execution runs, and follow-up rounds remains planned work.
 - **Additional graph and approval extensions**: general Repeat loops, arbitrary mixed-stage graphs, and multiple native six-stage instances per task remain outside current execution scope. The executable protected human design-approval channel also remains outside current scope.
 
-Formal six-stage work, trusted checks, independent review, and recovery follow the [workflow contracts](../definitions/workflows/contracts.md#specialist-writers-and-original-work-units) and [formal task guide](../development/tasks.md#formal-task-sequence-and-recovery). Canvas capacity does not show that many Agents ran. Model quality, real GPU gains, external integrations, and host isolation each require measured evidence, not inference from definitions, authentication, CI, or documentation.
+Formal six-stage work, trusted checks, independent review, and recovery follow the [workflow contracts](../definitions/workflows/contracts.md#specialist-writers-and-original-work-units) and [Development Task guide](../development/tasks.md#formal-task-sequence-and-recovery). Canvas capacity does not show that many Agents ran. Model quality, real GPU gains, external integrations, and host isolation each require measured evidence, not inference from definitions, authentication, CI, or documentation.
 
 ## Guides and references
 
 - [Ergora framework tour](framework-tour.md): system diagram, four execution routes, and CLI-to-protocol walkthrough.
-- [Three-template walkthroughs](../development/templates.md): complete compositions, per-instance backends, the formal-task page, and training proposals.
+- [Three-template walkthroughs](../development/templates.md): complete compositions, per-instance backends, the Development Task page, and training proposals.
 - [Autopilot guide](../operations/autopilot.md) and [interactive TUI guide](../operations/tui-and-themes.md): config-driven runs, checkpoints, handoffs, TUI shortcuts, and themes.
 - [Task guide index](../README.md) and [training overview](../training/overview.md): unified CLI and page entrypoints with original-ID recovery.
 - [Review materials](../review/materials.md) and [campaign operator guide](../improvement/campaigns.md): offline review packets, branch hotspots, and durable Temporal campaigns.

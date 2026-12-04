@@ -16,6 +16,7 @@ import ergora.training.cycles as training_cycles
 import ergora.training.execution_protocol as protocol
 import ergora.training.runtime.budget as budgets
 import ergora.training.runtime.evidence as execution_evidence
+from ergora.native.history import DispatchJournal, DispatchRecorded
 from ergora.storage.assets import decode_record
 from ergora.storage.state import file_lock
 from ergora.training.configuration import validate_runner
@@ -24,6 +25,34 @@ from ergora.training.runtime.context import _TrainingProject
 from ergora.training.runtime.status import MEMO_KEY as _MEMO_KEY
 
 _INTENT_LIMIT = 16 * 1_048_576
+
+
+class _TrainingStartClient:
+    def __init__(self, client, operation, intent, budget):
+        self.client, self.operation = client, operation
+        self.intent, self.budget = intent, budget
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    async def start_workflow(self, run, experiment, **options):
+        operation, intent, budget = self.operation, self.intent, self.budget
+        spec = intent['observation']['experiment']['spec']
+        with budget.permission() if budget is not None else nullcontext() as parent:
+            if operation.sha(asdict(experiment)) != operation.sha(spec) or options['id'] != intent['workflow_id']:
+                raise ValueError('Native start input differs from the frozen training experiment')
+            await operation._reserve_start(self.client, intent, budget)
+            operation.preflight(intent)
+            if budget is not None:
+                if 'controller' in budget.binding:
+                    await budget.check_controller_history(self.client)
+                budget.require_active(owner=True)
+                options['task_queue'] = budget.binding['task_queue']
+            if parent is not None:
+                parent.check()
+            async with asyncio.timeout(budget.dispatch_remaining() if budget is not None else None):
+                return await self.client.start_workflow(run, experiment,
+                    memo={_MEMO_KEY: operation.sha(intent)}, **options)
 
 
 class _Submission(_TrainingProject):
@@ -36,6 +65,14 @@ class _Submission(_TrainingProject):
                          'repo': self.project['repo'], 'execution': self.execution,
                          'registration_sha256': self.project['registration']['sha256'],
                          'experiment_id': self.ident, 'workflow_id': 'perf-experiment/' + self.ident}
+
+        self.journal = DispatchJournal(self.path('.lock'), self.load, self.checkpoint_status)
+
+    def require_run(self, operation: dict) -> None:
+        start = self.load()
+        if (start is None or self.sha(start) != operation['submission_sha256']
+                or self.checkpoint_status(start).get('run_id') != operation['run_id']):
+            raise ValueError('Operation no longer matches the original submitted training Run')
 
     def path(self, suffix: str) -> Path:
         path = self.adapter.safe_file(self.root, self.prefix + suffix)
@@ -96,6 +133,16 @@ class _Submission(_TrainingProject):
                 raise ValueError('Known failure skip requires no prior or unresolved effect opportunity: ' + str(path))
         return {'experiment_id': self.ident, 'absent': absent}
 
+    def skip_origin(self, authorization, ordinal):
+        source = self.payload.get('cycle_operation')
+        if source is None:
+            raise ValueError('Known failure skip requires its authenticated original controller operation')
+        origin = protocol.cycle_start_source(source)
+        if (origin['identity']['ordinal'] != ordinal
+                or origin['identity']['input_sha256'] != authorization['input_sha256']):
+            raise ValueError('Known failure skip differs from its original controller operation')
+        return origin
+
     def skip(self, plan: dict, authorization: dict, ordinal: int, historical: dict) -> dict:
         """Permanently consume an unborn screen without starting a native or model run."""
         from agent_platform.training import TRAINING, registry_lock
@@ -106,13 +153,7 @@ class _Submission(_TrainingProject):
             raise ValueError('Skip registry differs from the registered native state directory')
         directory = Path(authorization['control_home']) / 'training-cycles' / authorization['project'] / authorization['cycle_id']
         admission = protocol.CycleAdmission(directory, authorization)
-        source = self.payload.get('cycle_operation')
-        if source is None:
-            raise ValueError('Known failure skip requires its authenticated original controller operation')
-        origin = protocol.cycle_start_source(source)
-        if (origin['identity']['ordinal'] != ordinal
-                or origin['identity']['input_sha256'] != authorization['input_sha256']):
-            raise ValueError('Known failure skip differs from its original controller operation')
+        origin = self.skip_origin(authorization, ordinal)
         binding = {'cycle_id': authorization['cycle_id'], 'authorization_sha256': authorization['sha256'],
                    'task_queue': protocol.BUDGET_TASK_QUEUE, 'controller': origin['start_context']['controller']}
         lock = self.path('.lock')
@@ -146,11 +187,11 @@ class _Submission(_TrainingProject):
                     parent.check()
                 active()
                 intent = self.load()
-                if intent is not None:
-                    protocol._round_candidate_intent(intent, plan, admission, ordinal)
                 observed = self.preflight(intent)
                 protocol._match(observed, plan['admissions'][ordinal]['observation'], 'Current skip admission')
                 absence = self.skip_absence(authorization, ordinal)
+                if intent is not None:
+                    protocol._round_candidate_intent(intent, plan, admission, ordinal)
                 current_context = protocol.cycle_cpu_context(self.payload['cycle_operation'], capture=True)
                 decision = execution_evidence.make_skip_decision(plan, authorization, ordinal, historical,
                     absence_sha256=self.sha(absence), current_context=current_context)
@@ -253,6 +294,14 @@ class _Submission(_TrainingProject):
         raise ValueError('Invalid training submission rejection')
 
     def status(self, intent: dict | None, *, skip_decision: bool = True) -> dict:
+        return self.with_budget(intent, self.checkpoint_status(intent, skip_decision=skip_decision))
+
+    def with_budget(self, intent: dict | None, status: dict) -> dict:
+        if intent is not None and 'budget' in intent and status['status'] not in ('rejected', 'skipped_known_failure'):
+            return {**status, 'budget': budgets.BudgetedStart(self, intent).observe()}
+        return status
+
+    def checkpoint_status(self, intent: dict | None, *, skip_decision: bool = True) -> dict:
         result = {**self.recovery_context, 'project': self.project['id'], 'project_revision': self.project_revision,
                   'experiment_id': self.ident, 'workflow_id': self.identity['workflow_id'],
                   'run_id': None, 'runtime_status': 'not_queried', 'execution_success': None}
@@ -284,8 +333,6 @@ class _Submission(_TrainingProject):
             return {**result, 'status': 'rejected', 'intent_sha256': self.sha(intent),
                     'reason': reason, 'conflicting_run_id': rejection['run_id'],
                     'attempt_saved': attempt is not None, 'result_saved': False}
-        if 'budget' in intent:
-            result['budget'] = budgets.BudgetedStart(self, intent).observe()
         return {**result, 'status': 'submitted' if receipt else 'unknown' if attempt else 'prepared',
                 'intent_sha256': self.sha(intent),
                 'manifest_sha256': intent['observation']['experiment']['binding']['manifest_sha'],
@@ -331,7 +378,6 @@ class _Submission(_TrainingProject):
             raise ValueError('Existing training fence differs from the confirmed original binding')
         if existing is None and submitted is not None and submitted['status'] not in ('prepared', 'unknown'):
             raise ValueError('Original submission is already submitted or rejected; use exact-run cancellation or reconcile ownership')
-        # Do not wait on the submission lock held across an in-flight start RPC.
         # Native fence/create share their own registry lock and immutable binding.
         experiment = Experiment(**{**spec, 'binding': Binding(**spec['binding'])})
         adapter = create_adapter()
@@ -350,65 +396,52 @@ class _Submission(_TrainingProject):
                 'runtime_status': 'not_queried', 'executor_stop_confirmed': None, 'execution_success': None,
                 'scope': 'Exact local experiment fence; may suppress runner/archive and future release; no run ownership, stop or ticket rollback proof'}
 
+    async def _reserve_start(self, client, intent, budget):
+        from ergora.training.runtime.status import lookup
+
+        if budget is not None:
+            await budget.check_controller_history(client)
+        try:
+            spec = intent['observation']['experiment']['spec']
+            found = await lookup(client, spec, run_id=None, timeout=self.payload['timeout'])
+        except ValueError:
+            self.journal.start_rejection(intent, self.path('.rejection.json'), self.rejection(intent, 'lookup_rejected', None))
+            raise
+        if found is not None:
+            self.journal.start_rejection(intent, self.path('.rejection.json'),
+                                         self.rejection(intent, 'preexisting_run', found[1].run_id))
+            raise ValueError('Training workflow already exists without this submission attempt; reconcile its owner')
+        with self.journal.locked(intent) as current:
+            self.journal.require_prepared(current)
+            self.preflight(intent)
+            if budget is not None:
+                budget.require_active(owner=True)
+            if budget is None:
+                self.journal.write(self.path('.attempt.json'), self.attempt(intent))
+            else:
+                self.core.write(self.path('.attempt.json'), self.attempt(intent))
+                training_cycles._sync_directory(self.path('.attempt.json').parent)
+
     async def dispatch(self, intent: dict) -> dict:
         from perf_temporal import client as native
         from temporalio.exceptions import WorkflowAlreadyStartedError
 
-        from ergora.training.runtime.status import lookup
-
-        operation = self
         original_connect, original_load, original_argv = native.connect, native.load_experiment, sys.argv
         spec = intent['observation']['experiment']['spec']
         budget = budgets.BudgetedStart(self, intent) if 'budget' in intent else None
         if budget is not None:
-            budget.ensure_owner()
-
-        class CheckpointedClient:
-            def __init__(self, client):
-                self.client = client
-
-            def __getattr__(self, name):
-                return getattr(self.client, name)
-
-            async def start_workflow(self, run, experiment, **options):
-                with budget.permission() if budget is not None else nullcontext() as parent:
-                    if operation.sha(asdict(experiment)) != operation.sha(spec) or options['id'] != intent['workflow_id']:
-                        raise ValueError('Native start input differs from the frozen training experiment')
-                    if budget is not None:
-                        await budget.check_controller_history(self.client)
-                    try:
-                        found = await lookup(self.client, spec, run_id=None, timeout=operation.payload['timeout'])
-                    except ValueError:
-                        operation.core.write(operation.path('.rejection.json'), operation.rejection(intent, 'lookup_rejected', None))
-                        raise
-                    if found is not None:
-                        operation.core.write(operation.path('.rejection.json'),
-                                             operation.rejection(intent, 'preexisting_run', found[1].run_id))
-                        raise ValueError('Training workflow already exists without this submission attempt; reconcile its owner')
-                    operation.preflight(intent)
-                    if budget is not None:
-                        budget.require_active(owner=True)
-                    operation.core.write(operation.path('.attempt.json'), operation.attempt(intent))
-                    if budget is not None:
-                        training_cycles._sync_directory(operation.path('.attempt.json').parent)
-                    operation.preflight(intent)
-                    if budget is not None:
-                        if 'controller' in budget.binding:
-                            await budget.check_controller_history(self.client)
-                        budget.require_active(owner=True)
-                        options['task_queue'] = budget.binding['task_queue']
-                    if parent is not None:
-                        parent.check()
-                    async with asyncio.timeout(budget.dispatch_remaining() if budget is not None else None):
-                        return await self.client.start_workflow(run, experiment,
-                            memo={_MEMO_KEY: operation.sha(intent)}, **options)
+            with self.journal.locked(intent) as current:
+                if current['status'] != 'prepared':
+                    return current
+                protocol.require_not_skipped(self.execution, self.ident)
+                budget.ensure_owner()
 
         async def connect():
-            return CheckpointedClient(await original_connect())
+            return _TrainingStartClient(await original_connect(), self, intent, budget)
 
         def load(path):
             experiment = original_load(path)
-            if operation.sha(asdict(experiment)) != operation.sha(spec):
+            if self.sha(asdict(experiment)) != self.sha(spec):
                 raise ValueError('Original experiment spec changed before native submission')
             return experiment
 
@@ -416,34 +449,113 @@ class _Submission(_TrainingProject):
         sys.argv = ['perf_temporal.client', 'start', str(self.adapter.safe_file(self.root, 'training/specs/' + self.ident + '.json'))]
         output = io.StringIO()
         try:
-            with redirect_stdout(output):
+            with self.journal.prefer_receipt(intent), redirect_stdout(output):
                 await native.main()
+        except DispatchRecorded as peer:
+            return peer.status
         except WorkflowAlreadyStartedError as error:
-            self.core.write(self.path('.rejection.json'), self.rejection(intent, 'start_conflict', error.run_id))
+            self.journal.start_rejection(intent, self.path('.rejection.json'), self.rejection(intent, 'start_conflict', error.run_id))
             return self.status(intent)
         finally:
             native.connect, native.load_experiment, sys.argv = original_connect, original_load, original_argv
         reply = json.loads(output.getvalue())
         if reply['workflow_id'] != intent['workflow_id']:
             raise ValueError('Native start returned another workflow; reconcile the original training ID')
-        self.core.write(self.path('.result.json'), self.receipt(intent, reply['run_id']))
-        return self.status(intent)
+        return self.journal.start_receipt(intent, self.path('.result.json'), self.receipt(intent, reply['run_id']))
 
-    async def reconcile(self, intent: dict) -> dict:
+    async def reconcile(self, intent: dict, *, before_commit=None) -> dict:
+        return self.with_budget(intent, await self._recover_receipt(intent, before_commit))
+
+    async def _recover_receipt(self, intent: dict, before_commit) -> dict:
         from perf_temporal.connection import connect
 
         from ergora.training.runtime.status import lookup
 
-        client = await connect()
-        found = await lookup(client, intent['observation']['experiment']['spec'], run_id=None, timeout=self.payload['timeout'])
+        try:
+            with self.journal.prefer_receipt(intent):
+                client = await connect()
+                found = await lookup(client, intent['observation']['experiment']['spec'], run_id=None, timeout=self.payload['timeout'])
+                if found is not None and (await found[1].memo()).get(_MEMO_KEY) != self.sha(intent):
+                    raise ValueError('Original training run has no matching intent memo; ownership remains unconfirmed')
+        except DispatchRecorded as peer:
+            return peer.status
         if found is None:
-            return {**self.status(intent), 'reconciliation': 'not_found',
+            with self.journal.locked(intent) as current:
+                if current['status'] != 'unknown':
+                    return current
+            return {**current, 'reconciliation': 'not_found',
                     'instruction': 'Dispatch remains uncertain; do not resubmit or change the experiment ID to bypass it'}
         _, description = found
-        if (await description.memo()).get(_MEMO_KEY) != self.sha(intent):
-            raise ValueError('Original training run has no matching intent memo; ownership remains unconfirmed')
-        self.core.write(self.path('.result.json'), self.receipt(intent, description.run_id))
-        return self.status(intent)
+        return self.journal.start_receipt(intent, self.path('.result.json'), self.receipt(intent, description.run_id),
+                                          before_commit=before_commit)
+
+    def check_start(self) -> dict:
+        protocol.require_not_skipped(self.execution, self.ident)
+        intent = self.load()
+        if intent is None:
+            observed = self.preflight()
+            original = observed
+        else:
+            observed = None
+            original = intent['observation']
+        digest = original['experiment']['binding']['manifest_sha']
+        if self.payload['manifest_sha256'] != digest:
+            raise ValueError('Confirm the exact original manifest SHA before training start check')
+        return {'project': self.project['id'], 'project_revision': self.project['revision'],
+                'experiment_id': self.ident, 'manifest_sha256': digest,
+                'ready_for_new_start': intent is None, 'read_only': True, 'execution_authorized': False,
+                'runtime_status': 'not_queried', 'observation': observed,
+                'submission': self.status(intent) if intent is not None else None}
+
+    def skip_selected(self) -> dict:
+        selector = self.payload['skip_decision']
+        cycle_id = self.core.slug(selector['cycle_id'])
+        directory = Path(self.payload['control_home']) / 'training-cycles' / self.project['id'] / cycle_id
+        plan, authorization, _ = training_cycles._load(Path(self.payload['control_home']),
+            self.project['id'], cycle_id, directory)
+        if selector['authorization_sha256'] != authorization['sha256']:
+            raise ValueError('Skip selector differs from the original authorization')
+        return self.skip(plan, authorization, selector['ordinal'], selector['historical'])
+
+    def prepare_intent(self, intent: dict | None) -> dict:
+        if intent is not None:
+            selector = self.payload.get('budget')
+            if selector is not None and selector != {key: value for key, value in intent.get('budget', {}).items()
+                                                   if key != 'task_queue'}:
+                raise ValueError('Original training start cannot switch or adopt another budget')
+            if self.payload['manifest_sha256'] != intent['observation']['experiment']['binding']['manifest_sha']:
+                raise ValueError('Confirm the exact original manifest SHA before training submission')
+            return {'created': False, 'submission': self.status(intent)}
+        observed = self.preflight()
+        if self.payload['manifest_sha256'] != observed['experiment']['binding']['manifest_sha']:
+            raise ValueError('Confirm the exact original manifest SHA before training submission')
+        intent = {**self.identity, 'project_revision': self.project['revision'],
+                  'operation_id': uuid.uuid4().hex, 'observation': observed}
+        if self.payload.get('budget') is not None:
+            intent['budget'] = budgets.prepare_binding(self, intent, self.payload['budget'])
+        # The aggregate freezes several individually bounded sources.
+        # Match core.write's actual serialization before publication.
+        raw = (json.dumps(intent, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8')
+        if len(raw) > _INTENT_LIMIT:
+            raise ValueError('Training submission intent exceeds its 16 MiB aggregate read capacity; nothing was dispatched')
+        self.journal.write(self.path('.intent.json'), intent)
+        if 'budget' in intent:
+            budgets.BudgetedStart(self, intent).require_active()
+        return self.prepare_offer(intent)
+
+    def prepare_offer(self, intent: dict) -> dict:
+        prepared = {'created': True, 'submission': self.status(intent)}
+        source = self.payload.get('cycle_operation')
+        if source is not None:
+            # Only this creator can consume the root offer, while the
+            # original submission lock and DB reservation are still held.
+            try:
+                prepared['launch'] = budgets.BudgetedStart(self, intent).launch_context(source)
+            except training_cycles._CycleCapacityError as error:
+                prepared['offer_failure'] = {'status': 'capacity_exceeded', 'reason': str(error)}
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                prepared['offer_failure'] = {'status': 'unknown', 'reason': str(error)}
+        return prepared
 
     async def run(self) -> dict:
         self.registration()
@@ -455,31 +567,12 @@ class _Submission(_TrainingProject):
         if operation == 'fence':
             return await self.fence()
         if operation == 'check':
-            protocol.require_not_skipped(self.execution, self.ident)
-            intent = self.load()
-            if intent is None:
-                observed = self.preflight()
-                original = observed
-            else:
-                observed = None
-                original = intent['observation']
-            digest = original['experiment']['binding']['manifest_sha']
-            if self.payload['manifest_sha256'] != digest:
-                raise ValueError('Confirm the exact original manifest SHA before training start check')
-            return {'project': self.project['id'], 'project_revision': self.project['revision'],
-                    'experiment_id': self.ident, 'manifest_sha256': digest,
-                    'ready_for_new_start': intent is None, 'read_only': True, 'execution_authorized': False,
-                    'runtime_status': 'not_queried', 'observation': observed,
-                    'submission': self.status(intent) if intent is not None else None}
+            return self.check_start()
         if operation == 'skip-known-failure':
-            selector = self.payload['skip_decision']
-            cycle_id = self.core.slug(selector['cycle_id'])
-            directory = Path(self.payload['control_home']) / 'training-cycles' / self.project['id'] / cycle_id
-            plan, authorization, _ = training_cycles._load(Path(self.payload['control_home']),
-                self.project['id'], cycle_id, directory)
-            if selector['authorization_sha256'] != authorization['sha256']:
-                raise ValueError('Skip selector differs from the original authorization')
-            return self.skip(plan, authorization, selector['ordinal'], selector['historical'])
+            return self.skip_selected()
+        return await self.submit(operation)
+
+    async def submit(self, operation: str) -> dict:
         if operation not in ('prepare', 'prepare-resume', 'dispatch', 'resume'):
             raise ValueError('Unsupported training submission operation')
         lock = self.path('.lock')
@@ -490,58 +583,25 @@ class _Submission(_TrainingProject):
             protocol.require_not_skipped(self.execution, self.ident)
             intent = self.load()
             if operation == 'prepare':
-                if intent is not None:
-                    selector = self.payload.get('budget')
-                    if selector is not None and selector != {key: value for key, value in intent.get('budget', {}).items()
-                                                           if key != 'task_queue'}:
-                        raise ValueError('Original training start cannot switch or adopt another budget')
-                    if self.payload['manifest_sha256'] != intent['observation']['experiment']['binding']['manifest_sha']:
-                        raise ValueError('Confirm the exact original manifest SHA before training submission')
-                    return {'created': False, 'submission': self.status(intent)}
-                observed = self.preflight()
-                if self.payload['manifest_sha256'] != observed['experiment']['binding']['manifest_sha']:
-                    raise ValueError('Confirm the exact original manifest SHA before training submission')
-                intent = {**self.identity, 'project_revision': self.project['revision'],
-                          'operation_id': uuid.uuid4().hex, 'observation': observed}
-                if self.payload.get('budget') is not None:
-                    intent['budget'] = budgets.prepare_binding(self, intent, self.payload['budget'])
-                # The aggregate freezes several individually bounded sources.
-                # Match core.write's actual serialization before publication.
-                raw = (json.dumps(intent, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8')
-                if len(raw) > _INTENT_LIMIT:
-                    raise ValueError('Training submission intent exceeds its 16 MiB aggregate read capacity; nothing was dispatched')
-                self.core.write(self.path('.intent.json'), intent)
-                if 'budget' in intent:
-                    training_cycles._sync_directory(self.path('.intent.json').parent)
-                    budgets.BudgetedStart(self, intent).require_active()
-                prepared = {'created': True, 'submission': self.status(intent)}
-                source = self.payload.get('cycle_operation')
-                if source is not None:
-                    # Only this creator can consume the root offer, while the
-                    # original submission lock and DB reservation are still held.
-                    try:
-                        prepared['launch'] = budgets.BudgetedStart(self, intent).launch_context(source)
-                    except training_cycles._CycleCapacityError as error:
-                        prepared['offer_failure'] = {'status': 'capacity_exceeded', 'reason': str(error)}
-                    except (OSError, ValueError, KeyError, TypeError) as error:
-                        prepared['offer_failure'] = {'status': 'unknown', 'reason': str(error)}
-                return prepared
+                return self.prepare_intent(intent)
             if intent is None or self.payload['intent_sha256'] != self.sha(intent):
                 raise ValueError('Training resume requires the exact original intent SHA')
-            status = self.status(intent)
+            status = self.checkpoint_status(intent)
             if self.recovery is not None and not status['attempt_saved']:
                 raise ValueError('Original registration recovery cannot resume a start without its original attempt')
-            if operation == 'prepare-resume' or status['status'] in ('submitted', 'rejected'):
-                return status
-            from temporalio.service import RPCError
-
-            try:
-                if status['attempt_saved']:
-                    return await self.reconcile(intent) if operation == 'resume' else status
+            dispatch = operation != 'prepare-resume' and status['status'] == 'prepared'
+            if dispatch:
                 self.preflight(intent)
-                return await self.dispatch(intent)
-            except RPCError as error:
-                raise ValueError('Training submission RPC failed: ' + error.status.name) from error
+        if not dispatch and (operation != 'resume' or status['status'] != 'unknown'):
+            return self.with_budget(intent, status)
+        from temporalio.service import RPCError
+
+        try:
+            if dispatch:
+                return self.with_budget(intent, await self.dispatch(intent))
+            return await self.reconcile(intent)
+        except RPCError as error:
+            raise ValueError('Training submission RPC failed: ' + error.status.name) from error
 
 
 def main() -> None:

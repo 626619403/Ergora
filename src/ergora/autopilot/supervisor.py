@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ergora.autopilot import engine, profiles
+from ergora.autopilot import _store, engine, handoff, profiles
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -51,6 +51,7 @@ _RE_STATUS = re.compile(
 _RE_EVENTS = re.compile(r"^(?:events|progress|log|事件|进度日志)(?:\s+(\d+))?$", re.IGNORECASE)
 _RE_LIST_PROFILES = re.compile(r"^(?:profiles|list\s+profiles|配置列表|查看配置)$", re.IGNORECASE)
 _RE_HELP = re.compile(r"^(?:help|\?|帮助|命令)$", re.IGNORECASE)
+_GUIDANCE_COMMANDS = ("help", "status", "profiles", "start", "advance", "approve", "revise", "abort", "stop", "checkpoint")
 
 
 @dataclass(frozen=True)
@@ -289,6 +290,20 @@ def _format_run_summary(run: dict[str, Any]) -> tuple[str, bool, list[str]]:
     return "\n".join(lines), False, suggested
 
 
+def summarize_run_handoffs(state: State, run_id: str) -> dict[str, Any]:
+    """Read the handoff metadata shown by CLI and chat status."""
+    return handoff.summarize_handoffs(_store.run_dir(state, run_id))
+
+
+def format_handoff_summary(summary: dict[str, Any]) -> str:
+    """Render the recorded handoff counts for CLI and chat status."""
+    suffix = " (truncated)" if summary["truncated"] else ""
+    return (
+        f"  Handoffs : {len(summary['handoffs'])} exported, {len(summary['evidence'])} evidence packets, "
+        f"{summary['attestation_count']} operator attestations{suffix}"
+    )
+
+
 def _help_text() -> str:
     return (
         "Template Supervisor commands (English or Chinese):\n"
@@ -459,7 +474,9 @@ def _handle_run_commands(
             )
         run = engine.inspect_run(state, run_id, clock=turn_ctx.clock)
         reply, _, suggested = _format_run_summary(run)
-        return _turn_payload(session, "status", reply, run, suggested=suggested)
+        summary = summarize_run_handoffs(state, run_id)
+        reply = f"{reply}\n{format_handoff_summary(summary)}"
+        return {**_turn_payload(session, "status", reply, run, suggested=suggested), "handoff_summary": summary}
 
     if _RE_ADVANCE.match(text):
         run_id = session.get("active_run_id")
@@ -688,8 +705,8 @@ def handle_message(
                 if working.get("active_run_id")
                 else None
             )
-            hint = "I did not recognize that directive. Type `help` for available commands or `status` to inspect pending decisions."
-            turn = _turn_payload(working, "guidance", hint, run, suggested=["help", "status", "profiles"])
+            hint = "I did not recognize that directive. Supported commands are " + ", ".join(_GUIDANCE_COMMANDS) + "."
+            turn = _turn_payload(working, "guidance", hint, run, suggested=list(_GUIDANCE_COMMANDS))
 
     with file_lock(lock_path):
         latest = _read_session_file(path, safe_id)

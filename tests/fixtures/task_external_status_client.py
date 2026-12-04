@@ -193,6 +193,20 @@ async def fence(self, context):
     return result
 
 
+if reconciliation_scenario == 'parked-missing-receipt':
+    original_poll = FileAdapter.poll
+
+    async def poll(self, job):
+        result = await original_poll(self, job)
+        if fenced and result is None:
+            (root / 'poll-held').touch()
+            while not (root / 'release-poll').exists():
+                await asyncio.sleep(.01)
+        return result
+
+    FileAdapter.poll = poll
+
+
 class ReleaseCommit:
     def __init__(self, db):
         self.original = db

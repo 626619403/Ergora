@@ -11,7 +11,7 @@ from fixtures.development_support import _calls, _files, _root, _start
 
 import ergora.configuration.projects as projects
 import ergora.development.application as tasks
-from ergora.storage.state import State
+from ergora.storage.state import State, file_lock
 
 pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Formal task operations use Linux/WSL2')
 
@@ -196,11 +196,42 @@ def test_remote_cancel_wait_does_not_block_other_project_writes(cancellation_tas
             time.sleep(.05)
         assert projects.bind(state,'other-project','memory',{'tool':'sqlite'},1)['revision']==2
         assert not pending.done()
-        with pytest.raises(ValueError,match='temporarily unavailable|locked|would block'):
-            cancel(cancellation_task,'stop-two')
+        with file_lock(_root(cancellation_task) / 'ergora/task-creations/new-task.lock', blocking=False):
+            assert not pending.done()
+        assert cancel(cancellation_task)['status'] == 'prepared'
         assert projects.bind(state,'other-project','memory',{'tool':'sqlite'},2)['revision']==3
         assert pending.result(timeout=15)['status']=='requested'
-    assert status(cancellation_task,'stop-two')['status']=='not_recorded'
+
+
+@pytest.mark.parametrize('scenario', ['parked-ack', 'parked-history-error'])
+def test_exact_history_commits_while_another_cancellation_call_is_parked(cancellation_task, cancellation_client, monkeypatch, scenario):
+    caller = cancel
+    if scenario == 'parked-history-error':
+        monkeypatch.setenv('ERGORA_TEST_CANCELLATION_SCENARIO', 'lost-ack')
+        with pytest.raises(ValueError):
+            cancel(cancellation_task)
+        caller = resume
+    monkeypatch.setenv('ERGORA_TEST_CANCELLATION_SCENARIO', scenario)
+    root = _root(cancellation_task)
+    service = root / 'sdk-fixture'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sender = pool.submit(caller, cancellation_task)
+        try:
+            deadline = time.monotonic() + 15
+            while not (service / 'signal-held').exists():
+                assert not sender.done() and time.monotonic() < deadline
+                time.sleep(.02)
+            with file_lock(root / 'ergora/task-creations/new-task.lock', blocking=False):
+                assert status(cancellation_task)['status'] == 'unknown'
+            monkeypatch.setenv('ERGORA_TEST_CANCELLATION_SCENARIO', 'normal')
+            peer = resume(cancellation_task)
+            assert peer['signal_delivery'] == 'history' and not sender.done()
+            receipt = root / 'ergora/task-cancellations/new-task/stop-one.result.json'
+            original = receipt.read_bytes()
+        finally:
+            (service / 'release-signal').touch()
+        assert sender.result(timeout=15) == peer
+    assert receipt.read_bytes() == original and _calls(cancellation_task).count('cancellation-signal') == 1
 
 
 def test_cli_and_api_share_confirmed_commands_and_unknown_history_recovery(cancellation_task,cancellation_client,monkeypatch):

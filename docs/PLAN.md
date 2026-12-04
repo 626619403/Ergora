@@ -6,9 +6,11 @@ Read the root [cooperation rules](../AGENTS.md), this page and the active delive
 
 ## Active slice
 
-Qualify the current release candidate with the portability checks and reference bundle verification. Use synthetic project data in guides, templates and acceptance fixtures. Check both the source tree and packaged resources before publication.
+Qualify the foundation hardening candidate against the source tree and installed wheel. See `foundation-hardening.md` in the [delivery records](delivery/). Retain the candidate commit and wheel digest with the verification results.
 
 Review behavior against the [component change protocols](architecture/component-change-protocols.md). Bind source checks, installed package checks and hosted CI to the exact candidate they covered.
+
+Campaign, task and experiment operations now release their operation locks during Temporal calls. See `foundation-hardening.md` in the [delivery records](delivery/) for the receipt, wheel verification, and Temporal dispatch records.
 
 ## Contracts to preserve
 

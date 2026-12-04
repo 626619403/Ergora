@@ -96,17 +96,20 @@ ergora workflow install-preset engineering-review-orthogonal
 
 `workflow lock` writes `workflow.lock.json` (`kind: "workflow-requirements"`, `schema_version: 1`). It records `root` (`ergora-orthogonal-review@1.0.1`), the root `grant`, `preview_sha256`, and all five exact package digests (four reviewer Agents plus the root workflow) with their embedded Skill digests.
 
-2. Preview the composition under `grant.json`, freeze the immutable manifest, and test offline sync into a fresh home.
+2. Extract the preset’s exact grant and preview digest from the lock with `jq`. Use them to freeze a manifest that the same lock will accept during offline sync.
 
 ```bash
+jq '.grant' ./workflow.lock.json > ./grant.json
+preview_sha=$(jq -r '.preview_sha256' ./workflow.lock.json)
 ergora workflow preview ergora-orthogonal-review 1.0.1 --grant ./grant.json
 ergora workflow freeze-manifest ergora-orthogonal-review 1.0.1 \
-  --grant ./grant.json --preview-sha256 PREVIEW_SHA256
-ergora workflow verify-manifest "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256"
+  --grant ./grant.json --preview-sha256 "$preview_sha" > ./manifest-receipt.json
+manifest_dir=$(jq -r '.path' ./manifest-receipt.json)
+ergora workflow verify-manifest "$manifest_dir"
 ERGORA_HOME=./cold-home ergora workflow sync --check \
-  --source "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" ./workflow.lock.json
+  --source "$manifest_dir" ./workflow.lock.json
 ERGORA_HOME=./cold-home ergora workflow sync \
-  --source "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" ./workflow.lock.json
+  --source "$manifest_dir" ./workflow.lock.json
 ```
 
 `workflow preview` expands six instances (`root`, `root/architecture`, `root/code-quality`, `root/correctness`, `root/test-quality`, and `root/gather`) and returns `preview_sha256`. `workflow freeze-manifest` writes `manifest.json` (`kind: "composition-manifest"`, `execution_authorized: false`), `composition.json`, and `assets/` under `$ERGORA_HOME/composition-manifests/PREVIEW_SHA256/`. `workflow sync` installs all five locked packages into a cold library directly from that local manifest directory.
@@ -115,7 +118,7 @@ ERGORA_HOME=./cold-home ergora workflow sync \
 
 ```bash
 ergora workflow prepare-from-manifest \
-  "$ERGORA_HOME/composition-manifests/PREVIEW_SHA256" root/architecture \
+  "$manifest_dir" root/architecture \
   --task ./task.md --directory ./leaf-input --max-prompt-bytes 120000
 ergora workflow verify-input ./leaf-input
 ```
@@ -171,13 +174,14 @@ ergora ops reference verify
 
 `DefinitionLibrary` stores immutable Agent and Workflow packages with complete ordinary-file asset trees. The [workflow compiler](../../src/ergora/definitions/workflows.py) resolves exact `id@version` and digest references, ancestor instructions and Skills, narrowing permissions, capacity limits, dependencies, and named ports. Structural ancestry supplies instructions and resources. Dependencies order work. Named ports pass outputs. Added resources never expand original grants.
 
-Ergora ships 36 bundled presets (`ergora workflow presets`) covering governance, refactoring, large changes, orthogonal and domain reviews, evidence and optimization reports, retrospectives, and nineteen training-optimization directions. [Offline workflow packages](../../src/ergora/definitions/packages.py) (`workflow lock` and `workflow sync`) export and reinstall exact dependency closures without network access. `workflow plan-revisions` prepares dependency-ordered parent drafts before `workflow revise` publishes new versions. [Route preview](../../src/ergora/interfaces/composition_preview.py) (`workflow preview --admission`) checks static admission for a standalone graph, formal task, or single leaf while keeping live readiness as `not_queried`. [Compose and freeze workflows](../definitions/workflows/compose.md) · [Workflow revisions](../definitions/workflows/revisions.md)
+Ergora ships 36 bundled presets (`ergora workflow presets`) covering governance, refactoring, large changes, orthogonal and domain reviews, evidence and optimization reports, retrospectives, and nineteen training-optimization directions. [Offline workflow packages](../../src/ergora/definitions/packages.py) (`workflow lock` and `workflow sync`) export and reinstall exact dependency closures without network access. `workflow plan-revisions` prepares dependency-ordered parent drafts before `workflow revise` publishes new versions. [Route preview](../../src/ergora/interfaces/composition_preview.py) (`workflow preview --admission`) checks static admission for a standalone graph, Development Task, or single leaf while keeping live readiness as `not_queried`. [Compose and freeze workflows](../definitions/workflows/compose.md) · [Workflow revisions](../definitions/workflows/revisions.md)
 
 ### Standalone graph and single-leaf calls
 
 `ergora workflow run` runs a frozen manifest by digest with exact root inputs, one overall deadline, and a fresh run directory. Ready read-only leaves start as soon as dependencies clear and project, root, and ancestor concurrency limits allow. The [graph runner](../../src/ergora/agents/graphs.py) reserves each attempt in `run.json` before dispatch. Failure fences new dispatch by default, while STOP and expiry fence dispatch and drain owned child calls.
 
 - **Declared branch failure**: A root workflow can name direct Agents in `completion.continue_after_failure` and declare `optional_outputs`. Normal non-zero exits (1 to 255) block hard dependents while unrelated branches finish under the same deadline. [Declared failure policy](../definitions/workflows/compose.md#continue-independent-work-after-a-declared-failure)
+- A standalone `operation: "tool"` node resolves `kernel.generate` or `review.hotspots` through `agents.workflow_tools`. Supply the request through a selected root input and authorize that capability with `--allow-tool`.
 - **Conditional routing and supervised pause**: `choose-agent` selects one declared sibling Agent or `none` from a checked analyzer result. With `--recoverable --pause-before-route`, the graph pauses before reservation and returns `awaiting_route_decision` so `run graph recover` can record `--route-action follow-up`, `--route-action finish`, or `--route-action select --route-branch`. Python `ergora.agents.graphs.run_graph` can also bind `fixed_follow_up=PinnedFixedReview(...)`, and `--packaging-consultation` pins `ergora-structure-reviewer@1.0.4` and `ergora-dependency-reviewer@1.0.2`. [Decide on a recommended follow-up](../definitions/workflows/compose.md#decide-on-a-recommended-follow-up)
 - **Verification and FlowMap gates**: `verify-evidence` reads an original verification locator through the registered reference installation. `verify-fixed-check` waits on a separately authorized fixed-check Job before starting a pinned correctness reviewer. In `ergora-training-proposal@4.2.19`, the FlowMap gate checks source and baseline digests before reserving the profile leaf. [Gated advisory review](../definitions/workflows/compose.md#gate-an-advisory-review-on-a-completed-fixed-check) · [Training proposals](../training/proposals.md#organize-complete-proposals-around-bottlenecks)
 - **Offline inspection and recovery**: `run graph inspect` opens the control database read-only and reports saved attempts, routes, and recovery witnesses. On Linux/WSL2, `run graph recover` acquires the original coordinator lock, reconstructs completed ports, and starts only unreserved ready leaves. `run graph leaf` reads the complete input, invocation prompt, `process_start`, optional DeepSeek Harness `native_usage`, and full `result.json` by exact run ID. [Leaf calls](../definitions/workflows/leaf-calls.md)
@@ -187,14 +191,16 @@ Ergora ships 36 bundled presets (`ergora workflow presets`) covering governance,
 
 `ergora workflow autopilot` starts a workflow from a short YAML, TOML, or JSON file or a saved profile under `$ERGORA_HOME/autopilot/profiles/`. The [Autopilot engine](../../src/ergora/autopilot/engine.py) compiles and freezes the manifest, then runs read-only DAG leaves through `agents.runs` under frozen wall, inactivity, leaf, concurrency, and round budgets.
 
-- **Sliding-window scheduling and checkpoints**: The [scheduler](../../src/ergora/autopilot/_scheduler.py) dispatches ready branches in parallel up to `budget.max_concurrency`. Operators can pause before or after any node (`human_gates`, `checkpoints`, or `autopilot checkpoint`) and resolve cards with `autopilot decide` using compare-and-swap `decision_id` tokens. Reviewer verdicts fail closed when explicit approval is absent.
-- **Specialist subsets and evidence inputs**: For `training-optimization-specialists` (`ergora-training-specialist-proposal@1.0.1`), `specialist_groups` focuses screening on selected domain groups while `autopilot.handoff` preserves exact historical specialist coverage on readback. Operators can attach bounded UTF-8 files at start time with `--evidence-file` without storing absolute host paths in admission metadata.
+- The scheduler dispatches ready branches up to `budget.max_concurrency`. Set a checkpoint before or after a compiled Agent leaf using its full path or a unique suffix, or use `final_accept` after the round. Structural joins such as `root/gather` cannot be checkpoint targets. Configure `human_gates` or `checkpoints` at launch, or use `autopilot checkpoint` during a run. Resolve a pending card with `autopilot decide` and its `decision_id`. [Scheduler](../../src/ergora/autopilot/_scheduler.py)
+- Only a `required` reviewer’s `request-changes` can start an automatic revision within `budget.max_rounds`. Auto-acceptance requires at least one `required` reviewer and `approve` from each. Advisory verdicts inform the operator. Handoff verifies receipts for every reviewer in the frozen manifest, including `advisory` reviewers.
+- **Specialist subsets and evidence inputs**: For `training-optimization-specialists` (`ergora-training-specialist-proposal@1.0.1`), `specialist_selection.py` compiles the selected `specialist_groups` into derived root and fanout packages. Handoff verifies the frozen `specialist-selection.json` against the source definitions and selected groups. Operators can attach bounded UTF-8 files at start time with `--evidence-file` without storing absolute host paths in admission metadata.
+- On local Linux, the same specialist preset supports `--owner-receipts` with `text-only` leaves and manual final acceptance. `_owner_receipts.py` links SHA-256-addressed steps with `previous_sha256` and publishes the committed head in `head.json`. Recovery can recommit an original pending reservation under its original clock and deadline. For these runs, export accepts only `--kind training-experiment` and binds that head.
 - **Progress events, Console, and TUI**: Autopilot appends events to `events.jsonl`. `autopilot events --after SEQ --limit COUNT` reads one page. `--ndjson` changes the page's output format. Use `--stream` with `autopilot start`, `advance`, or `decide` to send live events to stderr. The Obsidian Web Console (`ergora ui web`) reads a bounded event tail through [autopilot_http](../../src/ergora/interfaces/autopilot_http.py). The terminal console (`ergora ui terminal`, backed by [Supervisor](../../src/ergora/autopilot/supervisor.py)) reads the same state.
 - **Non-authorizing handoffs**: Completed runs export SHA-256-bound handoff bundles (`autopilot handoff export --kind training-experiment|development-work`) hard-pinned to `execution_authorized: false`. `autopilot handoff attach-evidence` records post-execution files with `evidence_trust_level: "operator_attestation"`, and `autopilot handoff verify` checks digests offline. Leaves requesting workspace write, shell, or network access fail closed with `workspace_handoff_required`. [Autopilot guide](../operations/autopilot.md) · [Interactive TUI](../operations/tui-and-themes.md)
 
 ### Formal development and code review
 
-Choose `ergora run development` when a change requires an approved plan, an exact Git candidate, and trusted checks. [Development use cases](../../src/ergora/development/application.py) check the registered repository, baseline, permissions, nonrenewable budget, and optional issue, memory, shared-case (`project memory shared`), or Skill snapshots. Submission uses the `composition-task-admission` envelope and `PreparationDAGWorkflow`, which extends the bundled Temporal `DevelopmentWorkflow`. [Development execution](execution/development.md) · [Formal tasks](../development/tasks.md)
+Choose `ergora run development` when a change requires an approved plan, an exact Git candidate, and trusted checks. [Development use cases](../../src/ergora/development/application.py) check the registered repository, baseline, permissions, nonrenewable budget, and optional issue, memory, shared-case (`project memory shared`), or Skill snapshots. Submission uses the `composition-task-admission` envelope and `PreparationDAGWorkflow`, which extends the bundled Temporal `DevelopmentWorkflow`. [Development execution](execution/development.md) · [Development Tasks](../development/tasks.md)
 
 1. **`inventory`**: Inspects exact starting Git objects and writes canonical inventory sources.
 2. **`plan`**: Builds the plan DAG, hashes the plan receipt, and waits for the original owner to approve that exact request via `ergora run development approve`.
@@ -203,7 +209,7 @@ Choose `ergora run development` when a change requires an approved plan, an exac
 5. **`verify`**: Runs registered fixed checks against that candidate and checks the complete report, source binding, and process evidence.
 6. **`review`**: Collects candidate-bound required and advisory reviews and returns `REVIEW_READY` with original evidence. Explicit `export` writes a local branch for human merge review.
 
-Standalone fixed checks run on Linux/WSL2 through `ergora run development candidate-check`, `candidate-check-status`, and `candidate-check-stop`, sharing the read-only [action observer](../../src/ergora/runtime/action_observations.py) with Campaigns. Standalone PR and MR review runs without creating a formal task through `ergora run review` (`prepare`, `collect`, `hotspots`, `prepare-input`, `verify`, `report`). [Review materials](../review/materials.md) · [Run and recover](../development/run-and-recover.md)
+Standalone fixed checks run on Linux/WSL2 through `ergora run development candidate-check`, `candidate-check-status`, and `candidate-check-stop`, sharing the read-only [action observer](../../src/ergora/runtime/action_observations.py) with Campaigns. Standalone PR and MR review runs without creating a Development Task through `ergora run review` (`prepare`, `collect`, `hotspots`, `prepare-input`, `verify`, `report`). [Review materials](../review/materials.md) · [Run and recover](../development/run-and-recover.md)
 
 ### Training experiments, local GPU pool, and campaigns
 
@@ -240,9 +246,9 @@ This table separates capabilities shipped in Ergora `0.2.0` from planned work th
 
 | Area | Shipped in `0.2.0` | Not yet delivered (planned work) |
 |---|---|---|
-| Workflow definitions and packages | 36 bundled presets, immutable `DefinitionLibrary`, offline `workflow lock` and `workflow sync`, frozen manifests, and `plan-revisions`. | Generalized compile-time composition spec for subset specialist selection without hand-authored derived workflows. Declarative black-box tool definitions. |
+| Workflow definitions and packages | 36 bundled presets, immutable `DefinitionLibrary`, offline `workflow lock` and `workflow sync`, frozen manifests, `plan-revisions`, and registered `operation: "tool"` capabilities. | A general subset composition spec and portable declarations for new tool implementations. |
 | Standalone leaves and reviews | `text-only`, Linux `task-mcp`, and Linux Landlock `readonly-tools` modes. Frozen `--original-evidence` inputs for standalone Antigravity reviewers. Offline Python AST `run review hotspots`. | Local content-addressed storage (CAS) deduplication for review packets. |
-| Autopilot and UI | Sliding-window parallel DAG execution, pluggable checkpoints, bounded HTTP event tail, exact historical specialist coverage, non-authorizing handoffs, TUI, and Obsidian Web Console. | Hash-chained Autopilot control-directory commit log for cross-round selection authority. Durable multi-round outer loop contract. |
+| Autopilot and UI | Sliding-window parallel DAG execution, pluggable checkpoints, bounded HTTP event tail, compiled specialist subsets, opt-in owner receipt chains for the local Linux specialist route, non-authorizing handoffs, TUI, and Obsidian Web Console. | A durable outer loop linking proposals, separately authorized execution, and subsequent rounds. |
 | Formal execution and campaigns | Six-stage Temporal delivery, fixed-check Jobs, managed training, local GPU pool and guard, read-only cluster observation, and durable Temporal campaigns. | General Repeat loops, arbitrary mixed-stage graphs, multiple native six-stage instances per task, and the executable protected human design-approval channel. |
 
 Static definitions, preset counts, backend authentication, and CI checks do not prove model quality, real GPU speedups, or target-host execution behavior. Full native development, `task-mcp`, Landlock `readonly-tools`, and persistent Codex sessions run on Linux/WSL2. Windows supports the native control plane, static definitions, and documented Windows backends. [Supported scope](current.md) · [Windows guide](../install/windows.md) · [Current plan](../PLAN.md)

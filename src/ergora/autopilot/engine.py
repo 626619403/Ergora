@@ -18,6 +18,7 @@ from ergora.autopilot import (
     _dispatch,
     _events,
     _owner_receipts,
+    _receipts,
     _scheduler,
     _store,
     profiles,
@@ -58,7 +59,7 @@ _append_event = _events.append_event
 _extract_leaves = _scheduler.extract_leaves
 _next_step_under_state_lock = _scheduler.next_step_under_state_lock
 _finalize_stopping_if_idle = _scheduler.finalize_stopping_if_idle
-_extract_dict_fields = _dispatch.extract_dict_fields
+_extract_dict_fields = _receipts.extract_dict_fields
 _outcome_from_custom_runner = _dispatch.outcome_from_custom_runner
 _execute_dispatch_unlocked = _dispatch.execute_dispatch_unlocked
 resolve_checkpoint_target = _checkpoints.resolve_checkpoint_target
@@ -499,12 +500,9 @@ def _initial_advisory_blockers(config: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _skill_attachment_diagnostics(
     store_root: Path,
-    mode: str,
     previewed: dict[str, Any],
     routes: list[dict[str, str]],
 ) -> list[dict[str, Any]]:
-    if mode != "text-only":
-        return []
     by_path = {
         str(item["path"]): item
         for item in previewed.get("instances") or ()
@@ -515,7 +513,7 @@ def _skill_attachment_diagnostics(
     for route in routes:
         leaf_path = route["path"]
         compiled_leaf = by_path.get(leaf_path)
-        if compiled_leaf is None:
+        if route["mode"] != "text-only" or compiled_leaf is None:
             continue
         attachments = task_mcp.uninlined_skill_attachments(store_root, compiled_leaf, bundle_cache=bundle_cache)
         if attachments:
@@ -553,6 +551,7 @@ def _build_initial_run_doc(
     return {
         "schema_version": 1,
         "dependency_graph_version": 2,
+        "render_policy": workflow_definitions.RENDER_POLICY_V2,
         "kind": "autopilot-run",
         "run_id": run_id,
         "project": config["project"],
@@ -608,12 +607,22 @@ def _prepare_start_admission(
     grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
     previewed = workflow_definitions.preview(state.root, root_id, root_version, grant)
     raw_leaves = _scheduler.extract_leaves(previewed)
+    override_paths = set(config["routing"].get("node_overrides", {}))
+    unknown_paths = override_paths.difference(leaf["path"] for leaf in raw_leaves)
+    if unknown_paths:
+        raise ValueError(f"routing.node_overrides refers to unknown leaf path(s): {', '.join(sorted(unknown_paths))}")
     raw_coverage = workflow_definitions.preset_coverage_for_root(
         previewed["root"], preset_id=preset_id, catalog=preset_map,
     )
     effective_leaves, coverage_doc, coverage_diags = _admit_preset_coverage(
         previewed, raw_leaves, raw_coverage, config.get("specialist_groups")
     )
+    excluded_paths = override_paths.difference(leaf["path"] for leaf in effective_leaves)
+    if excluded_paths:
+        raise ValueError(
+            f"routing.node_overrides leaf path(s) excluded by specialist selection: {', '.join(sorted(excluded_paths))} "
+            f"(selected groups: {', '.join(coverage_doc['selected_groups'])})"
+        )
     definitions_root = state.root
     if coverage_doc["skipped_leaf_paths"]:
         assert raw_coverage is not None
@@ -627,15 +636,22 @@ def _prepare_start_admission(
         effective_leaves = selected_leaves
         root_id, root_version = previewed["root"]["id"], previewed["root"]["version"]
         coverage_doc.update(root_digest=previewed["root"]["digest"], skipped_leaf_paths=[], selection_sha256=selection_sha)
-    routes = _dispatch.preflight_readonly_leaves(project, previewed, effective_leaves, config)
+    leaf_modes = {leaf["path"]: _dispatch.effective_leaf_mode(config, leaf["path"]) for leaf in effective_leaves}
+    if opts.owner_receipts:
+        for path, mode in leaf_modes.items():
+            if mode != "text-only":
+                raise ValueError(f"Owner receipts require text-only mode for every leaf, but {path} uses {mode}")
+    workspace = agent_runs.readonly_tools_workspace(project) if "readonly-tools" in leaf_modes.values() else None
     base_resolved_checkpoints = _checkpoints.resolve_checkpoint_map(config["checkpoints"], effective_leaves)
     effective_checkpoints = _apply_runtime_checkpoint_overrides(base_resolved_checkpoints, config, effective_leaves, opts)
+    owner_clock = _owner_receipts.admit(state.root, config, effective_leaves, opts)
+    routes = _dispatch.preflight_readonly_leaves(project, previewed, effective_leaves, config)
     initial_context = _store.snapshot_initial_context(config, project, evidence_files=opts.evidence_files)
     evidence_trust, trust_diags = _admit_evidence_trust(initial_context)
     flow_map_reqs, flow_map_diags = _build_flow_map_requirements(effective_leaves, initial_context)
     workspace_requested = any(
         path == "workspace" or path.startswith("workspace/")
-        for leaf in effective_leaves if leaf["readonly_safe"]
+        for leaf in effective_leaves if leaf["readonly_safe"] and leaf_modes[leaf["path"]] == "text-only"
         for path in leaf["permissions"]["read"]
     )
     all_diagnostics: list[dict[str, Any]] = [
@@ -643,7 +659,7 @@ def _prepare_start_admission(
         *coverage_diags,
         *flow_map_diags,
         *trust_diags,
-        *_skill_attachment_diagnostics(definitions_root, config["mode"], previewed, routes),
+        *_skill_attachment_diagnostics(definitions_root, previewed, routes),
     ]
     admission = _store.admission_report(
         config,
@@ -658,6 +674,7 @@ def _prepare_start_admission(
         ),
     )
     return {
+        "owner_clock": owner_clock,
         "definitions_root": definitions_root,
         "root_id": root_id,
         "root_version": root_version,
@@ -665,29 +682,13 @@ def _prepare_start_admission(
         "grant": grant,
         "previewed": previewed,
         "leaves": effective_leaves,
+        "workspace": workspace,
         "checkpoints": effective_checkpoints,
         "initial_context": initial_context,
         "admission": admission,
         "coverage": coverage_doc,
         "advisory_blocker_handoffs": _initial_advisory_blockers(config),
     }
-
-
-def _owner_start_clock(state: State, config: dict[str, Any], options: StartOptions) -> dict[str, Any] | None:
-    if not options.owner_receipts:
-        return None
-    if (
-        config["workflow"] != _owner_receipts.SPECIALIST_PRESET or config["mode"] != "text-only"
-        or config["auto_accept"] or options.leaf_runner is not None or options.clock is not None
-    ):
-        raise ValueError("Owner receipts require the exact training-optimization-specialists preset, text-only and manual acceptance")
-    return _owner_receipts.admission_clock(state.root)
-
-
-def _require_owner_admission(admitted: dict[str, Any], preset_id: str | None) -> None:
-    final_gate = admitted["checkpoints"].get(profiles.FINAL_ACCEPT_GATE)
-    if preset_id != _owner_receipts.SPECIALIST_PRESET or final_gate != {"mode": "human", "when": "after"}:
-        raise ValueError("Owner receipts require the exact admitted specialist graph and a manual final checkpoint")
 
 
 def _save_opening(run_dir: Path, run: dict[str, Any]) -> dict[str, Any]:
@@ -709,20 +710,15 @@ def start_run(
     opts = options or StartOptions()
     base_config = _load_base_config(state, profile_name, config_path, raw_config)
     config = _apply_start_overrides(base_config, opts)
-    owner_clock = _owner_start_clock(state, config, opts)
     project = state.project(config["project"])
     project_revision = int(project["revision"])
-    pinned_workspace = (
-        agent_runs.readonly_tools_workspace(project) if config["mode"] == "readonly-tools" else None
-    )
     staging = ExitStack()
     run_dir = None
     state_persisted = False
     try:
         admitted = _prepare_start_admission(state, config, project, opts, staging)
         root_id, root_version, preset_id = admitted["root_id"], admitted["root_version"], admitted["preset_id"]
-        if owner_clock is not None:
-            _require_owner_admission(admitted, preset_id)
+        owner_clock = admitted["owner_clock"]
         grant, previewed = admitted["grant"], admitted["previewed"]
         admission = admitted["admission"]
 
@@ -749,7 +745,7 @@ def start_run(
                 profile_name,
                 {
                     "project_revision": project_revision,
-                    "workspace": pinned_workspace,
+                    "workspace": admitted["workspace"],
                     "workflow": workflow_meta,
                     "manifest_digest": checked["digest"],
                     "preview_sha256": checked["manifest"]["preview_sha256"],
@@ -761,8 +757,10 @@ def start_run(
                 },
             )
             specialist_selection.verify_frozen_selection(checked, run, _scheduler.extract_leaves)
-            _dispatch.check_initial_prompt_capacity(run, checked["composition"])
-            admission["prompt_budgets"] = _dispatch.compute_initial_prompt_budgets(run, checked["composition"])
+            prompt_budgets = _dispatch.compute_initial_prompt_budgets(run, checked["composition"])
+            _dispatch.check_initial_prompt_capacity(run, checked["composition"], prompt_budgets)
+            admission["prompt_budgets"] = prompt_budgets
+            admission["diagnostics"].extend(_dispatch.prompt_headroom_diagnostics(prompt_budgets))
             _dispatch.verify_run_binding(state, run)
             if owner_clock is not None:
                 run["owner_clock"] = owner_clock
@@ -844,14 +842,13 @@ def set_checkpoint(
             raise ValueError(f"Autopilot run {run_id} expired: {run['stop_reason']}")
         if run["status"] in NON_EDITABLE_STATUSES:
             raise ValueError(f"Cannot modify checkpoints on run {run_id} (status={run['status']})")
-        leaves = _store.bind_frozen_review_requirements(run_dir, run)
         canonical = _checkpoints.resolve_checkpoint_target(target, run["leaves"])
         spec_input: Any = {"mode": mode, **({"when": opts.when} if opts.when is not None else {})}
         spec = profiles.normalize_checkpoint_spec(canonical, spec_input)
-        if "owner_clock" in run and canonical == profiles.FINAL_ACCEPT_GATE and spec["mode"] != "human":
-            raise ValueError("Owner-backed Autopilot final acceptance must remain manual")
+        if "owner_clock" in run and canonical == profiles.FINAL_ACCEPT_GATE:
+            _owner_receipts.require_manual_final(spec)
         scope = _checkpoints.checkpoint_scope(run, canonical, spec)
-        released_pending = _checkpoints.release_pending_checkpoint_if_unblocked(run, canonical, spec, leaves=leaves)
+        released_pending = _checkpoints.release_pending_checkpoint_if_unblocked(ExecContext(state, run_dir), run, canonical, spec)
         change_record = {
             "recorded_at": now(),
             "run_id": run["run_id"],
@@ -902,6 +899,23 @@ def stop_run(
         return _scheduler.finalize_stopped(run_dir, run, cleaned, extra_event=extra_event)
 
 
+def _commit_pending_decision(
+    ctx: ExecContext, run: dict, request: _checkpoints.DecisionRequest, expected_id: str | None,
+) -> tuple[dict, dict]:
+    if _checkpoints.expire_if_past_deadline(ctx.run_dir, run, ctx.clock, on_event=ctx.on_event):
+        _store.save_run_state(ctx.run_dir, run)
+        raise ValueError(f"Autopilot checkpoint expired for run {run['run_id']}: {run['stop_reason']}")
+    pending = run.get("pending_decision")
+    if run["status"] not in ("awaiting_decision", "awaiting_acceptance") or pending is None:
+        raise ValueError(f"Autopilot run {run['run_id']} has no pending human decision (status={run['status']})")
+    if "owner_clock" in run and request.action in ("approve", "revise") and expected_id is None:
+        raise ValueError("Owner-backed Autopilot decisions require the original decision ID")
+    if expected_id is not None and pending["decision_id"] != expected_id:
+        raise ValueError(f"Stale or duplicate decision_id {expected_id!r}; current pending is {pending['decision_id']!r}")
+    entry = _checkpoints.apply_decision(ctx, run, request)
+    return _store.save_run_state(ctx.run_dir, run), entry
+
+
 def decide_run(
     state: State,
     run_id: str,
@@ -910,54 +924,38 @@ def decide_run(
     *,
     carryover_blockers: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Record a human decision (``approve``, ``revise``, or ``abort``) for a paused run."""
-    if action not in ("approve", "revise", "abort"):
-        raise ValueError("Decision action must be 'approve', 'revise', or 'abort'")
+    """Commit a human decision or finish publishing a matching committed request."""
     opts = options or DecisionOptions()
-    run_dir, _ = _store.load_run_state(state, run_id)
-    ctx = ExecContext(
-        state,
-        run_dir,
-        opts.leaf_runner,
-        opts.clock,
-        opts.on_event,
-        opts.heartbeat_interval_seconds,
-    )
-    with _store.state_lock(run_dir):
+    request = _checkpoints.DecisionRequest.normalized(action, opts.note, carryover_blockers)
+    directory, _ = _store.load_run_state(state, run_id)
+    ctx = ExecContext(state, directory, opts.leaf_runner, opts.clock, opts.on_event, opts.heartbeat_interval_seconds)
+    with _store.state_lock(directory):
         _, run = _store.load_run_state(state, run_id)
-        if "owner_clock" in run and opts.clock is not None:
-            raise ValueError("Owner-backed Autopilot decisions require the authoritative clock")
-        if _checkpoints.expire_if_past_deadline(run_dir, run, opts.clock, on_event=opts.on_event):
-            _store.save_run_state(run_dir, run)
-            raise ValueError(f"Autopilot checkpoint expired for run {run_id}: {run['stop_reason']}")
-        pending = run.get("pending_decision")
-        if run["status"] not in ("awaiting_decision", "awaiting_acceptance") or pending is None:
-            raise ValueError(f"Autopilot run {run_id} has no pending human decision (status={run['status']})")
-        if "owner_clock" in run and action in ("approve", "revise") and opts.expected_decision_id is None:
-            raise ValueError("Owner-backed Autopilot decisions require the original decision ID")
-        if opts.expected_decision_id is not None and pending["decision_id"] != opts.expected_decision_id:
-            raise ValueError(
-                f"Stale or duplicate decision_id {opts.expected_decision_id!r}; current pending is {pending['decision_id']!r}"
-            )
-        leaves = _store.bind_frozen_review_requirements(run_dir, run)
-        journal = _checkpoints.apply_decision(run, action, opts.note, leaves=leaves, carryover_blockers=carryover_blockers)
-        persisted = _store.save_run_state(run_dir, run)
-        for name, details in journal:
-            _events.append_event(run_dir, name, details, on_event=opts.on_event)
-    if persisted["status"] == "running" and opts.auto_advance:
-        return _drive_run(ctx, run_id)
-    return persisted
+        _checkpoints.require_checkpoint_clock(run, opts.clock)
+        expected_id = opts.expected_decision_id
+        entry = next((item for item in run["decision_history"] if item["decision_id"] == expected_id), None)
+        if entry is None:
+            run, entry = _commit_pending_decision(ctx, run, request, expected_id)
+        else:
+            request.require_match(entry)
+            _store.confirm_decision_view(directory, run)
+        _checkpoints.publish_decision_events(ctx, entry)
+        resumable = run["status"] == "running" and run["decision_history"][-1]["decision_id"] == entry["decision_id"]
+    if resumable and opts.auto_advance:
+        try:
+            return _drive_run(ctx, run_id)
+        except _scheduler.AdvanceInProgress:
+            if expected_id is None:
+                raise
+            return _store.load_run_state(state, run_id)[1]
+    return run
 
 
 def inspect_run(state: State, run_id: str, *, clock: ClockFn | None = None) -> dict[str, Any]:
-    """Return full verified state for one Autopilot run, enforcing checkpoint expiry if elapsed."""
-    run_dir, run = _store.load_run_state(state, run_id)
-    if _checkpoints.checkpoint_is_due(run.get("pending_decision"), clock):
-        with _store.state_lock(run_dir):
-            _, locked = _store.load_run_state(state, run_id)
-            if _checkpoints.expire_if_past_deadline(run_dir, locked, clock):
-                return _store.save_run_state(run_dir, locked)
-            return locked
+    """Read the verified run and flag an overdue decision against its stored deadline."""
+    _, run = _store.load_run_state(state, run_id)
+    if _checkpoints.checkpoint_is_due(run, clock):
+        return {**run, "checkpoint_overdue": True}
     return run
 
 

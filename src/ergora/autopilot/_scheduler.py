@@ -11,6 +11,7 @@ from typing import Any
 
 import ergora.agents.graphs as agent_graphs
 from ergora.autopilot import _checkpoints, _dispatch, _events, _store, profiles, specialist_selection
+from ergora.autopilot._dispatch import FlowMapBlockError, LeafAdmissionRejectionError
 from ergora.autopilot._types import (
     MAX_SUMMARY_CHARS,
     SUPPORTED_INSTANCE_KINDS,
@@ -116,6 +117,7 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
     agent_items = [item for item in instances if item.get("kind") == "agent"]
     if not agent_items:
         raise ValueError("Resolved workflow contains no executable agent leaves")
+    _store.require_unique_leaf_paths(agent_items, "Autopilot composition")
     by_path = {str(item["path"]): item for item in instances}
     canonical_producers = agent_graphs.flow_map_producers(by_path)
     agent_order = {str(item["path"]): idx for idx, item in enumerate(agent_items)}
@@ -229,7 +231,7 @@ def _apply_observed_leaf_result(
 
 
 def _verification_policy_for_entry(run: dict[str, Any], entry: dict[str, Any]) -> RunVerificationPolicy:
-    mode = run["config"]["mode"]
+    mode = _dispatch.effective_leaf_mode(run["config"], str(entry.get("node") or ""))
     expected_ws = run.get("workspace") if mode == "readonly-tools" else None
     return RunVerificationPolicy(
         mode=mode,
@@ -645,6 +647,17 @@ def _match_rejected_leaf(candidates: list[dict[str, Any]], error_text: str) -> d
     return candidates[0]
 
 
+_LEAF_REJECTIONS = (FlowMapBlockError, PromptCapacityError, LeafAdmissionRejectionError)
+
+
+def _admission_rejection(candidates: list[dict], error: ValueError) -> _BackfillRejection:
+    if isinstance(error, LeafAdmissionRejectionError):
+        leaf = next(item for item in candidates if item["path"] == error.leaf_path)
+    else:
+        leaf = _match_rejected_leaf(candidates, str(error))
+    return _BackfillRejection(leaf=leaf, status="failed", error=str(error), flow_map_block=_flow_map_block_record(error))
+
+
 def _record_pre_dispatch_failure_locked(
     ctx: ExecContext,
     run: dict[str, Any],
@@ -906,23 +919,8 @@ def _prepare_backfill_tickets_locked(
             verify_leaves=verify_dispatch_leaves,
             window_started=window_started,
         )
-    except (ValueError, OSError) as error:
-        if "owner_clock" in run and not isinstance(error, agent_graphs.FlowMapBlocked | PromptCapacityError):
-            # Preserve committed in-flight attempts when owner dispatch cannot proceed.
-            raise
-        err_text = str(error)
-        rejected = _match_rejected_leaf(selected, err_text)
-        return _BackfillDecision(
-            tickets=[],
-            draining=True,
-            abort_active=True,
-            rejection=_BackfillRejection(
-                leaf=rejected,
-                status="failed",
-                error=err_text,
-                flow_map_block=_flow_map_block_record(error),
-            ),
-        )
+    except _LEAF_REJECTIONS as error:
+        return _BackfillDecision(tickets=[], draining=True, abort_active=True, rejection=_admission_rejection(selected, error))
     if tickets is None:
         return _BackfillDecision(
             tickets=[],
@@ -977,22 +975,9 @@ def _prepare_wave_tickets_locked(
 ) -> tuple[dict[str, Any], list[DispatchTicket]]:
     try:
         tickets = _dispatch.prepare_tickets_locked(ctx, run, batch_leaves, verify_leaves=verify_dispatch_leaves)
-    except (agent_graphs.FlowMapBlocked, PromptCapacityError) as error:
-        err_text = str(error)
-        rejected = _match_rejected_leaf(batch_leaves, err_text)
-        return (
-            _record_pre_dispatch_failure_locked(
-                ctx,
-                run,
-                _BackfillRejection(
-                    leaf=rejected,
-                    status="failed",
-                    error=err_text,
-                    flow_map_block=_flow_map_block_record(error),
-                ),
-            ),
-            [],
-        )
+    except _LEAF_REJECTIONS as error:
+        rejection = _admission_rejection(batch_leaves, error)
+        return _record_pre_dispatch_failure_locked(ctx, run, rejection), []
     if tickets is None:
         return _record_budget_exhausted_locked(ctx, run, batch_leaves[0]), []
     _, latest = _store.load_run_state(ctx.state, run_id)
@@ -1204,6 +1189,10 @@ def _execute_batch_and_commit(
         return keep_going, final_doc
 
 
+class AdvanceInProgress(ValueError):
+    """Another driver holds the original run advance lock."""
+
+
 def drive_run(
     ctx: ExecContext,
     run_id: str,
@@ -1215,7 +1204,7 @@ def drive_run(
         advance_ctx = _store.advance_lock(ctx.run_dir)
         advance_ctx.__enter__()
     except BlockingIOError as error:
-        raise ValueError(f"Autopilot run {run_id} is currently advancing in another process") from error
+        raise AdvanceInProgress(f"Autopilot run {run_id} is currently advancing in another process") from error
     try:
         try:
             while True:

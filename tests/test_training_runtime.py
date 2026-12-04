@@ -24,6 +24,75 @@ def installation(tmp_path_factory):
     return make_training_runtime_installation(tmp_path_factory)
 
 
+def test_training_start_history_can_commit_while_the_original_rpc_is_parked(prepared, service):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ergora.storage.state import file_lock
+
+    state, _, runtime, _, _, digest = prepared
+    select, record = service
+    revision = state.project('demo')['revision']
+    select('held-start')
+    directory = runtime / 'ergora/training-submissions'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sender = pool.submit(training.start, state, 'demo', 'alpha', revision, digest)
+        try:
+            deadline = time.monotonic() + 20
+            while not record.with_suffix('.held').exists():
+                assert not sender.done() and time.monotonic() < deadline
+                time.sleep(.02)
+            with file_lock(directory / 'alpha.lock', blocking=False):
+                unknown = training.submission(state, 'demo', 'alpha')
+                assert unknown['status'] == 'unknown'
+            peer = training.resume_start(state, 'demo', 'alpha', revision, unknown['intent_sha256'])
+            assert peer['status'] == 'submitted' and not sender.done()
+            original = (directory / 'alpha.result.json').read_bytes()
+        finally:
+            record.with_suffix('.continue').touch()
+        assert sender.result(timeout=20) == peer
+    assert (directory / 'alpha.result.json').read_bytes() == original
+    assert json.loads(record.read_bytes())['starts'] == 1
+
+
+def test_trial_prefix_rechecks_local_authority_after_unlocked_temporal_authentication(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    pytest.importorskip('temporalio')
+    monkeypatch.syspath_prepend(str(native_resources.ROOT / 'platform/upstream/temporal'))
+    from perf_temporal import connection
+
+    import ergora.training.runtime.status as status
+    from ergora.storage.state import file_lock
+    from ergora.training.runtime.worker_impl import rounds
+
+    directory = tmp_path / 'cycle'
+    directory.mkdir()
+    lock = tmp_path / '.cycle.lock'
+    admission = SimpleNamespace(directory=directory, authorization={'cycle_id': 'cycle'}, check=lambda: None)
+    original = {'workflow_id': 'original'}
+    current = original
+    payload = {'identity': {'ordinal': 1}, 'start_context': {'controller': {'predecessor': 'first'}},
+               'activity_context': {'workflow_input': 'input'}}
+
+    async def connect():
+        return object()
+
+    async def authenticate(_client, intent, _controller, request, _context, *, timeout):
+        nonlocal current
+        assert request['ordinal'] == 1 and intent is original
+        with file_lock(lock, blocking=False):
+            current = {'workflow_id': 'changed'}
+
+    monkeypatch.setattr(rounds, '_trial_local_gate', lambda *_: current)
+    monkeypatch.setattr(rounds.protocol, 'cycle_operation_remaining', lambda _: 5)
+    monkeypatch.setattr(connection, 'connect', connect)
+    monkeypatch.setattr(status, 'authenticate_round_collection', authenticate)
+    with pytest.raises(ValueError, match='Original authenticated controller intent'), rounds._trial_publication(
+            payload, {}, admission, {}, lambda: None):
+        pytest.fail('A changed controller cannot admit the observed trial prefix')
+
+
 @pytest.mark.parametrize('action', ['run-local', 'approve'])
 def test_native_cli_keeps_the_original_loader_at_each_sdk_use(
         prepared_training_installation, tmp_path, action):

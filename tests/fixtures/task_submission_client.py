@@ -153,8 +153,9 @@ class Client:
 
 async def connect():
     log('connect')
-    if scenario == 'slow-connect':
-        await asyncio.sleep(3)
+    if scenario == 'parked-connect':
+        while not (fixture / 'release-connect').exists():
+            await asyncio.sleep(.01)
     if scenario == 'connect-blocked':
         raise OSError('Fixture Temporal service is offline')
     return Client()

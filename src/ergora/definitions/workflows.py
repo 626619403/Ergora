@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypedDict, Unpack
 from urllib.parse import urlsplit
 
 import ergora.definitions.agents as agent_definitions
@@ -382,20 +382,61 @@ def _preset_catalog() -> dict:
     return catalog["presets"]
 
 
+def _preset_bundles(kind: str, selectors: object, cache: dict[Path, dict]) -> list[dict]:
+    """Resolve ordered catalog selectors to verified, distinct bundle versions."""
+    label = f"Bundled preset {kind} selector"
+    if not isinstance(selectors, list):
+        raise ValueError(f"{label}s must be a list")
+    inspect = agent_definitions.inspect_bundle if kind == "agent" else inspect_bundle
+    manifest = f"{kind}.json"
+    documents, seen = [], set()
+    for selector in selectors:
+        if not isinstance(selector, str) or selector in seen:
+            raise ValueError(f"Invalid or duplicate {label}: {selector!r}")
+        seen.add(selector)
+        identity, explicit, version = selector.partition("@")
+        _cov_id(identity, label)
+        if explicit:
+            _cov_version(version, label)
+        slot = f"{identity}/{version}" if explicit else identity
+        relative = definition_bundles.relative_path(f"{kind}s/{slot}", label)
+        source = _PRESETS / relative
+        if source not in cache:
+            if source.resolve() != _PRESETS.resolve() / relative:
+                raise ValueError(f"{label} cannot follow links: {selector!r}")
+            parent = source.parent if explicit else source
+            if (parent / manifest).exists() and any(
+                _COVERAGE_VERSION_RE.fullmatch(path.parent.name) for path in parent.glob(f"*/{manifest}")
+            ):
+                raise ValueError(f"{label} mixes flat and versioned bundles: {selector!r}")
+            document = inspect(source)
+            definition = document["definition"]
+            if definition["id"] != identity or (explicit and definition["version"] != version):
+                raise ValueError(f"{label} differs from the bundle manifest: {selector!r}")
+            cache[source] = document
+        documents.append(cache[source])
+    return documents
+
+
 def presets() -> list[dict]:
     """List shipped recipes without creating State or probing execution tools."""
     catalog = _preset_catalog()
     known = set(catalog)
     items: list[dict] = []
+    cache: dict[Path, dict] = {}
     for identity, entry in catalog.items():
+        _preset_bundles("agent", entry["agents"], cache)
+        _preset_bundles("workflow", entry["workflows"], cache)
+        root, = _preset_bundles("workflow", [entry["root"]], cache)
         item: dict[str, Any] = {
             "id": identity,
             "description": entry["description"],
             "runtime": entry["runtime"],
-            "root": _reference(inspect_bundle(_PRESETS / "workflows" / entry["root"]), "workflow"),
+            "root": _reference(root, "workflow"),
         }
         if "starter_root" in entry:
-            item["starter"] = _reference(inspect_bundle(_PRESETS / "workflows" / entry["starter_root"]), "workflow")
+            starter, = _preset_bundles("workflow", [entry["starter_root"]], cache)
+            item["starter"] = _reference(starter, "workflow")
         if "coverage" in entry:
             item["coverage"] = _validate_preset_coverage(identity, entry["coverage"], known_presets=known)
         items.append(item)
@@ -465,8 +506,9 @@ def _catalog_coverage_history(catalog: dict[str, dict], shipped: dict) -> dict[s
     if not historical:
         return {}
     current_roots = {_coverage_root_identity(item.get("root")) for item in catalog.values()}
+    cache: dict[Path, dict] = {}
     current_roots.update(
-        _coverage_root_identity(_reference(inspect_bundle(_PRESETS / "workflows" / entry["root"]), "workflow"))
+        _coverage_root_identity(_reference(_preset_bundles("workflow", [entry["root"]], cache)[0], "workflow"))
         for name, entry in shipped.items() if name not in catalog
     )
     known_presets = set(shipped)
@@ -538,14 +580,20 @@ def install_preset(state: State, identity: str) -> dict:
     if identity not in catalog:
         raise ValueError(f"Unknown bundled composition: {identity}")
     entry = catalog[identity]
-    imported_agents = [agent_definitions.import_bundle(state, _PRESETS / "agents" / name)
-                       for name in entry["agents"]]
-    imported_workflows = {name: import_bundle(state, _PRESETS / "workflows" / name)
-                          for name in entry["workflows"]}
+    cache: dict[Path, dict] = {}
+    agents = _preset_bundles("agent", entry["agents"], cache)
+    workflows = _preset_bundles("workflow", entry["workflows"], cache)
+    root, = _preset_bundles("workflow", [entry["root"]], cache)
+    if root not in workflows:
+        raise ValueError("Bundled preset workflow root must be a declared workflow")
+    agent_library, workflow_library = agent_definitions.library(state.root), library(state.root)
+    imported_agents = [agent_library.import_bundle(Path(doc["path"]), expected_digest=doc["digest"]) for doc in agents]
+    imported_workflows = [workflow_library.import_bundle(Path(doc["path"]), expected_digest=doc["digest"])
+                          for doc in workflows]
     return {"id": identity, "runtime": entry["runtime"], "execution_authorized": False,
-            "root": _reference(imported_workflows[entry["root"]], "workflow"),
+            "root": _reference(root, "workflow"),
             "agents": [_reference(item, "agent") for item in imported_agents],
-            "workflows": [_reference(item, "workflow") for item in imported_workflows.values()]}
+            "workflows": [_reference(item, "workflow") for item in imported_workflows]}
 
 
 def _encoded(value) -> bytes:
@@ -1244,6 +1292,53 @@ class PromptCapacityError(ValueError):
     """A complete composition task or prompt exceeds the original size limit."""
 
 
+RENDER_POLICY_V2 = 2
+LEAF_SCOPE_NOTE = (
+    "Leaf scope: Perform only this selected leaf's assigned role and return only its result. "
+    "Sibling roles and joins describe the workflow. Use supplied upstream results as evidence.\n"
+)
+
+
+def uses_scoped_rendering(policy: object) -> bool:
+    if policy is None:
+        return False
+    if type(policy) is not int or policy not in (1, RENDER_POLICY_V2):
+        raise ValueError("Unsupported leaf render policy")
+    return policy == RENDER_POLICY_V2
+
+
+def operator_evidence_uri(ordinal: int, digest: str) -> str:
+    return f"operator-evidence/{ordinal:04d}/{digest}.txt"
+
+
+@dataclass(frozen=True)
+class OperatorEvidence:
+    """One portable display name and its exact frozen UTF-8 bytes."""
+
+    name: str
+    content: bytes
+
+    def __post_init__(self) -> None:
+        if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", self.name) is None or "\0" in self.content.decode("utf-8"):
+            raise ValueError("Operator evidence requires a portable display name and UTF-8 text without NUL")
+
+    @classmethod
+    def from_snapshot(cls, snapshot: dict) -> "OperatorEvidence":
+        raw = snapshot["text"].encode("utf-8")
+        if len(raw) != snapshot["size"] or hashlib.sha256(raw).hexdigest() != snapshot["sha256"]:
+            raise ValueError("Frozen operator evidence differs from its original size or SHA-256")
+        return cls(snapshot["name"], raw)
+
+    def entry(self, ordinal: int) -> dict:
+        digest = hashlib.sha256(self.content).hexdigest()
+        return {"ordinal": ordinal, "name": self.name, "uri": operator_evidence_uri(ordinal, digest),
+                "sha256": digest, "size": len(self.content)}
+
+
+def operator_evidence_index(items: tuple[OperatorEvidence, ...]) -> list[dict]:
+    return [item.entry(ordinal) for ordinal, item in enumerate(items, 1)]
+
+
 @dataclass(frozen=True)
 class OriginalEvidenceRef:
     """Select a completed composition leaf's exact input and result."""
@@ -1288,9 +1383,51 @@ def minimum_readonly_evidence_index(
     return manifest, index_bytes
 
 
+class _RenderOptions(TypedDict, total=False):
+    leaf_scope_note: bool
+    operator_evidence: tuple[OperatorEvidence, ...]
+
+
+class _InputOptions(_RenderOptions, total=False):
+    input_origin: str
+    original_evidence: tuple[OriginalEvidenceRef, ...]
+
+
+def _render_request(composition: dict, document: dict, *, leaf_scope_note: bool = False,
+                    operator_evidence: tuple[OperatorEvidence, ...] = ()) -> str:
+    if type(leaf_scope_note) is not bool:
+        raise ValueError("Leaf scope note selection must be a boolean")
+    if operator_evidence:
+        if document["input_origin"] != "operator-supplied":
+            raise ValueError("Operator evidence requires an operator-supplied task")
+        document["operator_evidence"] = operator_evidence_index(operator_evidence)
+    if not leaf_scope_note:
+        return ""
+    if document["input_origin"] != "workflow-port" or sum(node["kind"] == "agent" for node in composition["instances"]) <= 1:
+        raise ValueError("A leaf scope note requires a workflow port in a multi-Agent graph")
+    document["leaf_scope_note"] = True
+    return LEAF_SCOPE_NOTE
+
+
+def _task_label(selected: dict, document: dict, references: tuple[OriginalEvidenceRef, ...]) -> str:
+    origin = document["input_origin"]
+    label = {"operator-supplied": "Operator supplied task (workflow ports have not been executed):",
+             "workflow-port": "Workflow task port (JSON value):"}[origin]
+    if references:
+        if origin != "operator-supplied" or selected["role"] != "reviewer":
+            raise ValueError("Frozen original evidence requires an independent reviewer input")
+        check_original_evidence_selection(references)
+        evidence = [asdict(reference) for reference in references]
+        document["original_evidence"] = evidence
+        evidence_digest = hashlib.sha256(_encoded(evidence)).hexdigest()
+        label = (f"Original evidence selection SHA-256: {evidence_digest}\n"
+                 f"Read the selected responses through the read-only evidence manifest.\n\n{label}")
+    return label
+
+
 def compile_input(composition: dict, instance: str, task: bytes, max_prompt_bytes: int, *,
-                  input_origin: str = "operator-supplied",
-                  original_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> tuple[dict, bytes]:
+                  input_origin: str = "operator-supplied", original_evidence: tuple[OriginalEvidenceRef, ...] = (),
+                  **rendering: Unpack[_RenderOptions]) -> tuple[dict, bytes]:
     """Compile complete leaf prompt bytes without writing or authorizing a call."""
     contracts.validate(max_prompt_bytes, contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"], "Input byte limit")
     contracts.validate(input_origin, contracts.COMPOSITION_INPUT["properties"]["input_origin"], "Input origin")
@@ -1304,22 +1441,11 @@ def compile_input(composition: dict, instance: str, task: bytes, max_prompt_byte
     selected = next((item for item in composition["instances"] if item["path"] == instance and item["kind"] == "agent"), None)
     if selected is None:
         raise ValueError(f"Select an Agent leaf instance: {instance}")
-    label = {"operator-supplied": "Operator supplied task (workflow ports have not been executed):",
-             "workflow-port": "Workflow task port (JSON value):"}[input_origin]
     document = {"schema_version": 1, "kind": "composition-input", "execution_authorized": False,
                 "root": composition["root"], "instance": instance, "grant": composition["grant"],
                 "input_origin": input_origin, "task_sha256": hashlib.sha256(task).hexdigest(),
                 "preview_sha256": composition["preview_sha256"], "max_prompt_bytes": max_prompt_bytes}
-    if original_evidence:
-        if input_origin != "operator-supplied" or selected["role"] != "reviewer":
-            raise ValueError("Frozen original evidence requires an independent reviewer input")
-        check_original_evidence_selection(original_evidence)
-        evidence = [asdict(reference) for reference in original_evidence]
-        document["original_evidence"] = evidence
-        # Changing the selection also changes the prompt verified alongside the request.
-        evidence_digest = hashlib.sha256(_encoded(evidence)).hexdigest()
-        label = (f"Original evidence selection SHA-256: {evidence_digest}\n"
-                 f"Read the selected responses through the read-only evidence manifest.\n\n{label}")
+    label = _render_request(composition, document, **rendering) + _task_label(selected, document, original_evidence)
     prompt = (selected["prompt"] + "\n\n" + label + "\n" + text).encode("utf-8")
     if len(prompt) > max_prompt_bytes:
         raise PromptCapacityError(f"Complete composition prompt exceeds the input byte limit: {len(prompt)} > {max_prompt_bytes}")
@@ -1412,6 +1538,59 @@ def _manifest_owner(source: Path, files: dict, directories: list[str], required:
     return marker["run_id"]
 
 
+def _sealed_evidence(source: Path, entries: list[dict], files: dict, required: set[str]) -> tuple[OperatorEvidence, ...]:
+    items = []
+    for ordinal, entry in enumerate(entries, 1):
+        # The schema confines the URI to the evidence namespace before opening the member.
+        member = "assets/" + entry["uri"]
+        stored = files.get(member)
+        if stored != {"sha256": entry["sha256"], "executable_bits": 0}:
+            raise ValueError("Sealed operator evidence member is missing or differs from its manifest")
+        raw = read_regular_bytes(source / member, max_bytes=entry["size"], reject_symlink_ancestors=True)
+        item = OperatorEvidence(entry["name"], raw)
+        if item.entry(ordinal) != entry:
+            raise ValueError("Sealed operator evidence differs from its ordered manifest")
+        required.add(member)
+        items.append(item)
+    return tuple(items)
+
+
+def _check_evidence_directories(directories: list[str], required: set[str]) -> None:
+    root = "assets/operator-evidence"
+    expected = {str(PurePosixPath(member).parent) for member in required if member.startswith(root + "/")}
+    if expected:
+        expected.add(root)
+    if {name for name in directories if name == root or name.startswith(root + "/")} != expected:
+        raise ValueError("Composition bundle contains undeclared operator evidence directories")
+
+
+def _recompile_input(source: Path, request: dict, composition: dict, files: dict, required: set[str]) -> tuple[dict, bytes]:
+    references = tuple(OriginalEvidenceRef(**item) for item in request.get("original_evidence", ()))
+    evidence = _sealed_evidence(source, request.get("operator_evidence", []), files, required)
+    return compile_input(composition, request["instance"], (source / "task.txt").read_bytes(),
+                         request["max_prompt_bytes"], input_origin=request["input_origin"], original_evidence=references,
+                         leaf_scope_note=request.get("leaf_scope_note", False), operator_evidence=evidence)
+
+
+def _verify_snapshot_assets(source: Path, composition: dict, files: dict, required: set[str]) -> None:
+    assets = source / "assets"
+    wanted = {(item["ref"]["kind"], item["ref"]["id"], item["ref"]["version"], item["ref"]["digest"])
+              for item in composition["instances"] if "ref" in item}
+    actual = set()
+    for store in (agent_definitions.library(assets), library(assets)):
+        if any(kind == store.kind for kind, *_ in wanted):
+            required.add((store.store / "index.json").relative_to(source).as_posix())
+        for item in store.documents():
+            actual.add((store.kind, item["definition"]["id"], item["definition"]["version"], item["digest"]))
+            for name, details in item["files"].items():
+                path = (Path(item["path"]) / name).relative_to(source).as_posix()
+                if files.get(path) != details:
+                    raise ValueError(f"Composition bundle asset changed during verification: {path}")
+                required.add(path)
+    if actual != wanted or set(files) != required:
+        raise ValueError("Composition bundle contains unreferenced assets or undeclared files")
+
+
 def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include_inventory: bool = False) -> dict:
     """One complete-tree verifier for a static graph and its prepared leaf inputs."""
     source = source.expanduser().absolute()
@@ -1430,30 +1609,14 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include
     document = library(assets).get(root["id"], root["version"], material=True)
     composition = _Compilation(assets, request["grant"]).compile(document)
     stored = definition_bundles.read_json(source / "composition.json", files["composition.json"]["sha256"])
-    references = tuple(OriginalEvidenceRef(**item) for item in request.get("original_evidence", ()))
-    expected, prompt = (compile_input(composition, request["instance"], (source / "task.txt").read_bytes(),
-                                      request["max_prompt_bytes"], input_origin=request["input_origin"],
-                                      original_evidence=references)
+    expected, prompt = (_recompile_input(source, request, composition, files, required)
                         if leaf_input else (_manifest_fields(composition), None))
     if (_encoded(stored) != _encoded(composition) or _encoded(request) != _encoded(expected) or
             (leaf_input and (source / "prompt.txt").read_bytes() != prompt)):
         raise ValueError("Composition bundle differs from its complete stored material, task or prompt")
-    wanted = {(item["ref"]["kind"], item["ref"]["id"], item["ref"]["version"], item["ref"]["digest"])
-              for item in composition["instances"] if "ref" in item}
-    actual = set()
-    for store in (agent_definitions.library(assets), library(assets)):
-        if any(kind == store.kind for kind, *_ in wanted):
-            required.add((store.store / "index.json").relative_to(source).as_posix())
-        for item in store.documents():
-            actual.add((store.kind, item["definition"]["id"], item["definition"]["version"], item["digest"]))
-            for name, details in item["files"].items():
-                path = (Path(item["path"]) / name).relative_to(source).as_posix()
-                if files.get(path) != details:
-                    raise ValueError(f"Composition bundle asset changed during verification: {path}")
-                required.add(path)
-    if actual != wanted or set(files) != required:
-        raise ValueError("Composition bundle contains unreferenced assets or undeclared files")
+    _verify_snapshot_assets(source, composition, files, required)
     if leaf_input:
+        _check_evidence_directories(directories, required)
         assert prompt is not None
         for name, data in (("task.txt", (source / "task.txt").read_bytes()), ("prompt.txt", prompt)):
             if hashlib.sha256(data).hexdigest() != files[name]["sha256"]:
@@ -1532,7 +1695,9 @@ def _prepare_bundle(root: Path, composition: dict, destination: Path, documents:
         assets = staged / "assets"
         assets.mkdir(parents=True, mode=0o700)
         for name, content in {"composition.json": _encoded(composition), **documents}.items():
-            (staged / name).write_bytes(content)
+            path = staged / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
         for reference in bundle_references(composition):
             source = agent_definitions.library(root) if reference["kind"] == "agent" else library(root)
             target = agent_definitions.library(assets) if reference["kind"] == "agent" else library(assets)
@@ -1552,16 +1717,25 @@ def _prepare_bundle(root: Path, composition: dict, destination: Path, documents:
     return {**verified, "path": str(destination)}
 
 
+def _input_documents(composition: dict, instance: str, task: bytes, max_prompt_bytes: int,
+                     **options: Unpack[_InputOptions]) -> dict[str, bytes]:
+    request, prompt = compile_input(composition, instance, task, max_prompt_bytes, **options)
+    if references := options.get("original_evidence"):
+        minimum_readonly_evidence_index("", references)
+    documents = {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}
+    for entry, item in zip(request.get("operator_evidence", ()), options.get("operator_evidence", ()), strict=True):
+        documents["assets/" + entry["uri"]] = item.content
+    return documents
+
+
 def prepare_input(root: Path, identity: str, version: str, instance: str, grant: dict, task: bytes,
                   destination: Path, max_prompt_bytes: int, *,
-                  original_evidence: tuple[OriginalEvidenceRef, ...] = ()) -> dict:
+                  original_evidence: tuple[OriginalEvidenceRef, ...] = (), **rendering: Unpack[_RenderOptions]) -> dict:
     """Atomically export a complete, bounded, operator-supplied leaf input; never run it."""
     composition = preview(root, identity, version, grant)
-    request, prompt = compile_input(composition, instance, task, max_prompt_bytes, original_evidence=original_evidence)
-    if original_evidence:
-        minimum_readonly_evidence_index("", original_evidence)
-    return _prepare_bundle(root, composition, destination,
-        {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}, inspect_input)
+    documents = _input_documents(composition, instance, task, max_prompt_bytes, input_origin="operator-supplied",
+                                 original_evidence=original_evidence, **rendering)
+    return _prepare_bundle(root, composition, destination, documents, inspect_input)
 
 
 def prepare_manifest(root: Path, identity: str, version: str, grant: dict, destination: Path, *,
@@ -1600,7 +1774,7 @@ def freeze_manifest(root: Path, identity: str, version: str, grant: dict, previe
 def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destination: Path, max_prompt_bytes: int, *,
                                 input_origin: str = "operator-supplied", manifest_digest: str | None = None,
                                 original_evidence: tuple[OriginalEvidenceRef, ...] = (),
-                                leaf_envelope: dict | None = None) -> dict:
+                                leaf_envelope: dict | None = None, **rendering: Unpack[_RenderOptions]) -> dict:
     """Use a complete static package only after fresh admission of its original graph."""
     checked = inspect_manifest(source, material=True)
     if manifest_digest is not None and checked["digest"] != manifest_digest:
@@ -1612,11 +1786,8 @@ def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destin
     composition = preview(root, reference["id"], reference["version"], checked["manifest"]["grant"])
     if _encoded(composition) != _encoded(checked["composition"]):
         raise ValueError("Composition manifest changed before input admission")
-    request, prompt = compile_input(composition, instance, task, max_prompt_bytes, input_origin=input_origin,
-                                    original_evidence=original_evidence)
-    if original_evidence:
-        minimum_readonly_evidence_index("", original_evidence)
-    documents = {"request.json": _encoded(request), "task.txt": task, "prompt.txt": prompt}
+    documents = _input_documents(composition, instance, task, max_prompt_bytes, input_origin=input_origin,
+                                 original_evidence=original_evidence, **rendering)
     if leaf_envelope is not None:
         documents[_LEAF_ENVELOPE] = canonical_json_bytes(leaf_envelope)
     return _prepare_bundle(root, composition, destination, documents, inspect_input)

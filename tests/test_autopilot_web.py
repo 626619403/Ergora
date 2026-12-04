@@ -7,6 +7,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +19,10 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
-from ergora.autopilot import _events, _store, engine
+from ergora.agents import invocation
+from ergora.autopilot import _events, _store, engine, handoff, profiles
 from ergora.configuration import projects
+from ergora.interfaces import cli
 from ergora.interfaces.web import create_app
 from ergora.storage.assets import canonical_json_bytes, canonical_sha256
 from ergora.storage.state import State, file_lock
@@ -184,6 +187,15 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
     assert client.get("/api/autopilot/profiles/..%2Fevil").status_code in (400, 404)
 
 
+def test_invalid_yaml_boolean_is_a_profile_validation_error(autopilot_console):
+    client, _, _ = autopilot_console
+    content = "project: demo\nworkflow: training-optimization\nauto_accept: !!bool typo\n"
+    with pytest.raises(ValueError, match="Invalid Autopilot config YAML"):
+        profiles.parse_config_bytes(content.encode(), ".yaml")
+    response = client.post("/api/autopilot/profiles", json={"name": "invalid", "format": "yaml", "content": content})
+    assert response.status_code == 400 and response.json() == {"error": "Invalid Autopilot config YAML"}
+
+
 def test_autopilot_run_lifecycle_events_checkpoint_and_stop(autopilot_console):
     client, state, _repo = autopilot_console
 
@@ -270,7 +282,7 @@ def test_autopilot_run_lifecycle_events_checkpoint_and_stop(autopilot_console):
     assert client.get("/api/autopilot/runs/..%2Fbad").status_code in (400, 404)
 
 
-def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console):
+def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console, monkeypatch):
     client, state, _repo = autopilot_console
 
     # Starting with human_gates=["flow/map"] and advance=True pauses before the first leaf without invoking any backend
@@ -314,7 +326,7 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
     assert approved.json()["status"] == "running"
     assert approved.json()["pending_decision"] is None
 
-    # Replaying the same decision_id once resolved -> 409 Conflict (no pending human decision)
+    # Reusing the decision ID with a different note conflicts with the committed request.
     replay = client.post(
         f"/api/autopilot/runs/{run_id}/decide",
         json={"action": "approve", "decision_id": decision_id},
@@ -348,18 +360,22 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
     assert aborted.status_code == 200
     assert aborted.json()["status"] == "aborted"
 
-    # Full final_acceptance decision card round-trip using a fake leaf runner via engine
-    def fake_runner(req: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "id": f"leaf-{req['leaf']['short_path']}",
-            "status": "succeeded",
-            "result": {"summary": f"Completed {req['leaf']['short_path']}", "verdict": "approve"},
-        }
+    # The HTTP reader verifies the original prompt and result from each leaf.
+    def record_result(_binding, role, prompt, _cwd, output, *_args, **_kwargs):
+        output.mkdir()
+        protocol = output.with_suffix(".protocol")
+        protocol.mkdir()
+        (protocol / "prompt.txt").write_bytes(prompt.encode())
+        result = {"summary": "Completed leaf", "artifacts": {"response": "Reviewed precision"}}
+        if role == "reviewer":
+            result["decision"] = "approve"
+        (output / "result.json").write_bytes(canonical_json_bytes(result))
+        return {"status": "succeeded", "result_sha256": canonical_sha256(result)}
 
+    monkeypatch.setattr(invocation, "invoke", record_result)
     accept_run = engine.start_run(
         state,
         raw_config={"project": "demo", "workflow": "optimization-low-precision", "goal": "Final acceptance test"},
-        options=engine.StartOptions(leaf_runner=fake_runner),
     )
     assert accept_run["status"] == "awaiting_acceptance"
 
@@ -374,6 +390,80 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
     assert completed.status_code == 200, completed.text
     assert completed.json()["status"] == "completed"
     assert completed.json()["acceptance_note"] == "Ship it"
+
+
+@pytest.mark.parametrize(("owner_receipts", "settle"), [
+    (False, "advance"),
+    pytest.param(True, "decide", marks=pytest.mark.skipif(sys.platform != "linux", reason="Owner clock requires Linux")),
+])
+def test_status_reads_overdue_checkpoint_without_settling(autopilot_console, monkeypatch, capsys, owner_receipts, settle):
+    client, state, _ = autopilot_console
+    created = client.post("/api/autopilot/runs", json={
+        "config": {"project": "demo", "workflow": "training-optimization", "goal": "Review the flow map"},
+        "human_gates": ["flow/map"], "checkpoint_ttl_seconds": 60, "advance": True,
+        "owner_receipts": owner_receipts,
+    })
+    assert created.status_code == 200, created.text
+    run_id = created.json()["run_id"]
+    directory, run = _store.load_run_state(state, run_id)
+    pending = run["pending_decision"]
+    pending.update(expires_at_epoch=1, expires_at="1970-01-01T00:00:01Z")
+    with _store.state_lock(directory):
+        saved = _store.save_run_state(directory, run)
+    paths = [directory / "state.json", directory / "events.jsonl"]
+    if owner_receipts:
+        paths.append(directory / "owner-receipts" / "head.json")
+
+    def snapshot():
+        return [(path.read_bytes(), path.stat().st_mtime_ns) for path in paths]
+
+    before = snapshot()
+    url = f"/api/autopilot/runs/{run_id}"
+    command = ["--home", str(state.root), "workflow", "autopilot", "status", run_id]
+    with monkeypatch.context() as reader:
+        reader.setattr(_store, "state_lock", lambda _: pytest.fail("Status acquired the run write lock"))
+        assert cli.main(command) == 0
+        assert json.loads(capsys.readouterr().out) == {**saved, "checkpoint_overdue": True}
+        assert cli.main([*command, "--format", "human"]) == 0
+        assert "overdue" in capsys.readouterr().out
+        detail = client.get(url)
+        assert detail.status_code == 200, detail.text
+        observed = detail.json()
+        assert observed.pop("events")
+        assert observed == {**saved, "checkpoint_overdue": True}
+    assert snapshot() == before
+
+    if settle == "decide":
+        response = client.post(url + "/decide", json={"action": "approve", "decision_id": pending["decision_id"]})
+        assert response.status_code == 409, response.text
+    else:
+        response = client.post(url + "/advance")
+        assert response.status_code == 200 and response.json()["status"] == "expired"
+    final = client.get(url).json()
+    assert final["status"] == "expired" and final["pending_decision"] is None
+    assert "checkpoint_overdue" not in final
+    assert [e["details"]["decision_id"] for e in final["events"] if e["event"] == "run_expired"] == [pending["decision_id"]]
+
+
+def test_autopilot_decision_records_selected_carryover_blockers(autopilot_console):
+    client, _, _ = autopilot_console
+    blocker = {"producer_leaf": "flow/map", "attempt": 1, "round": 1, "blocker": "Missing baseline",
+               "suggested_direction": "Measure the baseline", "evidence_ref": "baseline.log"}
+    started = client.post("/api/autopilot/runs", json={
+        "config": {"project": "demo", "workflow": "training-optimization", "goal": "Review the baseline",
+                   "inputs": {"carryover_blockers": [blocker]}},
+        "human_gates": ["flow/map"], "advance": True,
+    })
+    assert started.status_code == 200, started.text
+    run = started.json()
+    blocker_id = run["advisory_blocker_handoffs"][0]["id"]
+    url = f"/api/autopilot/runs/{run['run_id']}/decide"
+    decision = {"action": "revise", "decision_id": run["pending_decision"]["decision_id"],
+                "note": "Record the baseline", "carryover_blockers": [blocker_id]}
+    assert client.post(url, json={**decision, "unknown": True}).status_code == 422
+    response = client.post(url, json=decision)
+    assert response.status_code == 200, response.text
+    assert response.json()["decision_history"][-1]["carryover_blockers"] == [blocker_id]
 
 
 def test_autopilot_supervisor_chat_and_sessions_round_trip(autopilot_console):
@@ -440,6 +530,48 @@ def test_autopilot_supervisor_chat_and_sessions_round_trip(autopilot_console):
     assert client.get("/api/autopilot/sessions/..%5Cbad").status_code == 400
     assert client.get("/api/autopilot/sessions/.hidden").status_code == 400
     assert client.get("/api/autopilot/sessions/..%2Fbad").status_code in (400, 404)
+
+
+def test_autopilot_cli_and_supervisor_status_summarize_recorded_handoffs(autopilot_console, monkeypatch, capsys):
+    client, state, _repo = autopilot_console
+    started = client.post("/api/autopilot/runs", json={
+        "config": {"project": "demo", "workflow": "training-optimization", "goal": "Check status"},
+        "advance": False,
+    })
+    assert started.status_code == 200, started.text
+    run_id = started.json()["run_id"]
+    directory = _store.run_dir(state, run_id) / "handoffs"
+    directory.mkdir()
+    record = {
+        "kind": "autopilot-execution-handoff", "handoff_kind": "training-experiment",
+        "handoff_id": "ho-0123456789ab", "created_at": "2026-01-01T10:00:00Z",
+    }
+    (directory / f"{record['handoff_id']}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def unexpected_verification(*args, **kwargs):
+        pytest.fail("Status tried to replay handoff receipts")
+
+    monkeypatch.setattr(handoff, "list_handoffs", unexpected_verification)
+    monkeypatch.setattr(handoff, "_verify_live_run_for_handoff", unexpected_verification)
+    prefix = ["--home", str(state.root), "workflow", "autopilot"]
+    assert cli.main([*prefix, "status", run_id, "--compact", "--events"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["events"]
+    assert status["handoff_summary"]["handoffs"][0]["handoff_id"] == record["handoff_id"]
+    assert cli.main([*prefix, "status", run_id, "--format", "human"]) == 0
+    assert "1 exported, 0 evidence packets" in capsys.readouterr().out
+
+    for output_args in (["--json"], ["--format", "json"]):
+        assert cli.main([*prefix, "chat", "--run", run_id, "--message", "status", *output_args]) == 0
+        turn = json.loads(capsys.readouterr().out)
+        assert turn["handoff_summary"] == status["handoff_summary"]
+        assert "1 exported, 0 evidence packets" in turn["reply"]
+    assert cli.main([*prefix, "chat", "--run", run_id, "--message", "aproove", "--json"]) == 0
+    guidance = json.loads(capsys.readouterr().out)
+    assert guidance["intent"] == "guidance"
+    commands = ["help", "status", "profiles", "start", "advance", "approve", "revise", "abort", "stop", "checkpoint"]
+    assert guidance["suggested_actions"] == commands
+    assert ", ".join(commands) in guidance["reply"]
 
 
 def test_autopilot_events_hardening_conflicts_and_whitespace_chat_no_orphan(autopilot_console, tmp_path: Path):
@@ -825,6 +957,12 @@ body.append(noticeEl);
 globalThis.Node = FakeNode;
 globalThis.HTMLElement = FakeNode;
 globalThis.sessionStorage = {{ getItem: () => null, setItem: () => {{}} }};
+const _rawSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => {{
+  const handle = _rawSetTimeout(fn, ms, ...args);
+  if (Number(ms) >= 1000 && typeof handle?.unref === 'function') handle.unref();
+  return handle;
+}};
 globalThis.document = {{
   body,
   documentElement: {{ dataset: {{ theme: 'obsidian' }} }},
@@ -1310,6 +1448,12 @@ body.append(noticeEl);
 globalThis.Node = FakeNode;
 globalThis.HTMLElement = FakeNode;
 globalThis.sessionStorage = {{ getItem: () => null, setItem: () => {{}} }};
+const _rawSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => {{
+  const handle = _rawSetTimeout(fn, ms, ...args);
+  if (Number(ms) >= 1000 && typeof handle?.unref === 'function') handle.unref();
+  return handle;
+}};
 globalThis.document = {{
   body,
   documentElement: {{ dataset: {{ theme: 'obsidian' }} }},
@@ -1691,7 +1835,7 @@ const w7Run = {{
     }},
   ],
   pending_decision: {{
-    decision_id: 'dec-w7-1',
+    decision_id: '12345678abcdef00',
     kind: 'final_acceptance',
     short_node: 'final_accept',
     phase: 'after',

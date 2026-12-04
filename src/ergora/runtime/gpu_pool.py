@@ -53,6 +53,11 @@ class PoolUnavailable(ValueError):
     """A concrete resource or durability precondition could not be established."""
 
 
+def _require_linux():
+    if sys.platform != 'linux':
+        raise PoolUnavailable('Local GPU admission supports cooperating Linux processes only')
+
+
 def _encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
                       allow_nan=False).encode('utf-8')
@@ -770,6 +775,7 @@ def _accepted_release_proof(directory, request, session_id):
 
 
 def _observe_closed_lease(configuration, session_id, lease_id):
+    _require_linux()
     validate_configuration(configuration)
     _digest(lease_id)
     records = _archived_session_records(configuration, session_id)
@@ -825,6 +831,7 @@ class LocalGpuPool:
     """Client bound to an existing immutable session; connect never creates it."""
 
     def __init__(self, configuration, *, session_id=None):
+        _require_linux()
         self.configuration = validate_configuration(configuration)
         self.coordination_directory = Path(configuration['coordination_directory'])
         self.directory, self.session, self._session_raw, self._descriptor_raw, self._sentinel_raw = _load_session(
@@ -1700,9 +1707,8 @@ def session(configuration, recover=None, *, inventory_provider=None, stop_reques
     ``inventory_provider`` is an in-process test seam returning complete NVML-like
     rows. The module command always uses the real optional NVML provider.
     """
+    _require_linux()
     validate_configuration(configuration)
-    if sys.platform != 'linux':
-        raise PoolUnavailable('Local GPU admission supports cooperating Linux processes only')
     import fcntl
 
     directory = Path(configuration['coordination_directory'])
@@ -1735,6 +1741,7 @@ def main(argv=None):
     close.add_argument('--config', required=True)
     args = parser.parse_args(argv)
     try:
+        _require_linux()
         configuration = _decode(_read(Path(args.config), FRAME_LIMIT))
         if args.action == 'session':
             result = session(configuration, args.recover)

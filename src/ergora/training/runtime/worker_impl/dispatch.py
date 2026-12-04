@@ -16,7 +16,7 @@ import ergora.training.execution_protocol as protocol
 import ergora.training.runtime.evidence as execution_evidence
 from ergora.runtime import budget_clock, processes
 from ergora.storage.assets import decode_record
-from ergora.storage.state import State, file_lock, now
+from ergora.storage.state import State, now
 from ergora.training.cycles import _CycleCapacityError
 from ergora.training.runtime.budget import BudgetedStart
 from ergora.training.runtime.context import _select_cycle_project
@@ -41,10 +41,23 @@ from .rounds import (
 )
 
 
-def _candidate_operation(payload: dict, plan: dict, admission, active) -> dict:
-    """Keep all candidate files, locks and SDK calls within the original H."""
-    import ergora.training.application as training
+def _reconcile_candidate(operation, intent, payload, active):
+    with operation.journal.locked(intent) as submitted:
+        active()
+    if submitted['status'] == 'unknown':
+        async def reconcile():
+            operation.payload['timeout'] = protocol.cycle_operation_remaining(payload)
+            async with asyncio.timeout(operation.payload['timeout']):
+                return await operation.reconcile(intent, before_commit=active)
 
+        submitted = asyncio.run(reconcile())
+    else:
+        submitted = operation.with_budget(intent, submitted)
+    active()
+    return {'status': 'observed', 'submission': submitted}
+
+
+def _candidate_target(payload, plan, admission, active):
     identity, context = payload['identity'], payload['start_context']
     activity = payload.get('activity_context')
     mode = identity['mode']
@@ -55,7 +68,6 @@ def _candidate_operation(payload: dict, plan: dict, admission, active) -> dict:
         if authentication.get('temporal_status') != 'RUNNING':
             raise ValueError('Original controller is not authenticated RUNNING; no new offer is admitted')
     resolve('_select_cycle_project', _select_cycle_project)(admission.authorization, plan['project'])
-    mode = identity['mode']
     if mode in protocol.CYCLE_START_MODES:
         protocol.cycle_start_source(payload)
     operation, intent = resolve('_cycle_submission', _cycle_submission)(plan, admission, identity['ordinal'])
@@ -64,133 +76,150 @@ def _candidate_operation(payload: dict, plan: dict, admission, active) -> dict:
     if (admission.authorization['schema_version'] == 5 and mode in protocol.CYCLE_START_MODES
             and (mode != 'prepare-candidate' or intent is None)):
         resolve('_round_previous', _round_previous)(payload, plan, admission, active)
+    return operation, intent
+
+
+def _prepare_candidate(payload, plan, admission, active):
+    import ergora.training.application as training
+
+    identity, context = payload['identity'], payload['start_context']
+    if plan['definition']['execution_scope'] == protocol.D_SCOPE:
+        training_cycles._live_materials(resolve('State', State)(Path(identity['control_home'])), plan, admission.directory)
+        failure = next((item for item in plan['definition']['historical_failures']
+            if item['ordinal'] == identity['ordinal']), None)
+        if failure is not None:
+            selected = plan['admissions'][identity['ordinal']]
+            operation = _Submission({'project': plan['project'], 'control_home': identity['control_home'],
+                'experiment_id': selected['experiment_id'],
+                'timeout': plan['definition']['budget']['control_timeout_seconds'], 'cycle_operation': payload})
+            historical = {key: failure[key] for key in ('observation', 'diagnostics', 'cleanup')}
+            return operation.skip(plan, admission.authorization, identity['ordinal'], historical)
+    selected = plan['definition']['candidates'][identity['ordinal']]
+    protocol.cycle_cpu_context(payload, capture=True)
+    selector = {'cycle_id': identity['cycle_id'], 'authorization_sha256': identity['authorization_sha256'],
+                'controller': context['controller']}
+    active()
+    project, prepared = training._prepare_submission(resolve('State', State)(Path(identity['control_home'])), identity['project'],
+        selected['experiment_id'], admission.authorization['project_revision'], selected['manifest_sha256'],
+        'prepare', 'manifest_sha256', plan['definition']['budget']['control_timeout_seconds'],
+        budget=selector, cycle_operation=payload)
+    active()
+    operation = _Submission({'project': project, 'control_home': identity['control_home'],
+        'experiment_id': selected['experiment_id'], 'timeout': plan['definition']['budget']['control_timeout_seconds']})
+    intent = operation.load()
+    if not prepared['created']:
+        return {'status': 'observed', 'submission': operation.status(intent)}
+    # The immutable intent is the only offer. Losing any later reply never
+    # grants another launch, even if this synchronization fails.
+    protocol.sync_directories(operation.path('.intent.json').parent, operation.root)
+    if admission.authorization['schema_version'] == 5:
+        resolve('_round_previous', _round_previous)(payload, plan, admission, active)
+    active()
+    if 'offer_failure' in prepared:
+        return prepared['offer_failure']
+    return {'status': 'new_offer', 'intent_sha256': operation.sha(intent),
+            'submission': prepared['submission'], 'launch': prepared['launch']}
+
+
+def _owner_initializing(budget):
+    import fcntl
+
+    # The record must already exist before probing the main
+    # lock; taking it earlier could defeat root's LOCK_NB birth.
+    with os.fdopen(protocol._fd(budget.path('lock')), 'rb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise ValueError('Original training budget owner is unconfirmed; do not restart or resend')
+    initializing = False
+    with os.fdopen(protocol._fd(budget.path('initializing.lock')), 'rb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            initializing = True
+    return initializing
+
+
+def _check_candidate_root(active, root_process):
+    active()
+    if processes.identity(root_process['pid']) != root_process:
+        raise ValueError('Candidate root differs from its complete original process')
+
+
+def _wait_candidate_owner(budget, payload, plan, admission, active):
+    identity, context = payload['identity'], payload['start_context']
+    operation, intent = budget.operation, budget.intent
+    owner_path = budget.path('owner.json')
+    ready = decode_record(protocol.read_raw(admission.directory / 'ready.json'))
+    owner_seen = False
+    while True:
+        _check_candidate_root(active, context['root_process'])
+        if budget.path('final.json').exists():
+            raise ValueError('Original training budget owner is unconfirmed; do not restart or resend')
+        try:
+            owner = budget.owner_record()
+        except FileNotFoundError as error:
+            if owner_seen or error.filename != str(owner_path):
+                raise
+            # Publication may happen during these reads. The real
+            # binding/prepare checks intentionally do not pin None as
+            # this current candidate's future owner or grant readiness.
+            protocol._match(decode_record(protocol.read_raw(operation.path('.intent.json'), 16 * protocol.LIMIT)),
+                intent, 'Complete original current candidate intent')
+            admission.bind(intent, plan)
+            protocol._round_candidate_intent(intent, plan, admission, identity['ordinal'])
+            execution_evidence.authenticate_cycle_binding(budget.binding, plan, admission, ready)
+            protocol.cycle_start_source(payload)
+            observed = training_cycles._status(resolve('State', State)(Path(identity['control_home'])), plan,
+                admission.authorization, ready)
+            if observed['status'] != 'ready':
+                raise ValueError('Original training budget cannot start work: ' + observed['status']) from error
+        else:
+            owner_seen = True
+            budget.require_active()
+            if ({key: owner[key] for key in ('pid', 'start_ticks', 'boot_id')} != context['root_process']
+                    or owner['context_sha256'] != operation.sha(budget.context())):
+                raise ValueError('Candidate root differs from its complete original owner or context')
+            if not _owner_initializing(budget):
+                break
+        _check_candidate_root(active, context['root_process'])
+        time.sleep(max(0, min(.02, protocol.cycle_operation_remaining(payload))))
+
+
+def _confirm_candidate(budget, payload, plan, admission, active):
+    context = payload['start_context']
+    operation, intent = budget.operation, budget.intent
+    if admission.authorization['schema_version'] == 5:
+        _wait_candidate_owner(budget, payload, plan, admission, active)
+        resolve('_round_previous', _round_previous)(payload, plan, admission, active)
+    budget.require_active(owner=True)
+    owner = budget.owner_record()
+    if ({key: owner[key] for key in ('pid', 'start_ticks', 'boot_id')} != context['root_process']
+            or owner['context_sha256'] != operation.sha(budget.context())):
+        raise ValueError('Candidate root differs from its complete original owner or context')
+    if admission.authorization['schema_version'] == 5:
+        # Context/source reads may block after the preceding liveness check.
+        budget.require_active(owner=True)
+        protocol._match(budget.owner_record(), owner, 'Original confirmed candidate owner')
+    active()
+    return {'status': 'owner_confirmed', 'intent_sha256': operation.sha(intent), 'owner': owner}
+
+
+def _candidate_operation(payload: dict, plan: dict, admission, active) -> dict:
+    operation, intent = _candidate_target(payload, plan, admission, active)
+    context, mode = payload['start_context'], payload['identity']['mode']
     if mode == 'prepare-candidate':
-        if plan['definition']['execution_scope'] == protocol.D_SCOPE:
-            training_cycles._live_materials(resolve('State', State)(Path(identity['control_home'])), plan, admission.directory)
-            failure = next((item for item in plan['definition']['historical_failures']
-                if item['ordinal'] == identity['ordinal']), None)
-            if failure is not None:
-                selected = plan['admissions'][identity['ordinal']]
-                operation = _Submission({'project': plan['project'], 'control_home': identity['control_home'],
-                    'experiment_id': selected['experiment_id'],
-                    'timeout': plan['definition']['budget']['control_timeout_seconds'], 'cycle_operation': payload})
-                historical = {key: failure[key] for key in ('observation', 'diagnostics', 'cleanup')}
-                return operation.skip(plan, admission.authorization, identity['ordinal'], historical)
-        selected = plan['definition']['candidates'][identity['ordinal']]
-        protocol.cycle_cpu_context(payload, capture=True)
-        selector = {'cycle_id': identity['cycle_id'], 'authorization_sha256': identity['authorization_sha256'],
-                    'controller': context['controller']}
-        active()
-        project, prepared = training._prepare_submission(resolve('State', State)(Path(identity['control_home'])), identity['project'],
-            selected['experiment_id'], admission.authorization['project_revision'], selected['manifest_sha256'],
-            'prepare', 'manifest_sha256', plan['definition']['budget']['control_timeout_seconds'],
-            budget=selector, cycle_operation=payload)
-        active()
-        operation = _Submission({'project': project, 'control_home': identity['control_home'],
-            'experiment_id': selected['experiment_id'], 'timeout': plan['definition']['budget']['control_timeout_seconds']})
-        intent = operation.load()
-        if not prepared['created']:
-            return {'status': 'observed', 'submission': operation.status(intent)}
-        # The immutable intent is the only offer. Losing any later reply never
-        # grants another launch, even if this synchronization fails.
-        protocol.sync_directories(operation.path('.intent.json').parent, operation.root)
-        if admission.authorization['schema_version'] == 5:
-            resolve('_round_previous', _round_previous)(payload, plan, admission, active)
-        active()
-        if 'offer_failure' in prepared:
-            return prepared['offer_failure']
-        return {'status': 'new_offer', 'intent_sha256': operation.sha(intent),
-                'submission': prepared['submission'], 'launch': prepared['launch']}
+        return _prepare_candidate(payload, plan, admission, active)
     if intent is None:
         return {'status': 'observed', 'submission': operation.status(None), 'owner': None}
     if mode == 'reconcile-candidate':
-        with file_lock(operation.path('.lock'), blocking=False):
-            submitted = operation.status(intent)
-            if submitted['status'] not in ('submitted', 'rejected') and submitted['attempt_saved']:
-                operation.payload['timeout'] = protocol.cycle_operation_remaining(payload)
-
-                async def reconcile():
-                    async with asyncio.timeout(operation.payload['timeout']):
-                        return await operation.reconcile(intent)
-
-                submitted = asyncio.run(reconcile())
-            active()
-            return {'status': 'observed', 'submission': submitted}
+        return _reconcile_candidate(operation, intent, payload, active)
     if operation.sha(intent) != context['intent_sha256']:
         raise ValueError('Candidate operation lost its exact original training intent')
-    budget = BudgetedStart(operation, intent)
     if mode == 'confirm-candidate':
-        if admission.authorization['schema_version'] == 5:
-            import fcntl
-
-            owner_path = budget.path('owner.json')
-            ready = decode_record(protocol.read_raw(admission.directory / 'ready.json'))
-            owner_seen = False
-            while True:
-                active()
-                if processes.identity(context['root_process']['pid']) != context['root_process']:
-                    raise ValueError('Candidate root differs from its complete original process')
-                if budget.path('final.json').exists():
-                    raise ValueError('Original training budget owner is unconfirmed; do not restart or resend')
-                try:
-                    owner = budget.owner_record()
-                except FileNotFoundError as error:
-                    if owner_seen or error.filename != str(owner_path):
-                        raise
-                    # Publication may happen during these reads. The real
-                    # binding/prepare checks intentionally do not pin None as
-                    # this current candidate's future owner or grant readiness.
-                    protocol._match(decode_record(protocol.read_raw(operation.path('.intent.json'), 16 * protocol.LIMIT)),
-                        intent, 'Complete original current candidate intent')
-                    admission.bind(intent, plan)
-                    protocol._round_candidate_intent(intent, plan, admission, identity['ordinal'])
-                    execution_evidence.authenticate_cycle_binding(budget.binding, plan, admission, ready)
-                    protocol.cycle_start_source(payload)
-                    observed = training_cycles._status(resolve('State', State)(Path(identity['control_home'])), plan,
-                        admission.authorization, ready)
-                    if observed['status'] != 'ready':
-                        raise ValueError('Original training budget cannot start work: ' + observed['status']) from error
-                else:
-                    owner_seen = True
-                    budget.require_active()
-                    if ({key: owner[key] for key in ('pid', 'start_ticks', 'boot_id')} != context['root_process']
-                            or owner['context_sha256'] != operation.sha(budget.context())):
-                        raise ValueError('Candidate root differs from its complete original owner or context')
-                    # The record must already exist before probing the main
-                    # lock; taking it earlier could defeat root's LOCK_NB birth.
-                    with os.fdopen(protocol._fd(budget.path('lock')), 'rb') as lock:
-                        try:
-                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            pass
-                        else:
-                            raise ValueError('Original training budget owner is unconfirmed; do not restart or resend')
-                    initializing = False
-                    with os.fdopen(protocol._fd(budget.path('initializing.lock')), 'rb') as lock:
-                        try:
-                            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            initializing = True
-                    if not initializing:
-                        break
-                active()
-                if processes.identity(context['root_process']['pid']) != context['root_process']:
-                    raise ValueError('Candidate root differs from its complete original process')
-                time.sleep(max(0, min(.02, protocol.cycle_operation_remaining(payload))))
-            # Both transient probes are closed before SDK/archive checks. The
-            # original complete owner/source/context and window gates follow.
-            resolve('_round_previous', _round_previous)(payload, plan, admission, active)
-        budget.require_active(owner=True)
-        owner = budget.owner_record()
-        if ({key: owner[key] for key in ('pid', 'start_ticks', 'boot_id')} != context['root_process']
-                or owner['context_sha256'] != operation.sha(budget.context())):
-            raise ValueError('Candidate root differs from its complete original owner or context')
-        if admission.authorization['schema_version'] == 5:
-            # Context/source reads may block after the preceding liveness check.
-            budget.require_active(owner=True)
-            protocol._match(budget.owner_record(), owner, 'Original confirmed candidate owner')
-        active()
-        return {'status': 'owner_confirmed', 'intent_sha256': operation.sha(intent), 'owner': owner}
+        return _confirm_candidate(BudgetedStart(operation, intent), payload, plan, admission, active)
     operation.payload.update(operation='dispatch', intent_sha256=context['intent_sha256'],
         timeout=plan['definition']['budget']['control_timeout_seconds'], cycle_operation=payload)
 

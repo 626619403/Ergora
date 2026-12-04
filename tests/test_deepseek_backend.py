@@ -290,15 +290,20 @@ deepseek.main()
         ("https://api.example.com/v1\x80", r"whitespace or control characters"),
         ("https://api.example.com/v1\x85", r"whitespace or control characters"),
         ("https://api.example.com/v1\x9f", r"whitespace or control characters"),
-        ("https://@api.example.com/v1", r"without credentials, query or fragment"),
-        ("https://:@api.example.com/v1", r"without credentials, query or fragment"),
-        ("https://user:@api.example.com/v1", r"without credentials, query or fragment"),
-        ("https://:pass@api.example.com/v1", r"without credentials, query or fragment"),
-        ("https://api.example.com:99999/v1", r"Port "),
-        ("https://api.example.com:abc/v1", r"Port "),
-        ("ftp://api.example.com/v1", r"without credentials, query or fragment"),
-        ("https://api.example.com/v1?k=v", r"without credentials, query or fragment"),
-        ("https://api.example.com/v1#frag", r"without credentials, query or fragment"),
+        ("https://@api.example.com/v1", r"embedded credentials"),
+        ("https://:@api.example.com/v1", r"embedded credentials"),
+        ("https://user:@api.example.com/v1", r"embedded credentials"),
+        ("https://:pass@api.example.com/v1", r"embedded credentials"),
+        ("https://api.example.com:99999/v1", r"Invalid port"),
+        ("https://api.example.com:abc/v1", r"Invalid port"),
+        ("https://api.example.com:0/v1", r"Invalid port"),
+        ("https://api.example.com:/v1", r"Invalid port"),
+        ("https://api.example.com|other/v1", r"invalid hostname"),
+        ("https://api.example.com/v1?", r"query or fragment"),
+        ("https://api.example.com/v1#", r"query or fragment"),
+        ("ftp://api.example.com/v1", r"absolute HTTP"),
+        ("https://api.example.com/v1?k=v", r"query or fragment"),
+        ("https://api.example.com/v1#frag", r"query or fragment"),
     ],
 )
 def test_deepseek_validate_binding_rejects_malformed_base_url(bad_url, expected_pattern):
@@ -307,12 +312,21 @@ def test_deepseek_validate_binding_rejects_malformed_base_url(bad_url, expected_
         adapter.validate_binding("reviewer")
 
 
+def test_deepseek_binding_rejects_credentials_before_schema_diagnostics():
+    adapter = agent_backends.for_binding({**binding(), "base_url": "https://fixture-user:fixture-secret@api.example.com/\x00"})
+    with pytest.raises(ValueError, match="whitespace or control characters") as refusal:
+        adapter.validate_binding("reviewer")
+    assert "fixture-user" not in str(refusal.value) and "fixture-secret" not in str(refusal.value)
+    assert refusal.value.__cause__ is None
+
+
 @pytest.mark.parametrize(
     "valid_url",
     [
         "https://api.example.com/v1",
         "https://api.example.com:8443/v1",
         "http://127.0.0.1:8080/v1",
+        "http://api.example.com/v1",
     ],
 )
 def test_deepseek_validate_binding_accepts_clean_http_and_https_base_urls(valid_url):

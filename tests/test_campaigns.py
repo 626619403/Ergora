@@ -235,7 +235,7 @@ def test_campaign_cli_uses_one_original_start_and_worker_after_scheduler_drift(r
                     await first.wait()
 
             # Lose the actual Start acknowledgement and contemporaneous readback, then change both
-            # namespace and queue. Concurrent create attempts must stop at the original lock.
+            # namespace and queue. A peer can only read back the occupied attempt.
             entered, release = asyncio.Event(), asyncio.Event()
             dispatches = []
 
@@ -254,8 +254,8 @@ def test_campaign_cli_uses_one_original_start_and_worker_after_scheduler_drift(r
                 control = asyncio.create_task(application.create(state, 'demo', 'ambiguous', path, 2, sha, confirm=True))
                 try:
                     await asyncio.wait_for(entered.wait(), 8)
-                    concurrent = await cli(create_args(state, 'ambiguous', path, 2, sha), code=2)
-                    assert 'ERROR:' in concurrent
+                    concurrent = await application.create(state, 'demo', 'ambiguous', path, 2, sha, confirm=True)
+                    assert concurrent['status'] == 'unknown' and concurrent['remote_status'] == 'unavailable'
                     changed_address = '127.0.0.1:' + address.rsplit(':', 1)[1]
                     if changed_address == address:
                         changed_address = 'localhost:' + address.rsplit(':', 1)[1]
@@ -402,7 +402,8 @@ def test_campaign_stop_sends_one_pinned_native_update_without_retry(valid_ack):
     asyncio.run(exercise())
 
 
-def test_campaign_create_readback_does_not_block_the_original_local_stop(registration, tmp_path, monkeypatch):
+@pytest.mark.parametrize('held_rpc', ['connect', 'lost_connect', 'start', 'readback'])
+def test_campaign_create_readback_does_not_block_the_original_local_stop(registration, tmp_path, monkeypatch, held_rpc):
     pytest.importorskip('temporalio')
     from temporalio.api.enums.v1 import EventType
     from temporalio.api.history.v1 import HistoryEvent, WorkflowExecutionStartedEventAttributes
@@ -434,8 +435,8 @@ def test_campaign_create_readback_does_not_block_the_original_local_stop(registr
     monkeypatch.setattr(application, '_freeze_recipients', lambda *_: {'recipient_binding': binding})
 
     async def exercise():
-        held_describe = asyncio.Event()
-        release_describe = asyncio.Event()
+        entered = asyncio.Event()
+        release = asyncio.Event()
         stop_operator = asyncio.current_task()
         starts = []
         describes = 0
@@ -447,6 +448,9 @@ def test_campaign_create_readback_does_not_block_the_original_local_stop(registr
             assert opening['plan']['limits']['expires_at'] == now + 120
             assert options == {'retry': False, 'timeout': runtime.RPC_TIMEOUT}
             starts.append(request)
+            if held_rpc == 'start':
+                entered.set()
+                await release.wait()
             return StartWorkflowExecutionResponse(started=True, run_id=original_run_id, first_execution_run_id=original_run_id)
 
         async def memo():
@@ -456,9 +460,9 @@ def test_campaign_create_readback_does_not_block_the_original_local_stop(registr
             nonlocal describes
             assert rpc_timeout == runtime.RPC_TIMEOUT
             describes += 1
-            if describes == 2:
-                held_describe.set()
-                await release_describe.wait()
+            if held_rpc == 'readback' and describes == 1:
+                entered.set()
+                await release.wait()
             return SimpleNamespace(
                 id=starts[0].workflow_id, run_id=original_run_id, status=runtime.WorkflowExecutionStatus.RUNNING, memo=memo,
                 raw_description=SimpleNamespace(workflow_execution_info=SimpleNamespace(first_run_id=original_run_id)),
@@ -476,12 +480,17 @@ def test_campaign_create_readback_does_not_block_the_original_local_stop(registr
             )
 
         def handle(workflow_id, *, run_id):
-            assert workflow_id == starts[0].workflow_id and run_id == original_run_id
+            assert workflow_id == starts[0].workflow_id and run_id in (None, original_run_id)
             return SimpleNamespace(describe=describe, fetch_history_events=history)
 
         async def connect(opening):
             assert opening['scheduler'] == scheduler
-            if held_describe.is_set() and asyncio.current_task() is stop_operator:
+            if held_rpc in ('connect', 'lost_connect') and asyncio.current_task() is first_call:
+                entered.set()
+                await release.wait()
+                if held_rpc == 'lost_connect':
+                    raise ConnectionError('Stale preflight reply')
+            if entered.is_set() and asyncio.current_task() is stop_operator:
                 raise ConnectionError('Controlled unavailable STOP scheduler')
             return SimpleNamespace(namespace='original', identity='controlled', data_converter=converter,
                 workflow_service=SimpleNamespace(start_workflow_execution=start_rpc), get_workflow_handle=handle)
@@ -490,30 +499,34 @@ def test_campaign_create_readback_does_not_block_the_original_local_stop(registr
             return application.create(state, 'demo', saved.campaign, path, revision, digest, confirm=True)
 
         monkeypatch.setattr(runtime, 'connect', connect)
-        async with asyncio.timeout(5):
-            first = await create()
-        assert first['status'] == 'created' and first['run_id'] == original_run_id
-        opening, attempt, result = saved.load()
-        assert result == records.result_document(opening, attempt, original_run_id)
-        original_bytes = {item.name: item.read_bytes() for item in saved.directory.glob('start-*.json')}
-        expected_stop = records.stop_intent(opening, records.identity(attempt), original_run_id)
-        repeated = asyncio.create_task(create())
+        first_call = asyncio.create_task(create())
         try:
             async with asyncio.timeout(5):
-                await held_describe.wait()
-                assert not repeated.done()
+                await entered.wait()
+                opening, attempt, result = saved.load()
+                assert (attempt is None) == (held_rpc in ('connect', 'lost_connect')) and result is None
+                peer = await asyncio.create_task(create())
+                assert peer['status'] == ('created' if held_rpc in ('connect', 'lost_connect') else 'observed')
+                assert peer['run_id'] == original_run_id
+                opening, attempt, _ = saved.load()
+                result = records.result_document(opening, attempt, original_run_id)
+                assert saved.load()[2] == result
+                original_bytes = {item.name: item.read_bytes() for item in saved.directory.glob('start-*.json')}
+                expected_stop = records.stop_intent(opening, records.identity(attempt), original_run_id)
                 stopped = await application.stop(state, 'demo', saved.campaign, confirm=True)
                 assert stopped['remote_status'] == 'unavailable'
                 assert stopped['stop']['status'] == 'prepared' and stopped['stop']['local_fence_saved']
                 assert saved.load_stop(opening, attempt, result) == (expected_stop, None, None)
-                assert not repeated.done()
+                assert not first_call.done()
         finally:
-            release_describe.set()
+            release.set()
             async with asyncio.timeout(5):
-                observed = await repeated
-        assert observed['status'] == 'observed' and observed['result_saved']
-        assert observed['run_id'] == original_run_id and observed['attempt_sha256'] == first['attempt_sha256']
-        assert len(starts) == 1 and describes == 2
+                first = await first_call
+        assert first['status'] == ('observed' if held_rpc in ('connect', 'lost_connect') else 'created')
+        assert peer['attempt_sha256'] == first['attempt_sha256']
+        observed = await create()
+        assert observed['result_saved'] and observed['remote_status'] == 'not_requested'
+        assert len(starts) == 1 and describes == (1 if held_rpc in ('connect', 'lost_connect') else 2)
         assert {item.name: item.read_bytes() for item in saved.directory.glob('start-*.json')} == original_bytes
         assert saved.load_stop(opening, attempt, result) == (expected_stop, None, None)
 
@@ -677,7 +690,7 @@ def test_campaign_manual_check_does_not_block_the_original_local_stop(
     asyncio.run(exercise())
 
 
-def _seed_rollover_campaign(registration, tmp_path, campaign='rollover-race'):
+def _seed_rollover_campaign(registration, tmp_path, campaign='rollover-race', *, rollover=True):
     from ergora.campaigns import records
 
     state, definition = registration
@@ -706,7 +719,7 @@ def _seed_rollover_campaign(registration, tmp_path, campaign='rollover-race'):
     }
     task = {'task_id': 'wait', 'depends_on': [], 'source': locator}
     path = tmp_path / f'{campaign}-plan.json'
-    digest = plan_file(path, expires_at, tasks=[task], rollover=True)
+    digest = plan_file(path, expires_at, tasks=[task], **({'rollover': True} if rollover else {}))
     plan = records.read_plan(path, digest)
     selection = records.project_selection(state, project, revision, plan=plan)
     opening = application._opening(files, revision, plan, digest, selection)
@@ -782,6 +795,141 @@ def _stub_temporal_runtime(opening, first_run, *, connect, current, read_check, 
         read_stop=read_stop or default_read_stop,
         send_check=send_check or default_send_check,
     )
+
+
+@pytest.mark.parametrize('held_reply', ['ack', 'lost', 'stale_view'])
+def test_stop_history_can_commit_while_the_only_update_is_in_flight(registration, tmp_path, monkeypatch, held_reply):
+    from functools import partial
+    from unittest.mock import AsyncMock
+
+    from ergora.campaigns import records
+    from ergora.storage.state import file_lock
+
+    state, files, opening, start, result, *_ = _seed_rollover_campaign(registration, tmp_path, rollover=False)
+    run_id = result['run_id']
+    entered, release = asyncio.Event(), asyncio.Event()
+    commands = []
+
+    async def current(*args):
+        return (SimpleNamespace(run_id=run_id), SimpleNamespace(run_id=run_id, status=runtime.WorkflowExecutionStatus.RUNNING),
+                None)
+
+    async def send_stop(client, command):
+        commands.append(command)
+        if held_reply == 'stale_view':
+            return None
+        entered.set()
+        await release.wait()
+        if held_reply == 'lost':
+            raise ConnectionError('Lost STOP acknowledgment')
+        return await read_stop(client, None, command)
+
+    async def read_stop(client, handle, command):
+        assert commands == [command]
+        if held_reply == 'stale_view' and not entered.is_set():
+            return None
+        return records.update_receipt(command['intent'], command['attempt'], 'accepted')
+
+    async def status(*args, **kwargs):
+        if held_reply == 'stale_view' and not entered.is_set():
+            entered.set()
+            await release.wait()
+        return {'tasks': {'wait': {'eligible': True}}}
+
+    runtime = _stub_temporal_runtime(opening, run_id, connect=AsyncMock(return_value=object()), current=current, read_check=None,
+        runtime_status=status, rollover_supported=None, send_rollover=None, send_stop=send_stop, read_stop=read_stop)
+    monkeypatch.setattr(application, '_temporal', lambda: runtime)
+
+    async def exercise():
+        stop = partial(application.stop, state, 'demo', files.campaign, confirm=True)
+
+        sender = asyncio.create_task(stop())
+        try:
+            async with asyncio.timeout(3):
+                await entered.wait()
+                with file_lock(files.lock, blocking=False):
+                    assert files.load_stop(opening, start, result)[2] is None
+                peer = await stop()
+                receipt = peer['stop']['receipt']
+                assert receipt['decision'] == 'accepted' and peer['stop']['result_saved']
+                original = (files.directory / 'stop-result.json').read_bytes()
+                assert not sender.done()
+        finally:
+            release.set()
+            sent = await sender
+        assert sent['stop']['receipt'] == receipt and len(commands) == 1
+        assert not sent['tasks']['wait']['eligible']
+        assert (files.directory / 'stop-result.json').read_bytes() == original
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('race', ['managed_shutdown', 'failed_lookup_after_peer_receipt'])
+def test_stop_reservation_checks_concurrent_worker_control_and_receipts(registration, tmp_path, monkeypatch, race):
+    from unittest.mock import AsyncMock
+
+    from ergora.campaigns import records, worker_service
+
+    state, files, opening, start, result, *_ = _seed_rollover_campaign(registration, tmp_path)
+    run_id = result['run_id']
+    running = SimpleNamespace(name='RUNNING')
+    entered, release = asyncio.Event(), asyncio.Event()
+    sent = []
+
+    async def connect(_opening):
+        if race == 'failed_lookup_after_peer_receipt' and asyncio.current_task() is first:
+            entered.set()
+            await release.wait()
+            raise ConnectionError('First lookup failed after the peer saved its receipt')
+        return object()
+
+    async def supported(*args):
+        if race == 'managed_shutdown' and asyncio.current_task() is first:
+            entered.set()
+            await release.wait()
+        return True
+
+    async def send(client, command):
+        sent.append(command)
+        return records.update_receipt(command['intent'], command['attempt'], 'accepted')
+
+    runtime = SimpleNamespace(RPC_SECONDS=5, connect=connect, RPCError=RuntimeError,
+        WorkflowExecutionStatus=SimpleNamespace(RUNNING=running), stop_supported=supported,
+        current=AsyncMock(return_value=(SimpleNamespace(run_id=run_id), SimpleNamespace(run_id=run_id, status=running), None)),
+        send_stop=send, read_stop=AsyncMock(return_value=None), runtime_status=AsyncMock(return_value={}))
+    monkeypatch.setattr(application, '_temporal', lambda: runtime)
+    first = None
+
+    async def exercise():
+        nonlocal first
+        def stop():
+            return application.stop(state, 'demo', files.campaign, confirm=True)
+
+        first = asyncio.create_task(stop())
+        try:
+            async with asyncio.timeout(3):
+                await entered.wait()
+                if race == 'managed_shutdown':
+                    folder = files.directory / 'svc'
+                    folder.mkdir()
+                    monkeypatch.setattr(worker_service.services, 'control_campaign_worker',
+                                        lambda *args, **kwargs: {'outcome': 'confirmed'})
+                    drained = await asyncio.to_thread(worker_service._control, files, folder, {}, opening, start,
+                                                      result, 'stop', 2, lambda: runtime)
+                    assert drained['outcome'] == 'confirmed'
+                else:
+                    peer = await stop()
+                    assert peer['stop']['result_saved']
+        finally:
+            release.set()
+            observed = await first
+        if race == 'managed_shutdown':
+            assert observed['stop']['retryable'] and not sent
+            assert files.load_stop(opening, start, result) == (None, None, None)
+            observed = await stop()
+        assert len(sent) == 1 and observed['stop']['receipt']['decision'] == 'accepted'
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize(
@@ -1464,7 +1612,8 @@ def test_stop_reconciles_one_exact_update_and_keeps_original_closure(registratio
                     assert stored['stop']['receipt'] == receipt and stored['stop']['result_saved']
                 after = files(state.root)
                 repeated = await cli(campaign_args(state, 'stop', 'original', '--confirm'))
-                assert repeated['stop'] == stored['stop'] and files(state.root) == after
+                assert repeated['stop']['receipt'] == stored['stop']['receipt'] and repeated['stop']['result_saved']
+                assert repeated['remote_status'] == 'not_requested' and files(state.root) == after
                 assert repeated['scheduler'] == binding
 
                 # The start snapshot can predate the now-published stop chain.

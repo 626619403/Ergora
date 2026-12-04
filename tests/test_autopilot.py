@@ -249,7 +249,7 @@ def test_review_routing_inherits_model_and_effort_only_for_same_backend(review, 
     ("codex", "task-mcp", 240_000, 240_000),
 ])
 def test_effective_prompt_limit_uses_the_selected_route_and_configured_budget(tool, mode, budget, expected):
-    config = {"budget": {"max_prompt_bytes": budget}}
+    config = {"mode": mode, "budget": {"max_prompt_bytes": budget}}
     run: dict[str, Any] = {"config": config}
     assert _dispatch._effective_compiled_limit(run, "root/review") == budget
 
@@ -282,18 +282,17 @@ def test_initial_leaf_prompt_capacity_refuses_run_before_backend(tmp_path: Path,
     assert not (state.root / "runs").exists()
 
 
-@pytest.mark.parametrize(("settings", "path", "tool", "detail"), [
-    ({"mode": "readonly-tools"}, "flow/map", "codex", "does not support readonly-tools"),
-    ({"mode": "task-mcp"}, "analysis/design", "antigravity-cli", "does not support task-mcp"),
-    ({"routing": {"review_effort": "max"}}, "measurement/review", "antigravity-cli", "conflicts with --effort=max"),
+@pytest.mark.parametrize(("settings", "reason"), [
+    ({"mode": "readonly-tools"}, "root/flow/map.*codex.*does not support readonly-tools"),
+    ({"routing": {"review_effort": "max"}}, "root/measurement/review.*antigravity-cli.*conflicts with --effort=max"),
     ({"routing": {"review_backend": "claude-code", "review_model": "claude-opus-4-6", "review_effort": "ultracode",
                   "allow_provider_switch": True, "backend_reason": "Exercise the original reasoning floor"}},
-     "measurement/review", "claude-code", "requires effort at least xhigh"),
+     "root/measurement/review.*claude-code.*requires effort at least xhigh"),
 ])
-def test_mixed_autopilot_rejects_incompatible_leaf_before_creating_run(tmp_path, monkeypatch, settings, path, tool, detail):
+def test_mixed_autopilot_rejects_incompatible_leaf_before_creating_run(tmp_path, monkeypatch, settings, reason):
     state, _ = _make_project(tmp_path)
     monkeypatch.setattr(agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Rejected start dispatched a leaf"))
-    with pytest.raises(ValueError, match=f"root/{path}.*{tool}.*{detail}"):
+    with pytest.raises(ValueError, match=reason):
         engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-optimization",
                                             "goal": "Verify the mixed proposal admission", **settings})
     assert not (state.root / "autopilot" / "runs").exists()
@@ -538,8 +537,8 @@ def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(
     assert done["status"] == "completed"
     assert done["acceptance_note"] == "LGTM, ready for execution handoff"
 
-    # Duplicate decision on completed run is rejected
-    with pytest.raises(ValueError, match="no pending human decision"):
+    # The ID was committed with a different note.
+    with pytest.raises(ValueError, match="Conflicting request for committed decision_id"):
         engine.decide_run(
             state,
             run["run_id"],
@@ -684,6 +683,62 @@ def test_operator_evidence_counts_against_complete_leaf_prompt_limit(tmp_path: P
         )
 
 
+@pytest.mark.parametrize("extra,reason", [
+    ("{entry: 1, entry: 2}", "Duplicate YAML key"),
+    ("{1: value}", "keys must be strings"),
+    (r'{"bad\0key": value}', "NUL"),
+    (r'{entry: ["bad\0value"]}', "NUL"),
+])
+def test_yaml_profile_rejects_invalid_nested_extra(extra, reason):
+    raw = f"project: demo-proj\nworkflow: training-optimization\ninputs:\n  extra: {extra}\n"
+    with pytest.raises(ValueError, match=reason):
+        profiles.parse_config_bytes(raw.encode(), ".yaml")
+
+
+@pytest.fixture
+def frozen_leaf_selection(monkeypatch):
+    instances = [
+        {"kind": "agent", "path": "root/material", "role": "planner"},
+        {"kind": "agent", "path": "root/optional", "role": "reviewer", "review_requirement": "advisory"},
+        {"kind": "agent", "path": "root/review", "role": "reviewer"},
+        {"kind": "agent", "path": "root/work", "role": "implementer"},
+    ]
+    manifest = {"digest": "a" * 64, "manifest": {"preview_sha256": "b" * 64}, "composition": {"instances": instances}}
+    run = {
+        "run_id": "demo", "manifest_digest": manifest["digest"], "preview_sha256": manifest["manifest"]["preview_sha256"],
+        "leaves": [{key: instance[key] for key in ("path", "role")} for instance in reversed(instances)],
+    }
+    monkeypatch.setattr(workflow_definitions, "inspect_manifest", lambda *args, **kwargs: manifest)
+    return instances, run
+
+
+@pytest.mark.parametrize("index", [0, 1], ids=["implementer", "reviewer"])
+def test_stored_leaf_paths_must_be_unique(tmp_path, frozen_leaf_selection, index):
+    _, run = frozen_leaf_selection
+    run["leaves"].append(dict(run["leaves"][index]))
+    with pytest.raises(ValueError, match="Stored Autopilot run contains duplicate leaf paths"):
+        _store.bind_frozen_review_requirements(tmp_path, run)
+
+
+@pytest.mark.parametrize("index", [0, 2], ids=["material", "reviewer"])
+def test_manifest_agent_paths_must_be_unique_at_start_and_readback(tmp_path, frozen_leaf_selection, index):
+    instances, run = frozen_leaf_selection
+    instances.append(dict(instances[index]))
+    with pytest.raises(ValueError, match="Autopilot composition contains duplicate leaf paths"):
+        _scheduler.extract_leaves({"instances": instances})
+    with pytest.raises(ValueError, match="Frozen Autopilot manifest contains duplicate leaf paths"):
+        _store.bind_frozen_review_requirements(tmp_path, run)
+
+
+def test_readback_keeps_historical_leaf_subset_and_order(tmp_path, frozen_leaf_selection):
+    _, run = frozen_leaf_selection
+    run["leaves"].pop()
+    bound = _store.bind_frozen_review_requirements(tmp_path, run)
+    assert [leaf["path"] for leaf in bound] == ["root/work", "root/review", "root/optional"]
+    assert [leaf.get("review_requirement") for leaf in bound] == [None, "required", "advisory"]
+    assert all("review_requirement" not in leaf for leaf in run["leaves"])
+
+
 def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(tmp_path: Path):
     state, _ = _make_project(tmp_path)
     wf = _install_exploratory_diamond_workflow(state, tmp_path)
@@ -762,8 +817,8 @@ def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(
     assert resumed["pending_decision"]["short_node"] == "kernel/assess"
     assert resumed["pending_decision"]["phase"] == "before"
 
-    # Replaying first_decision_id at the second checkpoint is rejected as stale/duplicate
-    with pytest.raises(ValueError, match="Stale or duplicate decision_id"):
+    # A retry must preserve the original note even at a later checkpoint.
+    with pytest.raises(ValueError, match="Conflicting request for committed decision_id"):
         engine.decide_run(
             state,
             run["run_id"],
@@ -773,6 +828,8 @@ def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(
 
     # Advance clock beyond checkpoint_ttl_seconds -> expires cleanly and refuses late approval
     now_epoch[0] += 61.0
+    replay = engine.DecisionOptions(note="  Proceed to kernel assessment  ", expected_decision_id=first_decision_id, clock=fake_clock)
+    assert engine.decide_run(state, run["run_id"], "approve", replay) == resumed
     with pytest.raises(ValueError, match="expired"):
         engine.decide_run(
             state,
@@ -803,17 +860,17 @@ def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(
         engine.stop_run(state, paused["run_id"])
 
 
-@pytest.mark.parametrize(("expiry", "expected_status"), [
+@pytest.mark.parametrize(("expiry", "overdue"), [
     pytest.param({"expires_at_epoch": True}, None, id="true"),
     pytest.param({"expires_at_epoch": False}, None, id="false"),
     pytest.param({"expires_at_epoch": "99"}, None, id="numeric-string"),
-    pytest.param({}, "awaiting_decision", id="absent"),
-    pytest.param({"expires_at_epoch": None}, "awaiting_decision", id="null"),
-    pytest.param({"expires_at_epoch": 100}, "awaiting_decision", id="at-deadline"),
-    pytest.param({"expires_at_epoch": 100.25}, "awaiting_decision", id="future-float"),
-    pytest.param({"expires_at_epoch": 99.75}, "expired", id="elapsed-float"),
+    pytest.param({}, False, id="absent"),
+    pytest.param({"expires_at_epoch": None}, False, id="null"),
+    pytest.param({"expires_at_epoch": 100}, False, id="at-deadline"),
+    pytest.param({"expires_at_epoch": 100.25}, False, id="future-float"),
+    pytest.param({"expires_at_epoch": 99.75}, True, id="elapsed-float"),
 ])
-def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_path: Path, expiry, expected_status):
+def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_path: Path, expiry, overdue):
     state = State(tmp_path / "control")
     run_id = "a" * 16
     run_dir = state.root / "autopilot" / "runs" / run_id
@@ -829,7 +886,7 @@ def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_pa
     def clock():
         return 100.0
 
-    if expected_status is None:
+    if overdue is None:
         with pytest.raises(ValueError, match="expires_at_epoch must be a finite number"):
             engine.inspect_run(state, run_id, clock=clock)
         with pytest.raises(ValueError, match="expires_at_epoch must be a finite number"):
@@ -842,13 +899,10 @@ def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_pa
         return
 
     observed = engine.inspect_run(state, run_id, clock=clock)
-    assert observed["run_id"] == run_id and observed["status"] == expected_status
-    if expected_status == "expired":
-        assert observed["pending_decision"] is None
-        event, = engine.read_run_events(state, run_id)["events"]
-        assert event["event"] == "run_expired" and event["details"]["decision_id"] == pending["decision_id"]
-    else:
-        assert observed == saved and state_path.read_bytes() == original
+    assert observed == ({**saved, "checkpoint_overdue": True} if overdue else saved)
+    assert state_path.read_bytes() == original
+    assert not (run_dir / ".state.lock").exists()
+    assert not (run_dir / "events.jsonl").exists()
 
 
 def test_non_readonly_leaf_never_silently_escalates_permissions(tmp_path: Path):
@@ -1665,7 +1719,7 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backend for original result verification")
 @pytest.mark.parametrize("fault", [
-    "result-missing", "result-tampered", "result-digest", "input-digest", "response-capacity", "prompt-capacity",
+    "result-missing", "result-tampered", "result-digest", "input-digest", "record-kind", "response-capacity", "prompt-capacity",
     "backend-prompt-capacity",
 ])
 def test_autopilot_blocks_unusable_upstream_before_reserving_next_attempt(tmp_path, monkeypatch, fault):
@@ -1699,6 +1753,10 @@ print(json.dumps({{"type": "turn.completed"}}))
         result.unlink()
     elif fault == "result-tampered":
         result.write_bytes(result.read_bytes() + b"\n")
+    elif fault == "record-kind":
+        with state.connect() as db:
+            stored = json.loads(db.execute("SELECT document FROM agent_runs WHERE id=?", (source_id,)).fetchone()[0])
+            db.execute("UPDATE agent_runs SET document=? WHERE id=?", (json.dumps({**stored, "kind": "other"}), source_id))
     elif fault in ("result-digest", "input-digest"):
         field = "output_sha256" if fault == "result-digest" else "last_input_digest"
         producer[field] = "0" * 64
@@ -1712,19 +1770,14 @@ print(json.dumps({{"type": "turn.completed"}}))
     }.get(fault, "cannot verify upstream evidence")
     pattern = f"root/analysis/design.*{reason}.*root/flow/map.*Run {source_id}"
     decision = engine.DecisionOptions(expected_decision_id=run["pending_decision"]["decision_id"])
-    if fault.endswith("capacity"):
-        stopped = engine.decide_run(state, run["run_id"], "approve", decision)
-        assert stopped["status"] == "failed"
-        assert re.search(pattern, stopped["stop_reason"])
-        if fault == "backend-prompt-capacity":
-            assert "Antigravity text-only compiled prompt" in stopped["stop_reason"]
-            assert "190,000-byte limit" in stopped["stop_reason"]
-    else:
-        with pytest.raises(ValueError, match=pattern):
-            engine.decide_run(state, run["run_id"], "approve", decision)
+    stopped = engine.decide_run(state, run["run_id"], "approve", decision)
+    assert stopped["status"] == "failed" and stopped["finished_at"] is not None
+    assert re.search(pattern, stopped["stop_reason"])
+    if fault == "backend-prompt-capacity":
+        assert "Antigravity text-only compiled prompt" in stopped["stop_reason"]
+        assert "190,000-byte limit" in stopped["stop_reason"]
     after = engine.inspect_run(state, run["run_id"])
-    if fault.endswith("capacity"):
-        assert after["status"] == "failed" and after["finished_at"] is not None
+    assert after["node_states"]["root/analysis/design"]["status"] == "failed"
     assert after["node_states"]["root/analysis/design"]["attempts"] == 0
     assert after["in_flight_leaves"] == [] and set((run_dir / "inputs").iterdir()) == before_inputs
 
@@ -1893,7 +1946,10 @@ print(json.dumps({"structured_output": {"summary": "Approved", "decision": "appr
     assert reconciled_again["status"] == "needs_reconciliation"
     assert len(starts_file.read_text(encoding="utf-8").splitlines()) == 1
 
-    # 4) Agent C P2 guards: non-readonly leaf still gated with injected leaf_runner; TUI locked+active=None falls back cleanly
+
+
+def test_workspace_leaf_and_inactive_tui_keep_their_gates(tmp_path):
+    state, _ = _make_project(tmp_path)
     called_non_ro = [False]
 
     def should_not_run(_req: dict[str, Any]) -> dict[str, Any]:
@@ -2053,7 +2109,13 @@ def test_r5_stop_exit_window_supervisor_live_start_tamper_promotion_and_after_ch
     # P2-2: Oversized summary is cleanly capped at MAX_SUMMARY_CHARS
     assert len(paused_after["node_states"]["root/flow/map"]["summary"]) == engine.MAX_SUMMARY_CHARS
 
-    # 4) Tampered result.json -> needs_reconciliation AND verified succeeded original attempt promotes without re-dispatch
+    promo_dir = _check_original_result_reconciliation(state, tmp_path, monkeypatch)
+    _check_driver_stop_cleanup(state, monkeypatch)
+    _check_superseded_supervisor_start(state, tmp_path)
+    _check_stop_after_result_recovery(state, promo_dir, monkeypatch)
+
+
+def _check_original_result_reconciliation(state, tmp_path, monkeypatch):
     bin_dir = tmp_path / "promo-bin"
     bin_dir.mkdir()
     starts_log = tmp_path / "promo-starts.txt"
@@ -2136,7 +2198,10 @@ print(json.dumps({{"type": "turn.completed"}}))
         for ev in orphan_events
     )
 
-    # 5) r6 P1-1: _finalize_stopping_on_driver_abort finalizes "stopping" cleanly on BaseException (both in_flight!=None and in_flight=None)
+    return promo_dir
+
+
+def _check_driver_stop_cleanup(state, monkeypatch):
     abort_evt = threading.Event()
     abort_go = threading.Event()
 
@@ -2206,7 +2271,8 @@ print(json.dumps({{"type": "turn.completed"}}))
     monkeypatch.setattr(engine, "_next_step_under_state_lock", orig_next)
     assert engine.inspect_run(state, norm_run["run_id"])["status"] == "stopped"
 
-    # 6) r6 P1-2: Concurrent start R1 -> stop -> use profile P2 -> start R2 must NOT clobber R2/P2 when R1 finishes
+
+def _check_superseded_supervisor_start(state, tmp_path):
     wf = _install_exploratory_diamond_workflow(state, tmp_path)
     profiles.save_profile(
         state,
@@ -2253,7 +2319,8 @@ print(json.dumps({{"type": "turn.completed"}}))
     assert after_session["active_run_id"] == r2_id
     assert after_session["profile_name"] == "prof-p2"
 
-    # 7) r6 P2-1 & P2-2: stop_run clears stale reconciliation when original attempt resolves cleanly; summary caps & non-terminal symmetry
+
+def _check_stop_after_result_recovery(state, promo_dir, monkeypatch):
     res_run = engine.start_run(
         state,
         raw_config={
@@ -2914,6 +2981,7 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
         "approve",
         engine.DecisionOptions(
             note="Ship it",
+            leaf_runner=slow_heartbeat_runner,
             expected_decision_id=run["pending_decision"]["decision_id"],
             on_event=live_events.append,
         ),
@@ -3016,7 +3084,10 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
     assert json.loads(adv_cap.out)["status"] == "awaiting_decision"
     assert "checkpoint_waiting" in adv_cap.err
 
-    # TUI real-time Autopilot progress panel: live parallel leaves + checkpoint badge + /autopilot events + /status
+    _check_live_progress_panel(state, tmp_path, monkeypatch, wait_seconds)
+
+
+def _check_live_progress_panel(state, tmp_path, monkeypatch, wait_seconds):
     tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="w6-proj", resume_session="tui-w6-live"), color=False)
     assert "autopilot=" not in tui_sess.hud_line()
     assert "no active run" in tui_sess.handle_line("/autopilot panel").output
@@ -3337,16 +3408,29 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     )
     rec_dir = state.root / "autopilot" / "runs" / rec_run["run_id"]
     rec_ctx = engine._ExecContext(state, rec_dir)
-    first_ctx = engine._ExecContext(
-        state, rec_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}},
-    )
-    _, w1 = _scheduler.next_batch_under_state_lock(first_ctx, rec_run["run_id"])
-    _scheduler._execute_batch_and_commit(first_ctx, rec_run["run_id"], w1)
+    def record_result(_binding, role, prompt, _working, output, *args, **kwargs):
+        output.mkdir()
+        protocol = output.with_suffix(".protocol")
+        protocol.mkdir()
+        (protocol / "prompt.txt").write_bytes(prompt.encode())
+        result = {"summary": "Recovered original", "artifacts": {"response": "ok"}}
+        if role == "reviewer":
+            result["decision"] = "approve"
+        raw = json.dumps(result).encode()
+        (output / "result.json").write_bytes(raw)
+        return {"status": "succeeded", "result_sha256": hashlib.sha256(raw).hexdigest()}
+
+    monkeypatch.setattr(agent_runs.agents, "invoke", record_result)
+    _, w1 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
+    _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], w1)
     _, w2 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
     design_t, profile_t = w2
 
+    original_run_input = agent_runs.run_input
+
     def mixed_batch_run(_state: State, _proj: str, _src: Path, **kwargs: Any) -> dict[str, Any]:
         if kwargs["run_id"] == design_t.agent_run_id:
+            assert original_run_input(_state, _proj, _src, **kwargs)["status"] == "succeeded"
             return {"status": "unknown", "error": "indeterminate design attempt"}
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
@@ -3355,29 +3439,15 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
             time.sleep(0.01)
         return {"status": "succeeded"}
 
-    monkeypatch.setattr(agent_runs, "run_input", mixed_batch_run)
-    keep_going, mid_doc = _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], w2)
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(agent_runs, "run_input", mixed_batch_run)
+        keep_going, mid_doc = _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], w2)
     assert keep_going is False
     assert mid_doc["status"] == "needs_reconciliation"
     assert mid_doc["node_states"]["root/analysis/profile"]["status"] == "pending"
 
     # Once design resolves on disk, next advance promotes design, runs profile, and completes the workflow.
-    result_sha256 = "a" * 64
-    design_input = engine.workflow_definitions.inspect_input(design_t.input_dir)
-    resolved_design = {
-        "run": {"id": design_t.agent_run_id, "status": "succeeded", "input_digest": design_t.input_digest,
-                "result_sha256": result_sha256, "role": design_t.leaf["role"], "policy": {"mode": "text-only"},
-                "project_revision": rec_run["project_revision"]},
-        "input": {"available": True, **design_input},
-        "prompt": {"available": True},
-        "result": {"available": True, "sha256": result_sha256, "document": {"summary": "recovered design"}},
-    }
-    monkeypatch.setattr(agent_runs, "inspect_run", lambda *_a, **_k: resolved_design)
-    recovered = engine.advance_run(
-        state,
-        rec_run["run_id"],
-        leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok", "verdict": "approve"}},
-    )
+    recovered = engine.advance_run(state, rec_run["run_id"])
     assert recovered["status"] == "completed"
     assert recovered["node_states"]["root/analysis/profile"]["status"] == "completed"
 
@@ -3395,11 +3465,8 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     )
     crash_dir = state.root / "autopilot" / "runs" / crash_run["run_id"]
     crash_ctx = engine._ExecContext(state, crash_dir)
-    first_ctx = engine._ExecContext(
-        state, crash_dir, leaf_runner=lambda _r: {"status": "succeeded", "result": {"summary": "ok"}},
-    )
-    _, cw1 = _scheduler.next_batch_under_state_lock(first_ctx, crash_run["run_id"])
-    _scheduler._execute_batch_and_commit(first_ctx, crash_run["run_id"], cw1)
+    _, cw1 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
+    _scheduler._execute_batch_and_commit(crash_ctx, crash_run["run_id"], cw1)
     _, cw2 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
     c_design, c_profile = cw2
     with engine._state_lock(crash_dir):
@@ -3853,7 +3920,12 @@ def test_w6_d23_admission_display_cli_and_tui(
     assert "admission" not in json.loads(legacy_stream.out)
     assert "Admission:" not in legacy_stream.err
 
-    # 3. TUI snapshot threading + panel formatting + /autopilot status/start/panel (with and without admission)
+    _check_admission_panel(state, run_with_admission, legacy_run, current_run_ref, monkeypatch)
+
+
+def _check_admission_panel(state, run_with_admission, legacy_run, current_run_ref, monkeypatch):
+    sample_admission = run_with_admission["admission"]
+    run_id = run_with_admission["run_id"]
     events_doc = {"events": [], "latest_seq": 1}
     snap_with = tui._snapshot_from_run_and_events(run_with_admission, events_doc)
     assert snap_with["admission"] == sample_admission
@@ -3879,7 +3951,7 @@ def test_w6_d23_admission_display_cli_and_tui(
     # Live TuiSession commands (`/autopilot panel`, `/autopilot status`, `/autopilot start`, `/status`)
     supervisor.open_session(
         state,
-        supervisor.OpenSessionOptions(session_id="tui-d23", run_id=base_run["run_id"]),
+        supervisor.OpenSessionOptions(session_id="tui-d23", run_id=run_id),
     )
     tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="d23-proj", resume_session="tui-d23"), color=False)
     current_run_ref["run"] = run_with_admission
@@ -3894,8 +3966,8 @@ def test_w6_d23_admission_display_cli_and_tui(
         lambda _st, _sid, _msg: {
             "session_id": "tui-d23",
             "intent": "start",
-            "reply": f"Started run {base_run['run_id']}",
-            "run_id": base_run["run_id"],
+            "reply": f"Started run {run_id}",
+            "run_id": run_id,
         },
     )
     tui_start_out = tui_sess.handle_line("/autopilot start verify admission").output
@@ -4630,11 +4702,8 @@ def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
             fast_b_launched.set()
         elif short == "slow-c":
             slow_started.set()
-            observe_until = time.monotonic() + 20
-            while not fast_b_launched.wait(timeout=0.02):
-                if req["stop_requested"]():
-                    return {"status": "cancelled", "error": "stopped after the original sibling timed out"}
-                assert time.monotonic() < observe_until
+            if _sibling_timed_out(fast_b_launched, req):
+                return {"status": "cancelled", "error": "stopped after the original sibling timed out"}
         return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
 
     monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", prepare_consuming_4s)
@@ -4655,6 +4724,10 @@ def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
         ),
     )
 
+    _check_backfill_launch_budget(result, expected_timeout, observed_timeouts)
+
+
+def _check_backfill_launch_budget(result, expected_timeout, observed_timeouts):
     assert result["node_states"]["root/fast-b"]["attempts"] == 1
     if expected_timeout is None:
         assert result["status"] == "failed"
@@ -4665,6 +4738,15 @@ def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
         assert result["status"] == "completed"
         assert observed_timeouts == [(float(expected_timeout), expected_timeout)]
     assert _live_scheduler_threads() == []
+
+
+def _sibling_timed_out(launched, request):
+    deadline = time.monotonic() + 20
+    while not launched.wait(timeout=0.02):
+        if request["stop_requested"]():
+            return True
+        assert time.monotonic() < deadline
+    return False
 
 
 def _make_dynamic_after_runner(
@@ -5627,7 +5709,7 @@ def test_w7_p3_probe13_required_flow_map_missing_producer_dependency_blocked(tmp
         assert isinstance(check_exc.value, _dispatch.FlowMapBlockError)
         assert check_exc.value.reason == "unverified-producer"
         with pytest.raises(agent_graphs.FlowMapBlocked) as fmt_exc:
-            _dispatch.format_upstream_evidence(state, probe_run, bad_consumer)
+            _dispatch.format_upstream_evidence(engine._ExecContext(state, tmp_path), probe_run, bad_consumer)
         assert isinstance(fmt_exc.value, _dispatch.FlowMapBlockError)
         assert fmt_exc.value.reason == "unverified-producer"
 
@@ -5965,109 +6047,45 @@ def _install_mixed_skill_attachment_workflow(state: State, stage: Path, wf_id: s
     return wf_id
 
 
-def test_w8_p3_autopilot_admission_text_only_skill_attachment_diagnostics(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
+def test_autopilot_admission_text_only_skill_attachment_diagnostics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import ergora.agents.mcp as task_mcp
 
     state, _ = _make_project(tmp_path)
-    wf_id = _install_mixed_skill_attachment_workflow(state, tmp_path / "bundles", "ergora-w8-p3-attach-wf")
+    wf_id = _install_mixed_skill_attachment_workflow(state, tmp_path / "bundles", "attachment-review")
+    code = "text_only_unreadable_skill_attachments"
 
-    # 1. Linux + codex: non-blocking warning emitted ONLY for root/attached with task-mcp + SKILL.md remediation.
-    monkeypatch.setattr(sys, "platform", "linux")
-    linux_run = engine.start_run(
-        state,
-        raw_config={
-            "project": "demo-proj",
-            "workflow": wf_id,
-            "goal": "Verify text-only skill attachment admission diagnostics",
-            "mode": "text-only",
-            "routing": {"backend": "codex"},
-        },
-        options=engine.StartOptions(auto_advance=False),
-    )
-    attach_diags = [
-        item for item in linux_run["admission"]["diagnostics"]
-        if item["code"] == "text_only_unreadable_skill_attachments"
-    ]
-    assert len(attach_diags) == 1
-    diag = attach_diags[0]
-    assert diag["severity"] == "warning"
-    assert diag["leaf"] == "root/attached"
-    assert diag["attachments"] == [f"skills/{wf_id}-attach-skill/references/checklist.md"]
-    assert "root/attached" in diag["message"]
-    assert f"skills/{wf_id}-attach-skill/references/checklist.md" in diag["message"]
+    def admit(platform, *, backend="codex", mode="text-only"):
+        config = {
+            "project": "demo-proj", "workflow": wf_id, "goal": "Review Skill attachments", "mode": mode,
+            "routing": {"backend": backend, "allow_provider_switch": True, "backend_reason": "Check attachment delivery"},
+        }
+        with monkeypatch.context() as diagnostic:
+            diagnostic.setattr(task_mcp, "sys", SimpleNamespace(platform=platform))
+            if mode == "task-mcp":
+                diagnostic.setattr(task_mcp, "check_available", lambda: None)
+            else:
+                diagnostic.setattr(task_mcp, "check_available", lambda: pytest.fail("Unexpected Task MCP admission"))
+            run = engine.start_run(state, raw_config=config, options=engine.StartOptions(auto_advance=False))
+        return run, [item for item in run["admission"]["diagnostics"] if item["code"] == code]
+
+    linux_run, (diag,) = admit("linux")
+    attachment = f"skills/{wf_id}-attach-skill/references/checklist.md"
+    assert diag["severity"] == "warning" and diag["leaf"] == "root/attached"
+    assert diag["attachments"] == [attachment]
+    assert "root/attached" in diag["message"] and attachment in diag["message"]
     assert "task-mcp" in diag["remediation"] and "readonly-tools" not in diag["remediation"]
-    rendered = "\n".join(autopilot_cli.format_admission_lines(linux_run["admission"]))
-    assert "text_only_unreadable_skill_attachments" in rendered
+    assert code in "\n".join(autopilot_cli.format_admission_lines(linux_run["admission"]))
     events = engine.read_run_events(state, linux_run["run_id"])["events"]
-    assert any(
-        d.get("code") == "text_only_unreadable_skill_attachments"
-        for d in events[0]["details"]["diagnostics"]
-    )
+    assert any(item.get("code") == code for item in events[0]["details"]["diagnostics"])
 
-    # 2. Linux + antigravity-cli: never suggests task-mcp or readonly-tools.
-    agy_run = engine.start_run(
-        state,
-        raw_config={
-            "project": "demo-proj",
-            "workflow": wf_id,
-            "goal": "Verify antigravity-cli text-only skill attachment remediation",
-            "mode": "text-only",
-            "routing": {
-                "backend": "antigravity-cli",
-                "allow_provider_switch": True,
-                "backend_reason": "Verify backend-aware remediation",
-            },
-        },
-        options=engine.StartOptions(auto_advance=False),
-    )
-    agy_diag = next(
-        item for item in agy_run["admission"]["diagnostics"]
-        if item["code"] == "text_only_unreadable_skill_attachments"
-    )
-    assert "task-mcp" not in agy_diag["remediation"]
+    _, (agy_diag,) = admit("linux", backend="antigravity-cli")
+    assert "--mode task-mcp with antigravity-cli" in agy_diag["remediation"]
     assert "readonly-tools" not in agy_diag["remediation"]
     assert "SKILL.md" in agy_diag["remediation"]
+    _, mcp_diags = admit("linux", mode="task-mcp")
+    assert mcp_diags == []
 
-    # 2b. Linux + task-mcp exposes fixed Skill attachments, so text_only_unreadable_skill_attachments is NOT emitted.
-    monkeypatch.setattr(task_mcp, "check_available", lambda: None)
-    mcp_run = engine.start_run(
-        state,
-        raw_config={
-            "project": "demo-proj",
-            "workflow": wf_id,
-            "goal": "Verify task-mcp suppresses text-only skill attachment warning",
-            "mode": "task-mcp",
-            "routing": {"backend": "codex"},
-        },
-        options=engine.StartOptions(auto_advance=False),
-    )
-    assert all(
-        item.get("code") != "text_only_unreadable_skill_attachments"
-        for item in mcp_run["admission"]["diagnostics"]
-    )
-
-    # 3. Windows (win32) + codex: succeeds without check_available() and never suggests task-mcp or readonly-tools.
-    monkeypatch.setattr(task_mcp, "check_available", lambda: pytest.fail("text-only admission must not call check_available"))
-    monkeypatch.setattr(workflow_definitions, "publish_directory", lambda staged, dest: staged.rename(dest))
-    monkeypatch.setattr(sys, "platform", "win32")
-    win_run = engine.start_run(
-        state,
-        raw_config={
-            "project": "demo-proj",
-            "workflow": wf_id,
-            "goal": "Verify win32 portable text-only skill attachment remediation",
-            "mode": "text-only",
-            "routing": {"backend": "codex"},
-        },
-        options=engine.StartOptions(auto_advance=False),
-    )
-    win_diag = next(
-        item for item in win_run["admission"]["diagnostics"]
-        if item["code"] == "text_only_unreadable_skill_attachments"
-    )
+    _, (win_diag,) = admit("win32")
     assert win_diag["leaf"] == "root/attached"
     assert "task-mcp" not in win_diag["remediation"]
     assert "readonly-tools" not in win_diag["remediation"]
@@ -6484,3 +6502,526 @@ def test_start_run_rejects_unencodable_operator_carryover_before_allocation(tmp_
     assert events == []
     assert not (state.root / "autopilot" / "runs").exists()
     assert str(rejected.value) == f"inputs.carryover_blockers[].{field} must contain valid UTF-8 text"
+
+
+@pytest.mark.parametrize(("routing", "message"), [
+    ({"node_overrides": None}, "node_overrides must be a mapping"),
+    ({"node_overrides": {"root/map\n": {"effort": "max"}}}, "Malformed leaf path"),
+    ({"node_overrides": {"root/../map": {"effort": "max"}}}, "Malformed leaf path"),
+    ({"node_overrides": {1: {"effort": "max"}}}, "keys must be strings"),
+    ({"node_overrides": {"root/map": "max"}}, "must be a mapping"),
+    ({"node_overrides": {"root/map": {"effort": "max", "model": "other"}}}, "Unknown key.*model"),
+    ({"node_overrides": {"root/map": {"effort": 1}}}, "effort must be one of"),
+    ({"node_overrides": {"root/map": {"effort": "strong"}}}, "effort must be one of"),
+    ({"backend_configs": {"claude-code": "config.toml"}}, "Unknown key.*claude-code"),
+    ({"backend_configs": {"codex": None}}, "must be a non-empty path string"),
+    ({"backend_configs": {"codex": 4}}, "must be a non-empty string"),
+    ({"backend_configs": {"codex": "one.toml"}, "codex_config": "two.toml"}, "disagree"),
+])
+def test_routing_extension_objects_are_closed(routing, message):
+    with pytest.raises(ValueError, match=message):
+        profiles.normalize_config({"project": "demo-proj", "workflow": "training-flow-map", "routing": routing})
+
+
+@pytest.mark.parametrize(("suffix", "routing"), [
+    (".json", '{"node_overrides":{"root/map":{"effort":"max"},"root/map":{"effort":"high"}}}'),
+    (".yaml", '{node_overrides: {root/map: {effort: max, effort: high}}}'),
+])
+def test_parse_config_rejects_duplicate_override_keys(suffix, routing):
+    raw = ('{"project":"demo-proj","workflow":"training-flow-map","routing":' + routing + "}").encode()
+    with pytest.raises(ValueError, match="[Dd]uplicate"):
+        profiles.parse_config_bytes(raw, suffix)
+
+
+def test_routing_extensions_round_trip_and_empty_fields_preserve_profile_digest(tmp_path):
+    state, _ = _make_project(tmp_path)
+    base = {"project": "demo-proj", "workflow": "training-flow-map"}
+    legacy_routing = {"codex_config": "codex.toml"}
+    legacy = profiles.save_profile(state, "routing-profile", {**base, "routing": legacy_routing})
+    empty_maps = {**legacy_routing, "node_overrides": {}, "backend_configs": {}}
+    saved = profiles.save_profile(state, "routing-profile", {**base, "routing": empty_maps})
+    assert saved["config_sha256"] == legacy["config_sha256"]
+    routing = {
+        **legacy_routing,
+        "backend_configs": {"codex": "codex.toml"},
+        "node_overrides": {"root/map": {"effort": "max"}},
+    }
+    saved = profiles.save_profile(state, "routing-profile", {**base, "routing": routing})
+    loaded = profiles.load_profile(state, "routing-profile")
+    assert loaded["config"] == saved["config"]
+    assert all(loaded["config"]["routing"][key] == value for key, value in routing.items())
+    assert profiles.parse_config_bytes(profiles.export_profile_yaml(loaded).encode(), ".yaml") == loaded["config"]
+
+
+@pytest.mark.parametrize(("paths", "message"), [
+    (["root/specialists/parallel-memory", "root/specialists/typo"], "unknown leaf path.*root/specialists/typo"),
+    (["root"], "unknown leaf path.*root"),
+    (["root/specialists"], "unknown leaf path.*root/specialists"),
+    (["root/gather"], "unknown leaf path.*root/gather"),
+    (["root/specialists/parallel-memory"], "excluded by specialist selection.*parallel-memory.*kernels-compile"),
+])
+def test_node_overrides_validate_original_workflow_before_selected_specialists(tmp_path, paths, message):
+    state, _ = _make_project(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": "training-optimization-specialists",
+                "goal": "Inspect the compiled routes",
+                "specialist_groups": ["kernels-compile"],
+                "routing": {"node_overrides": {path: {"effort": "max"} for path in paths}},
+            },
+            options=engine.StartOptions(auto_advance=False),
+        )
+    assert not (state.root / "autopilot" / "runs").exists()
+
+
+def test_node_overrides_drive_mixed_admission_and_dispatch_after_reload(tmp_path):
+    state, _ = _make_project(tmp_path)
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text('model = "gpt-6.2-sol"\n', encoding="utf-8")
+    expected_efforts = {
+        "root/flow/map": "ultra",
+        "root/analysis/design": "xhigh",
+        "root/analysis/profile": "max",
+        "root/kernel/assess": "max",
+        "root/measurement/review": "xhigh",
+    }
+    overrides = {path: {"effort": expected_efforts[path]} for path in (
+        "root/flow/map", "root/analysis/design", "root/measurement/review",
+    )}
+    started = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": _install_exploratory_diamond_workflow(state, tmp_path),
+            "goal": "Review measured results",
+            "auto_accept": True,
+            "budget": {"max_prompt_bytes": 240_000},
+            "routing": {
+                "effort": "max", "review_effort": "high", "node_overrides": overrides,
+                "backend_configs": {"codex": str(explicit)},
+            },
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    rows = started["admission"]["routes"]
+    requested = {row["path"]: row["requested_effort"] for row in rows}
+    assert requested == {row["path"]: row["effective_effort"] for row in rows} == expected_efforts
+    assert {row["tool"] for row in rows} == {"codex", "antigravity-cli"}
+    assert started["admission"]["prompt_budgets"]["root/measurement/review"]["effective_limit_bytes"] == 190_000
+
+    dispatched = {}
+
+    def runner(request):
+        route = request["routing"]
+        assert route["codex_config"] == explicit
+        dispatched[request["leaf"]["path"]] = route["effort"]
+        return {"status": "succeeded", "result": {"summary": "Reviewed", "verdict": "approve"}}
+
+    finished = engine.advance_run(state, started["run_id"], leaf_runner=runner)
+    assert finished["status"] == "completed", finished["stop_reason"]
+    assert finished["admission"]["routes"] == rows
+    assert dispatched == expected_efforts
+
+
+def test_node_effort_below_floor_identifies_leaf_and_role_before_dispatch(tmp_path):
+    state, _ = _make_project(tmp_path)
+    with pytest.raises(
+        ValueError,
+        match=r"root/analysis/profile.*role=performance-analyst.*got 'high' on codex:gpt-6.2-sol.*at least max",
+    ):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": "training-optimization",
+                "goal": "Check the performance analyst floor",
+                "routing": {"node_overrides": {"root/analysis/profile": {"effort": "high"}}},
+            },
+        )
+    assert not (state.root / "autopilot" / "runs").exists()
+
+
+def test_ambient_codex_config_guidance_uses_a_sanitized_path(tmp_path, monkeypatch):
+    ambient = tmp_path / "private-location"
+    ambient.mkdir()
+    (ambient / "config.toml").write_text('model_provider = "private-provider"\n', encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(ambient))
+    config = profiles.normalize_config({"project": "demo-proj", "workflow": "training-flow-map", "mode": "readonly-tools"})
+    routes = [{"tool": "antigravity-cli", "mode": "readonly-tools"}, {"tool": "codex", "mode": "text-only"}]
+    warning, = _dispatch.route_admission_diagnostics(config, routes)
+    assert warning["ambient_config_path"] == "$CODEX_HOME/config.toml"
+    assert warning["ambient_config_path"] in warning["message"]
+    assert "routing.codex_config" in warning["remediation"]
+    assert "routing.backend_configs.codex" in warning["remediation"]
+    assert "private-" not in json.dumps(warning)
+    config["routing"]["backend_configs"] = {"codex": "explicit.toml"}
+    assert _dispatch.route_admission_diagnostics(config, routes) == []
+
+
+def test_admitted_fan_in_budget_matches_compiler_and_exposes_signed_shortfall(tmp_path):
+    state, _ = _make_project(tmp_path)
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": _install_asymmetric_dag_workflow(state, tmp_path),
+            "goal": "Inspect UTF-8 evidence 审查\nwith a second line",
+            "budget": {"max_prompt_bytes": 40_000},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    path = "root/final-join"
+    manifest = state.root / "autopilot" / "runs" / run["run_id"] / "manifest"
+    composition = workflow_definitions.inspect_manifest(manifest, material=True)["composition"]
+    leaf = next(leaf for leaf in run["leaves"] if leaf["path"] == path)
+    request, prompt = workflow_definitions.compile_input(composition, path, _dispatch.build_leaf_task(run, leaf), 40_000)
+    budget = run["admission"]["prompt_budgets"][path]
+    assert budget["exact_base_bytes"] == budget["base_compiled_bytes"] == request["prompt_bytes"] == len(prompt)
+    assert budget["upstream_count"] == 2
+    assert budget["base_headroom_bytes"] == 40_000 - len(prompt)
+    assert budget["estimated_per_upstream_headroom_bytes"] == (40_000 - len(prompt)) // 2
+    warning, = [diag for diag in run["admission"]["diagnostics"] if diag["code"] == "low_fan_in_prompt_headroom"]
+    assert warning["leaf_path"] == path and warning["severity"] == "warning"
+    assert "Pre-run estimate" in warning["message"]
+    assert run["status"] == "running"
+
+    run["config"]["budget"]["max_prompt_bytes"] = len(prompt) - 1
+    tight_budgets = _dispatch.compute_initial_prompt_budgets(run, composition)
+    assert tight_budgets[path]["base_headroom_bytes"] == -1
+    assert tight_budgets[path]["remaining_upstream_bytes"] == 0
+    assert tight_budgets[path]["estimated_per_upstream_headroom_bytes"] == -1
+    with pytest.raises(ValueError, match=r"base_headroom_bytes=-\d+"):
+        _dispatch.check_initial_prompt_capacity(run, composition, tight_budgets)
+
+
+def test_node_effort_precedes_fixed_model_validation(tmp_path):
+    state, _ = _make_project(tmp_path)
+    run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "training-flow-map",
+            "goal": "Validate the selected fixed-effort route",
+            "routing": {
+                "backend": "antigravity-cli",
+                "model": "gemini-4-neon-xhigh",
+                "effort": "high",
+                "allow_provider_switch": True,
+                "backend_reason": "Use the selected model for the flow analysis",
+                "node_overrides": {"root/map": {"effort": "xhigh"}},
+            },
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    route, = run["admission"]["routes"]
+    assert route["tool"] == "antigravity-cli"
+    assert route["requested_effort"] == route["effective_effort"] == "xhigh"
+
+
+@pytest.mark.parametrize(("workflow", "scoped"), [("training-flow-map", False), ("training-optimization", True)])
+def test_opening_leaf_scope_and_exact_prompt_boundary(tmp_path, workflow, scoped):
+    state, _ = _make_project(tmp_path)
+    config = {"project": "demo-proj", "workflow": workflow, "goal": "测量 UTF-8 边界"}
+    options = engine.StartOptions(auto_advance=False)
+    run = engine.start_run(state, raw_config=config, options=options)
+    assert run["render_policy"] == workflow_definitions.RENDER_POLICY_V2
+    archived = dict(run)
+    del archived["render_policy"]
+    composition = workflow_definitions.inspect_manifest(
+        _store.run_dir(state, run["run_id"]) / "manifest", material=True,
+    )["composition"]
+    note = workflow_definitions.LEAF_SCOPE_NOTE.encode()
+    assert len(note) == 178
+    assert (len(run["leaves"]) > 1) == scoped
+    sizes = []
+    for leaf in run["leaves"]:
+        old_task = _dispatch.build_leaf_task(archived, leaf)
+        task = _dispatch.build_leaf_task(run, leaf)
+        target = f"Target Leaf: {leaf['path']} (role={leaf['role']})\n".encode()
+        assert note not in old_task
+        expected = old_task.replace(target, target + note, 1) if scoped else old_task
+        assert task == expected
+        request, _ = workflow_definitions.compile_input(composition, leaf["path"], old_task, 262_144)
+        measured = run["admission"]["prompt_budgets"][leaf["path"]]["base_compiled_bytes"]
+        assert measured == request["prompt_bytes"] + (178 if scoped else 0)
+        sizes.append(measured)
+    limit = max(sizes)
+    exact = engine.start_run(state, raw_config={**config, "budget": {"max_prompt_bytes": limit}}, options=options)
+    assert min(item["base_headroom_bytes"] for item in exact["admission"]["prompt_budgets"].values()) == 0
+    with pytest.raises(ValueError, match=r"base_headroom_bytes=-1"):
+        engine.start_run(state, raw_config={**config, "budget": {"max_prompt_bytes": limit - 1}}, options=options)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Task MCP scope admission requires Linux or WSL2")
+def test_scoped_evidence_uses_frozen_files_and_reduces_compiled_bytes(tmp_path, record_property):
+    pytest.importorskip("mcp")
+    state, _ = _make_project(tmp_path)
+    first, second = (tmp_path / name / "metrics.txt" for name in ("one", "two"))
+    bodies = (("\ufeff测量  \r\n" * 1024).encode(), b"other evidence\r\n" * 512)
+    for path, raw in zip((first, second), bodies, strict=True):
+        path.parent.mkdir()
+        path.write_bytes(raw)
+    config = {"project": "demo-proj", "workflow": "training-flow-map", "goal": "Review baseline", "mode": "task-mcp",
+              "routing": {"backend": "codex", "model": "gpt-6.2-sol", "effort": "max",
+                          "allow_provider_switch": True, "backend_reason": "Read frozen evidence"}}
+    options = engine.StartOptions(auto_advance=False, evidence_files=(first, second, first))
+    run = engine.start_run(state, raw_config=config, options=options)
+    first.write_text("changed on disk", encoding="utf-8")
+    second.unlink()
+    leaf, = run["leaves"]
+    archived = dict(run)
+    del archived["render_policy"]
+    inline = _dispatch.build_leaf_task(archived, leaf)
+    for mode in ("text-only", "readonly-tools"):
+        assert _dispatch.build_leaf_task({**run, "config": {**run["config"], "mode": mode}}, leaf) == inline
+    assert all(raw in inline for raw in bodies)
+
+    def inspect_dispatch(attempt):
+        prepared = workflow_definitions.inspect_input(attempt["input_dir"], material=True)
+        request = prepared["request"]
+        task = (attempt["input_dir"] / "task.txt").read_bytes()
+        assert attempt["input_digest"] == prepared["digest"]
+        index = request["operator_evidence"]
+        expected = []
+        for ordinal, raw in enumerate((*bodies, bodies[0]), 1):
+            digest = hashlib.sha256(raw).hexdigest()
+            uri = f"operator-evidence/{ordinal:04d}/{digest}.txt"
+            expected.append({"ordinal": ordinal, "name": first.name, "size": len(raw), "sha256": digest, "uri": uri})
+            assert (attempt["input_dir"] / "assets" / uri).read_bytes() == raw
+        assert index == expected == [json.loads(line) for line in task.splitlines() if line.startswith(b"{")]
+        assert all(raw not in task for raw in bodies)
+        assert str(first.parent).encode() not in task and b"changed on disk" not in task
+        comparison, _ = workflow_definitions.compile_input(prepared["composition"], leaf["path"], inline, request["max_prompt_bytes"])
+        assert request["prompt_bytes"] == run["admission"]["prompt_budgets"][leaf["path"]]["base_compiled_bytes"]
+        assert comparison["prompt_bytes"] - request["prompt_bytes"] > sum(map(len, bodies))
+        record_property("inline_prompt_bytes", comparison["prompt_bytes"])
+        record_property("scoped_prompt_bytes", request["prompt_bytes"])
+        return {"status": "succeeded", "result": {"summary": "Read frozen evidence"}}
+
+    resumed = engine.advance_run(State(state.root), run["run_id"], leaf_runner=inspect_dispatch)
+    assert resumed["status"] == "awaiting_acceptance"
+
+
+@pytest.mark.parametrize(("override", "message"), [
+    ({}, "at least one of effort or mode"),
+    ({"mode": "native"}, "mode must be one of"),
+    ({"mode": None}, "mode must be one of"),
+    ({"mode": ["text-only"]}, "mode must be one of"),
+    ({"mode": "text-only", "tool": "codex"}, "Unknown key.*tool"),
+    ({"mode": "text-only", "api_token": "value"}, "credential fields"),
+])
+def test_leaf_mode_override_schema_rejects_invalid_fields(override, message):
+    with pytest.raises(ValueError, match=message):
+        profiles.normalize_config({
+            "project": "demo-proj", "workflow": "training-flow-map",
+            "routing": {"node_overrides": {"root/map": override}},
+        })
+
+
+def test_leaf_mode_profile_preserves_only_explicit_fields():
+    base = {"project": "demo-proj", "workflow": "training-flow-map"}
+    legacy = profiles.normalize_config(base)
+    empty = profiles.normalize_config({**base, "routing": {"node_overrides": {}}})
+    assert "node_overrides" not in empty["routing"]
+    assert canonical_sha256(empty) == canonical_sha256(legacy)
+    assert canonical_sha256(legacy) == "c21e349befb66fc7ce9e47e63047ebceef2eba6cfcd9996bf45d6c3a0c2e0012"
+    assert profiles.export_profile_yaml(empty).encode() == profiles.export_profile_yaml(legacy).encode()
+
+    overrides = {
+        "root/api-token": {"mode": "task-mcp"},
+        "root/design": {"effort": "max"},
+        "root/review": {"effort": "xhigh", "mode": "text-only"},
+    }
+    config = profiles.normalize_config({**base, "routing": {"node_overrides": overrides}})
+    assert config["routing"]["node_overrides"] == overrides
+    assert profiles.parse_config_bytes(profiles.export_profile_yaml(config).encode(), ".yaml") == config
+
+
+def test_mixed_leaf_modes_dispatch_with_admitted_prompt_limits_after_reload(tmp_path, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    monkeypatch.setattr(agent_runs.task_mcp, "check_available", lambda: None)
+    overrides = {
+        "root/analysis/design": {"mode": "text-only"},
+        "root/measurement/review": {"mode": "text-only", "effort": "xhigh"},
+    }
+    expected = {
+        "root/flow/map": ("codex", "task-mcp", 240_000),
+        "root/analysis/design": ("antigravity-cli", "text-only", 190_000),
+        "root/analysis/profile": ("codex", "task-mcp", 240_000),
+        "root/kernel/assess": ("codex", "task-mcp", 240_000),
+        "root/measurement/review": ("antigravity-cli", "text-only", 190_000),
+    }
+    started = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj", "workflow": _install_exploratory_diamond_workflow(state, tmp_path),
+            "goal": "Review the proposal", "mode": "task-mcp", "auto_accept": True,
+            "budget": {"max_prompt_bytes": 240_000}, "routing": {"node_overrides": overrides},
+        },
+        options=engine.StartOptions(auto_advance=False),
+    )
+    admission = started["admission"]
+    assert {
+        row["path"]: (row["tool"], row["mode"], admission["prompt_budgets"][row["path"]]["effective_limit_bytes"])
+        for row in admission["routes"]
+    } == expected
+    for row in admission["routes"]:
+        assert row["mode_source"] == ("routing.node_overrides" if row["path"] in overrides else "mode")
+        if row["path"] == "root/analysis/design":
+            assert row["source"] == "definition-selected" and row["requested_effort"] is None
+    assert started["workspace"] is None
+    dispatched = {}
+
+    def runner(request):
+        assert request["expected_workspace"] is None
+        dispatched[request["leaf"]["path"]] = request["mode"]
+        return {"status": "succeeded", "result": {"summary": "Reviewed", "verdict": "approve"}}
+
+    finished = engine.advance_run(state, started["run_id"], leaf_runner=runner)
+    assert finished["status"] == "completed", finished["stop_reason"]
+    assert finished["admission"] == admission
+    assert dispatched == {path: mode for path, (_, mode, _) in expected.items()}
+
+
+@pytest.mark.parametrize(("selection", "details"), [
+    (("training-optimization", "root/analysis/design", "task-mcp"), ("experiment-planner", "antigravity-cli", "requires Linux")),
+    (("training-optimization", "root/flow/map", "readonly-tools"), ("performance-analyst", "codex", "does not support")),
+    (("training-optimization", "root/flow/map", "task-mcp"), ("performance-analyst", "codex", "requires Linux")),
+    (("repository-governance", "root/development/work/boundary-test", "task-mcp"), ("implementer", "codex", "cannot satisfy write")),
+])
+def test_leaf_mode_incompatibility_fails_before_run_allocation(tmp_path, monkeypatch, selection, details):
+    state, _ = _make_project(tmp_path)
+    workflow, path, mode = selection
+    monkeypatch.setattr(agent_runs.task_mcp, "sys", SimpleNamespace(platform="win32"))
+    with pytest.raises(ValueError) as rejected:
+        engine.start_run(state, raw_config={
+            "project": "demo-proj", "workflow": workflow, "goal": "Check route capabilities",
+            "routing": {"node_overrides": {path: {"mode": mode}}},
+        })
+    assert all(field in str(rejected.value) for field in (path, mode, *details))
+    assert not (state.root / "autopilot" / "runs").exists()
+    assert agent_runs.runs(state, "demo-proj") == []
+
+
+@pytest.mark.parametrize(("path", "reason"), [
+    ("root/specialists/missing", "unknown leaf path"),
+    ("root/specialists/parallel-memory", "excluded by specialist selection"),
+])
+def test_leaf_mode_override_requires_a_selected_leaf(tmp_path, path, reason):
+    state, _ = _make_project(tmp_path)
+    with pytest.raises(ValueError, match=rf"{reason}.*{path}"):
+        engine.start_run(state, raw_config={
+            "project": "demo-proj", "workflow": "training-optimization-specialists", "goal": "Select specialists",
+            "specialist_groups": ["kernels-compile"], "routing": {"node_overrides": {path: {"mode": "task-mcp"}}},
+        })
+    assert not (state.root / "autopilot" / "runs").exists()
+
+
+@pytest.mark.parametrize("mode", ["readonly-tools", "task-mcp"])
+def test_owner_receipts_require_text_only_on_every_selected_leaf(tmp_path, monkeypatch, mode):
+    state, _ = _make_project(tmp_path)
+    monkeypatch.setattr(engine._owner_receipts, "admission_clock", lambda _root: {"clock": "test"})
+    path = "root/specialists/kernels-compile"
+    with pytest.raises(ValueError, match=rf"Owner receipts require text-only.*{path}.*{mode}"):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj", "workflow": "training-optimization-specialists", "goal": "Review specialists",
+                "mode": "text-only", "routing": {"node_overrides": {path: {"mode": mode}}},
+            },
+            options=engine.StartOptions(owner_receipts=True, auto_advance=False),
+        )
+    assert not (state.root / "autopilot" / "runs").exists()
+
+
+def test_leaf_mode_override_enforces_adapter_prompt_capacity(tmp_path):
+    state, repo = _make_project(tmp_path)
+    names = ["first.txt", "second.txt", "third.txt"]
+    for name in names:
+        (repo / name).write_bytes(b"x" * 64_000)
+    with pytest.raises(ValueError, match=r"root/map: Antigravity text-only compiled prompt.*190,000-byte limit"):
+        engine.start_run(state, raw_config={
+            "project": "demo-proj", "workflow": "training-flow-map", "goal": "Read the supplied context",
+            "mode": "task-mcp", "budget": {"max_prompt_bytes": 240_000}, "inputs": {"context_files": names},
+            "routing": {
+                "backend": "antigravity-cli", "model": "gemini-4-neon-xhigh", "effort": "xhigh",
+                "allow_provider_switch": True, "backend_reason": "Review the context",
+                "node_overrides": {"root/map": {"mode": "text-only"}},
+            },
+        })
+    assert engine.list_runs(state) == []
+    assert agent_runs.runs(state, "demo-proj") == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Antigravity readonly-tools requires Linux")
+def test_leaf_mode_override_pins_workspace_across_resume(tmp_path, monkeypatch):
+    state, repo = _make_project(tmp_path)
+    monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(True, 3, "linux", "fixture", 0, "fixture"))
+    path = "root/analysis/design"
+    run = engine.start_run(state, raw_config={
+        "project": "demo-proj", "workflow": _install_exploratory_diamond_workflow(state, tmp_path),
+        "goal": "Inspect the registered checkout", "auto_accept": True,
+        "routing": {"node_overrides": {path: {"mode": "readonly-tools"}}},
+    }, options=engine.StartOptions(auto_advance=False))
+    workspace = agent_runs.readonly_tools_workspace(state.project("demo-proj"))
+    assert run["workspace"] == workspace
+    dispatched = {}
+
+    def runner(request):
+        dispatched[request["leaf"]["path"]] = (request["mode"], request["expected_workspace"])
+        return {"status": "succeeded", "result": {"summary": "Reviewed", "verdict": "approve"}}
+
+    original = repo.rename(tmp_path / "original")
+    repo.mkdir()
+    with pytest.raises(ValueError, match="Registered checkout changed"):
+        engine.advance_run(state, run["run_id"], leaf_runner=runner)
+    assert dispatched == {}
+    repo.rmdir()
+    original.rename(repo)
+    finished = engine.advance_run(state, run["run_id"], leaf_runner=runner)
+    assert finished["status"] == "completed", finished["stop_reason"]
+    assert dispatched == {
+        leaf["path"]: ("readonly-tools", workspace) if leaf["path"] == path else ("text-only", None)
+        for leaf in run["leaves"]
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backend")
+def test_mixed_leaf_modes_verify_original_producer_evidence(tmp_path, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    workflow = _install_mixed_skill_attachment_workflow(state, tmp_path / "bundles", "mode-review")
+    monkeypatch.setattr(agent_runs.task_mcp, "check_available", lambda: None)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_stub_cli(bin_dir, "codex", """
+import json, pathlib, sys
+sys.stdin.read()
+result = {"summary": "Checked", "decision": "approve", "artifacts": {"response": "Original producer evidence"}}
+output = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+output.write_text(json.dumps(result), encoding="utf-8")
+print(json.dumps({"type": "turn.completed"}))
+""")
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    run = engine.start_run(state, raw_config={
+        "project": "demo-proj", "workflow": workflow, "goal": "Review the original evidence",
+        "mode": "task-mcp", "human_gates": ["root/clean"], "auto_accept": True,
+        "routing": {"node_overrides": {"root/attached": {"mode": "text-only"}}},
+    })
+    assert run["status"] == "awaiting_decision", run["stop_reason"]
+    warnings = [d for d in run["admission"]["diagnostics"] if d["code"] == "text_only_unreadable_skill_attachments"]
+    assert [d["leaf"] for d in warnings] == ["root/attached"]
+    producer = run["node_states"]["root/attached"]
+    observed = agent_runs.inspect_run(state, "demo-proj", producer["last_run_id"])
+    assert observed["run"]["policy"]["mode"] == "text-only"
+
+    def consume(request):
+        assert request["mode"] == "task-mcp"
+        assert producer["output_sha256"] in request["task_text"]
+        assert "Original producer evidence" in request["task_text"]
+        return {"status": "succeeded", "result": {"summary": "Reviewed", "verdict": "approve"}}
+
+    finished = engine.decide_run(state, run["run_id"], "approve", engine.DecisionOptions(leaf_runner=consume))
+    assert finished["status"] == "completed", finished["stop_reason"]

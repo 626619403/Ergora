@@ -13,6 +13,8 @@ from typing import Any
 import yaml
 
 from ergora.configuration import catalog
+from ergora.configuration import validation as contracts
+from ergora.configuration.document_yaml import load_document_yaml
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -118,12 +120,18 @@ _ROUTING_KEYS = frozenset({
     "routing_profile",
     "use_project_bindings",
     "codex_config",
+    "backend_configs",
+    "node_overrides",
     "review_backend",
     "review_model",
     "review_effort",
     "allow_provider_switch",
     "backend_reason",
 })
+_BACKEND_CONFIG_KEYS = frozenset({"codex"})
+_NODE_OVERRIDE_KEYS = frozenset({"effort", "mode"})
+_INSTANCE_PATH_SCHEMA = contracts.COMPOSITION_INPUT["properties"]["instance"]
+_INSTANCE_PATH_RE = re.compile(_INSTANCE_PATH_SCHEMA["pattern"])
 _INPUT_KEYS = frozenset({"task_text", "task_file", "context_files", "source_excerpts", "carryover_blockers", "extra"})
 _SOURCE_EXCERPT_KEYS = frozenset({"path", "start_line", "end_line", "source_commit"})
 _CARRYOVER_BLOCKER_KEYS = frozenset({
@@ -137,37 +145,6 @@ _CARRYOVER_BLOCKER_KEYS = frozenset({
     "authority_effect",
 })
 _CHECKPOINT_SPEC_KEYS = frozenset({"mode", "when"})
-
-
-class _UniqueKeySafeLoader(yaml.SafeLoader):
-    """YAML SafeLoader that rejects aliases/anchors, duplicate keys, and non-string keys."""
-
-    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
-        if self.check_event(yaml.AliasEvent) or getattr(self.peek_event(), "anchor", None) is not None:
-            raise ValueError("YAML aliases and anchors are not allowed in Autopilot configs")
-        return super().compose_node(parent, index)
-
-
-def _construct_unique_mapping(
-    loader: _UniqueKeySafeLoader,
-    node: yaml.nodes.MappingNode,
-    deep: bool = False,
-) -> dict[str, Any]:
-    mapping: dict[str, Any] = {}
-    for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        if not isinstance(key, str):
-            raise ValueError(f"Autopilot YAML keys must be strings, got {type(key).__name__}")
-        if key in mapping:
-            raise ValueError(f"Duplicate YAML key in Autopilot config: {key}")
-        mapping[key] = loader.construct_object(value_node, deep=deep)
-    return mapping
-
-
-_UniqueKeySafeLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
-    _construct_unique_mapping,
-)
 
 
 def ensure_safe_dir(path: Path, *, create: bool, label: str = "Autopilot") -> Path:
@@ -222,7 +199,7 @@ def _validate_mapping_children(mapping: dict[Any, Any], path: str, pending: list
     for key, child in mapping.items():
         if not isinstance(key, str):
             raise ValueError(f"{path} keys must be strings")
-        if _looks_like_credential_key(key):
+        if path != "config.routing.node_overrides" and _looks_like_credential_key(key):
             raise ValueError(
                 f"Autopilot configs must not embed secret or credential fields: {path}.{key}"
             )
@@ -396,21 +373,51 @@ def _validate_direct_antigravity_routing(normalized: dict[str, Any]) -> None:
         catalog.validate_antigravity_model_effort(model, review_effort)
 
 
+def _normalize_node_overrides(raw: Any) -> dict[str, dict[str, str]]:
+    label = "routing.node_overrides"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be a mapping")
+    normalized = {}
+    for path, override in raw.items():
+        # The root is a compiled instance too. Admission will reject it as a non-leaf.
+        if path != "root" and (len(path) > _INSTANCE_PATH_SCHEMA["maxLength"] or not _INSTANCE_PATH_RE.fullmatch(path)):
+            raise ValueError(f"Malformed leaf path in {label}: {path!r}")
+        entry = f"{label}[{path!r}]"
+        if not isinstance(override, dict):
+            raise ValueError(f"{entry} must be a mapping")
+        _check_allowed_keys(override, _NODE_OVERRIDE_KEYS, entry)
+        if not override:
+            raise ValueError(f"{entry} must contain at least one of effort or mode")
+        fields = {}
+        for key, allowed in (("effort", VALID_EFFORTS), ("mode", VALID_MODES)):
+            if key in override:
+                value = override[key]
+                if not isinstance(value, str) or value not in allowed:
+                    raise ValueError(f"{entry}.{key} must be one of {sorted(allowed)}")
+                fields[key] = value
+        normalized[path] = fields
+    return normalized
+
+
+def _normalize_backend_configs(raw: Any, codex_alias: str | None) -> dict[str, str]:
+    label = "routing.backend_configs"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be a mapping")
+    _check_allowed_keys(raw, _BACKEND_CONFIG_KEYS, label)
+    normalized = {}
+    for backend, value in raw.items():
+        path = _optional_str(value, f"{label}.{backend}", max_len=1024)
+        if path is None:
+            raise ValueError(f"{label}.{backend} must be a non-empty path string")
+        normalized[backend] = path
+    if codex_alias is not None and "codex" in normalized and normalized["codex"] != codex_alias:
+        raise ValueError("routing.codex_config and routing.backend_configs.codex disagree")
+    return normalized
+
+
 def _normalize_routing(raw: Any) -> dict[str, Any]:
     if raw is None:
-        return {
-            "backend": None,
-            "model": None,
-            "effort": None,
-            "routing_profile": None,
-            "use_project_bindings": False,
-            "codex_config": None,
-            "review_backend": None,
-            "review_model": None,
-            "review_effort": None,
-            "allow_provider_switch": False,
-            "backend_reason": None,
-        }
+        raw = {}
     if not isinstance(raw, dict):
         raise ValueError("Autopilot routing must be a mapping")
     _check_allowed_keys(raw, _ROUTING_KEYS, "routing")
@@ -427,7 +434,10 @@ def _normalize_routing(raw: Any) -> dict[str, Any]:
     backend_reason = _optional_str(raw.get("backend_reason"), "routing.backend_reason", max_len=512)
     if allow_switch and backend_reason is None:
         raise ValueError("routing.allow_provider_switch requires a non-empty routing.backend_reason")
-    normalized = {
+    codex_config = _optional_str(raw.get("codex_config"), "routing.codex_config", max_len=1024)
+    backend_configs = _normalize_backend_configs(raw.get("backend_configs", {}), codex_config)
+    node_overrides = _normalize_node_overrides(raw.get("node_overrides", {}))
+    normalized: dict[str, Any] = {
         "backend": backend,
         "model": _optional_str(raw.get("model"), "routing.model", max_len=128),
         "effort": effort,
@@ -436,14 +446,18 @@ def _normalize_routing(raw: Any) -> dict[str, Any]:
             raw.get("use_project_bindings", False),
             "routing.use_project_bindings",
         ),
-        "codex_config": _optional_str(raw.get("codex_config"), "routing.codex_config", max_len=1024),
+        "codex_config": codex_config,
         "review_backend": review_backend,
         "review_model": _optional_str(raw.get("review_model"), "routing.review_model", max_len=128),
         "review_effort": review_effort,
         "allow_provider_switch": allow_switch,
         "backend_reason": backend_reason,
+        **({"backend_configs": backend_configs} if backend_configs else {}),
+        **({"node_overrides": node_overrides} if node_overrides else {}),
     }
-    _validate_direct_antigravity_routing(normalized)
+    # A leaf effort override can change the model/effort pair checked at admission.
+    if not any("effort" in override for override in node_overrides.values()):
+        _validate_direct_antigravity_routing(normalized)
     return normalized
 
 
@@ -729,10 +743,7 @@ def parse_config_bytes(raw: bytes, suffix: str, *, require_goal: bool = False) -
     ext = suffix.lower()
     text = raw.decode("utf-8-sig")
     if ext in (".yaml", ".yml"):
-        try:
-            loaded = yaml.load(text, Loader=_UniqueKeySafeLoader)  # noqa: S506  # SafeLoader subclass
-        except (yaml.YAMLError, RecursionError) as error:
-            raise ValueError(f"Invalid YAML in Autopilot config: {error}") from error
+        loaded = load_document_yaml(text, "Autopilot config YAML", reject_anchors=True)
     elif ext == ".toml":
         try:
             loaded = tomllib.loads(text)

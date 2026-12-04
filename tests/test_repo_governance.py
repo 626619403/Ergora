@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,6 +110,7 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/configuration/__init__.py",
     "src/ergora/configuration/bindings.py",
     "src/ergora/configuration/catalog.py",
+    "src/ergora/configuration/document_yaml.py",
     "src/ergora/configuration/projects.py",
     "src/ergora/configuration/validation.py",
     "src/ergora/definitions/__init__.py",
@@ -153,6 +155,7 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/runtime/budget_clock.py",
     "src/ergora/runtime/windows_job.py",
     "src/ergora/storage/__init__.py",
+    "src/ergora/storage/urls.py",
     "src/ergora/training/__init__.py",
     "src/ergora/training/execution_protocol.py",
     "src/ergora/training/execution_protocol_impl/__init__.py",
@@ -226,6 +229,7 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/configuration/__init__.py",
     "src/ergora/configuration/bindings.py",
     "src/ergora/configuration/catalog.py",
+    "src/ergora/configuration/document_yaml.py",
     "src/ergora/configuration/projects.py",
     "src/ergora/configuration/registrations.py",
     "src/ergora/configuration/validation.py",
@@ -308,6 +312,7 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/storage/assets.py",
     "src/ergora/storage/git.py",
     "src/ergora/storage/state.py",
+    "src/ergora/storage/urls.py",
     "src/ergora/training/__init__.py",
     "src/ergora/training/application.py",
     "src/ergora/training/configuration.py",
@@ -419,6 +424,7 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/configuration/__init__.py",
     "src/ergora/configuration/bindings.py",
     "src/ergora/configuration/catalog.py",
+    "src/ergora/configuration/document_yaml.py",
     "src/ergora/configuration/projects.py",
     "src/ergora/configuration/validation.py",
     "src/ergora/configuration/verification.py",
@@ -499,6 +505,7 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/storage/assets.py",
     "src/ergora/storage/git.py",
     "src/ergora/storage/state.py",
+    "src/ergora/storage/urls.py",
     "src/ergora/training/__init__.py",
     "src/ergora/training/application.py",
     "src/ergora/training/configuration.py",
@@ -980,69 +987,137 @@ def _iter_scan_files(root: Path) -> list[Path]:
     return sorted(p for p in root.rglob("*") if p.is_file())
 
 
+_NEUTRAL_HOME_NAMES = ('USER', 'user', 'alice', 'bob', 'operator', 'execution', 'runner', 'example')
+_HOME_NAMES = '|'.join(_NEUTRAL_HOME_NAMES)
+_UNIX_HOME = r'(?<![A-Za-z0-9_-])/(?:home|Users|root)/' + rf'(?!(?:{_HOME_NAMES})/)[\w.-]+/'
+_WINDOWS_SEPARATOR = r'\\+'
+_WINDOWS_HOME = (
+    r'(?:[A-Za-z]:|\\{2,}[^\\/\s]+)' + _WINDOWS_SEPARATOR + r'(?i:Users)' + _WINDOWS_SEPARATOR
+    + rf'(?!(?:{_HOME_NAMES}){_WINDOWS_SEPARATOR})[^\\/<>:"|?*\r\n]+' + _WINDOWS_SEPARATOR
+)
+_PUBLIC_HYGIENE_RULES = {
+    'internal-tracking-id': re.compile(r'\b(?:W(?:[6-9]|[1-9]\d+)-[DPCE]\d+|P[12]-D\d+)\b'),
+    'unix-personal-home': re.compile(_UNIX_HOME),
+    'windows-personal-home': re.compile(_WINDOWS_HOME),
+}
+
+
+def _scan_locations(path: Path, rel: str):
+    yield f"{rel} [path]", rel
+    if path.suffix.lower() == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            for entry in archive.infolist():
+                member = entry.filename
+                yield f"{rel}!{member} [path]", member
+                try:
+                    yield f"{rel}!{member}", archive.read(entry).decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+    else:
+        try:
+            yield rel, path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return
+
+
 def _scan_tree_for_patterns(
     root: Path,
-    patterns: Sequence[re.Pattern[str]],
+    patterns: dict[str, re.Pattern[str]],
     *,
     skip_rel_prefixes: tuple[str, ...] = (),
+    rule_ids_only: bool = False,
 ) -> list[str]:
-    """Scan UTF-8 files, relative paths, and nested ZIP archives under root against compiled regex patterns."""
-    hits: list[str] = []
+    """Scan UTF-8 content, relative paths, and archive members with the same rules."""
+    hits = []
     for path in _iter_scan_files(root):
         rel = path.relative_to(root).as_posix()
         if rel.startswith((".git/", ".venv", "__pycache__/", *skip_rel_prefixes)):
             continue
-        for pat in patterns:
-            if pat.search(rel):
-                hits.append(f"{rel} [path] ({pat.pattern})")
-        if path.suffix.lower() == ".zip":
-            with zipfile.ZipFile(path) as archive:
-                for member in archive.namelist():
-                    for pat in patterns:
-                        if pat.search(member):
-                            hits.append(f"{rel}!{member} [path] ({pat.pattern})")
-                    try:
-                        text = archive.read(member).decode("utf-8")
-                    except UnicodeDecodeError:
-                        continue
-                    for pat in patterns:
-                        if pat.search(text):
-                            hits.append(f"{rel}!{member} ({pat.pattern})")
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        for pat in patterns:
-            if pat.search(text):
-                hits.append(f"{rel} ({pat.pattern})")
-    return hits
+        for location, value in _scan_locations(path, rel):
+            for rule_id, pattern in patterns.items():
+                if pattern.search(value):
+                    hits.append(rule_id if rule_ids_only else f"{location} ({rule_id})")
+    return sorted(set(hits)) if rule_ids_only else hits
 
 
-def test_repository_hygiene_and_external_confidentiality_gate(tmp_path: Path):
-    # 1. Synthetic self-test verifying recursive plain-file, path-name, and nested-ZIP scanning.
+def _confidential_rules(path: Path) -> dict[str, re.Pattern[str]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        pytest.fail("External confidentiality rule file is unreadable", pytrace=False)
+    rules = {}
+    for number, line in enumerate(lines, start=1):
+        expression = line.strip()
+        if expression and not expression.startswith("#"):
+            rule_id = f"external-line-{number}"
+            try:
+                rules[rule_id] = re.compile(expression, re.IGNORECASE)
+            except re.error:
+                pytest.fail(f"Invalid confidentiality rule: {rule_id}", pytrace=False)
+    if not rules:
+        pytest.fail("External confidentiality rule file must define at least one regex", pytrace=False)
+    return rules
+
+
+def test_hygiene_scanner_checks_content_and_paths_without_disclosing_confidential_rules(tmp_path: Path):
     probe = tmp_path / "probe"
     probe.mkdir()
-    (probe / "plain.txt").write_text("prefix SYNTHETIC-FORBIDDEN-TOKEN-42 suffix\n", encoding="utf-8")
-    (probe / "SYNTHETIC-FORBIDDEN-TOKEN-42.md").write_text("clean content\n", encoding="utf-8")
+    sentinel = "SYNTHETIC-FORBIDDEN-TOKEN-42"
+    (probe / "plain.txt").write_text(f"prefix {sentinel} suffix\n", encoding="utf-8")
+    (probe / f"{sentinel}.md").write_text("clean content\n", encoding="utf-8")
     with zipfile.ZipFile(probe / "nested.zip", "w") as archive:
-        archive.writestr("inner/doc.md", "hidden SYNTHETIC-FORBIDDEN-TOKEN-42 entry\n")
-        archive.writestr("inner/SYNTHETIC-FORBIDDEN-TOKEN-42.txt", "clean inner content\n")
-    sentinel = [re.compile(r"SYNTHETIC-FORBIDDEN-TOKEN-42")]
-    probe_hits = _scan_tree_for_patterns(probe, sentinel)
-    assert len(probe_hits) == 4
-    assert any("nested.zip!inner/doc.md" in item for item in probe_hits)
-    assert any("SYNTHETIC-FORBIDDEN-TOKEN-42.md [path]" in item for item in probe_hits)
-    assert any("nested.zip!inner/SYNTHETIC-FORBIDDEN-TOKEN-42.txt [path]" in item for item in probe_hits)
+        archive.writestr("inner/doc.md", f"hidden {sentinel} entry\n")
+        archive.writestr(f"inner/{sentinel}.txt", "clean inner content\n")
+    rules = tmp_path / "private-rules.txt"
+    rules.write_text(f"# test rule\n{sentinel.lower()}\n", encoding="utf-8")
+    patterns = _confidential_rules(rules)
+    assert set(_scan_tree_for_patterns(probe, patterns)) == {
+        "nested.zip!inner/doc.md (external-line-2)", f"nested.zip!inner/{sentinel}.txt [path] (external-line-2)",
+        "plain.txt (external-line-2)", f"{sentinel}.md [path] (external-line-2)",
+    }
+    assert _scan_tree_for_patterns(probe, patterns, rule_ids_only=True) == ["external-line-2"]
+    rules.write_text(f"{sentinel}[", encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception, match=r"^Invalid confidentiality rule: external-line-1$"):
+        _confidential_rules(rules)
 
-    # 2. Public generic hygiene invariants (no personal/host paths or >1 MiB HTML blobs in tracked files).
-    public_forbidden = [
-        re.compile(r"(?<![A-Za-z0-9_-])(?:/home|/Users|/root)/(?!USER\b|user\b)[A-Za-z0-9._-]+/"),
-    ]
+
+@pytest.mark.parametrize(("name", "forbidden"), [
+    ("synthetic-person", True), ("synthetic user", True), ("user.name", True),
+    *[(name, False) for name in _NEUTRAL_HOME_NAMES],
+])
+def test_hygiene_personal_home_rules(name, forbidden):
+    for volume in ("C:", "z:", r"\\example-host"):
+        for separator in ("\\", "\\\\"):
+            path = separator.join((volume, "Users", name, "private.txt"))
+            assert bool(_PUBLIC_HYGIENE_RULES["windows-personal-home"].search(path)) == forbidden
+    if " " not in name:
+        for directory in ("home", "Users", "root"):
+            path = "/".join(("", directory, name, "private.txt"))
+            assert bool(_PUBLIC_HYGIENE_RULES["unix-personal-home"].search(path)) == forbidden
+
+
+@pytest.mark.parametrize(("prefix", "suffix", "forbidden"), [
+    ("W6", "D1", True), ("W9", "P20", True), ("W10", "C2", True), ("W123", "E99", True),
+    ("W5", "D1", False), ("W06", "D1", False), ("W12", "G20", False), ("W11", "D20a", False),
+    ("AW12", "E3", False),
+])
+def test_hygiene_tracking_id_rule(prefix, suffix, forbidden):
+    value = "-".join((prefix, suffix))
+    assert bool(_PUBLIC_HYGIENE_RULES["internal-tracking-id"].search(value)) == forbidden
+
+
+def test_repository_hygiene_and_external_confidentiality_gate():
+    patterns_env = os.environ.get("ERGORA_CONFIDENTIAL_PATTERNS_FILE", "").strip()
+    if patterns_env:
+        external_patterns = _confidential_rules(Path(patterns_env))
+        confidential_hits = _scan_tree_for_patterns(
+            ROOT, external_patterns, skip_rel_prefixes=(".ergora/",), rule_ids_only=True,
+        )
+        if confidential_hits:
+            pytest.fail(f"Confidential pattern leak(s) detected: {', '.join(confidential_hits)}", pytrace=False)
+
     hygiene_hits = _scan_tree_for_patterns(
-        ROOT,
-        public_forbidden,
-        skip_rel_prefixes=("tests/test_repo_governance.py", ".ergora/"),
+        ROOT, _PUBLIC_HYGIENE_RULES, skip_rel_prefixes=(".ergora/",), rule_ids_only=bool(patterns_env),
     )
     assert not hygiene_hits, f"Repository public hygiene gate failed: {hygiene_hits[:10]}"
 
@@ -1054,24 +1129,6 @@ def test_repository_hygiene_and_external_confidentiality_gate(tmp_path: Path):
         and p.stat().st_size > 1_048_576
     ]
     assert not oversized_html, f"Oversized (>1 MiB) committed HTML archive(s) under docs/: {oversized_html}"
-
-    # 3. Optional external confidentiality pattern file (kept outside the public repository).
-    patterns_env = os.environ.get("ERGORA_CONFIDENTIAL_PATTERNS_FILE", "").strip()
-    if patterns_env:
-        patterns_path = Path(patterns_env)
-        assert patterns_path.is_file(), f"ERGORA_CONFIDENTIAL_PATTERNS_FILE does not exist: {patterns_path}"
-        external_patterns = [
-            re.compile(line.strip(), re.IGNORECASE)
-            for line in patterns_path.read_text(encoding="utf-8").splitlines()
-            if line.strip() and not line.strip().startswith("#")
-        ]
-        assert external_patterns, "External confidentiality pattern file must define at least one regex"
-        confidential_hits = _scan_tree_for_patterns(
-            ROOT,
-            external_patterns,
-            skip_rel_prefixes=(".ergora/",),
-        )
-        assert not confidential_hits, f"Confidential pattern leak(s) detected: {confidential_hits[:10]}"
 
 
 _DOC_CJK_RE = re.compile(r"[\u4e00-\u9fff]")

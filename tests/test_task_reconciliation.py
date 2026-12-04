@@ -28,7 +28,7 @@ from fixtures.task_runtime_support import (
 
 import ergora.configuration.projects as projects
 import ergora.development.application as tasks
-from ergora.storage.state import State
+from ergora.storage.state import State, file_lock
 
 pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Formal task operations use Linux/WSL2')
 
@@ -323,7 +323,7 @@ def test_original_local_ingress_record_cannot_be_substituted(cleanup, field, val
     assert snapshot(cleanup) == before and lease(cleanup)[1] == 1
 
 
-def test_slow_remote_phase_releases_the_control_database_but_keeps_the_task_lock(cleanup, monkeypatch):
+def test_remote_reconciliation_leaves_the_task_lock_available(cleanup, monkeypatch):
     projects.create(cleanup[0], 'other-project', Path(cleanup[1]['repo']))
     monkeypatch.setenv('ERGORA_TEST_EXTERNAL_SCENARIO', 'slow-connect')
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -333,10 +333,34 @@ def test_slow_remote_phase_releases_the_control_database_but_keeps_the_task_lock
             assert time.monotonic() < deadline
             time.sleep(.05)
         assert projects.bind(cleanup[0], 'other-project', 'memory', {'tool': 'sqlite'}, 1)['revision'] == 2
-        with pytest.raises(ValueError, match='lock|progress|temporarily unavailable'):
-            reconcile(cleanup)
-        assert status(cleanup)['status'] == 'prepared' and not pending.done()
+        with file_lock(_root(cleanup) / 'ergora/task-creations/new-task.lock', blocking=False):
+            assert not pending.done()
+        assert reconcile(cleanup)['status'] == 'prepared'
+        assert not pending.done()
         assert pending.result(timeout=20)['status'] == 'reconciled'
+
+
+def test_peer_cleanup_receipt_supersedes_an_earlier_incomplete_poll(cleanup, monkeypatch):
+    service = _root(cleanup) / 'sdk-fixture'
+    receipt = paths(cleanup, 'receipts')[0]
+    original = receipt.read_bytes()
+    receipt.unlink()
+    monkeypatch.setenv('ERGORA_TEST_RECONCILIATION_SCENARIO', 'parked-missing-receipt')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(reconcile, cleanup)
+        try:
+            deadline = time.monotonic() + 15
+            while not (service / 'poll-held').exists():
+                assert not first.done() and time.monotonic() < deadline
+                time.sleep(.02)
+            receipt.write_bytes(original)
+            monkeypatch.delenv('ERGORA_TEST_RECONCILIATION_SCENARIO')
+            peer = resume(cleanup)
+            assert peer['status'] == 'reconciled' and not first.done()
+        finally:
+            (service / 'release-poll').touch()
+        assert first.result(timeout=15) == peer
+    assert _calls(cleanup).count('reconciliation-release') == 1 and lease(cleanup)[1] == 0
 
 
 def test_timeout_preserves_the_original_intent_for_explicit_resume(cleanup, monkeypatch):

@@ -12,7 +12,7 @@ from fixtures.development_support import _calls, _files, _replace_native_main, _
 
 import ergora.configuration.projects as projects
 import ergora.development.application as tasks
-from ergora.storage.state import State
+from ergora.storage.state import State, file_lock
 
 pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Formal task operations use Linux/WSL2')
 
@@ -212,11 +212,11 @@ def test_remote_wait_leaves_other_project_writes_available_and_busy_task_prepare
             time.sleep(.05)
         assert projects.bind(state,'other-project','memory',{'tool':'sqlite'},1)['revision']==2
         assert not pending.done(), 'A different project write waited for remote completion'
-        with pytest.raises(ValueError,match='temporarily unavailable|locked|would block'):
-            approve(approval_task,'owner-two')
+        with file_lock(_root(approval_task) / 'ergora/task-creations/new-task.lock', blocking=False):
+            assert not pending.done()
+        assert approve(approval_task)['status'] == 'prepared'
         assert projects.bind(state,'other-project','memory',{'tool':'sqlite'},2)['revision']==3
         assert pending.result(timeout=15)['status']=='requested'
-    assert status(approval_task,'owner-two')['status']=='not_recorded'
     assert _calls(approval_task).count('approval-signal')==1
 
 

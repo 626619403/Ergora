@@ -21,7 +21,7 @@ from ergora.autopilot._types import (
     RUN_ID_RE,
     EventCallback,
 )
-from ergora.storage.assets import canonical_json_bytes, is_link, parse_json
+from ergora.storage.assets import canonical_json_bytes, fsync_directory, is_link, parse_json
 from ergora.storage.state import State, file_lock, now
 
 _TAIL_SCAN_BYTES = MAX_EVENT_LINE_BYTES + 4096
@@ -40,11 +40,11 @@ def _events_lock_path(run_dir: Path) -> Path:
     return run_dir / ".events.lock"
 
 
-def _open_event_file_readonly(path: Path) -> int:
+def _open_event_file(path: Path, *, writable: bool = False) -> int:
     if is_link(path):
         raise ValueError("Refusing symlink Autopilot event log")
     flags = (
-        os.O_RDONLY
+        (os.O_RDWR if writable else os.O_RDONLY)
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_BINARY", 0)
@@ -65,8 +65,8 @@ def _open_event_file_readonly(path: Path) -> int:
 
 
 @contextmanager
-def _open_event_stream(path: Path) -> Iterator[BinaryIO]:
-    fd = _open_event_file_readonly(path)
+def _open_event_stream(path: Path, *, writable: bool = False) -> Iterator[BinaryIO]:
+    fd = _open_event_file(path, writable=writable)
     try:
         with os.fdopen(fd, "rb", closefd=False) as stream:
             yield stream
@@ -150,7 +150,7 @@ def _extract_seq_from_tail(tail: bytes, *, offset: int) -> int:
 def _peek_last_seq(path: Path) -> int:
     if not path.exists() and not path.is_symlink():
         return 0
-    fd = _open_event_file_readonly(path)
+    fd = _open_event_file(path)
     try:
         size = os.fstat(fd).st_size
         if size <= 0:
@@ -237,16 +237,34 @@ def _encode_bounded_event(entry: dict[str, Any]) -> tuple[dict[str, Any], bytes]
     return minimal, canonical_json_bytes(minimal) + b"\n"
 
 
+def _existing_decision_event(path: Path, run_id: str, key: tuple[str, int]) -> dict[str, Any] | None:
+    decision_id, slot = key
+    if not path.exists() and not path.is_symlink():
+        return None
+    with _open_event_stream(path, writable=True) as stream:
+        for row in _stream_events(stream):
+            if (row.get("run_id") == run_id and row.get("decision_id") == decision_id
+                    and type(row.get("event_slot")) is int and row["event_slot"] == slot):
+                os.fsync(stream.fileno())
+                return row
+    return None
+
+
 def append_event(
     run_dir: Path,
     event_type: str,
     details: dict[str, Any],
     *,
     on_event: EventCallback | None = None,
+    decision_slot: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
     """Append one sequenced structured event atomically under .events.lock."""
     path = _events_path(run_dir)
     with file_lock(_events_lock_path(run_dir)):
+        if decision_slot is not None:
+            existing = _existing_decision_event(path, run_dir.name, decision_slot)
+            if existing is not None:
+                return existing
         next_seq = _peek_last_seq(path) + 1
         entry: dict[str, Any] = {
             "seq": next_seq,
@@ -256,8 +274,12 @@ def append_event(
         }
         if RUN_ID_RE.fullmatch(run_dir.name) is not None:
             entry["run_id"] = run_dir.name
+        if decision_slot is not None:
+            entry["decision_id"], entry["event_slot"] = decision_slot
         bounded_entry, line = _encode_bounded_event(entry)
         _write_event_line(path, line)
+        if decision_slot is not None:
+            fsync_directory(run_dir)
     if on_event is not None:
         with suppress(Exception):
             on_event(bounded_entry)
@@ -268,14 +290,18 @@ def _iter_events(path: Path) -> Iterator[dict[str, Any]]:
     if not path.exists() and not path.is_symlink():
         return
     with _open_event_stream(path) as stream:
-        line_num = 0
-        for raw_line in _iter_bounded_lines(stream):
-            if raw_line is not None and not raw_line.strip():
-                continue
-            line_num += 1
-            parsed = _parse_event_line(raw_line, line_num)
-            if parsed is not None:
-                yield parsed
+        yield from _stream_events(stream)
+
+
+def _stream_events(stream: BinaryIO) -> Iterator[dict[str, Any]]:
+    line_num = 0
+    for raw_line in _iter_bounded_lines(stream):
+        if raw_line is not None and not raw_line.strip():
+            continue
+        line_num += 1
+        parsed = _parse_event_line(raw_line, line_num)
+        if parsed is not None:
+            yield parsed
 
 
 def _validate_read_bounds(after_seq: int, limit: int) -> None:
@@ -392,7 +418,7 @@ def _event_extra_fields(event_type: str, details: dict[str, Any]) -> list[str]:
     if details.get("elapsed_seconds") is not None:
         parts.append(f"elapsed={details['elapsed_seconds']}s")
     if details.get("decision_id"):
-        parts.append(f"decision={_sanitize_inline_text(details['decision_id'], max_len=16)[:8]}")
+        parts.append(f"decision={_sanitize_inline_text(details['decision_id'], max_len=16)}")
     if details.get("reason") and event_type in ("run_stopped", "stop_requested", "run_aborted"):
         parts.append(f"reason={_sanitize_inline_text(details['reason'], max_len=80)}")
     return parts

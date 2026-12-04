@@ -29,7 +29,7 @@ _VALID_AGY_RULE_RE = re.compile(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Antigravity restricted modes require Linux or WSL2")
-@pytest.mark.parametrize("mode", ["text-only", "readonly-tools"])
+@pytest.mark.parametrize("mode", ["text-only", "readonly-tools", "task-mcp"])
 @pytest.mark.parametrize("size", [24, 190_000, 190_001])
 def test_antigravity_restricted_command_checks_complete_utf8_prompt_before_setup(tmp_path, monkeypatch, mode, size):
     cwd = tmp_path / "cwd"
@@ -46,7 +46,7 @@ def test_antigravity_restricted_command_checks_complete_utf8_prompt_before_setup
         readonly_calls.append(request)
         return argv, ""
 
-    monkeypatch.setattr(antigravity.AntigravityBackend, "_prepare_readonly_tools", prepare_readonly)
+    monkeypatch.setattr(antigravity.AntigravityBackend, "_prepare_isolated_tools", prepare_readonly)
     if size > 190_000:
         with pytest.raises(ValueError, match="190,001 UTF-8 bytes.*190,000.*agy 1.5.22.*reprepare"):
             adapter.command(request)
@@ -55,7 +55,7 @@ def test_antigravity_restricted_command_checks_complete_utf8_prompt_before_setup
         _, stdin = adapter.command(request)
         content = json.loads(stdin)["message"]["content"]
         assert content.partition("\n\n")[2].encode("utf-8") == prompt.encode("utf-8")
-        assert readonly_calls == ([request] if mode == "readonly-tools" else [])
+        assert readonly_calls == ([] if mode == "text-only" else [request])
 
 
 def test_antigravity_effort_gate_uses_catalog_ssot_and_rejects_invalid_values(tmp_path):
@@ -509,7 +509,7 @@ def test_cli_prompt_and_task_reject_inline_text_missing_and_directory_cleanly(tm
 
 
 def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp_path, monkeypatch):
-    assert agent_backends.supported_modes("antigravity-cli") == ("native", "text-only", "readonly-tools")
+    assert agent_backends.supports_mode("antigravity-cli", "readonly-tools")
     fake_home = tmp_path / "fake-home"
     host_local_bin = fake_home / ".local" / "bin"
     host_local_share = fake_home / ".local" / "share" / "ergora"
@@ -755,13 +755,14 @@ def test_antigravity_readonly_tools_contract_settings_and_fail_closed_guards(tmp
     assert list(proto_fifo.iterdir()) == []
 
 
-def test_antigravity_readonly_tools_stream_audit_allows_readonly_and_rejects_disallowed(tmp_path):
+@pytest.mark.parametrize("mode", ["readonly-tools", "task-mcp"])
+def test_antigravity_isolated_stream_audit_allows_readonly_and_rejects_disallowed(tmp_path, mode):
     adapter = agent_backends.for_binding({"tool": "antigravity-cli"})
     ws = tmp_path / "ws"
     ws.mkdir()
     proto = tmp_path / "proto"
     proto.mkdir()
-    req = Invocation("reviewer", "Inspect.", ws, proto, 30, None, mode="readonly-tools")
+    req = Invocation("reviewer", "Inspect.", ws, proto, 30, None, mode=mode)
 
     def write_stream(name: str, events: list[dict]) -> Path:
         out = tmp_path / name
@@ -769,15 +770,17 @@ def test_antigravity_readonly_tools_stream_audit_allows_readonly_and_rejects_dis
         (out / "stdout.txt").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
         return out
 
-    init_ev = {"event": "init", "conversation_id": "cid-1", "init": {"cwd": str(ws)}}
+    init_ev = {"event": "init", "conversation_id": "cid-1", "init": {"cwd": str(ws), "agent": "ergora-task-mcp"}}
     ok_res = {"event": "result", "conversation_id": "cid-1", "result": {"conversation_id": "cid-1", "status": "SUCCESS", "num_turns": 1, "response": "ok"}}
 
     # Valid read-only tool calls pass.
+    allowed = ["read_file"] if mode == "readonly-tools" else ["mcp_ergora_task_list", "mcp_ergora_task_read", "finish"]
     valid_out = write_stream(
         "out-valid",
         [
             init_ev,
-            {"event": "step_update", "conversation_id": "cid-1", "step_update": {"conversation_id": "cid-1", "step_type": "tool", "tool_name": "read_file", "tool_info": {"name": "read_file"}, "state": "DONE"}},
+            *({"event": "step_update", "step_update": {"step_type": "tool", "tool_name": name, "tool_info": {"name": name}}}
+              for name in allowed),
             {"event": "step_update", "conversation_id": "cid-1", "step_update": {"conversation_id": "cid-1", "step_type": "agent_response", "state": "DONE"}},
             ok_res,
         ],
@@ -802,6 +805,11 @@ def test_antigravity_readonly_tools_stream_audit_allows_readonly_and_rejects_dis
         out = write_stream(f"out-{label}", [init_ev, *middle, ok_res])
         with pytest.raises(ValueError, match=pattern):
             adapter.validate_native_completion(out, req)
+    if mode == "task-mcp":
+        for name in ("manage_task", "list_resources", "read_resource", "read_file", "mcp_other_read"):
+            step = {"event": "step_update", "step_update": {"step_type": "tool", "tool_name": name}}
+            with pytest.raises(ValueError, match="disallowed tool"):
+                adapter.validate_native_completion(write_stream(name, [init_ev, step, ok_res]), req)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Antigravity restricted modes require Linux or WSL2")

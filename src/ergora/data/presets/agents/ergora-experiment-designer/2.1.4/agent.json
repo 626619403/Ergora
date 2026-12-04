@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "ergora-experiment-designer",
+  "version": "2.1.4",
+  "description": "Design bounded cross-domain optimization experiments from a fixed workload, baseline and quality contract.",
+  "roles": [
+    "experiment-planner",
+    "planner"
+  ],
+  "specialties": [
+    "experiment-design",
+    "cross-domain-interventions",
+    "quality-contracts",
+    "budgeted-candidate-comparison"
+  ],
+  "backend": {
+    "tool": "antigravity-cli",
+    "model": "gemini-4-neon-xhigh",
+    "effort": "xhigh"
+  },
+  "resources": [
+    {
+      "id": "ergora-experiment-designer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "5e10a1d35aef05ae9f6fce03b911fd84748c204a91ce875919104fe7ffbc4028"
+    },
+    {
+      "id": "ergora-experiment-designer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-experiment-designer",
+      "digest": "27808dc8e8b82bd4925f4b145c0bac5e188e9850c82dc3a8978ca4406d2672d3"
+    }
+  ],
+  "invocation_minimum": {
+    "tool": "antigravity-cli",
+    "model": "gemini-4-neon-xhigh",
+    "effort": "xhigh"
+  }
+}

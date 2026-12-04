@@ -5,10 +5,12 @@ import os
 import sys
 from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
+from uuid import uuid4
 
 from ergora.campaigns.records import identity
 from ergora.operations import services
 from ergora.runtime import processes
+from ergora.storage.assets import read_raw, write_atomic_text
 from ergora.storage.state import file_lock
 
 
@@ -96,6 +98,14 @@ def _admit_start(files, opening, attempt, result, runtime, *, retry_read=False):
         yield
 
 
+def stop_generation(files):
+    """Identify managed shutdowns that can invalidate an in-flight STOP capability query."""
+    try:
+        return read_raw(_service_folder(files) / 'stop-generation', 32)
+    except FileNotFoundError:
+        return None
+
+
 def _stop_requires_worker(files, opening, attempt, result, temporal):
     # Original STOP may be in flight after the operator lost its reply.
     stop_intent, _, _ = files.load_stop(opening, attempt, result)
@@ -138,6 +148,8 @@ def _control(files, folder, binding, opening, attempt, result, action, timeout, 
                 return {'outcome': 'unconfirmed', 'reason': 'campaign_control_busy'}
             if _stop_requires_worker(files, opening, attempt, result, temporal):
                 return {'outcome': 'unconfirmed', 'reason': 'campaign_stop_unresolved'}
+            if folder.is_dir():
+                write_atomic_text(folder / 'stop-generation', uuid4().hex)
         return services.control_campaign_worker(folder, binding, action, timeout=timeout, admit_start=admit_start)
 
 

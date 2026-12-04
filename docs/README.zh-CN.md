@@ -33,6 +33,19 @@
 |提案、执行与按 `evidence_sha256` 人工采用的三权分离|[提案、执行与证据门禁](zh-CN/concepts/proposals-execution-and-gates.md)|
 |两步锁定契约、Goal Mode 诚实边界、原身份恢复与离线备份|[目标模式与故障恢复](zh-CN/concepts/goal-mode-and-recovery.md)|
 
+## 设计原理
+
+从小到大循序渐进地阅读以下六章，彻底理解 Ergora 的分层哲学、接口设计逻辑、代码组织方式与刻意的边界取舍。
+
+|层次|指南|
+|---|---|
+|第一性原理、六层纵深架构，以及为什么刻意拒绝某些看似方便的功能|[设计哲学与第一性原理](zh-CN/design/overview.md)|
+|原子落盘、SHA-256 内容身份、单调时钟、GPU 租约与 Landlock 安全原语|[最底层：存储、标识与安全原语](zh-CN/design/storage-and-identity.md)|
+|不可变 Skill、Agent、嵌套工作流、双向继承与 `CompositionSpec` 静态冻结|[模块化组合：从原语到冻结清单](zh-CN/design/composition-and-definitions.md)|
+|异构逐叶路由、统一只读 MCP 资源协议、KV 前缀缓存与有界持久循环|[执行层、只读协议与持久长循环](zh-CN/design/execution-and-data-plane.md)|
+|权威 Owner Receipts、独立审查门禁、证据交接包与崩溃恢复机制|[权威性、证据链与崩溃恢复](zh-CN/design/authority-evidence-and-handoff.md)|
+|14 子包代码组织、可执行 AST 治理门禁与双环递归自我改进（RSI）观察者|[代码组织、自动治理与递归自我改进](zh-CN/design/interfaces-governance-and-rsi.md)|
+
 ## 运行正式开发任务
 
 参照[模板旅程](zh-CN/development/templates.md)进行治理、大型变更和重构，然后使用相应操作：

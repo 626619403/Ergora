@@ -16,6 +16,7 @@ from ergora.development import plan_methods
 from ergora.development.envelopes import outcome_reference_state, wire_limit
 from ergora.development.runtime.creation import bounded_native_readers
 from ergora.development.runtime.submission import _Submission
+from ergora.native.history import DispatchJournal, DispatchRecorded
 from ergora.storage.state import file_lock
 
 
@@ -149,6 +150,14 @@ class _Inspection:
         except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
             return {'state': 'unverified', 'reason': str(error)[:1500]}
 
+    def fence(self):
+        fence_path = self.adapter.path('fences', self.creation.task_id + '.json')
+        fence = self.creation.optional(fence_path)
+        expected_fence = {'schema_version': 1, 'task_id': self.creation.task_id, 'request_sha256': self.spec['request_sha256']}
+        if fence is not None and self.sha(fence) != self.sha(expected_fence):
+            raise ValueError('External fence conflicts with the original task request')
+        return fence
+
     async def files(self, jobs: dict, *, include_receipts: bool = False, outcome: dict | None = None) -> dict:
         from dev_platform.adapter import identifier
 
@@ -187,11 +196,7 @@ class _Inspection:
                 observation.update(history_event_ids=job['history_event_ids'],
                                    receipt=receipt if observation['receipt_state'] not in ('missing', 'invalid') else None)
             observations.append(observation)
-        fence_path = self.adapter.path('fences', self.creation.task_id + '.json')
-        fence = self.creation.optional(fence_path)
-        expected_fence = {'schema_version': 1, 'task_id': self.creation.task_id, 'request_sha256': self.spec['request_sha256']}
-        if fence is not None and self.sha(fence) != self.sha(expected_fence):
-            raise ValueError('External fence conflicts with the original task request')
+        fence = self.fence()
         # Fence and lease reconciliation depend on original process/terminal evidence.
         # Auditing the owner receipt is a separate read-only observation.
         method = (self._method_approval(jobs, observations, outcome)
@@ -298,14 +303,15 @@ class _Reconciliation:
         self.creation = self.inspection.creation
         self.core, self.sha = self.creation.core, self.creation.sha
         self.claim_path = self.creation.path('tasks/' + self.creation.task_id + '/cli-ingress.json')
-        self.claim = {'tracker': self.inspection.spec['request']['tracker'], 'owner': 'local-cli',
-                      'task_id': self.creation.task_id, 'spec_sha256': self.sha(self.inspection.spec)}
+        self.claim = self.inspection.submission.ingress_claim()
         self.check_claim()
         prefix = 'ergora/task-reconciliations/' + self.creation.task_id
         self.intent_path = self.creation.path(prefix + '.intent.json')
         self.attempt_path = self.creation.path(prefix + '.attempt.json')
         self.evidence_path = self.creation.path(prefix + '.evidence.json')
         self.result_path = self.creation.path(prefix + '.result.json')
+        self.journal = DispatchJournal(self.creation.lock_path, self.load, self.status,
+                                       self.inspection.submission.require_run)
 
     def check_claim(self) -> None:
         if self.sha(self.creation.document(self.claim_path)) != self.sha(self.claim):
@@ -469,42 +475,63 @@ class _Reconciliation:
 
     async def reconcile(self, intent: dict) -> dict:
         with bounded_native_readers(self.creation):
-            return await self._reconcile(intent)
+            try:
+                return await self._reconcile(intent)
+            except DispatchRecorded as peer:
+                return peer.status
 
     async def _reconcile(self, intent: dict) -> dict:
-        from dev_platform.ingress import IngressLeases
-
-        before = await self.inspection.run()
+        with self.journal.prefer_receipt(intent):
+            before = await self.inspection.run()
         if before['unexpected_jobs']:
             raise ValueError('Unexpected external jobs are outside the original run; preserve its task scope')
         attempt = self.checkpoint(intent, before)
         self.creation.check_size(attempt, 1_048_576, 'reconciliation checkpoint')
-        self.core.write(self.attempt_path, attempt)
+        with self.journal.locked(intent) as current:
+            self.check_claim()
+            if current['result_saved'] or (current['attempt_saved'] and self.payload['operation'] == 'dispatch'):
+                return current
+            self.journal.write(self.attempt_path, attempt)
         # Repeating the same immutable fence is safe after a lost response. Its
         # directory-only confirmation is deliberately ignored in favor of b1.
-        await self.inspection.adapter.fence({'task_id': self.creation.task_id,
-                                             'request_sha256': self.inspection.spec['request_sha256']})
-        after = await self.inspection.run()
+        with self.journal.prefer_receipt(intent):
+            await self.inspection.adapter.fence({'task_id': self.creation.task_id,
+                                                 'request_sha256': self.inspection.spec['request_sha256']})
+            after = await self.inspection.run()
         if self.sha(attempt) != self.sha(self.checkpoint(intent, after)):
             raise ValueError('Original history or outcome changed during external reconciliation')
-        if after['external_confirmed'] is not True:
-            if self.evidence_path.exists():
-                raise ValueError('Saved cleanup evidence is no longer confirmed; the lease cannot be released')
-            return {**self.status(intent), 'runtime_status': 'queried', 'external_confirmed': False,
-                    'unresolved_jobs': after['unresolved_jobs'], 'unexpected_jobs': after['unexpected_jobs'],
-                    'instruction': 'Preserve the original intent and obtain trusted terminal receipts before resume-reconcile'}
-        evidence = self.evidence(attempt, after)
-        self.creation.check_size(evidence, 1_048_576, 'reconciliation evidence')
-        self.core.write(self.evidence_path, evidence)
-        self.check_claim()
-        ledger_path = self.creation.path('ingress/leases.sqlite3')
-        if not ledger_path.is_file():
-            raise ValueError('Original ingress ledger is missing; cleanup evidence cannot create ownership')
-        receipt = self.receipt(intent, evidence)
-        with closing(IngressLeases(ledger_path)) as leases:
-            leases.release(**intent['claim'], evidence_digest=receipt['release_evidence_sha256'])
-        self.core.write(self.result_path, receipt)
-        return self.status(intent)
+        return self.finish(intent, attempt, after)
+
+    def finish(self, intent, attempt, after):
+        from dev_platform.ingress import IngressLeases
+
+        with self.journal.locked(intent) as current:
+            if self.sha(self.creation.document(self.attempt_path)) != self.sha(attempt):
+                raise ValueError('Original reconciliation attempt changed during external observation')
+            self.check_claim()
+            if current['result_saved']:
+                if after['external_confirmed']:
+                    self.release_checkpoint(after)
+                return current
+            if after['external_confirmed'] is not True:
+                if self.evidence_path.exists():
+                    raise ValueError('Saved cleanup evidence is no longer confirmed; the lease cannot be released')
+                return {**self.status(intent), 'runtime_status': 'queried', 'external_confirmed': False,
+                        'unresolved_jobs': after['unresolved_jobs'], 'unexpected_jobs': after['unexpected_jobs'],
+                        'instruction': 'Preserve the original intent and obtain trusted terminal receipts before resume-reconcile'}
+            evidence = self.evidence(attempt, after)
+            if self.sha(self.inspection.fence()) != evidence['fence']['sha256']:
+                raise ValueError('Original native fence changed before ingress release')
+            self.creation.check_size(evidence, 1_048_576, 'reconciliation evidence')
+            self.journal.write(self.evidence_path, evidence)
+            ledger_path = self.creation.path('ingress/leases.sqlite3')
+            if not ledger_path.is_file():
+                raise ValueError('Original ingress ledger is missing; cleanup evidence cannot create ownership')
+            receipt = self.receipt(intent, evidence)
+            with closing(IngressLeases(ledger_path)) as leases:
+                leases.release(**intent['claim'], evidence_digest=receipt['release_evidence_sha256'])
+            self.journal.write(self.result_path, receipt)
+            return self.status(intent)
 
     async def run(self) -> dict:
         with bounded_native_readers(self.creation):
@@ -521,7 +548,7 @@ class _Reconciliation:
                 if intent is not None:
                     return {'created': False, 'reconciliation': self.status(intent)}
                 intent = self.record(self.creation.project['revision'])
-                self.core.write(self.intent_path, intent)
+                self.journal.write(self.intent_path, intent)
                 return {'created': True, 'reconciliation': self.status(intent)}
             if intent is None or self.payload['intent_sha256'] != self.sha(intent):
                 raise ValueError('Reconciliation recovery requires the exact original intent digest')
@@ -530,7 +557,7 @@ class _Reconciliation:
                 return status
             if operation not in ('dispatch', 'resume'):
                 raise ValueError('Unsupported task reconciliation operation')
-            return await self.reconcile(intent)
+        return await self.reconcile(intent)
 
 
 def _amendment_origin(submission) -> dict:

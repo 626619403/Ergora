@@ -44,7 +44,7 @@ Output and exit-code rules:
 | `ergora ops state backup` | Create an offline checked backup of `$ERGORA_HOME` | `--offline` |
 | `ergora ops state verify-backup` | Check an offline backup directory digest and structure | Backup path |
 | `ergora ops state restore` | Restore a checked backup into an empty original `$ERGORA_HOME` | `--offline` |
-| `ergora ops state recovery-scope` | Inspect recovery scope for a formal task | `--task`, `--expected` |
+| `ergora ops state recovery-scope` | Inspect recovery scope for a Development Task | `--task`, `--expected` |
 | `ergora ops services` | Inspect and manage local control-plane and reference services | Subcommand `--help` |
 
 Read [Backup and recovery](../operations/backup-recovery.md) and [Diagnose and manage services](../operations/services.md) for operational details.
@@ -78,7 +78,7 @@ Read [Interactive TUI, Console Shortcuts, and Themes](../operations/tui-and-them
 | `ergora project issue show` | Read one GitHub or GitLab issue as read-only context | Project ID, issue number |
 | `ergora project issue capture` | Save one immutable content-addressed issue snapshot | `--revision` |
 | `ergora project issue snapshots` / `snapshot` | List saved snapshots or read one snapshot by SHA-256 | `--limit`, `--after` |
-| `ergora project issue link-task` / `links` | Explicitly bind a saved issue snapshot to a formal task | `--creation-sha256`, `--revision`, `--reason` |
+| `ergora project issue link-task` / `links` | Explicitly bind a saved issue snapshot to a Development Task | `--creation-sha256`, `--revision`, `--reason` |
 
 Read [Register a project](../projects/registration.md) and [Project issues](../projects/issues.md).
 
@@ -87,10 +87,14 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 | Command | Purpose | Key Flags |
 |---|---|---|
 | `ergora workflow autopilot` | Run config-driven profiles, pluggable `auto`/`human` checkpoints, and Supervisor chat | `profile`, `start`, `advance`, `status`, `events`, `runs`, `decide`, `stop`, `checkpoint`, `chat`, `handoff` |
+| `ergora workflow autopilot init` | Write starter YAML to stdout or create a new config file | `--workflow PRESET`, `--out FILE` |
+| `ergora workflow agents list` | List stored Agent definitions | `--role`, `--specialty` |
 | `ergora workflow templates list` | List bundled templates (`repository-governance`, `large-change`, `training-optimization`) | — |
 | `ergora workflow templates copy` | Copy one template bundle and `agent-contract.json` into a target directory | Template ID, target path |
 | `ergora workflow templates agents` | Inspect role capability requirements for a template | Template ID |
 | `ergora workflow presets` | List bundled composition presets | — |
+| `ergora workflow lock` | Write the exact package digests and grant for a bundled preset or installed workflow | `--preset PRESET` or `ID VERSION --grant FILE`, `-o LOCKFILE` |
+| `ergora workflow sync` | Verify a lock and install its missing packages offline | `LOCKFILE`, `--source MANIFEST_DIR_OR_ZIP`, `--check` to verify without installing |
 | `ergora workflow install-preset` | Import a preset workflow and its versioned specialist agents | Preset ID |
 | `ergora workflow list` / `show` | List or inspect stored workflow composition definitions | `--material` |
 | `ergora workflow preview` | Resolve graph expansion and permissions under a grant (`preview_sha256`) | `--grant`, `--admission` |
@@ -103,20 +107,22 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 | `ergora run graph leaf` | Inspect original input, prompt, and result receipts for one run ID | `--max-result-bytes` |
 | `ergora workflow revise` / `plan-revisions` | Revise versioned definitions and inspect downstream impact | `--base-digest`, `--document`, `--check`, `--impact` |
 
+Autopilot `start`, `advance`, `status`, and `decide` default to JSON. Use `--compact` in JSON mode to omit large inline text, or `--format human` for a summary. `stop` and the `handoff` subcommands also accept `--format json` or `--format human`. `chat` defaults to human output and accepts `--format json` for a structured reply.
+
 Read [Getting Started](../getting-started.md) and [Single-leaf calls](../definitions/workflows/leaf-calls.md).
 
-## 6. Formal Tasks, Agents, Training, and Campaigns
+## 6. Development Tasks, Agents, Training, and Campaigns
 
 | Command Group | Primary Commands | Purpose |
 |---|---|---|
 | `ergora run development` | `prepare`, `preview`, `create`, `creation`, `start`, `status`, `approve`, `cancel`, `export` | Preview, create, run, and recover formal six-stage development tasks |
-| `ergora run agent` | `definition`, `run`, `sessions`, `session`, `continue`, `stop`, `runs`, `output` | Manage specialist Agent definitions and invoke registered backends (`--prompt FILE`) |
+| `ergora run agent` | `run`, `sessions`, `session`, `continuation-receipt`, `continue`, `stop`, `runs`, `output` | Invoke registered backends (`--prompt FILE`) and inspect Agent runs and sessions |
 | `ergora run training` | `baseline-preview`, `init-baseline`, `runner-preview`, `register-runner`, `prepare`, `start`, `execute`, `cancel`, `stop-status` | Manage versioned baselines, trusted runners, paired experiments, and finite controllers |
 | `ergora tools native forgekernel` | `plan`, `prepare`, `list`, `run`, `status` | Run bounded native kernel campaigns (`ForgeKernel`) |
 | `ergora ops gpu-pool` | `inspect`, `request`, `cancel`, `release`, `reconcile`, `close` | Manage explicit local GPU leases with subreaper protection |
 | `ergora run campaign` | `preview`, `create`, `status`, `observe-check`, `record-acceptance`, `publish-acceptance`, `receive-notice`, `rollover`, `stop`, `worker` | Run durable multi-task Temporal campaigns and fixed-check goals |
 
-Read [Training overview](../training/overview.md), [Formal tasks](../development/tasks.md), and [Durable campaigns](../improvement/campaigns.md).
+Read [Training overview](../training/overview.md), [Development Tasks](../development/tasks.md), and [Durable campaigns](../improvement/campaigns.md).
 
 ## 7. Review, Handoff, Memory, Skills, and Research
 

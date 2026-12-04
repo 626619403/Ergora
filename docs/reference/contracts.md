@@ -71,7 +71,7 @@ Each stage in the composition workflow emits a JSON receipt that chains into the
 ```mermaid
 flowchart LR
   P["preview.json (preview_sha256)"] --> M["manifest-receipt.json (digest)"]
-  M --> F["flow-prepare.json (digest, prompt_bytes)"]
+  M --> F["flow-prepare.json (path, digest, request.prompt_bytes)"]
   F --> A["check-input (composition-admission)"]
   A --> R["run-input (id, status)"]
   R --> I["run graph leaf (input, prompt, result)"]
@@ -81,7 +81,7 @@ flowchart LR
 |---|---|---|
 | `ergora workflow preview` | `preview_sha256`, `instances`, `permissions` | Resolved static graph before freezing |
 | `ergora workflow freeze-manifest` | `path`, `digest`, `manifest.execution_authorized` | Immutable manifest pinned to `--preview-sha256` (`execution_authorized: false` for proposal presets) |
-| `ergora workflow prepare-from-manifest` | `digest`, `directory`, `prompt_bytes` | Frozen leaf prompt + inherited Skills + `task.json` bundle |
+| `ergora workflow prepare-from-manifest` | `path`, `digest`, `request.prompt_bytes` | `path` names the prepared directory. It contains the original task bytes in `task.txt` and the compiled prompt in `prompt.txt`. `request.prompt_bytes` gives the compiled prompt size in bytes. |
 | `ergora workflow check-input` | `kind: "composition-admission"`, `role`, `policy.mode`, `formal_execution_authorized` | Static admission verification without calling a model API |
 | `ergora workflow run-input` | `id`, `kind`, `status`, `role`, `model`, `input_digest` | Single leaf invocation receipt (`id` feeds `ergora run graph leaf`) |
 | `ergora run graph leaf` | `run.status`, `input.available`, `prompt.input_compared`, `result.available`, `result.document.artifacts.response` | Complete offline audit record comparing original input, prompt, and structured response |

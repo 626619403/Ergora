@@ -67,6 +67,7 @@ def event_utc(filetime):
 
 @pytest.fixture
 def ci_runner(tmp_path, monkeypatch):
+    monkeypatch.delenv('ERGORA_CI_WHEEL', raising=False)
     source = Path(__file__).resolve().parents[1] / 'scripts/ci/run.py'
     spec = importlib.util.spec_from_file_location('ci_runner_under_test', source)
     runner = importlib.util.module_from_spec(spec)
@@ -827,6 +828,7 @@ def test_first_timeout_and_fatal_excerpts_are_separate_and_escaped_within_bounds
 
 @pytest.fixture
 def raw_ci_runner(tmp_path, monkeypatch):
+    monkeypatch.delenv('ERGORA_CI_WHEEL', raising=False)
     source = Path(__file__).resolve().parents[1] / 'scripts/ci/run.py'
     spec = importlib.util.spec_from_file_location('raw_ci_runner_under_test', source)
     runner = importlib.util.module_from_spec(spec)
@@ -988,3 +990,219 @@ raise SystemExit(7)
     assert_complete_commands(''.join(fragments), [
         '::error title=Native regression::eof partial',
     ])
+
+
+@pytest.fixture
+def ci_modules(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts/ci'))
+    return SimpleNamespace(**{name: importlib.import_module(name)
+                              for name in ('build_wheel', 'pytest_phases', 'qualify')})
+
+
+def test_request_binds_the_wheel_to_the_pytest_installation(ci_modules, tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    import venv
+    import zipfile
+
+    builder = ci_modules.build_wheel
+    wheel = tmp_path / 'ergora-1.0-py3-none-any.whl'
+    metadata = 'ergora-1.0.dist-info'
+    files = {'ergora/__init__.py': b'', 'ergora/model.py': b'value = 1\n',
+             f'{metadata}/METADATA': b'Metadata-Version: 2.1\nName: ergora\nVersion: 1.0\n',
+             f'{metadata}/WHEEL': b'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'}
+    record = []
+    with zipfile.ZipFile(wheel, 'w') as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
+            record.append(f'{name},sha256={digest},{len(data)}')
+        archive.writestr(f'{metadata}/RECORD', '\n'.join([*record, f'{metadata}/RECORD,,', '']))
+    binding = {'git_sha': builder.git_output('rev-parse', 'HEAD'), 'wheel_filename': wheel.name,
+               'wheel_sha256': builder.sha256_file(wheel)}
+    (tmp_path / builder.PROVENANCE).write_text(json.dumps(binding), encoding='utf-8')
+    monkeypatch.setenv('ERGORA_CI_WHEEL', str(wheel))
+    monkeypatch.delenv('PYTHONPATH', raising=False)
+    environment = tmp_path / 'venv'
+    venv.EnvBuilder().create(environment)
+    python = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    purelib = Path(subprocess.check_output([python, '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+                                          text=True).strip())
+    with zipfile.ZipFile(wheel) as archive:
+        archive.extractall(purelib)
+
+    def request(*flags):
+        script = """
+import json, sys
+sys.path.insert(0, sys.argv.pop(1))
+import run
+options = run._parse_options()
+root = options.output.parent
+command, environment = run._test_command(options, root, options.output)
+print(json.dumps(run._request(options, command, root, environment)['candidate']))
+"""
+        return subprocess.run([python, *flags, '-c', script, builder.ROOT / 'scripts/ci', '--output', tmp_path / 'out'],
+                              capture_output=True, text=True, check=False)
+
+    matched = request()
+    assert matched.returncode == 0, matched.stderr
+    assert json.loads(matched.stdout) == binding
+    missing = request('-I', '-S')
+    assert missing.returncode != 0 and 'requires an installed ergora distribution' in missing.stderr
+    direct_url = purelib / metadata / 'direct_url.json'
+    direct_url.write_text(json.dumps({'url': tmp_path.as_uri(), 'dir_info': {'editable': True}}), encoding='utf-8')
+    editable = request()
+    assert editable.returncode != 0 and 'requires a non-editable ergora installation' in editable.stderr
+    direct_url.unlink()
+    shadow = tmp_path / 'ergora.py'
+    shadow.touch()
+    shadowed = request()
+    assert shadowed.returncode != 0 and 'Pytest does not resolve ergora' in shadowed.stderr
+    shadow.unlink()
+    (purelib / 'ergora/model.py').write_bytes(b'value = 2\n')
+    stale = request()
+    assert stale.returncode != 0 and 'differs from the candidate wheel: ergora/model.py' in stale.stderr
+
+
+@pytest.mark.parametrize('different_bytes', [False, True])
+def test_deterministic_build_binds_provenance_and_rejects_mismatch(ci_modules, tmp_path, monkeypatch, different_bytes):
+    import hashlib
+    import zipfile
+
+    builder = ci_modules.build_wheel
+    commit = 'a' * 40
+    built = []
+
+    def fake_build(directory, git_sha, epoch):
+        assert git_sha == commit and epoch == 1700000000
+        directory.mkdir()
+        built.append(directory)
+        wheel = directory / 'example-1.0-py3-none-any.whl'
+        with zipfile.ZipFile(wheel, 'w') as archive:
+            archive.writestr(zipfile.ZipInfo('z.txt'), b'last')
+            first = b'different' if different_bytes and len(built) == 2 else b'first'
+            archive.writestr(zipfile.ZipInfo('a.txt'), first)
+        return wheel
+
+    monkeypatch.setattr(builder, '_build', fake_build)
+    monkeypatch.setattr(builder, 'git_output', lambda *args: commit if args[0] == 'rev-parse' else '1700000000')
+    monkeypatch.setattr(builder, 'version', lambda name: f'{name}-version')
+    monkeypatch.delenv('SOURCE_DATE_EPOCH', raising=False)
+    dist = tmp_path / 'dist'
+    if different_bytes:
+        with pytest.raises(ValueError, match='Independent builds differ'):
+            builder.build_wheel(dist, verify_reproducible=True)
+        assert not dist.exists()
+    else:
+        wheel = builder.build_wheel(dist, verify_reproducible=True)
+        provenance = json.loads((dist / 'wheel-provenance.json').read_text(encoding='utf-8'))
+        assert provenance['git_sha'] == commit and provenance['source_date_epoch'] == 1700000000
+        assert provenance['wheel_filename'] == wheel.name
+        assert provenance['wheel_sha256'] == hashlib.sha256(wheel.read_bytes()).hexdigest()
+        assert provenance['entry_count'] == 2
+        assert provenance['payload'] == [
+            {'path': name, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+            for name, data in [('a.txt', b'first'), ('z.txt', b'last')]
+        ]
+        assert set(provenance['toolchain']) == {'python', 'platform', 'build', 'setuptools', 'wheel'}
+    assert len(built) == 2 and built[0] != built[1]
+
+
+@pytest.mark.parametrize('platform', ['linux', 'win32'])
+def test_shard_selection_is_total_disjoint_and_independent_of_collection_order(ci_modules, tmp_path, platform):
+    module = ci_modules.pytest_phases
+    paths = ['tests/test_application.py', 'upstream/tests/test_contracts.py']
+    if platform == 'linux':
+        paths.append('upstream/tests/test_runtime.py')
+    nodes = [f'{path}::test_example[{index}]' for path in paths for index in range(33)]
+    selections = []
+    for index in range(3):
+        directory = tmp_path / str(index)
+        log = module.PhaseLog(directory, None, tmp_path / 'unused.json')
+        source = list(reversed(nodes)) if index % 2 else nodes
+        items = [SimpleNamespace(nodeid=node) for node in source]
+        deselections = []
+        config = SimpleNamespace(getoption=lambda _, index=index: (3, index),
+                                 hook=SimpleNamespace(pytest_deselected=lambda items, deselections=deselections: deselections.extend(items)))
+        try:
+            log.pytest_collection_modifyitems(config, items)
+        finally:
+            log.stream.close()
+        selection = {item.nodeid for item in items}
+        selections.append(selection)
+        assert len(items) == len(selection)
+        assert {item.nodeid for item in deselections} == set(nodes) - selection
+        rows = [json.loads(line) for line in (directory / 'phases.jsonl').read_text(encoding='utf-8').splitlines()]
+        partition, = [row for row in rows if row['event'] == 'partition']
+        assert partition['shard'] == index and partition['shard_count'] == 3
+        assert partition['shard_counts'][index] == len(items) and sum(partition['shard_counts']) == len(nodes)
+    assert set.union(*selections) == set(nodes)
+    assert sum(map(len, selections)) == len(nodes)
+
+
+def test_smoke_preset_covers_expected_regression_surfaces(ci_modules):
+    nodes = ci_modules.pytest_phases.SMOKE_TESTS
+    assert {node.split('::', 1)[0] for node in nodes} == {
+        'tests/test_windows.py', 'tests/test_state_migrations.py', 'tests/test_repo_governance.py',
+        'tests/test_registrations.py', 'tests/test_autopilot_handoff.py', 'tests/test_composition_invocations.py',
+    }
+    assert 'tests/test_windows.py' in nodes
+
+
+def test_generated_validation_sample_has_stable_ci_node_id(ci_modules):
+    make_id = ci_modules.pytest_phases.pytest_make_parametrize_id
+    assert make_id('a1' * 24, 'valid_token') == make_id('ba' * 24, 'valid_token') == 'generated-token'
+    assert make_id('!' * 32, 'valid_token') is None
+    assert make_id('a1' * 24, 'another_parameter') is None
+
+
+def test_bundle_indexes_present_and_pending_evidence_and_rejects_wheel_drift(ci_modules, tmp_path):
+    import hashlib
+
+    wheel = tmp_path / 'example-1.0-py3-none-any.whl'
+    wheel.write_bytes(b'original wheel bytes')
+    candidate = {'git_sha': 'a' * 40, 'wheel_filename': wheel.name,
+                 'wheel_sha256': hashlib.sha256(wheel.read_bytes()).hexdigest()}
+    provenance = tmp_path / 'wheel-provenance.json'
+    provenance.write_text(json.dumps(candidate), encoding='utf-8')
+    run = tmp_path / 'run'
+    run.mkdir()
+    (run / 'request.json').write_text(json.dumps({'candidate': candidate, 'source_clean': True}), encoding='utf-8')
+    (run / 'result.json').write_text('{"returncode": 0}', encoding='utf-8')
+    module = ci_modules.qualify
+    bundle = module.Bundle(tmp_path, candidate['git_sha'], provenance)
+    assert bundle.add_run(run) == 'pending'
+    bundle.write()
+    index = json.loads((tmp_path / 'qualification-bundle.json').read_text(encoding='utf-8'))
+    assert index['wheel'] == candidate and index['wheel_status'] == 'verified'
+    assert index['artifacts']['run/skip-summary.json'] == {'status': 'pending'}
+    assert index['artifacts']['wheel-provenance.json']['sha256'] == hashlib.sha256(provenance.read_bytes()).hexdigest()
+    for name in ('phases.jsonl', 'junit.xml', 'stdout.txt', 'skip-summary.json'):
+        (run / name).write_bytes(b'observed artifact')
+    assert bundle.add_run(run) == 'passed'
+    wheel.write_bytes(b'different wheel bytes')
+    drifted = module.Bundle(tmp_path, candidate['git_sha'], provenance)
+    assert drifted.record['wheel_status'] == 'unverified'
+    assert drifted.add_run(run) == 'unverified'
+
+
+def test_qualification_coverage_requires_every_node_once(ci_modules, tmp_path):
+    module = ci_modules.qualify
+    baseline, first, second = (tmp_path / name for name in ('baseline', 'first', 'second'))
+    nodes = [f'{name}::test_example' for name in module.REQUIRED_FILES]
+
+    def record(directory, selected):
+        directory.mkdir(exist_ok=True)
+        row = {'event': 'collected', 'nodeids': selected}
+        (directory / 'phases.jsonl').write_text(json.dumps(row) + '\n', encoding='utf-8')
+
+    record(baseline, nodes)
+    record(first, nodes[:2])
+    assert module._coverage(baseline, [first, second])['status'] == 'unverified'
+    record(second, nodes[2:])
+    assert module._coverage(baseline, [first, second])['status'] == 'verified'
+    record(second, nodes[1:2])
+    coverage = module._coverage(baseline, [first, second])
+    assert coverage['status'] == 'failed'
+    assert coverage['overlapping_nodeids'] == nodes[1:2]
+    assert coverage['missing_nodeids'] == nodes[2:]

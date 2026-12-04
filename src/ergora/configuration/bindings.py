@@ -1,71 +1,25 @@
 """Validate project layer bindings using their component and domain contracts."""
 
-import ipaddress
 import re
 from pathlib import Path
-from urllib.parse import SplitResult, urlsplit
 
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.configuration.catalog import CATALOG
+from ergora.storage.urls import parse_http_url
 
 _TRACKER_APIS = {
     "github": "https://api.github.com",
     "gitlab": "https://gitlab.com/api/v4",
 }
-_URL_CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
-_DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-
-
-def _valid_ipv6_netloc(url: SplitResult, host: str) -> bool:
-    _, closed, tail = url.netloc[1:].partition("]")
-    if not closed or (tail and not tail.startswith(":")) or "%" in host:
-        return False
-    try:
-        ipaddress.IPv6Address(host)
-    except ValueError:
-        return False
-    return True
-
-
-def _valid_http_host(url: SplitResult) -> bool:
-    host = url.hostname
-    if not host or len(host) > 253 or not url.netloc.isascii() or url.netloc.endswith(":"):
-        return False
-    if url.netloc.startswith("["):
-        return _valid_ipv6_netloc(url, host)
-    try:
-        ipaddress.IPv4Address(host)
-    except ValueError:
-        labels = host.split(".")
-        return all(_DNS_LABEL_RE.fullmatch(label) is not None for label in labels) and not labels[-1].isdigit()
-    return True
 
 
 def _check_http_url(url_text: str, *, error_message: str, loopback_http_only: bool = False) -> None:
-    if (
-        not isinstance(url_text, str)
-        or not url_text
-        or _URL_CONTROL_OR_SPACE_RE.search(url_text)
-        or "?" in url_text
-        or "#" in url_text
-    ):
-        raise ValueError(error_message)
     try:
-        url = urlsplit(url_text)
-        port = url.port
-    except ValueError as error:
-        raise ValueError(error_message) from error
-    bad_scheme = url.scheme not in ("http", "https")
-    if loopback_http_only and url.scheme == "http" and url.hostname not in ("127.0.0.1", "::1", "localhost"):
-        bad_scheme = True
-    if (
-        bad_scheme
-        or url.username is not None
-        or url.password is not None
-        or port == 0
-        or not _valid_http_host(url)
-    ):
+        url = parse_http_url(url_text)
+    except ValueError:
+        raise ValueError(error_message) from None
+    if loopback_http_only and url.scheme == "http" and not url.is_loopback:
         raise ValueError(error_message)
 
 
@@ -74,14 +28,15 @@ def validate_agent_binding(role: str, binding: dict, *, formal: bool = False) ->
     tool = binding.get("tool")
     if role not in components.CHOICES or tool not in components.CHOICES[role]:
         raise ValueError(f"Agent {tool!r} does not support role {role}; choices: {components.CHOICES.get(role, ())}")
-    contracts.validate(binding, components.COMPONENTS[tool]["configuration"], f"{role} binding")
-    if tool == "antigravity-cli":
-        components.validate_antigravity_model_effort(binding.get("model"), binding.get("effort"))
-    elif tool == "deepseek-harness":
+    # Validate secret-bearing URL input before schema diagnostics can quote it.
+    if tool == "deepseek-harness" and "base_url" in binding:
         _check_http_url(
             binding["base_url"],
             error_message="DeepSeek base_url requires HTTP(S), without credentials, query or fragment",
         )
+    contracts.validate(binding, components.COMPONENTS[tool]["configuration"], f"{role} binding")
+    if tool == "antigravity-cli":
+        components.validate_antigravity_model_effort(binding.get("model"), binding.get("effort"))
     elif tool == "command":
         if "protocol" in binding and not set(components.ROLE_CAPABILITIES[role]) <= set(binding.get("capabilities", [])):
             raise ValueError(f"Command lacks capabilities for {role}: {components.ROLE_CAPABILITIES[role]}")
@@ -107,6 +62,12 @@ def validate_tracker_binding(binding: dict) -> None:
     tool = binding.get("tool")
     if tool not in _TRACKER_APIS:
         raise ValueError("Select a GitHub or GitLab tracker binding to read issues")
+    api = binding.get("api_url", _TRACKER_APIS[tool])
+    _check_http_url(
+        api,
+        error_message="Tracker API requires HTTPS (HTTP only on loopback), without credentials, query or fragment",
+        loopback_http_only=True,
+    )
     contracts.validate(binding, components.COMPONENTS[tool]["configuration"], "tracker binding")
     allowed = {"tool", "project", "api_url", "token_env"} | ({"api_version"} if tool == "github" else set())
     project = binding.get("project")
@@ -122,14 +83,6 @@ def validate_tracker_binding(binding: dict) -> None:
     for name, pattern in (("token_env", r"[A-Za-z_][A-Za-z0-9_]*"), ("api_version", r"[0-9]{4}-[0-9]{2}-[0-9]{2}")):
         if name in binding and (not isinstance(binding[name], str) or not re.fullmatch(pattern, binding[name])):
             raise ValueError("Invalid tracker configuration field: " + name)
-    api = binding.get("api_url", _TRACKER_APIS[tool])
-    if not isinstance(api, str) or not api or re.search(r"\s", api):
-        raise ValueError("Tracker API requires a nonempty URL without whitespace")
-    _check_http_url(
-        api.rstrip("/"),
-        error_message="Tracker API requires HTTPS (HTTP only on loopback), without credentials, query or fragment",
-        loopback_http_only=True,
-    )
 
 
 def development_snapshot(project: dict, configuration: dict) -> dict:
@@ -160,12 +113,12 @@ def validate_binding(layer: str, binding: dict) -> None:
     if components.COMPONENTS[tool]["kind"] == "issue-tracker":
         validate_tracker_binding(binding)
         return
-    contracts.validate(binding, components.COMPONENTS[tool]["configuration"], f"{layer} binding")
-    if tool == "reme":
+    if tool == "reme" and "endpoint" in binding:
         _check_http_url(
-            binding.get("endpoint", ""),
+            binding["endpoint"],
             error_message="ReMe endpoint requires HTTPS (HTTP only on loopback), without credentials, query or fragment",
             loopback_http_only=True,
         )
-        if "token_env" in binding and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", binding["token_env"]):
-            raise ValueError("token_env must name an environment variable")
+    contracts.validate(binding, components.COMPONENTS[tool]["configuration"], f"{layer} binding")
+    if tool == "reme" and "token_env" in binding and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", binding["token_env"]):
+        raise ValueError("token_env must name an environment variable")

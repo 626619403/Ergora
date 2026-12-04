@@ -132,11 +132,15 @@ def read_raw(path: Path | str, limit: int = INPUT_LIMIT) -> bytes:
     return raw
 
 
-def fsync_directory(directory: Path) -> None:
+def fsync_directory(directory: Path, *, nofollow_ancestors: bool = False) -> None:
     """Flush directory entry updates on POSIX filesystems that support O_DIRECTORY."""
     if not hasattr(os, 'O_DIRECTORY'):
         return
-    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0))
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0)
+    if nofollow_ancestors and _supports_pinned_open():
+        descriptor = _open_from_root(directory.absolute(), flags)
+    else:
+        descriptor = os.open(directory, flags)
     try:
         try:
             os.fsync(descriptor)
@@ -170,7 +174,7 @@ def write_atomic_text(path: Path, content: str, *, mode: int = 0o600, exclusive:
     write_atomic_bytes(path, content.encode('utf-8'), mode=mode, exclusive=exclusive)
 
 
-def open_windows_nofollow_fd(path: Path, *, share_write: bool) -> int:
+def open_windows_nofollow_fd(path: Path, *, share_write: bool, writable: bool = False) -> int:
     """Open the final Windows path without traversing a reparse point, then transfer it to the CRT."""
     if sys.platform != 'win32':
         raise OSError('Windows file opening requires Windows')
@@ -190,8 +194,9 @@ def open_windows_nofollow_fd(path: Path, *, share_write: bool) -> int:
     api.CloseHandle.restype = ctypes.c_int
     # The ordinary CRT read shares reads and writes. Frozen contracts share only reads.
     share_mode = 3 if share_write else 1
-    # GENERIC_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
-    native = api.CreateFileW(name, 0x80000000, share_mode, None, 3, 0x00200000, None)
+    # FlushFileBuffers needs GENERIC_WRITE. Readers request only GENERIC_READ.
+    access = 0xC0000000 if writable else 0x80000000
+    native = api.CreateFileW(name, access, share_mode, None, 3, 0x00200000, None)
     if native == handle(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -201,7 +206,7 @@ def open_windows_nofollow_fd(path: Path, *, share_write: bool) -> int:
             raise ctypes.WinError(ctypes.get_last_error())
         if attributes[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise WindowsReparsePointError(f'Refusing symlink or reparse point: {path.name}')
-        descriptor = msvcrt.open_osfhandle(native, os.O_RDONLY | os.O_BINARY)
+        descriptor = msvcrt.open_osfhandle(native, (os.O_RDWR if writable else os.O_RDONLY) | os.O_BINARY)
         native = None  # Only the CRT closes the handle after a successful transfer.
         return descriptor
     finally:
@@ -409,18 +414,18 @@ def _fallback_directory_paths(parent: Path, expected: os.stat_result, label: str
 
 
 def _directory_entries(parent: Path, label: str, expected: os.stat_result | None, dir_fd: int | None):
-    rejected = f"{label} bundles cannot contain symlinks, reparse points or .git"
+    rejected = f"{label} trees cannot contain symlinks or reparse points"
     if dir_fd is not None:
         for name in os.listdir(dir_fd):
             details = os.lstat(name, dir_fd=dir_fd)
-            if _is_link_stat(details) or name == ".git":
+            if _is_link_stat(details):
                 raise ValueError(rejected)
             yield parent / name, details
     else:
         paths = parent.iterdir() if expected is None else _fallback_directory_paths(parent, expected, label)
         for path in paths:
             details = path.lstat()
-            if _is_link_stat(details) or path.name == ".git":
+            if _is_link_stat(details):
                 raise ValueError(rejected)
             yield path, details
 
@@ -443,6 +448,37 @@ def _inventory_entries(directory: Path, label: str, strict: bool):
     finally:
         for descriptor in reversed(descriptors):
             os.close(descriptor)
+
+
+def _fsync_member(path: Path, details: os.stat_result, dir_fd: int | None) -> None:
+    if not stat.S_ISREG(details.st_mode):
+        raise ValueError(f"Expected a regular file: {path.name}")
+    if sys.platform == "win32":
+        descriptor = open_windows_nofollow_fd(path, share_write=True, writable=True)
+    else:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(path if dir_fd is None else path.name, flags, dir_fd=dir_fd)
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or (details.st_ino and not os.path.samestat(details, opened)):
+            raise ValueError(f"File identity changed during sync: {path.name}")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def fsync_tree(root: Path) -> None:
+    """Flush regular files, then their directories from leaves to root, refusing links."""
+    root = root.parent.resolve(strict=True) / root.name
+    directories = [root]
+    with closing(_inventory_entries(root, "Asset", strict=True)) as entries:
+        for path, _, details, dir_fd in entries:
+            if stat.S_ISDIR(details.st_mode):
+                directories.append(path)
+            else:
+                _fsync_member(path, details, dir_fd)
+    for directory in reversed(directories):
+        fsync_directory(directory, nofollow_ancestors=True)
 
 
 def _read_strict_entry(path: Path, max_bytes: int | None, dir_fd: int | None) -> tuple[bytes, os.stat_result]:
@@ -486,6 +522,8 @@ def inventory_tree(directory: Path, *, label: str = "Skill", max_directories: in
     files, total, directories = {}, 0, []
     with closing(_inventory_entries(directory, label, reject_symlink_ancestors)) as entries:
         for path, depth, details, dir_fd in entries:
+            if path.name == ".git":
+                raise ValueError(f"{label} bundles cannot contain .git")
             if stat.S_ISDIR(details.st_mode):
                 directories.append(path.relative_to(directory).as_posix())
                 if ((max_directories is not None and len(directories) > max_directories) or
@@ -529,6 +567,6 @@ def publish_directory(staged: Path, destination: Path) -> None:
         if rename(-100, os.fsencode(staged), -100, os.fsencode(destination), 1) != 0:  # AT_FDCWD, RENAME_NOREPLACE
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code), str(destination))
-        fsync_directory(destination.parent)
     else:
         raise ValueError("Atomic directory publication is supported on Linux and Windows")
+    fsync_directory(destination.parent)

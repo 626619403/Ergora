@@ -14,6 +14,7 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fixtures.registrations_support import make_training_runtime_installation
@@ -387,6 +388,32 @@ print(json.dumps(read(sys.argv[1],sha256=sys.argv[2]),ensure_ascii=False))
     assert _files(runtime, directory) == saved
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='Create an original search packet on Linux before offline readback')
+def test_windows_prepare_rejects_an_existing_packet_but_cli_can_read_it(search_input, tmp_path, monkeypatch, capsys):
+    from ergora.interfaces.cli import main
+
+    state, _, runtime, _, request = search_input
+    directory = tmp_path / 'original-search'
+    checked = training_search.preview(state, 'demo', request)
+    prepared = _prepare(state, request, checked, directory)
+    saved = _files(runtime, directory)
+    source = tmp_path / 'request.json'
+    source.write_text(json.dumps(request), encoding='utf-8')
+
+    monkeypatch.setattr(training_search, 'sys', SimpleNamespace(platform='win32'))
+    for flag in ('O_DIRECTORY', 'O_NOFOLLOW', 'O_NONBLOCK'):
+        monkeypatch.delattr(os, flag, raising=False)
+    prefix = ['--home', str(state.root), 'run', 'training']
+    assert main([*prefix, 'search-prepare', 'demo', '--request', str(source),
+                 '--revision', str(checked['project_revision']), '--preview-sha256', checked['preview_sha256'],
+                 '--directory', str(directory)]) == 2
+    assert 'requires Linux' in capsys.readouterr().err
+    assert main([*prefix, 'search-read', str(directory), '--sha256', prepared['sha256']]) == 0
+    observed = json.loads(capsys.readouterr().out)
+    assert observed['sha256'] == prepared['sha256'] and observed['plan'] == checked['plan']
+    assert _files(runtime, directory) == saved
+
+
 @pytest.mark.skipif(sys.platform != 'linux' or importlib.util.find_spec('temporalio') is None,
                     reason='Original native source export requires Linux/WSL2 and the Temporal SDK')
 def test_completed_original_six_stage_export_binds_source_without_another_export(
@@ -684,6 +711,7 @@ def _assert_screen_is_not_full(item, result):
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 from agent_platform import training
 from agent_platform.core import Blocked
 from perf_temporal.adapter import ContractViolation
@@ -1078,6 +1106,7 @@ def test_baseline_reference_is_consumed_by_two_complete_independent_cpu_runs(sea
     extension_marker = item['tmp_path'] / 'historical-current-coverage-extension.json'
     extension = f'''import json
 from pathlib import Path
+from types import SimpleNamespace
 from ergora._paths import PACKAGE_ROOT
 import ergora.training.execution_protocol as protocol
 name='interfaces/web.py'

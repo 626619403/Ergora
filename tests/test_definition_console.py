@@ -391,6 +391,8 @@ def test_document_conversion_roundtrips_json_data_without_publishing(library_con
     ('yaml', 'outer:\n  value: 1\n  value: 2\n', 'Duplicate YAML key'),
     ('yaml', 'a: &shared [1]\nb: *shared', 'YAML aliases'),
     ('yaml', '1: value', 'keys must be strings'),
+    ('yaml', r'outer: {"bad\0key": value}', 'NUL'),
+    ('yaml', r'outer: ["bad\0value"]', 'NUL'),
     ('yaml', 'date: 2026-11-10', 'JSON-compatible YAML tags'),
     ('yaml', 'a: !!python/object/apply:os.getcwd []', 'JSON-compatible YAML tags'),
     ('yaml', 'a: .nan', 'Out of range float'),

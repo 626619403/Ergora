@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import ergora.training.execution_protocol as training_execution_protocol
-from ergora.native.history import find_signal_event
+from ergora.native.history import DispatchJournal, DispatchRecorded, find_signal_event
 from ergora.runtime import processes
 from ergora.storage.assets import decode_record
 from ergora.storage.state import file_lock
@@ -38,6 +38,9 @@ class _Cancellation:
         self.spec = self.start['observation']['experiment']['spec']
         self.request_id = self.core.slug(payload['request_id']) if 'request_id' in payload else None
         self.prefix = 'ergora/training-cancellations/' + self.submission.ident + '/' + str(self.request_id)
+
+        self.journal = DispatchJournal(self.path('.lock'), self.load, self.status,
+                                       self.submission.require_run)
 
     def path(self, suffix: str) -> Path:
         return self.submission.adapter.safe_file(self.submission.root, self.prefix + suffix)
@@ -136,6 +139,14 @@ class _Cancellation:
         return handle, description, client.data_converter
 
     async def dispatch(self, intent: dict) -> dict:
+        try:
+            with self.journal.prefer_receipt(intent):
+                receipt = await self.send(intent)
+        except DispatchRecorded as peer:
+            return peer.status
+        return self.journal.signal_receipt(intent, self.path('.result.json'), receipt)
+
+    async def send(self, intent: dict) -> dict:
         from perf_temporal import client as native
         from temporalio.client import WorkflowExecutionStatus
 
@@ -143,13 +154,16 @@ class _Cancellation:
             raise ValueError('Training cancellation actor changed; do not impersonate the original request')
         handle, description, _ = await self.lookup()
         if description.status != WorkflowExecutionStatus.RUNNING:
-            self.core.write(self.path('.result.json'), self.closed_receipt(intent, description.status.name))
-            return self.status(intent)
+            return self.closed_receipt(intent, description.status.name)
 
         async def signal(method, value, **kwargs):
             if self.sha(asdict(value)) != self.sha({'binding': self.spec['binding'], 'reason': intent['reason']}):
                 raise ValueError('Native cancellation input differs from its frozen request')
-            self.core.write(self.path('.attempt.json'), self.attempt(intent))
+            with self.journal.locked(intent) as current:
+                self.journal.require_prepared(current)
+                if intent['actor_id'] != self.actor():
+                    raise ValueError('Training cancellation actor changed before dispatch')
+                self.journal.write(self.path('.attempt.json'), self.attempt(intent))
             await handle.signal(method, self.signal(intent), **kwargs)
 
         def fixed_handle(_method, workflow_id):
@@ -173,16 +187,21 @@ class _Cancellation:
                     await native.main()
         finally:
             native.connect, sys.argv = original_connect, original_argv
-        self.core.write(self.path('.result.json'), self.receipt(intent, 'acknowledged'))
-        return self.status(intent)
+        return self.receipt(intent, 'acknowledged')
 
     async def reconcile(self, intent: dict) -> dict:
-        handle, _, converter = await self.lookup()
-        event_id = await find_signal_event(handle, converter, 'request_cancel', self.signal(intent))
+        try:
+            with self.journal.prefer_receipt(intent):
+                handle, _, converter = await self.lookup()
+                event_id = await find_signal_event(handle, converter, 'request_cancel', self.signal(intent))
+        except DispatchRecorded as peer:
+            return peer.status
         if event_id is not None:
-            self.core.write(self.path('.result.json'), self.receipt(intent, 'history', event_id))
-            return self.status(intent)
-        return {**self.status(intent), 'reconciliation': 'signal_not_found',
+            return self.journal.signal_receipt(intent, self.path('.result.json'), self.receipt(intent, 'history', event_id))
+        with self.journal.locked(intent) as current:
+            if current['result_saved']:
+                return current
+        return {**current, 'reconciliation': 'signal_not_found',
                 'instruction': 'Delivery remains uncertain; do not resend this request or change its ID to bypass it'}
 
     async def stop_status(self) -> dict:
@@ -252,7 +271,7 @@ class _Cancellation:
                 raise ValueError('Request ID already names a different training cancellation reason')
             return {'created': False, 'cancellation': self.status(intent)}
         intent = self.record(self.submission.project_revision, self.payload['reason'], self.actor())
-        self.core.write(self.path('.intent.json'), intent)
+        self.journal.write(self.path('.intent.json'), intent)
         notification = self.notify_owner()
         return {'created': True, 'cancellation': self.status(intent),
                 **({'local_stop_notification': notification} if notification is not None else {})}
@@ -276,12 +295,12 @@ class _Cancellation:
             status = self.status(intent)
             if operation == 'prepare-resume' or status['status'] in ('requested', 'already_closed'):
                 return status
-            notification = self.notify_owner()
-            if status['attempt_saved']:
-                result = await self.reconcile(intent) if operation == 'resume' else status
-            else:
-                result = await self.dispatch(intent)
-            return {**result, **({'local_stop_notification': notification} if notification is not None else {})}
+        notification = self.notify_owner()
+        if status['attempt_saved']:
+            result = await self.reconcile(intent) if operation == 'resume' else status
+        else:
+            result = await self.dispatch(intent)
+        return {**result, **({'local_stop_notification': notification} if notification is not None else {})}
 
 
 def main() -> None:

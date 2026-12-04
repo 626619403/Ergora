@@ -42,6 +42,7 @@ from ergora.agents.a2a_client import (
     validate_bearer_token,
 )
 from ergora.runtime import landlock
+from ergora.storage.assets import write_atomic_bytes
 
 MAX_REQUEST_BYTES = 65_536
 DEFAULT_MAX_OUTPUT_BYTES = 32_768
@@ -949,12 +950,6 @@ class _A2ARequestHandler(BaseHTTPRequestHandler):
             )
 
 
-def _write_ready_file(path: Path, info: dict[str, Any]) -> None:
-    tmp_path = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    tmp_path.write_text(json.dumps(info, sort_keys=True), encoding="utf-8")
-    tmp_path.replace(path)
-
-
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run an independent local Codex A2A 1.0 loopback peer.")
     parser.add_argument("--host", default="127.0.0.1", help="Loopback host (127.0.0.1, localhost, or ::1).")
@@ -1014,7 +1009,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "port": int(server.server_address[1]),
     }
     if args.ready_file:
-        _write_ready_file(Path(args.ready_file), info)
+        write_atomic_bytes(Path(args.ready_file), json.dumps(info, sort_keys=True).encode("utf-8"), mode=0o600)
     print(json.dumps(info, sort_keys=True), flush=True)
 
     def _handle_stop(_signum: int, _frame: Any) -> None:

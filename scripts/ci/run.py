@@ -1,19 +1,26 @@
 """Run the installed-product CI selection, retaining progress before termination."""
 
 import argparse
-from datetime import datetime, timezone
+import base64
+import csv
 import hashlib
 import json
 import ntpath
 import os
-from pathlib import Path
 import re
 import shutil
+import site
 import subprocess
 import sys
 import threading
 import time
-
+import zipfile
+from contextlib import suppress
+from datetime import UTC, datetime
+from functools import partial
+from importlib.metadata import PackageNotFoundError, distribution
+from importlib.util import find_spec
+from pathlib import Path
 
 _FILETIME_EPOCH = 116444736000000000
 _EVENT_FIELDS = ('ProcessId', 'ProcessCreationTime', 'AppPath', 'AppName', 'AppVersion',
@@ -62,7 +69,7 @@ def _event_filetime(value):
     match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?Z', value)
     if not match:
         raise ValueError('Unsupported event UTC time')
-    date = datetime.strptime(match[1], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc)
+    date = datetime.strptime(match[1], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=UTC)
     return int(date.timestamp()) * 10000000 + int((match[2] or '').ljust(7, '0')) + _FILETIME_EPOCH
 
 
@@ -132,40 +139,38 @@ def _windows_crash_events(directory, binding, executable):
                 or (owner.get('returncode') is not None and type(owner['returncode']) is not int)):
             raise ValueError('Unsupported query-owner result; cleanup unconfirmed')
         observation['cleanup_confirmed'] = True
-        raw = {}
-        for name in ('stdout', 'stderr'):
-            path = directory / f'windows-crash-query/{name}.txt'
-            with path.open('rb') as stream:
-                data = stream.read(131073)
-            size = path.stat().st_size
-            observation[name] = {'bytes': size, 'complete_read': size <= 131072,
-                                 'sha256': hashlib.sha256(data).hexdigest() if size <= 131072 else None}
-            if size > 131072:
-                raise ValueError('Oversize query output; complete original bytes retained')
-            raw[name] = data
+        raw = _read_query_output(directory, observation)
         if owner['status'] != 'succeeded' or owner['returncode'] != 0:
             observation['reason'] = 'query-' + owner['status']
-            try:
+            with suppress(ValueError, UnicodeError):
                 failure = json.loads(raw['stdout'].decode('utf-8-sig'))
                 if isinstance(failure, dict) and failure.get('status') == 'unknown' and isinstance(failure.get('reason'), str):
                     observation['reason'] += ': ' + failure['reason'][:512]
-            except (ValueError, UnicodeError):
-                pass
             return observation
         records = _parse_windows_events(json.loads(raw['stdout'].decode('utf-8-sig')), binding)
         observation.update(status='matched' if records else 'unknown',
                            reason='original-child-events' if records else 'no-matching-events', records=records)
     except (Exception, KeyboardInterrupt) as error:
         observation['reason'] = type(error).__name__ + ': ' + str(error)[:512]
-        for name in ('stdout', 'stderr'):
-            path = directory / f'windows-crash-query/{name}.txt'
-            if name not in observation and path.is_file():
-                with path.open('rb') as stream:
-                    data = stream.read(131073)
-                size = path.stat().st_size
-                observation[name] = {'bytes': size, 'complete_read': size <= 131072,
-                                     'sha256': hashlib.sha256(data).hexdigest() if size <= 131072 else None}
+        _read_query_output(directory, observation, partial=True)
     return observation
+
+
+def _read_query_output(directory, observation, *, partial=False):
+    raw = {}
+    for name in ('stdout', 'stderr'):
+        path = directory / f'windows-crash-query/{name}.txt'
+        if partial and (name in observation or not path.is_file()):
+            continue
+        with path.open('rb') as stream:
+            data = stream.read(131073)
+        size = path.stat().st_size
+        observation[name] = {'bytes': size, 'complete_read': size <= 131072,
+                             'sha256': hashlib.sha256(data).hexdigest() if size <= 131072 else None}
+        if size > 131072 and not partial:
+            raise ValueError('Oversize query output; complete original bytes retained')
+        raw[name] = data
+    return raw
 
 
 def _report_windows_crash_events(directory, binding, executable, output):
@@ -195,10 +200,8 @@ def _report_windows_crash_events(directory, binding, executable, output):
         output(f'::notice title=Windows crash event observation::{detail}', annotation=True)
     except (Exception, KeyboardInterrupt):
         # An optional observation must never replace the original child outcome.
-        try:
+        with suppress(Exception, KeyboardInterrupt):
             output('::notice title=Windows crash event observation::{"status":"unknown","reason":"observation-write-failed"}', annotation=True)
-        except (Exception, KeyboardInterrupt):
-            pass
 
 
 class _PythonDiagnostics:
@@ -314,16 +317,17 @@ def _phase_notice(process, path, started, final, output):
     output(f'::notice title=CI phase observation::{detail}', annotation=True)
 
 
-def _monitor_phases(process, path, started, stop, output, *,
+def _monitor_phases(stop, observe, timing, *,
                     offsets=(300, 600, 900, 1200, 1500, 1800, 2100, 2280), poll_interval=1):
+    started, poll = timing
     notices = 0
     while not stop.wait(poll_interval):
-        if process.poll() is not None:
+        if poll() is not None:
             break
         if notices < len(offsets) and time.monotonic() - started >= offsets[notices]:
-            _phase_notice(process, path, started, final=False, output=output)
+            observe(final=False)
             notices += 1
-    _phase_notice(process, path, started, final=True, output=output)
+    observe(final=True)
 
 
 def _required_test_passed(path, nodeid):
@@ -341,27 +345,34 @@ def _required_test_passed(path, nodeid):
         ('setup', 'passed'), ('call', 'passed'), ('teardown', 'passed')]
 
 
-def main():
+def _parse_options():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--group', default='all', help='Configured Linux group index or all')
+    parser.add_argument('--group', default='all', help='Configured group index or all')
+    parser.add_argument('--shards', type=int, help='Number of deterministic node shards')
+    parser.add_argument('--shard', type=int, help='Zero-based shard index')
+    parser.add_argument('--smoke', action='store_true', help='Run the cross-platform smoke preset')
     parser.add_argument('--output', required=True, type=Path, help='Fresh result directory')
     parser.add_argument('--collect-only', action='store_true', help='Record coverage without running tests')
     parser.add_argument('--require-test', metavar='NODEID', help='Run exactly this test and require a pass')
     options = parser.parse_args()
-    if options.require_test is not None and (
-            '::' not in options.require_test or options.group != 'all' or options.collect_only):
-        parser.error('--require-test needs an exact pytest node ID and cannot be combined with grouping or collection only')
-    directory = options.output.resolve()
-    directory.mkdir(parents=True)
-    root = Path(__file__).resolve().parents[2]
+    sharding = options.shards is not None or options.shard is not None
+    if sharding and (options.shards is None or options.shard is None or not 0 <= options.shard < options.shards):
+        parser.error('--shards and --shard need a positive count and a zero-based index within that count')
+    if sum((sharding, options.smoke, options.group != 'all', options.require_test is not None)) > 1:
+        parser.error('--group, --shards/--shard, --smoke, and --require-test select mutually exclusive modes')
+    if options.require_test is not None and ('::' not in options.require_test or options.collect_only):
+        parser.error('--require-test needs an exact pytest node ID and cannot be combined with collection only')
+    return options
+
+
+def _test_command(options, root, directory):
     reference = root / 'src/ergora/data/reference/platform/upstream/platform'
     suites = ['tests', str(reference / 'tests/test_contracts.py')]
     paths = [str(Path(__file__).resolve().parent)]
+    linux_suites = ('test_portable.py', 'test_workflow.py::AdapterTests', 'test_runtime.py')
     if sys.platform == 'linux':
         paths.append(str(reference))
-        suites += [str(reference / 'tests/test_portable.py'),
-                   str(reference / 'tests/test_workflow.py') + '::AdapterTests',
-                   str(reference / 'tests/test_runtime.py')]
+        suites.extend(str(reference / 'tests' / name) for name in linux_suites)
     environment = dict(os.environ, PYTHONPATH=os.pathsep.join(paths),
                        PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     command = [sys.executable, '-u', '-m', 'pytest', '-p', 'pytest_phases',
@@ -370,32 +381,97 @@ def main():
                '-o', 'faulthandler_timeout=90', '--junitxml=' + str(directory / 'junit.xml')]
     if options.group != 'all':
         command += ['--ci-group', options.group]
+        if sys.platform != 'linux':
+            for name in linux_suites:
+                relative = (reference / 'tests' / name.split('::')[0]).relative_to(root).as_posix()
+                command += ['--ci-excluded', relative]
+    if options.shards is not None:
+        command += ['--ci-shard', str(options.shards), str(options.shard)]
+    if options.smoke:
+        command.append('--ci-smoke')
     if options.collect_only:
         command.append('--collect-only')
     if options.require_test:
         command += ['-o', 'xfail_strict=True', '--', options.require_test]
     else:
         command += suites
+    return command, environment
+
+
+def _verify_installed_record(wheel: Path, installed_record: str, directory: Path) -> None:
+    with zipfile.ZipFile(wheel) as archive:
+        record, = (name for name in archive.namelist() if name.endswith('.dist-info/RECORD'))
+        rows = csv.reader(archive.read(record).decode('utf-8').splitlines())
+        expected = {name: digest for name, digest, _ in rows if name != record}
+    installed = {name: digest for name, digest, _ in csv.reader(installed_record.splitlines())}
+    extra = installed.keys() - expected.keys()
+    if (not expected.items() <= installed.items()
+            or any(name.startswith('ergora/') and not name.endswith('.pyc') for name in extra)):
+        raise ValueError('Installed ergora RECORD differs from the candidate wheel')
+    for name, digest in expected.items():
+        with (directory / name).open('rb') as stream:
+            actual = base64.urlsafe_b64encode(hashlib.file_digest(stream, 'sha256').digest()).decode().rstrip('=')
+        if digest != f'sha256={actual}':
+            raise ValueError(f'Installed file differs from the candidate wheel: {name}')
+
+
+def _verify_test_installation(wheel: Path, root: Path, environment: dict[str, str]) -> None:
+    try:
+        installed = distribution('ergora')
+    except PackageNotFoundError:
+        raise ValueError('Candidate wheel requires an installed ergora distribution') from None
+    directory = Path(str(installed.locate_file(''))).resolve()
+    origin = directory / 'ergora' / '__init__.py'
+    spec = find_spec('ergora')
+    sites = {Path(path).resolve() for path in [*site.getsitepackages(), site.getusersitepackages()]}
+    direct_url = json.loads(installed.read_text('direct_url.json') or '{}')
+    if (directory not in sites or direct_url.get('dir_info', {}).get('editable')
+            or spec is None or not spec.origin or Path(spec.origin).resolve() != origin):
+        raise ValueError('Candidate wheel requires a non-editable ergora installation in site-packages')
+    # Pytest starts in the checkout root with its own PYTHONPATH.
+    probe = 'from importlib.util import find_spec; print(getattr(find_spec("ergora"), "origin", ""))'
+    child_origin = subprocess.check_output([sys.executable, '-c', probe], cwd=root, env=environment, text=True).strip()
+    if Path(child_origin).resolve() != origin:
+        raise ValueError('Pytest does not resolve ergora from the candidate installation')
+    _verify_installed_record(wheel, installed.read_text('RECORD') or '', directory)
+
+
+def _request(options, command, root, environment):
     request = {'argv': command, 'cwd': str(root), 'group': options.group,
+               'collect_only': options.collect_only, 'smoke': options.smoke,
+               'shards': options.shards, 'shard': options.shard,
                'scope': 'Installed-product suite; reference imports and CI plugin only on PYTHONPATH'}
     if options.require_test:
         request['required_test'] = options.require_test
-    (directory / 'request.json').write_text(json.dumps(request, indent=2) + '\n')
+    if wheel_path := os.environ.get('ERGORA_CI_WHEEL'):
+        from build_wheel import PROVENANCE, git_output, wheel_binding
+
+        wheel = root / wheel_path
+        request['candidate'] = wheel_binding(wheel, wheel.with_name(PROVENANCE), git_output('rev-parse', 'HEAD'))
+        _verify_test_installation(wheel, root, environment)
+        request['source_clean'] = (
+            not git_output('status', '--porcelain', '--untracked-files=no')
+            and not git_output('ls-files', '--others', '--exclude-standard', '--', 'src', 'tests', 'scripts/ci')
+        )
+    return request
+
+
+def _run_pytest(command, environment, root, directory, output):
     started = time.monotonic()
     tail = ''
     diagnostics = _PythonDiagnostics()
-    output = _stdout_writer()
     with (directory / 'stdout.txt').open('x', encoding='utf-8', buffering=1) as log:
         launch_start = time.time_ns() // 100 + _FILETIME_EPOCH
         with subprocess.Popen(command, cwd=root, env=environment, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding='utf-8') as process:
             launch_end = time.time_ns() // 100 + _FILETIME_EPOCH
             stop = threading.Event()
-            monitor = threading.Thread(target=_monitor_phases,
-                                       args=(process, directory / 'phases.jsonl', started, stop, output),
+            observe = partial(_phase_notice, process, directory / 'phases.jsonl', started, output=output)
+            monitor = threading.Thread(target=_monitor_phases, args=(stop, observe, (started, process.poll)),
                                        name='ergora-ci-phase-monitor')
             monitor.start()
             try:
+                assert process.stdout is not None
                 for line in process.stdout:
                     log.write(line)
                     output(line)
@@ -409,13 +485,28 @@ def main():
             finally:
                 stop.set()
                 monitor.join()
-    pytest_returncode = returncode
+    binding = {'pid': process.pid, 'returncode': returncode, 'launch_start_filetime': launch_start,
+               'launch_end_filetime': launch_end, 'reaped_filetime': reaped}
+    return binding, diagnostics, tail, time.monotonic() - started
+
+
+def main():
+    options = _parse_options()
+    directory = options.output.resolve()
+    root = Path(__file__).resolve().parents[2]
+    command, environment = _test_command(options, root, directory)
+    request = _request(options, command, root, environment)
+    directory.mkdir(parents=True)
+    (directory / 'request.json').write_text(json.dumps(request, indent=2) + '\n', encoding='utf-8')
+    output = _stdout_writer()
+    binding, diagnostics, tail, seconds = _run_pytest(command, environment, root, directory, output)
+    returncode = pytest_returncode = binding['returncode']
     if options.require_test and returncode == 0 and not _required_test_passed(
             directory / 'phases.jsonl', options.require_test):
         output('::error title=Required CI test::Expected one selected test to pass setup, call and teardown',
                annotation=True)
         returncode = 1
-    result = {'returncode': returncode, 'seconds': time.monotonic() - started}
+    result = {'returncode': returncode, 'seconds': seconds}
     if options.require_test:
         result['pytest_returncode'] = pytest_returncode
     (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
@@ -424,9 +515,7 @@ def main():
         details = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
         output(f'::error title=Native regression::{details}', annotation=True)
         if sys.platform == 'win32' and (returncode & 0xc0000000) == 0xc0000000:
-            _report_windows_crash_events(directory, {
-                'pid': process.pid, 'returncode': returncode, 'launch_start_filetime': launch_start,
-                'launch_end_filetime': launch_end, 'reaped_filetime': reaped}, command[0], output)
+            _report_windows_crash_events(directory, binding, command[0], output)
     return returncode
 
 

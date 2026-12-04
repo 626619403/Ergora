@@ -529,7 +529,9 @@ def test_campaign_rollover_fences_and_recovers(
     asyncio.run(exercise())
 
 
-def test_revision_keeps_the_original_wall_budget_under_clock_rollback(project_base: tuple[State, dict, Path]) -> None:
+def test_revision_keeps_the_original_wall_budget_under_clock_rollback(
+    project_base: tuple[State, dict, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
     state, reviewer, _ = project_base
     followup = {**leaf("followup", reviewer), "depends_on": ["review"]}
     _install_workflow(project_base, [leaf("review", reviewer), followup])
@@ -539,16 +541,22 @@ def test_revision_keeps_the_original_wall_budget_under_clock_rollback(project_ba
     def clock() -> float:
         return tick
 
-    def review(request: dict) -> dict:
+    def review(argv, _cwd, output, _timeout, stdin, *_args, **_kwargs):
         nonlocal tick
-        path = request["leaf"]["short_path"]
-        calls.append((request["round"], path, tick))
-        if path == "followup":
-            tick -= 5
-            return _review()
-        tick += 6 if request["round"] == 1 else 4
-        return _review("request-changes")
+        lines = stdin.splitlines()
+        header = next(line for line in lines if line.startswith("Autopilot Run: "))
+        round_num = int(header.split("(round ")[1].split("/")[0])
+        path = next(line.split()[2] for line in lines if line.startswith("Target Leaf: ")).removeprefix("root/")
+        calls.append((round_num, path, tick))
+        elapsed = {(1, "review"): 6, (1, "followup"): -5, (2, "review"): 4}
+        tick += elapsed[round_num, path]
+        result = {"summary": "Review finished", "decision": "approve" if path == "followup" else "request-changes",
+                  "artifacts": {"response": "Review evidence"}}
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(result), encoding="utf-8")
+        output.mkdir()
+        return {"status": "succeeded", "returncode": 0, "output": str(output)}
 
+    monkeypatch.setattr(processes, "run", review)
     paused = engine.start_run(
         state,
         raw_config=_config(
@@ -558,31 +566,32 @@ def test_revision_keeps_the_original_wall_budget_under_clock_rollback(project_ba
                 "followup": {"mode": "human", "when": "after"},
             },
         ),
-        options=engine.StartOptions(leaf_runner=review, clock=clock),
+        options=engine.StartOptions(clock=clock),
     )
     assert paused["status"] == "awaiting_decision" and paused["execution_elapsed_seconds"] == 6
     tick += 30  # Operator wait is outside the execution-time budget.
 
-    def resume(snapshot: dict, runner: engine.LeafRunner) -> dict:
+    def resume(snapshot: dict) -> dict:
         return engine.decide_run(
             State(state.root),
             snapshot["run_id"],
             "approve",
             engine.DecisionOptions(
-                expected_decision_id=snapshot["pending_decision"]["decision_id"], leaf_runner=runner, clock=clock
+                expected_decision_id=snapshot["pending_decision"]["decision_id"], clock=clock
             ),
         )
 
-    rolled_back = resume(paused, review)
+    rolled_back = resume(paused)
     assert rolled_back["status"] == "awaiting_decision"
     assert rolled_back["execution_elapsed_seconds"] == paused["execution_elapsed_seconds"]
-    second = resume(rolled_back, review)
+    second = resume(rolled_back)
     assert calls == [(1, "review", EPOCH), (1, "followup", EPOCH + 36), (2, "review", EPOCH + 31)]
     assert second["status"] == "awaiting_decision" and second["execution_elapsed_seconds"] == 10
-    failed = resume(second, _no_dispatch)
+    monkeypatch.setattr(processes, "run", _no_dispatch)
+    failed = resume(second)
     assert failed["status"] == "failed" and "budget_exhausted" in failed["stop_reason"]
     assert failed["round"] == 2 and failed["execution_elapsed_seconds"] == 10
-    assert engine.advance_run(State(state.root), paused["run_id"], leaf_runner=_no_dispatch, clock=clock) == failed
+    assert engine.advance_run(State(state.root), paused["run_id"], clock=clock) == failed
 
 
 def test_budget_clock_rejects_boot_mismatch_negative_jump_and_drift(

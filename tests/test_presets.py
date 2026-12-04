@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from fixtures.presets_support import _publish_selected_moe, _selected_engineering_review
 
+import ergora.agents.runs as agent_runs
 import ergora.configuration.registrations as registrations
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflows
@@ -24,6 +25,34 @@ from ergora.development.dags import ReviewDAG, WorkDelivery
 from ergora.development.inputs import execution_input
 from ergora.storage.assets import canonical_sha256
 from ergora.storage.state import State
+
+_PRESETS_ROOT = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
+_SPECIALIST_PRESET = 'training-optimization-specialists'
+_FROZEN_SPECIALIST_BUNDLES = {
+    ('agent', 'ergora-experiment-designer'): (
+        '2.1.3', '67df550e025fae1edd3363bd0c7d2505f8e9f89b8637b7efc6e2dd341cd9b78a',
+    ),
+    ('agent', 'ergora-measurement-reviewer'): (
+        '2.0.4', '8f7c241fb1d2b4786f88fa40c3d3c19400d9a015d3e711b711614eb028dd5b25',
+    ),
+    ('workflow', 'ergora-specialist-design'): (
+        '1.0.0', 'bb6b96f10bc9d80284f5b5fcb3f91200815e4ce1b26d77b76529ef113d61bfb0',
+    ),
+    ('workflow', 'ergora-specialist-measurement-review'): (
+        '1.0.1', '8da076868af510999ccb6d0509731fd34821cc59339068e3d18c6a4e429caf71',
+    ),
+    ('workflow', 'ergora-training-specialist-proposal'): (
+        '1.0.1', 'a8fb6cdf0ea7bd9e590eecc25ec727a3dae7a2c95f7623693e14744463494749',
+    ),
+}
+
+
+def _shipped_manifests(kind: str) -> list[Path]:
+    root = _PRESETS_ROOT / f'{kind}s'
+    flat = sorted(root.glob(f'*/{kind}.json'))
+    versioned = sorted(root.glob(f'*/*/{kind}.json'))
+    assert {path.parent for path in flat}.isdisjoint(path.parent.parent for path in versioned)
+    return flat + versioned
 
 
 def test_optimization_proposal_authoring_matches_checked_in_bundles():
@@ -1071,8 +1100,8 @@ def test_development_and_review_presets_compile_updated_skill_bundles_and_digest
 def test_single_authoritative_skills_declare_text_only_boundary_and_workflows_use_v1():
     """Bundled structure/experiment/measurement SKILL.md are self-contained for text-only and all bundled workflows use schema_version 1."""
     presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
-    workflow_files = sorted((presets_root / 'workflows').glob('*/workflow.json'))
-    assert len(workflow_files) == 57
+    workflow_files = _shipped_manifests('workflow')
+    assert len(workflow_files) == 60
     for wf_path in workflow_files:
         doc = json.loads(wf_path.read_text(encoding='utf-8'))
         assert type(doc['schema_version']) is int and doc['schema_version'] == 1, wf_path
@@ -1090,8 +1119,9 @@ def test_single_authoritative_skills_declare_text_only_boundary_and_workflows_us
     ):
         assert marker in structure_skill
 
-    for agent_name in ('ergora-experiment-designer', 'ergora-measurement-reviewer'):
-        skill_text = (presets_root / f'agents/{agent_name}/skills/{agent_name}/SKILL.md').read_text(encoding='utf-8')
+    for agent_name, version in (('ergora-experiment-designer', '2.1.3'), ('ergora-measurement-reviewer', '2.0.4')):
+        skill_file = presets_root / f'agents/{agent_name}/{version}/skills/{agent_name}/SKILL.md'
+        skill_text = skill_file.read_text(encoding='utf-8')
         assert 'text-only' in skill_text
         assert 'references/*.md' in skill_text
 
@@ -1101,7 +1131,7 @@ def test_training_optimization_upgrade_over_previous_version_and_only_two_agents
     presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
     gemini_target = {'tool': 'antigravity-cli', 'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh'}
     switched_agents = {'ergora-experiment-designer', 'ergora-measurement-reviewer'}
-    bundled_agents = sorted((presets_root / 'agents').glob('*/agent.json'))
+    bundled_agents = _shipped_manifests('agent')
     assert len(bundled_agents) >= 47
     for agent_file in bundled_agents:
         doc = json.loads(agent_file.read_text(encoding='utf-8'))
@@ -1123,7 +1153,7 @@ def test_training_optimization_upgrade_over_previous_version_and_only_two_agents
         ('ergora-measurement-reviewer', '2.0.2', 'high'),
     ):
         dst = seed / name
-        shutil.copytree(presets_root / 'agents' / name, dst)
+        shutil.copytree(presets_root / 'agents' / name / _FROZEN_SPECIALIST_BUNDLES['agent', name][0], dst)
         doc = json.loads((dst / 'agent.json').read_text(encoding='utf-8'))
         doc['version'] = prev_ver
         doc['backend'] = {'tool': 'codex', 'model': 'gpt-6.2-sol', 'reasoning_effort': floor}
@@ -1198,9 +1228,9 @@ def test_training_proposal_and_measurement_reviewer_freeze_two_stage_review_cont
         presets_root / 'workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/SKILL.md',
         presets_root / 'workflows/ergora-training-proposal/skills/ergora-bottleneck-optimization/references/stage-quality-and-parity.md',
         presets_root / 'workflows/ergora-measurement-review/instructions.md',
-        presets_root / 'agents/ergora-measurement-reviewer/instructions.md',
-        presets_root / 'agents/ergora-measurement-reviewer/skills/ergora-measurement-reviewer/SKILL.md',
-        presets_root / 'agents/ergora-measurement-reviewer/skills/ergora-measurement-reviewer/references/evidence-contract.md',
+        presets_root / 'agents/ergora-measurement-reviewer/2.0.4/instructions.md',
+        presets_root / 'agents/ergora-measurement-reviewer/2.0.4/skills/ergora-measurement-reviewer/SKILL.md',
+        presets_root / 'agents/ergora-measurement-reviewer/2.0.4/skills/ergora-measurement-reviewer/references/evidence-contract.md',
     )
     nonexistent_cmd = 'handoff ' + 'import'
     for path in required_files:
@@ -1367,9 +1397,9 @@ def test_training_analysis_leaves_enforce_non_colliding_hypothesis_namespaces(tm
 
     for marker in ('`D1`', '`D2`', 'H1..Hn', 'root/analysis/design', 'analysis/design'):
         assert marker in prompts['root/analysis/design']
-        assert marker in (presets_root / 'agents/ergora-experiment-designer/instructions.md').read_text(encoding='utf-8')
+        assert marker in (presets_root / 'agents/ergora-experiment-designer/2.1.3/instructions.md').read_text(encoding='utf-8')
         assert marker in (
-            presets_root / 'agents/ergora-experiment-designer/skills/ergora-experiment-designer/SKILL.md'
+            presets_root / 'agents/ergora-experiment-designer/2.1.3/skills/ergora-experiment-designer/SKILL.md'
         ).read_text(encoding='utf-8')
 
     analysis_instructions = (presets_root / 'workflows/ergora-training-analysis/instructions.md').read_text(encoding='utf-8')
@@ -1394,9 +1424,9 @@ def test_training_proposal_v4_2_19_coexists_with_prior_v4_2_18_published_chain(t
     for name in ('ergora-training-flow-map', 'ergora-kernel-assessment'):
         workflows.import_bundle(state, presets_root / 'workflows' / name)
 
-    def _seed_prior_agent(name: str, prev_ver: str) -> dict:
+    def _seed_prior_agent(name: str, prev_ver: str, current_version: str = '') -> dict:
         dst = seed / 'agents' / name
-        shutil.copytree(presets_root / 'agents' / name, dst)
+        shutil.copytree(presets_root / 'agents' / name / current_version, dst)
         instr = dst / 'instructions.md'
         instr.write_text(f'Prior published {name}@{prev_ver} instructions.\n', encoding='utf-8')
         doc = json.loads((dst / 'agent.json').read_text(encoding='utf-8'))
@@ -1407,9 +1437,9 @@ def test_training_proposal_v4_2_19_coexists_with_prior_v4_2_18_published_chain(t
         (dst / 'agent.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
         return agent_definitions.import_bundle(state, dst)
 
-    prev_designer = _seed_prior_agent('ergora-experiment-designer', '2.1.2')
+    prev_designer = _seed_prior_agent('ergora-experiment-designer', '2.1.2', '2.1.3')
     prev_analyst = _seed_prior_agent('ergora-performance-analyst', '2.3.1')
-    prev_reviewer = _seed_prior_agent('ergora-measurement-reviewer', '2.0.3')
+    prev_reviewer = _seed_prior_agent('ergora-measurement-reviewer', '2.0.3', '2.0.4')
 
     def _seed_prior_workflow(name: str, prev_ver: str, ref_updates: dict[str, dict]) -> dict:
         dst = seed / 'workflows' / name
@@ -1482,7 +1512,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
     assert installed == workflows.install_preset(state, 'training-optimization-specialists')
     assert installed['execution_authorized'] is False
     assert installed['root']['id'] == 'ergora-training-specialist-proposal'
-    assert installed['root']['version'] == '1.0.1'
+    assert installed['root']['version'] == '1.0.2'
     assert workflows.install_preset(state, 'training-optimization') == base_installed
 
     # Compact byte-budget checks on new specialist agents and workflow instructions.
@@ -1497,9 +1527,9 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
         instr_size = (presets_root / 'agents' / agent_id / 'instructions.md').stat().st_size
         skill_size = (presets_root / 'agents' / agent_id / 'skills' / agent_id / 'SKILL.md').stat().st_size
         assert 2400 <= instr_size + skill_size <= 3584, (agent_id, instr_size, skill_size)
-    assert (presets_root / 'workflows/ergora-specialist-design/instructions.md').stat().st_size <= 1228
-    assert (presets_root / 'workflows/ergora-specialist-measurement-review/instructions.md').stat().st_size <= 1600
-    assert (presets_root / 'workflows/ergora-training-specialist-proposal/instructions.md').stat().st_size <= 4096
+    assert (presets_root / 'workflows/ergora-specialist-design/1.0.1/instructions.md').stat().st_size <= 1228
+    assert (presets_root / 'workflows/ergora-specialist-measurement-review/1.0.2/instructions.md').stat().st_size <= 1600
+    assert (presets_root / 'workflows/ergora-training-specialist-proposal/1.0.2/instructions.md').stat().st_size <= 4096
 
     definition = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
     grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
@@ -1518,7 +1548,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
         (
             'root/design/synthesize',
             'ergora-experiment-designer',
-            '2.1.3',
+            '2.1.4',
             'experiment-planner',
             [
                 'root/probe/inventory',
@@ -1531,7 +1561,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
         (
             'root/measurement/review',
             'ergora-measurement-reviewer',
-            '2.0.4',
+            '2.0.5',
             'reviewer',
             [
                 'root/probe/inventory',
@@ -1631,22 +1661,21 @@ def test_historical_preset_coverage_resolves_each_frozen_root(monkeypatch):
     name = "training-optimization-specialists"
     shipped = workflows._preset_catalog()
     history = shipped[name]["historical_coverage"]
-    first = history[0]
     catalog = workflows.presets_by_id()
     current = catalog[name]
-    second_coverage = deepcopy(current["coverage"])
-    second_coverage["min_specialists"] = 2
-    second = {"root": current["root"], "coverage": second_coverage,
-              "coverage_sha256": canonical_sha256(second_coverage)}
-    history.append(second)
+    first, second = history
+    assert [entry["root"]["version"] for entry in history] == ["1.0.0", "1.0.1"]
+    # Give the two historical roots distinct valid coverage to exercise root-specific lookup.
+    second["coverage"]["min_specialists"] = 2
+    second["coverage_sha256"] = canonical_sha256(second["coverage"])
     monkeypatch.setattr(workflows, "_preset_catalog", lambda: shipped)
+    history.append({"root": current["root"], "coverage": current["coverage"],
+                    "coverage_sha256": canonical_sha256(current["coverage"])})
     with pytest.raises(ValueError, match="declares a current workflow root as historical"):
         workflows.presets()
     with pytest.raises(ValueError, match="declares a current workflow root as historical"):
         workflows.preset_coverage_for_root(current["root"], preset_id=name, catalog=catalog, include_historical=True)
-    current["root"] = {**current["root"], "version": "1.0.2", "digest": "a" * 64}
-    current["coverage"]["min_specialists"] = 3
-
+    history.pop()
     for entry, minimum in ((first, 1), (second, 2)):
         root = entry["root"]
         coverage = workflows.preset_coverage_for_root(root, catalog=catalog, include_historical=True)
@@ -1707,26 +1736,156 @@ def test_preset_catalog_verifies_historical_digest_before_listing_current_roots(
         workflows.presets()
 
 
-@pytest.mark.parametrize("scenario", ["bad sibling digest", "current root outside selection"])
+@pytest.mark.parametrize("scenario", ["bad sibling digest", "versioned root outside selection", "invalid selector"])
 def test_partial_preset_lookup_validates_the_bundled_archive(monkeypatch, scenario):
-    name = "training-optimization-specialists"
-    sibling = "training-optimization"
+    name = "training-optimization"
     catalog = workflows.presets_by_id()
     shipped = workflows._preset_catalog()
-    binding = deepcopy(shipped[name]["historical_coverage"][0])
+    sibling = shipped[_SPECIALIST_PRESET]
+    binding = sibling["historical_coverage"][0]
     if scenario == "bad sibling digest":
-        binding["root"] = {**binding["root"], "version": "0.9.0", "digest": "a" * 64}
         binding["coverage_sha256"] = "0" * 64
         expected = "coverage differs from the historical binding"
-    else:
-        binding["root"] = catalog[sibling]["root"]
+    elif scenario == "versioned root outside selection":
+        binding["root"] = catalog[_SPECIALIST_PRESET]["root"]
         expected = "declares a current workflow root as historical"
-    shipped[sibling]["historical_coverage"] = [binding]
+    else:
+        sibling["root"] = "ergora-training-specialist-proposal@../1.0.2"
+        expected = "Bundled preset workflow selector"
     monkeypatch.setattr(workflows, "_preset_catalog", lambda: shipped)
-    selection = {name: catalog[name]}
-    historical_root = shipped[name]["historical_coverage"][0]["root"]
     with pytest.raises(ValueError, match=expected):
-        workflows.preset_coverage_for_root(historical_root, preset_id=name, catalog=selection, include_historical=True)
+        workflows.preset_coverage_for_root(
+            catalog[name]["root"], preset_id=name, catalog={name: catalog[name]}, include_historical=True,
+        )
+
+
+def test_preset_listing_resolves_an_explicit_starter_version(monkeypatch):
+    shipped = workflows._preset_catalog()
+    shipped[_SPECIALIST_PRESET]['starter_root'] = 'ergora-specialist-design@1.0.1'
+    monkeypatch.setattr(workflows, '_preset_catalog', lambda: shipped)
+
+    starter = workflows.presets_by_id()[_SPECIALIST_PRESET]['starter']
+    source = _PRESETS_ROOT / 'workflows/ergora-specialist-design/1.0.1'
+    assert starter['id'] == 'ergora-specialist-design'
+    assert starter['version'] == '1.0.1'
+    assert starter['digest'] == workflows.inspect_bundle(source)['digest']
+
+
+@pytest.mark.parametrize(('field', 'selectors', 'message'), [
+    ('agents', ['../ergora-experiment-designer'], 'canonical lowercase kebab identifier'),
+    ('agents', ['ergora-experiment-designer@'], 'valid semantic version'),
+    ('agents', ['ergora-experiment-designer@2.1.4@2.1.3'], 'valid semantic version'),
+    ('workflows', ['ergora-specialist-design@..\\1.0.1'], 'valid semantic version'),
+    ('agents', ['ergora-experiment-designer@2.1.4'] * 2, 'duplicate Bundled preset agent selector'),
+    ('workflows', ['ergora-specialist-design@1.0.1'] * 2, 'duplicate Bundled preset workflow selector'),
+    ('root', '../ergora-training-specialist-proposal@1.0.2', 'canonical lowercase kebab identifier'),
+])
+def test_preset_catalog_rejects_invalid_or_duplicate_selectors(tmp_path, monkeypatch, field, selectors, message):
+    shipped = workflows._preset_catalog()
+    shipped[_SPECIALIST_PRESET][field] = selectors
+    monkeypatch.setattr(workflows, '_preset_catalog', lambda: shipped)
+    state = State(tmp_path / 'state')
+
+    with pytest.raises(ValueError, match=message):
+        workflows.presets()
+    with pytest.raises(ValueError, match=message):
+        workflows.install_preset(state, _SPECIALIST_PRESET)
+    assert not (state.root / 'agent-definitions').exists()
+    assert not (state.root / 'workflow-definitions').exists()
+
+
+@pytest.mark.parametrize(('slot', 'message'), [
+    ('ergora-experiment-designer@2.1.5', 'differs from the bundle manifest'),
+    ('different-agent@2.1.4', 'differs from the bundle manifest'),
+    ('different-agent', 'differs from the bundle manifest'),
+    ('ergora-experiment-designer@2.1.4', 'mixes flat and versioned bundles'),
+    ('ergora-experiment-designer', 'mixes flat and versioned bundles'),
+])
+def test_preset_catalog_checks_manifest_identity_and_bundle_layout(tmp_path, monkeypatch, slot, message):
+    shipped = workflows._preset_catalog()
+    agent_dir = 'agents/ergora-experiment-designer'
+    source = _PRESETS_ROOT / agent_dir / '2.1.4'
+    shutil.copytree(source, tmp_path / 'agents' / slot.replace('@', '/'))
+    if message.startswith('mixes'):
+        other = agent_dir if '@' in slot else f'{agent_dir}/2.1.4'
+        shutil.copytree(source, tmp_path / other, dirs_exist_ok=True)
+    entry = {'description': 'Fixture', 'runtime': 'proposal-leaves', 'agents': [slot]}
+    monkeypatch.setattr(workflows, '_PRESETS', tmp_path)
+    monkeypatch.setattr(workflows, '_preset_catalog', lambda: {'fixture': {**shipped[_SPECIALIST_PRESET], **entry}})
+    state = State(tmp_path / 'state')
+
+    with pytest.raises(ValueError, match=message):
+        workflows.presets()
+    with pytest.raises(ValueError, match=message):
+        workflows.install_preset(state, 'fixture')
+    assert not (state.root / 'agent-definitions').exists()
+
+
+def test_legacy_optimization_and_engineering_presets_keep_original_root_and_coverage_pins():
+    listed = workflows.presets_by_id()
+    directions = listed['training-optimization']['coverage']['canonical_directions']
+    assert len(directions) == 19
+    names = ['training-optimization', 'engineering-review', *(f'optimization-{direction}' for direction in directions)]
+    pins = {name: {key: listed[name][key] for key in ('root', 'coverage') if key in listed[name]} for name in names}
+    root_id = 'ergora-training-specialist-proposal'
+    version, digest = _FROZEN_SPECIALIST_BUNDLES['workflow', root_id]
+    root = {'kind': 'workflow', 'id': root_id, 'version': version, 'digest': digest}
+    pins[_SPECIALIST_PRESET] = {'root': root, 'coverage': workflows.preset_coverage_for_root(
+        root, preset_id=_SPECIALIST_PRESET, catalog=listed, include_historical=True,
+    )}
+    assert canonical_sha256(pins) == '4654df94d7c1322976f4b7fd3eddf5468c4ec723fc8a15e2121e2e7630fccaa9'
+
+
+def _freeze_specialist_inputs(state: State, root: dict, destination: Path) -> list[dict]:
+    definition = workflows.get(state, root['id'], root['version'])['definition']
+    grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+    manifest = workflows.prepare_manifest(state.root, root['id'], root['version'], grant, destination / 'manifest')
+    source = Path(manifest['path'])
+    graph = workflows.inspect_manifest(source, material=True)['composition']
+    paths = [item['path'] for item in graph['instances'] if item['kind'] == 'agent']
+    assert len(paths) == 7
+    return [workflows.prepare_input_from_manifest(source, path, b'Original workload and predecessor outputs.',
+            destination / path.replace('/', '-'), 30_000, manifest_digest=manifest['digest']) for path in paths]
+
+
+@pytest.mark.parametrize('order', [
+    ('training-optimization', _SPECIALIST_PRESET),
+    (_SPECIALIST_PRESET, 'training-optimization'),
+])
+def test_training_presets_cold_install_and_verify_side_by_side(tmp_path, registration, supported_headless_preflight, order):
+    state, project = registration
+    registrations.register(state, project, 0)
+    installed = {name: workflows.install_preset(state, name) for name in order}
+    versions = {
+        'training-optimization': ('2.1.3', '2.0.4'),
+        _SPECIALIST_PRESET: ('2.1.4', '2.0.5'),
+    }
+    for name, receipt in installed.items():
+        assert receipt['execution_authorized'] is False
+        agents = {ref['id']: ref for ref in receipt['agents']}
+        identities = ('ergora-experiment-designer', 'ergora-measurement-reviewer')
+        for identity, version in zip(identities, versions[name], strict=True):
+            assert agents[identity]['version'] == version
+            assert agent_definitions.get(state, identity, version)['digest'] == agents[identity]['digest']
+    assert {name: workflows.install_preset(state, name) for name in order} == installed
+
+    root = installed[_SPECIALIST_PRESET]['root']
+    assert root['version'] == '1.0.2'
+    packages = _freeze_specialist_inputs(state, root, tmp_path / 'inputs')
+    shutil.rmtree(state.root / 'agent-definitions')
+    shutil.rmtree(state.root / 'workflow-definitions')
+    for package in packages:
+        admission = agent_runs.check_input(state, project['id'], Path(package['path']),
+            input_digest=package['digest'], mode='text-only')
+        assert admission['input_request']['root'] == root
+        assert all(item['code'] != 'text_only_unreadable_skill_attachments' for item in admission.get('diagnostics', []))
+
+
+def test_historical_specialist_bundle_digests():
+    for (kind, identity), (version, digest) in _FROZEN_SPECIALIST_BUNDLES.items():
+        directory = _PRESETS_ROOT / f'{kind}s' / identity / version
+        owner = agent_definitions if kind == 'agent' else workflows
+        assert owner.inspect_bundle(directory)['digest'] == digest
 
 
 def test_preset_coverage_contract_matches_compiled_graphs_and_returns_defensive_copies(tmp_path):
@@ -1737,7 +1896,7 @@ def test_preset_coverage_contract_matches_compiled_graphs_and_returns_defensive_
     by_id = {item['id']: item for item in listed}
     assert sorted(pid for pid, item in by_id.items() if 'coverage' in item) == [
         'training-optimization',
-        'training-optimization-specialists',
+        _SPECIALIST_PRESET,
     ]
     assert workflows.preset_coverage('large-change') is None
     assert workflows.preset_coverage('engineering-review') is None
@@ -1757,12 +1916,12 @@ def test_preset_coverage_contract_matches_compiled_graphs_and_returns_defensive_
         if pid.startswith('optimization-') and not pid.startswith('optimization-report')
     )
     assert len(opt_directions) == 19
-    for pid in ('training-optimization', 'training-optimization-specialists'):
+    for pid in ('training-optimization', _SPECIALIST_PRESET):
         assert by_id[pid]['coverage']['canonical_directions'] == opt_directions
 
-    # Cross-verify declared coverage leaves & depends_on against actual compiled graphs for both presets.
+    # Cross-verify declared coverage leaves & depends_on against actual compiled graphs.
     state = State(tmp_path / 'coverage-state')
-    for pid in ('training-optimization', 'training-optimization-specialists'):
+    for pid in ('training-optimization', _SPECIALIST_PRESET):
         installed = workflows.install_preset(state, pid)
         definition = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
         grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
@@ -1874,148 +2033,82 @@ def test_validate_preset_coverage_rejects_malformed_declarations():
     )
 
 
-def test_static_skill_attachment_boundary_governance():
-    """Repo-wide version- & path-locked monotonic ratchet: only the 14 frozen legacy Tier-B presets may keep non-inlined skill files."""
-    presets_root = Path(__file__).resolve().parents[1] / 'src/ergora/data/presets'
-    concrete_ref_link = re.compile(r'\[[^\]]*\]\((references/[^)#\s]+)\)')
-    read_ref_directive = re.compile(r'(?i)\bread\s+(?:\[[^\]]+\]\()?references/[a-z0-9._-]+\.md')
-    local_md_link = re.compile(r'\[[^\]]*\]\(([^)#\s]+)\)')
+_SKILL_REFERENCE_LINK = re.compile(r'\[[^\]]*\]\((references/[^)#\s]+)\)')
+_SKILL_REFERENCE_READ = re.compile(r'(?i)\bread\s+(?:\[[^\]]+\]\()?references/[a-z0-9._-]+\.md')
+_SKILL_LOCAL_LINK = re.compile(r'\[[^\]]*\]\(([^)#\s]+)\)')
 
-    # 1. Repo-wide monotonic ratchet matching src/ergora/agents/mcp.py:_is_inlined_in_prompt:
-    # ONLY the exact 14 frozen legacy Tier-B presets at their exact pinned versions and exact relative paths
-    # may contain non-inlined files under skills/ (any file neither <skill_path>/SKILL.md nor a direct non-skill resource).
-    allowed_legacy_non_inlined_skill_files: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
-        ('agents', 'ergora-api-contract-author'): (
-            '2.0.3',
-            frozenset({'skills/ergora-api-contract-author/references/contract-and-glossary.md'}),
+
+def _check_bundle_skill_attachments(directory: Path, manifest: dict, *, legacy: bool) -> frozenset[str]:
+    resources = manifest['resources']
+    direct = {res['path'] for res in resources if res['kind'] != 'skill'}
+    skill_roots = {directory / res['path'] for res in resources if res['kind'] == 'skill'}
+    entrypoints = {root / 'SKILL.md' for root in skill_roots}
+    files = {path for root in {directory / 'skills', *skill_roots} for path in root.rglob('*') if path.is_file()}
+    for skill in sorted(path for path in files if path.name == 'SKILL.md'):
+        text = skill.read_text(encoding='utf-8')
+        if not legacy:
+            assert not _SKILL_REFERENCE_LINK.search(text), skill
+            assert not _SKILL_REFERENCE_READ.search(text), skill
+        for target in _SKILL_LOCAL_LINK.findall(text):
+            if target.startswith(('http://', 'https://')):
+                continue
+            resolved = (skill.parent / target).resolve()
+            assert resolved.is_file(), f'Broken skill attachment link {target} in {skill}'
+            if not legacy:
+                assert resolved.relative_to(directory.resolve()).as_posix() in direct, (skill, target)
+    return frozenset(file.relative_to(directory).as_posix() for file in files - entrypoints) - direct
+
+
+def test_static_skill_attachment_boundary_governance():
+    """Pin unread Skill attachments to the exact frozen bundle versions and paths."""
+    allowed_legacy_non_inlined_skill_files: dict[tuple[str, str, str], frozenset[str]] = {
+        ('agent', 'ergora-api-contract-author', '2.0.3'): frozenset({'skills/ergora-api-contract-author/references/contract-and-glossary.md'}),
+        ('agent', 'ergora-compatibility-validator', '3.0.3'): frozenset({'skills/ergora-compatibility-validator/references/parity-and-pruning.md'}),
+        ('agent', 'ergora-correctness-reviewer', '1.0.3'): frozenset({'skills/ergora-correctness-reviewer/references/spec-and-durability.md'}),
+        ('agent', 'ergora-dependency-reviewer', '1.0.2'): frozenset({'skills/ergora-dependency-reviewer/references/topology-and-cycles.md'}),
+        ('agent', 'ergora-development-preparer', '1.1.3'): frozenset({'skills/ergora-development-preparer/references/design-and-glossary.md'}),
+        ('agent', 'ergora-experiment-designer', '2.1.3'): frozenset({'skills/ergora-experiment-designer/references/evidence-contract.md'}),
+        ('agent', 'ergora-kernel-designer', '2.2.1'): frozenset({'skills/ergora-kernel-designer/references/evidence-contract.md'}),
+        ('agent', 'ergora-measurement-reviewer', '2.0.4'): frozenset({'skills/ergora-measurement-reviewer/references/evidence-contract.md'}),
+        ('agent', 'ergora-performance-analyst', '2.3.2'): frozenset(
+            {
+                'skills/ergora-performance-analyst/references/evidence-contract.md',
+                'skills/ergora-performance-diagnosis/references/tool-routes.md',
+            }
         ),
-        ('agents', 'ergora-compatibility-validator'): (
-            '3.0.3',
-            frozenset({'skills/ergora-compatibility-validator/references/parity-and-pruning.md'}),
-        ),
-        ('agents', 'ergora-correctness-reviewer'): (
-            '1.0.3',
-            frozenset({'skills/ergora-correctness-reviewer/references/spec-and-durability.md'}),
-        ),
-        ('agents', 'ergora-dependency-reviewer'): (
-            '1.0.2',
-            frozenset({'skills/ergora-dependency-reviewer/references/topology-and-cycles.md'}),
-        ),
-        ('agents', 'ergora-development-preparer'): (
-            '1.1.3',
-            frozenset({'skills/ergora-development-preparer/references/design-and-glossary.md'}),
-        ),
-        ('agents', 'ergora-experiment-designer'): (
-            '2.1.3',
-            frozenset({'skills/ergora-experiment-designer/references/evidence-contract.md'}),
-        ),
-        ('agents', 'ergora-kernel-designer'): (
-            '2.2.1',
-            frozenset({'skills/ergora-kernel-designer/references/evidence-contract.md'}),
-        ),
-        ('agents', 'ergora-measurement-reviewer'): (
-            '2.0.4',
-            frozenset({'skills/ergora-measurement-reviewer/references/evidence-contract.md'}),
-        ),
-        ('agents', 'ergora-performance-analyst'): (
-            '2.3.2',
-            frozenset(
-                {
-                    'skills/ergora-performance-analyst/references/evidence-contract.md',
-                    'skills/ergora-performance-diagnosis/references/tool-routes.md',
-                }
-            ),
-        ),
-        ('agents', 'ergora-resource-lifecycle-reviewer'): (
-            '1.0.2',
-            frozenset({'skills/ergora-resource-lifecycle-reviewer/references/locks-and-durability.md'}),
-        ),
-        ('agents', 'ergora-server-implementer'): (
-            '2.0.3',
-            frozenset({'skills/ergora-server-implementer/references/durability-and-seams.md'}),
-        ),
-        ('agents', 'ergora-structure-reviewer'): (
-            '1.0.4',
-            frozenset({'skills/ergora-structure-reviewer/references/fowler-smells-and-gates.md'}),
-        ),
-        ('agents', 'ergora-test-value-reviewer'): (
-            '1.0.3',
-            frozenset({'skills/ergora-test-value-reviewer/references/test-pruning-criteria.md'}),
-        ),
-        ('workflows', 'ergora-training-proposal'): (
-            '4.2.19',
-            frozenset(
-                {
-                    'skills/ergora-bottleneck-optimization/references/direction-catalog.md',
-                    'skills/ergora-bottleneck-optimization/references/stage-quality-and-parity.md',
-                    'skills/ergora-library-environment-optimization/references/native-harness-preflight.md',
-                }
-            ),
+        ('agent', 'ergora-resource-lifecycle-reviewer', '1.0.2'): frozenset({'skills/ergora-resource-lifecycle-reviewer/references/locks-and-durability.md'}),
+        ('agent', 'ergora-server-implementer', '2.0.3'): frozenset({'skills/ergora-server-implementer/references/durability-and-seams.md'}),
+        ('agent', 'ergora-structure-reviewer', '1.0.4'): frozenset({'skills/ergora-structure-reviewer/references/fowler-smells-and-gates.md'}),
+        ('agent', 'ergora-test-value-reviewer', '1.0.3'): frozenset({'skills/ergora-test-value-reviewer/references/test-pruning-criteria.md'}),
+        ('workflow', 'ergora-training-proposal', '4.2.19'): frozenset(
+            {
+                'skills/ergora-bottleneck-optimization/references/direction-catalog.md',
+                'skills/ergora-bottleneck-optimization/references/stage-quality-and-parity.md',
+                'skills/ergora-library-environment-optimization/references/native-harness-preflight.md',
+            }
         ),
     }
 
-    actual_non_inlined: dict[tuple[str, str], tuple[str, frozenset[str]]] = {}
-    direct_inlined_by_preset: dict[tuple[str, str], frozenset[str]] = {}
-    for kind, manifest_name in (('agents', 'agent.json'), ('workflows', 'workflow.json')):
-        for preset_dir in sorted((presets_root / kind).iterdir()):
-            if not preset_dir.is_dir():
-                continue
-            preset_key = (kind, preset_dir.name)
-            manifest = json.loads((preset_dir / manifest_name).read_text(encoding='utf-8'))
-            direct_inlined = frozenset(
-                res['path'] for res in manifest.get('resources', []) if res.get('kind') != 'skill'
+    observed = {}
+    for kind in ('agent', 'workflow'):
+        for path in _shipped_manifests(kind):
+            manifest = json.loads(path.read_bytes())
+            key = (kind, manifest['id'], manifest['version'])
+            attachments = _check_bundle_skill_attachments(
+                path.parent, manifest, legacy=key in allowed_legacy_non_inlined_skill_files,
             )
-            skill_entry_files = frozenset(
-                f"{res['path']}/SKILL.md" for res in manifest.get('resources', []) if res.get('kind') == 'skill'
-            )
-            direct_inlined_by_preset[preset_key] = direct_inlined
-            skills_root = preset_dir / 'skills'
-            if not skills_root.is_dir():
-                continue
-            non_inlined_files = frozenset(
-                file_path.relative_to(preset_dir).as_posix()
-                for file_path in sorted(skills_root.rglob('*'))
-                if file_path.is_file()
-                and file_path.relative_to(preset_dir).as_posix() not in skill_entry_files
-                and file_path.relative_to(preset_dir).as_posix() not in direct_inlined
-            )
-            if non_inlined_files:
-                actual_non_inlined[preset_key] = (manifest['version'], non_inlined_files)
+            if attachments:
+                assert key not in observed, f'Duplicate bundle version: {key}'
+                observed[key] = attachments
+    assert observed == allowed_legacy_non_inlined_skill_files
 
-    assert set(actual_non_inlined) == set(allowed_legacy_non_inlined_skill_files), (
-        'Unexpected or drifting presets with non-inlined skill files: '
-        f'extra={sorted(set(actual_non_inlined) - set(allowed_legacy_non_inlined_skill_files))}, '
-        f'missing={sorted(set(allowed_legacy_non_inlined_skill_files) - set(actual_non_inlined))}'
-    )
-    for preset_key, (expected_version, expected_files) in allowed_legacy_non_inlined_skill_files.items():
-        actual_version, actual_files = actual_non_inlined[preset_key]
-        assert actual_version == expected_version, (
-            f'Legacy preset {preset_key} bumped version {expected_version} -> {actual_version} '
-            'while retaining non-inlined skill files; inline them and remove it from the legacy ratchet.'
-        )
-        assert actual_files == expected_files, (
-            f'Legacy preset {preset_key} non-inlined skill files drifted: '
-            f'extra={sorted(actual_files - expected_files)}, missing={sorted(expected_files - actual_files)}'
-        )
 
-    # 2. Across ALL non-allowlisted SKILL.md files repo-wide, forbid references/ links and Read directives.
-    all_skill_mds = sorted(presets_root.glob('*/*/skills/*/SKILL.md'))
-    assert all_skill_mds
-    non_allowlisted_skill_mds = [
-        skill_md
-        for skill_md in all_skill_mds
-        if tuple(skill_md.relative_to(presets_root).parts[:2]) not in allowed_legacy_non_inlined_skill_files
-    ]
-    assert non_allowlisted_skill_mds
-    for skill_md in non_allowlisted_skill_mds:
-        text = skill_md.read_text(encoding='utf-8')
-        assert not concrete_ref_link.search(text), f'Unexpected references/ link in {skill_md}'
-        assert not read_ref_directive.search(text), f'Unexpected Read references/ directive in {skill_md}'
-
-    # 3. Explicit Attachment boundary + text-only declarations for Wave-7 specialists, Wave-8 orthogonal reviewers,
-    #    remediated Tier-A presets, and the 2-adopter ergora-evidence-report pilot.
+def test_attachment_boundary_is_explicit_in_self_contained_skills():
+    presets_root = _PRESETS_ROOT
     boundary_declared_skills = (
         presets_root / 'agents/ergora-runtime-probe-analyst/skills/ergora-runtime-probe-analyst',
+        presets_root / 'agents/ergora-experiment-designer/2.1.4/skills/ergora-experiment-designer',
+        presets_root / 'agents/ergora-measurement-reviewer/2.0.5/skills/ergora-measurement-reviewer',
         presets_root / 'agents/ergora-domain-kernels-compile-analyst/skills/ergora-domain-kernels-compile-analyst',
         presets_root / 'agents/ergora-domain-moe-comm-analyst/skills/ergora-domain-moe-comm-analyst',
         presets_root / 'agents/ergora-domain-parallel-memory-analyst/skills/ergora-domain-parallel-memory-analyst',
@@ -2035,39 +2128,29 @@ def test_static_skill_attachment_boundary_governance():
         text = (skill_dir / 'SKILL.md').read_text(encoding='utf-8')
         assert 'Attachment boundary:' in text and 'text-only' in text, skill_dir
 
-    # 4. All Wave-7 specialist workflows and Wave-8 orthogonal review never reference unread external references/*.md files.
-    for wf_id in (
+    workflow_ids = {
         'ergora-specialist-probe',
         'ergora-specialist-fanout',
         'ergora-specialist-design',
         'ergora-specialist-measurement-review',
         'ergora-training-specialist-proposal',
         'ergora-orthogonal-review',
-    ):
-        text = (presets_root / 'workflows' / wf_id / 'instructions.md').read_text(encoding='utf-8')
-        assert not concrete_ref_link.search(text), f'Unexpected references/ link in {wf_id}'
-        assert not read_ref_directive.search(text), f'Unexpected Read references/ directive in {wf_id}'
+    }
+    for path in _shipped_manifests('workflow'):
+        if path.relative_to(presets_root / 'workflows').parts[0] in workflow_ids:
+            instructions = path.with_name('instructions.md').read_text(encoding='utf-8')
+            assert not _SKILL_REFERENCE_LINK.search(instructions), path
+            assert not _SKILL_REFERENCE_READ.search(instructions), path
 
-    # 5. Remediated shared review/design skills declare explicit Attachment boundary for text-only.
-    for agent_id in ('ergora-structure-reviewer', 'ergora-experiment-designer', 'ergora-measurement-reviewer'):
-        text = (presets_root / 'agents' / agent_id / 'skills' / agent_id / 'SKILL.md').read_text(encoding='utf-8')
-        assert 'Attachment boundary:' in text and 'text-only' in text, agent_id
 
-    # 6. Across all bundled SKILL.md files, every local relative link resolves to a real file (and is inlined for non-allowlisted presets).
-    for skill_md in all_skill_mds:
-        preset_key = tuple(skill_md.relative_to(presets_root).parts[:2])
-        preset_dir = presets_root / preset_key[0] / preset_key[1]
-        text = skill_md.read_text(encoding='utf-8')
-        for rel_target in local_md_link.findall(text):
-            if rel_target.startswith(('http://', 'https://')):
-                continue
-            resolved = (skill_md.parent / rel_target).resolve()
-            assert resolved.is_file(), f'Broken skill attachment link {rel_target} in {skill_md}'
-            if preset_key not in allowed_legacy_non_inlined_skill_files:
-                rel_from_preset = resolved.relative_to(preset_dir.resolve()).as_posix()
-                assert rel_from_preset in direct_inlined_by_preset[preset_key], (
-                    f'Non-allowlisted SKILL.md {skill_md} links to non-inlined local file {rel_from_preset}'
-                )
+def test_compact_specialist_skills_fit_the_original_byte_caps():
+    for identity, current_version in (('ergora-experiment-designer', '2.1.4'), ('ergora-measurement-reviewer', '2.0.5')):
+        directory = _PRESETS_ROOT / 'agents' / identity
+        skill_path = Path('skills') / identity / 'SKILL.md'
+        previous_version, _ = _FROZEN_SPECIALIST_BUNDLES['agent', identity]
+        assert (directory / current_version / skill_path).stat().st_size <= (
+            directory / previous_version / skill_path
+        ).stat().st_size
 
 
 def test_evidence_report_single_source_pilot_and_tier_a_cleanups():

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
+import os
 import re
 import shutil
 import threading
@@ -19,21 +19,20 @@ import ergora.agents.graphs as agent_graphs
 import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _events, _owner_receipts, _store, profiles
+from ergora.autopilot import _checkpoints, _events, _owner_receipts, _receipts, _store, profiles
 from ergora.autopilot._types import (
-    APPROVE_TOKENS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
-    MAX_RESPONSE_EXCERPT_CHARS,
     MAX_SUMMARY_CHARS,
-    REQUEST_CHANGES_TOKENS,
     DispatchTicket,
     ExecContext,
     LeafOutcome,
     RunVerificationPolicy,
     measure_tick,
 )
+from ergora.configuration import catalog
 from ergora.configuration import routing as model_routing
-from ergora.storage.assets import canonical_sha256, parse_json, read_regular_bytes
+from ergora.configuration import validation as contracts
+from ergora.storage.assets import canonical_sha256, parse_json
 from ergora.storage.state import State, now
 
 _SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -48,7 +47,9 @@ _REQUIRED_ADVISORY_KEYS = frozenset({"blocker", "suggested_direction", "evidence
 _EVIDENCE_REF_KEYS = frozenset({"producer_leaf", "leaf", "run", "run_id", "round", "local_id", "id"})
 _MAX_EVIDENCE_REF_CHARS = 256
 _MAX_EVIDENCE_REF_PART_CHARS = 128
-_OPERATOR_TASK_LABEL = "Operator supplied task (workflow ports have not been executed):"
+_COMPOSITION_PROMPT_CEILING = contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"]["maximum"]
+_COMPILED_OVERFLOW_RE = re.compile(r"Complete composition prompt exceeds the input byte limit: (\d+) > \d+")
+_CODEX_CONFIG_REMEDIATION = "Set routing.codex_config or routing.backend_configs.codex to the intended config.toml."
 UPSTREAM_HEADING = "Completed Upstream Evidence:"
 _ADVISORY_HEADING = "Advisory Blocker Handoffs (read-only; authority_effect=none):"
 _FEEDBACK_HEADING = "Feedback & Revision Notes:"
@@ -65,13 +66,18 @@ class LeafVerificationTarget:
     policy: RunVerificationPolicy | None = None
 
 
+effective_leaf_mode = _receipts.effective_leaf_mode
+_scoped_evidence = _receipts.scoped_evidence
+verify_operator_evidence = _receipts.verify_operator_evidence
+
+
 def verify_run_binding(state: State, run: dict[str, Any]) -> None:
     """Re-verify pinned project revision and readonly-tools workspace identity before dispatch/resume."""
     project = state.project(run["project"])
     expected_rev = run.get("project_revision")
     if expected_rev is not None and project.get("revision") != expected_rev:
         raise ValueError("Project revision changed before Autopilot leaf admission")
-    if run["config"]["mode"] == "readonly-tools":
+    if any(effective_leaf_mode(run["config"], leaf["path"]) == "readonly-tools" for leaf in run["leaves"]):
         expected_ws = run.get("workspace")
         if not isinstance(expected_ws, dict):
             raise ValueError("Read-only tools Autopilot run is missing its pinned workspace identity")
@@ -80,55 +86,29 @@ def verify_run_binding(state: State, run: dict[str, Any]) -> None:
             raise ValueError("Registered checkout changed before Autopilot leaf admission")
 
 
-def _response_text(document: dict[str, Any]) -> str | None:
-    artifacts = document.get("artifacts")
-    response = artifacts.get("response") if isinstance(artifacts, dict) else None
-    return response if isinstance(response, str) and response.strip() not in ("", "null") else None
+class LeafAdmissionRejectionError(ValueError):
+    """A particular consumer cannot be admitted with its upstream evidence."""
+
+    def __init__(self, leaf_path: str, reason: str) -> None:
+        self.leaf_path = leaf_path
+        self.reason = reason
+        super().__init__(f"Autopilot leaf {leaf_path} {reason}")
 
 
 def _original_upstream_evidence(
     state: State, run: dict[str, Any], leaf: dict[str, Any], nstate: dict[str, Any], consumer: str,
 ) -> tuple[dict[str, Any], str | None, dict[str, str]]:
     run_id = nstate.get("last_run_id")
-    input_digest = nstate.get("last_input_digest")
-    result_digest = nstate.get("output_sha256")
-    detail = f"Autopilot leaf {consumer} cannot verify upstream evidence from {leaf['path']} (Run {run_id})"
-    if (not isinstance(run_id, str) or not run_id
-            or not isinstance(input_digest, str) or not input_digest
-            or not isinstance(result_digest, str) or not result_digest):
-        raise ValueError(f"{detail}: missing original run, input or result identity")
+    detail = f"cannot verify upstream evidence from {leaf['path']} (Run {run_id})"
     try:
-        observed = agent_runs.inspect_run(state, run["project"], run_id)
-    except (OSError, ValueError) as error:
-        raise ValueError(f"{detail}: {error}") from error
-    original = observed["run"]
-    supplied = observed["input"]
-    mode = run["config"]["mode"]
-    target = LeafVerificationTarget(run["project"], run_id, input_digest, leaf["role"],
-                                    RunVerificationPolicy(mode=mode, expected_workspace=run.get("workspace")))
-    document = _verified_result_document(observed, target)
-    request = supplied.get("request", {})
-    if (document is None or original.get("status") != "succeeded" or original.get("id") != run_id
-            or original.get("role") != leaf["role"] or not isinstance(original.get("policy"), dict)
-            or (run.get("project_revision") is not None and original.get("project_revision") != run["project_revision"])
-            or supplied.get("digest") != input_digest or request.get("instance") != leaf["path"]
-            or request.get("preview_sha256") != run["preview_sha256"]
-            or observed["result"].get("sha256") != result_digest):
-        raise ValueError(f"{detail}: original leaf, input or result does not match its completion")
-    if "owner_clock" in run:
-        try:
-            if supplied.get("leaf_envelope") is None:
-                raise ValueError("Missing structured original owner-backed input")
-            read_bound_leaf_task(supplied, run, leaf, nstate.get("completed_round"))
-        except (OSError, ValueError) as error:
-            raise ValueError(f"{detail}: {error}") from error
-    raw_task_sha = request.get("task_sha256")
-    task_sha = raw_task_sha if isinstance(raw_task_sha, str) and raw_task_sha else None
-    return document, task_sha, {
-        "instance": leaf["path"],
-        "run_id": run_id,
-        "input_digest": input_digest,
-        "result_sha256": result_digest,
+        original = _receipts.verify_leaf(state, run, leaf, require_policy=True)
+    except _receipts.ReceiptVerificationError as error:
+        raise LeafAdmissionRejectionError(consumer, f"{detail}: {error}") from error
+    supplied = original.supplied_input
+    ref = original.receipt
+    return original.document, supplied["request"].get("task_sha256"), {
+        "instance": ref["node"], "run_id": ref["agent_run_id"],
+        "input_digest": ref["input_digest"], "result_sha256": ref["result_sha256"],
     }
 
 
@@ -238,19 +218,23 @@ def _effective_compiled_limit(run: dict[str, Any], path: str) -> int:
     if selected is None:
         return config_limit
     adapter = agent_backends.for_binding({"tool": selected["tool"]})
-    transport_limit = adapter.max_prompt_bytes(str(selected["mode"]))
+    transport_limit = adapter.max_prompt_bytes(effective_leaf_mode(run["config"], path))
     return config_limit if transport_limit is None else min(config_limit, transport_limit)
 
 
 def _compiled_prompt_bytes(composition: dict[str, Any], path: str, task: bytes) -> int:
-    selected = next(
-        (item for item in composition["instances"] if item.get("path") == path and item.get("kind") == "agent"),
-        None,
-    )
-    if selected is None:
-        raise ValueError(f"Select an Agent leaf instance: {path}")
-    text = task.decode("utf-8-sig")
-    return len((f"{selected['prompt']}\n\n{_OPERATOR_TASK_LABEL}\n{text}").encode())
+    if len(task) > _COMPOSITION_PROMPT_CEILING:
+        # Oversized tasks are refused before framing. Measure their framing with a one-byte task.
+        framing = _compiled_prompt_bytes(composition, path, b"x") - 1
+        return framing + len(task.removeprefix(b"\xef\xbb\xbf"))
+    try:
+        request, _ = workflow_definitions.compile_input(composition, path, task, _COMPOSITION_PROMPT_CEILING)
+    except workflow_definitions.PromptCapacityError as error:
+        overflow = _COMPILED_OVERFLOW_RE.fullmatch(str(error))
+        if overflow is None:
+            raise
+        return int(overflow[1])
+    return request["prompt_bytes"]
 
 
 def _backend_overflow_detail(run: dict[str, Any], path: str, compiled_bytes: int) -> str:
@@ -259,7 +243,7 @@ def _backend_overflow_detail(run: dict[str, Any], path: str, compiled_bytes: int
         return ""
     adapter = agent_backends.for_binding({"tool": selected["tool"]})
     try:
-        adapter.check_prompt_size(str(selected["mode"]), compiled_bytes)
+        adapter.check_prompt_size(effective_leaf_mode(run["config"], path), compiled_bytes)
     except ValueError as error:
         return f" ({error})"
     return ""
@@ -274,12 +258,22 @@ def compute_leaf_prompt_budget(
     config_limit = int(run["config"]["budget"]["max_prompt_bytes"])
     effective_limit = _effective_compiled_limit(run, leaf["path"])
     base_bytes = _compiled_prompt_bytes(composition, leaf["path"], build_leaf_task(run, leaf))
-    return {
+    headroom = effective_limit - base_bytes
+    budget = {
         "config_limit_bytes": config_limit,
         "effective_limit_bytes": effective_limit,
         "base_compiled_bytes": base_bytes,
-        "remaining_upstream_bytes": max(0, effective_limit - base_bytes),
+        "remaining_upstream_bytes": max(0, headroom),
+        "exact_base_bytes": base_bytes,
+        "base_headroom_bytes": headroom,
     }
+    upstream_count = len(leaf.get("depends_on", ()))
+    if upstream_count > 1:
+        budget.update(
+            upstream_count=upstream_count,
+            estimated_per_upstream_headroom_bytes=headroom // upstream_count,
+        )
+    return budget
 
 
 def compute_initial_prompt_budgets(
@@ -294,8 +288,27 @@ def compute_initial_prompt_budgets(
     }
 
 
+def prompt_headroom_diagnostics(budgets: dict[str, dict[str, int]]) -> list[dict[str, str]]:
+    diagnostics = []
+    for path, budget in budgets.items():
+        estimate = budget.get("estimated_per_upstream_headroom_bytes")
+        if estimate is None or (estimate >= 24 * 1024 and budget["base_headroom_bytes"] >= 48 * 1024):
+            continue
+        diagnostics.append({
+            "code": "low_fan_in_prompt_headroom",
+            "severity": "warning",
+            "leaf_path": path,
+            "message": (
+                f"Leaf {path} has {budget['base_headroom_bytes']:,} bytes of base prompt headroom. "
+                f"Pre-run estimate: {estimate:,} bytes per upstream leaf across {budget['upstream_count']} "
+                "upstream leaves. Dispatch checks the complete prompt with actual upstream evidence."
+            ),
+        })
+    return diagnostics
+
+
 def _render_single_upstream_entry(
-    state: State,
+    ctx: ExecContext,
     run: dict[str, Any],
     leaf: dict[str, Any],
     producer_leaf: dict[str, Any],
@@ -304,19 +317,20 @@ def _render_single_upstream_entry(
     path = producer_leaf["path"]
     nstate = run["node_states"][path]
     run_id = nstate.get("last_run_id")
-    if nstate.get("used_custom_runner") is True:
+    synthetic = _store.live_runner_outcome(ctx, run, path)
+    if synthetic is not None:
         if required_flow_producer == path:
             _validate_required_flow_map_response(run, leaf, producer_leaf, nstate, ({}, None))
         evidence = [
             f"- {path} [custom runner attempt={run_id}]",
-            f"  Unverified Custom Runner Summary: {nstate.get('summary') or '(no summary)'}",
+            f"  Unverified Custom Runner Summary: {synthetic.summary or '(no summary)'}",
         ]
-        excerpt = nstate.get("response_excerpt")
+        excerpt = synthetic.response_excerpt
         if isinstance(excerpt, str) and excerpt.strip() not in ("", "null"):
             evidence.extend(["  Unverified Custom Runner Response Excerpt:", excerpt])
         return evidence, None
     document, producer_task_sha256, reference = _original_upstream_evidence(
-        state, run, producer_leaf, nstate, leaf["path"],
+        ctx.state, run, producer_leaf, nstate, leaf["path"],
     )
     if required_flow_producer == path:
         _validate_required_flow_map_response(run, leaf, producer_leaf, nstate, (document, producer_task_sha256))
@@ -324,14 +338,14 @@ def _render_single_upstream_entry(
 
 
 def render_original_upstream(reference: dict[str, str], document: dict[str, Any], role: str) -> list[str]:
-    summary, verdict, _ = extract_structured_fields(document, role)
+    summary, verdict, _ = _receipts.extract_structured_fields(document, role)
     verdict_text = f" verdict={verdict}" if verdict is not None else ""
     evidence = [
         f"- {reference['instance']} [run={reference['run_id']} input_sha256={reference['input_digest']} "
         f"result_sha256={reference['result_sha256']}{verdict_text}]",
         f"  Verified Summary: {summary or '(no summary)'}",
     ]
-    response = _response_text(document)
+    response = _receipts.response_text(document)
     if response is None:
         evidence.append("  Structured Response Unavailable (original result has no response body).")
     else:
@@ -364,7 +378,7 @@ def _check_upstream_byte_quota(
 
 
 def format_upstream_evidence(
-    state: State,
+    ctx: ExecContext,
     run: dict[str, Any],
     leaf: dict[str, Any],
     *,
@@ -385,9 +399,9 @@ def format_upstream_evidence(
     for path in dependencies:
         nstate = run["node_states"].get(path)
         if path not in by_path or nstate is None or nstate["status"] != "completed":
-            raise ValueError(f"Autopilot leaf {leaf['path']} has no completed upstream evidence from {path}")
+            raise LeafAdmissionRejectionError(leaf["path"], f"has no completed upstream evidence from {path}")
         evidence, reference = _render_single_upstream_entry(
-            state,
+            ctx,
             run,
             leaf,
             by_path[path],
@@ -439,17 +453,19 @@ def _render_advisory_blocker_lines(blockers: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def _task_header(run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int) -> list[str]:
-    return [
-        f"Autopilot Run: {run['run_id']} (round {dispatch_round}/{run['config']['budget']['max_rounds']})",
-        f"Project: {run['project']}",
-        f"Target Leaf: {leaf['path']} (role={leaf['role']})",
-    ]
-
-
+def _operator_evidence_lines(run: dict, leaf_path: str) -> list[str]:
+    if items := _scoped_evidence(run, leaf_path):
+        index = workflow_definitions.operator_evidence_index(items)
+        return ["", "Operator Evidence (read by URI through task-mcp):",
+                *(json.dumps(entry, separators=(",", ":")) for entry in index)]
+    lines = []
+    for item in run["initial_context"].get("evidence_files", ()):
+        lines.extend(["", f"Operator Evidence ({item['name']}):", f"SHA-256: {item['sha256']}",
+                      item["text"], "End Operator Evidence"])
+    return lines
 def _task_prefix(run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int, upstream: list[str]) -> list[str]:
     ctx = run["initial_context"]
-    lines = _task_header(run, leaf, dispatch_round)
+    lines = _receipts.task_header(run, leaf, dispatch_round)
     if ctx["goal"]:
         lines.extend(["", "Objective:", ctx["goal"]])
     if ctx["task_text"]:
@@ -461,9 +477,7 @@ def _task_prefix(run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int,
     lines.extend(_render_source_excerpt_lines(list(ctx.get("source_excerpts") or ())))
     if ctx["extra"]:
         lines.extend(["", "Structured Parameters:", json.dumps(ctx["extra"], sort_keys=True, ensure_ascii=False)])
-    for item in ctx.get("evidence_files", ()):
-        lines.extend(["", f"Operator Evidence ({item['name']}):", f"SHA-256: {item['sha256']}",
-                      item["text"], "End Operator Evidence"])
+    lines.extend(_operator_evidence_lines(run, leaf["path"]))
     lines.extend(upstream)
     return lines
 
@@ -481,34 +495,17 @@ def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list
     return _task_bytes(lines)
 
 
-def read_bound_leaf_task(
-    supplied: dict[str, Any], run: dict[str, Any], leaf: dict[str, Any], dispatch_round: Any,
-) -> bytes:
-    """Verify the original input's fixed parent, leaf and dispatch-round header."""
-    envelope = supplied.get("leaf_envelope")
-    if (
-        type(dispatch_round) is not int
-        or not 1 <= dispatch_round <= run["round"]
-        or (envelope is not None and (
-            envelope["parent_run_id"] != run["run_id"]
-            or envelope["instance"] != leaf["path"]
-            or envelope["dispatch_round"] != dispatch_round
-        ))
-    ):
-        raise ValueError("Frozen leaf input differs from its Autopilot parent, instance or dispatch round")
-    request = supplied["request"]
-    task = read_regular_bytes(
-        Path(supplied["path"]) / "task.txt",
-        max_bytes=request["max_prompt_bytes"],
-        reject_symlink_ancestors=True,
-    )
-    if hashlib.sha256(task).hexdigest() != request["task_sha256"]:
-        raise ValueError("Frozen leaf task SHA-256 mismatch")
-    if not task.startswith(_task_bytes(_task_header(run, leaf, dispatch_round))):
-        raise ValueError("Frozen leaf task differs from its Autopilot parent, instance or dispatch round")
-    return task
-
-
+def verify_opening_rendering(task: bytes, run: dict, leaf: dict, dispatch_round: object) -> None:
+    """Check the scoped header and any frozen evidence at its original position."""
+    if not workflow_definitions.uses_scoped_rendering(run.get("render_policy")):
+        return
+    if type(dispatch_round) is not int or not 1 <= dispatch_round <= run["round"]:
+        raise ValueError("Invalid original Autopilot dispatch round")
+    lines = (_task_prefix(run, leaf, dispatch_round, []) if run["initial_context"].get("evidence_files")
+             else _receipts.task_header(run, leaf, dispatch_round))
+    prefix = _task_bytes(lines)
+    if task != prefix and not task.startswith(prefix + b"\n"):
+        raise ValueError(f"Leaf {leaf['path']} frozen task differs from its opening header or operator evidence")
 def verify_leaf_task_prefix(
     task: bytes, run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int, upstream: list[str],
 ) -> None:
@@ -678,14 +675,18 @@ def extract_advisory_blockers_for_leaf(
         direct = document.get("advisory_blocker_handoffs") or document.get("blocker_handoffs")
         if isinstance(direct, list):
             raw_items.extend(item for item in direct if isinstance(item, dict))
-        raw_items.extend(_extract_advisory_candidates_from_text(_response_text(document)))
+        raw_items.extend(_extract_advisory_candidates_from_text(_receipts.response_text(document)))
     if not raw_items:
         return []
     attempt = max(1, int(nstate.get("attempts") or 1))
     return _normalize_extracted_advisory_items(raw_items, leaf["path"], attempt, int(run["round"]))
 
 
-def routing_for_leaf(routing: dict[str, Any], role: str) -> dict[str, Any]:
+def _codex_config_path(routing: dict[str, Any]) -> str | None:
+    return routing.get("backend_configs", {}).get("codex") or routing.get("codex_config")
+
+
+def routing_for_leaf(routing: dict[str, Any], role: str, *, leaf_path: str | None = None) -> dict[str, Any]:
     if role == "reviewer":
         backend = routing["review_backend"] or routing["backend"]
         same_backend = backend == routing["backend"]
@@ -700,14 +701,15 @@ def routing_for_leaf(routing: dict[str, Any], role: str) -> dict[str, Any]:
         effort = routing["effort"]
         if effort is None and role == "supervisor" and backend == "antigravity-cli":
             effort = profiles.GEMINI_REVIEW_DEFAULT_EFFORT
-    codex_cfg = Path(routing["codex_config"]).expanduser() if routing["codex_config"] else None
+    override = routing.get("node_overrides", {}).get(leaf_path, {})
+    codex_cfg = _codex_config_path(routing)
     return {
         "backend": backend,
         "model": model,
-        "effort": effort,
+        "effort": override.get("effort", effort),
         "routing_profile": routing["routing_profile"],
         "use_project_bindings": routing["use_project_bindings"],
-        "codex_config": codex_cfg,
+        "codex_config": Path(codex_cfg).expanduser() if codex_cfg else None,
         "allow_provider_switch": routing["allow_provider_switch"],
         "backend_reason": routing["backend_reason"],
     }
@@ -722,21 +724,26 @@ def _check_compiled_prompt_capacity(
     if selected is not None:
         adapter = agent_backends.for_binding({"tool": selected["tool"]})
         try:
-            adapter.check_prompt_size(selected["mode"], request["prompt_bytes"])
+            adapter.check_prompt_size(effective_leaf_mode(run["config"], path), request["prompt_bytes"])
         except ValueError as error:
             raise workflow_definitions.PromptCapacityError(str(error)) from error
 
 
-def check_initial_prompt_capacity(run: dict[str, Any], composition: dict[str, Any]) -> None:
+def check_initial_prompt_capacity(
+    run: dict[str, Any], composition: dict[str, Any], budgets: dict[str, dict[str, int]],
+) -> None:
     """Check the frozen task against each read-only leaf's initial prompt limit."""
     limit = run["config"]["budget"]["max_prompt_bytes"]
     for leaf in run["leaves"]:
-        if not leaf["readonly_safe"]:
+        budget = budgets.get(leaf["path"])
+        if budget is None or budget["base_headroom_bytes"] >= 0:
             continue
         try:
             _check_compiled_prompt_capacity(run, composition, leaf["path"], build_leaf_task(run, leaf), limit)
         except workflow_definitions.PromptCapacityError as error:
-            raise ValueError(f"Autopilot leaf {leaf['path']}: {error}") from error
+            raise ValueError(
+                f"Autopilot leaf {leaf['path']}: {error} (base_headroom_bytes={budget['base_headroom_bytes']})"
+            ) from error
 
 
 def preflight_readonly_leaves(
@@ -744,16 +751,19 @@ def preflight_readonly_leaves(
     composition: dict[str, Any],
     leaves: list[dict[str, Any]],
     config: dict[str, Any],
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     """Admit the same routes that dispatch will use for the read-only leaves."""
-    readonly_paths = {leaf["path"] for leaf in leaves if leaf["readonly_safe"]}
-    mode = config["mode"]
+    overrides = config["routing"].get("node_overrides", {})
+    mode_paths = {path for path, fields in overrides.items() if "mode" in fields}
+    preflight_paths = {leaf["path"] for leaf in leaves if leaf["readonly_safe"] or leaf["path"] in mode_paths}
     selections = []
     for leaf in composition["instances"]:
         path = leaf["path"]
-        if path not in readonly_paths:
+        if path not in preflight_paths:
             continue
-        route = routing_for_leaf(config["routing"], leaf["role"])
+        role = leaf["role"]
+        mode = effective_leaf_mode(config, path)
+        route = routing_for_leaf(config["routing"], role, leaf_path=path)
         try:
             binding, source = model_routing.resolve_leaf_binding(
                 project,
@@ -766,12 +776,12 @@ def preflight_readonly_leaves(
             if not agent_backends.supports_mode(binding["tool"], mode):
                 raise ValueError(f"{binding['tool']} does not support {mode} composition calls")
         except ValueError as error:
-            raise ValueError(f"Autopilot leaf {path} cannot use {mode}: {error}") from error
-        selections.append((leaf, route, binding, source))
+            raise ValueError(f"Autopilot leaf {path} (role={role}) cannot use {mode}: {error}") from error
+        selections.append((leaf, route, binding, source, mode))
 
     # Check every mode before local runtime prerequisites can hide an incompatible downstream leaf.
     admitted = []
-    for leaf, route, binding, source in selections:
+    for leaf, route, binding, source, mode in selections:
         path, tool = leaf["path"], binding["tool"]
         try:
             agent_runs.preflight_graph_leaf(
@@ -779,8 +789,13 @@ def preflight_readonly_leaves(
                 allow_provider_switch=route["allow_provider_switch"], mode=mode,
             )
         except (OSError, ValueError) as error:
-            raise ValueError(f"Autopilot leaf {path} cannot use {tool} in {mode}: {error}") from error
-        row = {"path": path, "tool": tool, "source": source, "mode": mode}
+            raise ValueError(f"Autopilot leaf {path} (role={leaf['role']}) cannot use {tool} in {mode}: {error}") from error
+        row: dict[str, Any] = {"path": path, "tool": tool, "source": source, "mode": mode}
+        if overrides:
+            spec = catalog.tool_effort_spec(tool)
+            row.update(requested_effort=route["effort"], effective_effort=binding.get(spec[0]) if spec else None)
+        if mode_paths:
+            row["mode_source"] = "routing.node_overrides" if path in mode_paths else "mode"
         if "model" in binding:
             row["model"] = binding["model"]
         admitted.append(row)
@@ -788,69 +803,26 @@ def preflight_readonly_leaves(
 
 
 def route_admission_diagnostics(
-    config: dict[str, Any], routes: list[dict[str, str]],
+    config: dict[str, Any], routes: list[dict[str, Any]],
 ) -> list[dict[str, str]]:
-    if config["routing"]["codex_config"] or not any(row["tool"] == "codex" for row in routes):
+    if _codex_config_path(config["routing"]):
         return []
-    routing = agent_backends.attach_inference_routing(
-        {"binding": {"tool": "codex"}}, mode=config["mode"],
-    ).get("inference_routing", {})
-    if not routing.get("ambient_custom_provider_ignored"):
+    codex_modes = dict.fromkeys(row["mode"] for row in routes if row["tool"] == "codex")
+    routings = [
+        agent_backends.attach_inference_routing({"binding": {"tool": "codex"}}, mode=mode)
+        for mode in codex_modes
+    ]
+    if not any(route.get("inference_routing", {}).get("ambient_custom_provider_ignored") for route in routings):
         return []
+    # Keep user-specific paths and arbitrary environment values out of stored diagnostics.
+    ambient_path = "$CODEX_HOME/config.toml" if os.environ.get("CODEX_HOME", "").strip() else "~/.codex/config.toml"
     return [{
         "code": "codex_ambient_provider_ignored",
         "severity": "warning",
-        "message": "Restricted Codex leaves use the default route and ignore the ambient custom provider.",
-        "remediation": "Set routing.codex_config to the intended Codex inference configuration.",
+        "ambient_config_path": ambient_path,
+        "message": f"Restricted Codex leaves ignore the ambient custom provider configured in {ambient_path}.",
+        "remediation": _CODEX_CONFIG_REMEDIATION,
     }]
-
-
-def classify_verdict_token(raw_value: Any) -> str | None:
-    if not isinstance(raw_value, str) or not raw_value.strip():
-        return None
-    token = raw_value.strip().lower()
-    if token in REQUEST_CHANGES_TOKENS:
-        return "request-changes"
-    if token in APPROVE_TOKENS:
-        return "approve"
-    return None
-
-
-def extract_dict_fields(document: dict[str, Any]) -> tuple[str, str | None, str | None]:
-    summary = next(
-        (
-            str(document[k]).strip()[:MAX_SUMMARY_CHARS]
-            for k in ("summary", "response", "message", "conclusion", "report")
-            if isinstance(document.get(k), str) and document[k].strip()
-        ),
-        "",
-    )
-    resp = _response_text(document)
-    response_excerpt = resp.strip() if resp is not None else None
-    if response_excerpt is not None and len(response_excerpt) > MAX_RESPONSE_EXCERPT_CHARS:
-        notice = f"\n[Response excerpt. Original length {len(response_excerpt)} characters.]"
-        response_excerpt = response_excerpt[:MAX_RESPONSE_EXCERPT_CHARS - len(notice)] + notice
-    if not summary:
-        summary = (response_excerpt or json.dumps(document, sort_keys=True, ensure_ascii=False))[:MAX_SUMMARY_CHARS]
-    verdict = next(
-        (v for k in ("decision", "verdict", "review_verdict") if (v := classify_verdict_token(document.get(k))) is not None),
-        None,
-    )
-    return summary, verdict, response_excerpt
-
-
-def extract_structured_fields(document: Any, role: str) -> tuple[str, str | None, str | None]:
-    if isinstance(document, dict):
-        summary, verdict, response_excerpt = extract_dict_fields(document)
-    elif isinstance(document, str) and document.strip():
-        summary = document.strip()[:MAX_SUMMARY_CHARS]
-        verdict = None
-        response_excerpt = summary[:MAX_RESPONSE_EXCERPT_CHARS]
-    else:
-        summary, verdict, response_excerpt = "", None, None
-    if verdict is None and role == "reviewer":
-        verdict = "unknown"
-    return summary, verdict, response_excerpt
 
 
 def _timeout_outcome_details(
@@ -904,11 +876,11 @@ def outcome_from_custom_runner(
         err = str(result_doc.get("error") or status)
         return LeafOutcome(status=status, summary=err, verdict=None, output_sha256=None, response_excerpt=None, error=err)
     payload = result_doc.get("result")
-    summary, verdict, excerpt = extract_structured_fields(payload, role)
+    summary, verdict, excerpt = _receipts.extract_structured_fields(payload, role)
     if not summary and isinstance(result_doc.get("summary"), str) and result_doc["summary"].strip():
         summary = result_doc["summary"].strip()[:MAX_SUMMARY_CHARS]
     if verdict in (None, "unknown"):
-        direct_v = classify_verdict_token(result_doc.get("verdict") or result_doc.get("decision"))
+        direct_v = _receipts.classify_verdict_token(result_doc.get("verdict") or result_doc.get("decision"))
         if direct_v is not None:
             verdict = direct_v
     sha = str(result_doc.get("result_sha256") or canonical_sha256({"summary": summary, "verdict": verdict}))
@@ -933,20 +905,6 @@ def _reconciliation_outcome(status: str, message: str) -> LeafOutcome:
     )
 
 
-def _policy_matches_expected(run_meta: dict[str, Any], policy: RunVerificationPolicy | None) -> bool:
-    if policy is None:
-        return True
-    observed_policy = run_meta.get("policy")
-    if isinstance(observed_policy, dict):
-        if policy.mode is not None and observed_policy.get("mode") != policy.mode:
-            return False
-        return not (
-            policy.mode == "readonly-tools"
-            and observed_policy.get("workspace") != policy.expected_workspace
-        )
-    return policy.mode != "readonly-tools"
-
-
 def _verified_result_document(observed: dict[str, Any], target: LeafVerificationTarget) -> dict[str, Any] | None:
     run_meta = observed.get("run") or {}
     result_obs = observed.get("result") or {}
@@ -960,7 +918,7 @@ def _verified_result_document(observed: dict[str, Any], target: LeafVerification
         or not prompt_obs.get("available")
         or run_meta.get("input_digest") != target.expected_input_digest
         or result_obs.get("sha256") != run_meta.get("result_sha256")
-        or not _policy_matches_expected(run_meta, target.policy)
+        or not _receipts.matches_policy(run_meta, target.policy)
     ):
         return None
     return result_document
@@ -974,7 +932,7 @@ def _verified_succeeded_outcome(observed: dict[str, Any], target: LeafVerificati
             f"inspect via `ergora run graph leaf {target.project_id} {target.agent_run_id}`"
         )
         return _reconciliation_outcome("needs_reconciliation", msg)
-    summary, verdict, excerpt = extract_structured_fields(result_document, target.role)
+    summary, verdict, excerpt = _receipts.extract_structured_fields(result_document, target.role)
     return LeafOutcome(
         status="succeeded",
         summary=summary or "(completed)",
@@ -986,7 +944,7 @@ def _verified_succeeded_outcome(observed: dict[str, Any], target: LeafVerificati
 
 def _verified_failed_outcome(observed: dict[str, Any], target: LeafVerificationTarget) -> LeafOutcome:
     run_meta = observed["run"]
-    if run_meta.get("input_digest") != target.expected_input_digest or not _policy_matches_expected(run_meta, target.policy):
+    if run_meta.get("input_digest") != target.expected_input_digest or not _receipts.matches_policy(run_meta, target.policy):
         return _reconciliation_outcome(
             "needs_reconciliation",
             f"Original agent run {target.agent_run_id} failure differs from its dispatched input or policy",
@@ -996,7 +954,7 @@ def _verified_failed_outcome(observed: dict[str, Any], target: LeafVerificationT
     summary = str(run_meta.get("error") or terminal or "failed")
     routing = run_meta.get("inference_routing") or {}
     if "workspace routing discovery failed" in summary and routing.get("source") == "default-ignore-user-config":
-        summary += ". Set routing.codex_config to use a custom Codex provider."
+        summary += f". {_CODEX_CONFIG_REMEDIATION}"
     summary = summary[:MAX_SUMMARY_CHARS]
     return LeafOutcome(status="failed", summary=summary, verdict=None, output_sha256=None, response_excerpt=None, error=summary)
 
@@ -1106,7 +1064,7 @@ def _compile_leaf_tasks(
 ) -> list[tuple[dict[str, Any], bytes, dict[str, Any] | None]]:
     tasks: list[tuple[dict[str, Any], bytes, dict[str, Any] | None]] = []
     for leaf in leaves:
-        upstream, references = format_upstream_evidence(ctx.state, run, leaf, composition=composition)
+        upstream, references = format_upstream_evidence(ctx, run, leaf, composition=composition)
         task = build_leaf_task(run, leaf, upstream=upstream)
         try:
             _check_compiled_prompt_capacity(run, composition, leaf["path"], task, limit)
@@ -1126,7 +1084,7 @@ def _compile_leaf_tasks(
         envelope = None
         if "owner_clock" in run:
             if len(references) != len(leaf.get("depends_on", ())):
-                raise ValueError(f"Autopilot leaf {leaf['path']} requires verified original upstream evidence")
+                raise LeafAdmissionRejectionError(leaf["path"], "requires verified original upstream evidence")
             envelope = {
                 "parent_run_id": run["run_id"],
                 "instance": leaf["path"],
@@ -1164,6 +1122,7 @@ def _stage_prepared_inputs(
                 limit,
                 manifest_digest=run["manifest_digest"],
                 leaf_envelope=envelope,
+                operator_evidence=_scoped_evidence(run, leaf["path"]),
             )
             prepared_items.append((leaf, input_dir, task_bytes, prepared, uuid.uuid4().hex))
         remaining = _remaining_wall_seconds(run, ctx, window_started)
@@ -1191,7 +1150,7 @@ def _dispatch_ticket(
     run: dict[str, Any], leaf: dict[str, Any], entry: dict[str, Any], task: bytes,
 ) -> DispatchTicket:
     budget = run["config"]["budget"]
-    mode = run["config"]["mode"]
+    mode = effective_leaf_mode(run["config"], leaf["path"])
     remaining = entry["remaining_seconds"]
     timeout, hard_timeout, inactivity = compute_leaf_timeouts(budget, remaining)
     revision = run.get("project_revision")
@@ -1206,7 +1165,7 @@ def _dispatch_ticket(
         hard_timeout_seconds=hard_timeout,
         inactivity_timeout=inactivity,
         mode=mode,
-        routing=routing_for_leaf(run["config"]["routing"], leaf["role"]),
+        routing=routing_for_leaf(run["config"]["routing"], leaf["role"], leaf_path=leaf["path"]),
         round_num=run["round"],
         project=run["project"],
         run_id=run["run_id"],
@@ -1352,7 +1311,7 @@ def _pending_input_ticket(
         or request["task_sha256"] != attempt.get("task_sha256")
     ):
         raise ValueError("Uncommitted Autopilot reservation differs from its original prepared input")
-    task = read_bound_leaf_task(prepared, run, leaf, run["round"])
+    _, task = _receipts.read_bound_leaf_task(prepared, run, leaf, run["round"])
     return _pending_budget_ticket(run, leaf, attempt, task)
 
 
@@ -1464,7 +1423,7 @@ def prepare_tickets_locked(
     _verify_frozen_flow_map_bindings(composition, leaves)
     leaves = verified_leaves
     for leaf in leaves:
-        agent_runs.check_restricted_permissions(leaf["permissions"], run["config"]["mode"])
+        agent_runs.check_restricted_permissions(leaf["permissions"], effective_leaf_mode(run["config"], leaf["path"]))
     pending = _owner_receipts.pending_reservation(ctx.run_dir, run) if owner_recorded else None
     if pending is not None:
         if window_started is not None:
@@ -1556,13 +1515,16 @@ def _invoke_custom_runner(
         })
     except (OSError, ValueError, RuntimeError) as error:
         result_doc = {"status": "failed", "error": str(error)}
-    return outcome_from_custom_runner(
+    outcome = outcome_from_custom_runner(
         result_doc,
         ticket.leaf["role"],
         inactivity_timeout=ticket.inactivity_timeout,
         explicit_timeout=ticket.timeout,
         has_leaf_timeout_cap=ticket.leaf_cap_enforced,
     )
+    if outcome.status == "succeeded":
+        _store.remember_runner_outcome(ctx, ticket, outcome)
+    return outcome
 
 
 def _invoke_agent_backend(

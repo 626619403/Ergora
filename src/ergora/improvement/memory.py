@@ -2,14 +2,23 @@
 
 import json
 import os
+import sqlite3
+import time
 import uuid
+from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from ipaddress import IPv6Address
+from pathlib import Path
 from types import EllipsisType
+from typing import Self
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from ergora.configuration import catalog as components
+from ergora.storage.assets import canonical_sha256
 from ergora.storage.state import State, file_lock, now
+from ergora.storage.urls import parse_http_url
 
 
 def parse_expiry(value: str | None) -> datetime | None:
@@ -31,13 +40,17 @@ def _validity(document: dict, observed: datetime) -> str:
     return "expired" if expiry is not None and observed >= expiry else "valid"
 
 
+def _latest_documents(db: sqlite3.Connection, project_id: str) -> list[dict]:
+    rows = db.execute("""SELECT document FROM memories m WHERE project=? AND revision=(
+        SELECT MAX(revision) FROM memories WHERE project=m.project AND id=m.id) ORDER BY rowid DESC""", (project_id,))
+    return [json.loads(row[0]) for row in rows]
+
+
 def catalog(state: State, project_id: str) -> dict:
     """Review all latest revisions at one server time; this is not a recall source."""
     state.project(project_id)
     with state.connect() as db:
-        rows = db.execute("""SELECT document FROM memories m WHERE project=? AND revision=(
-            SELECT MAX(revision) FROM memories WHERE project=m.project AND id=m.id) ORDER BY rowid DESC""", (project_id,))
-        documents = [json.loads(row[0]) for row in rows]
+        documents = _latest_documents(db, project_id)
     observed = now()
     instant = datetime.fromisoformat(observed)
     return {"project": project_id, "observed_at": observed,
@@ -164,51 +177,131 @@ def _job(binding: dict, operation: str, payload: dict) -> dict:
     return result
 
 
-def sync(state: State, project_id: str, rebuild: bool = False, *, project: dict | None = None) -> dict:
+@dataclass(frozen=True)
+class _MirrorChange:
+    key: tuple[str, str, str]  # SQLite primary key (project, endpoint spelling, memory ID).
+    revision: int
+    binding: str
+    active_binding: str
+    operation: str
+    payload: str
+    lock_name: str
+
+    @classmethod
+    def plan(cls, row: sqlite3.Row, doc: dict, valid: bool, active_binding: str) -> Self:
+        path = f"digest/ergora/{row['project']}/{row['id']}.md"
+        payload: dict = {"path": path}
+        if valid:
+            payload.update(name=doc["id"], content=doc["text"], metadata={
+                "ergora_project": row["project"], "ergora_revision": doc["revision"],
+                "source": doc["source"], "expires_at": doc.get("expires_at")})
+        url = parse_http_url(json.loads(row["binding"])["endpoint"])
+        host = str(IPv6Address(url.hostname)) if ":" in url.hostname else url.hostname
+        port = url.port or (443 if url.scheme == "https" else 80)
+        lock_name = canonical_sha256((url.scheme, host, port, url.path.rstrip("/"), path)) + ".lock"
+        return cls((row["project"], row["endpoint"], row["id"]), doc["revision"], row["binding"], active_binding,
+                   "write" if valid else "delete", json.dumps(payload), lock_name)
+
+    def pending(self, db: sqlite3.Connection) -> bool:
+        row = db.execute("""
+            SELECT r.binding, r.revision AS mirrored_revision, m.document, p.document AS project_document
+            FROM memory_mirrors r JOIN memories m ON (m.project, m.id) = (r.project, r.id)
+            JOIN projects p ON p.id=r.project
+            WHERE r.project=? AND r.endpoint=? AND r.id=? ORDER BY m.revision DESC LIMIT 1
+            """, self.key).fetchone()
+        if row is None or row["binding"] != self.binding:
+            return False
+        active = components.resolve_binding(json.loads(row["project_document"]), "memory")["binding"]
+        if active.get("endpoint") == self.key[1] and json.dumps(active, sort_keys=True) != self.active_binding:
+            return False
+        doc = json.loads(row["document"])
+        if doc["revision"] != self.revision:
+            return False
+        valid = _validity(doc, datetime.fromisoformat(now())) == "valid"
+        if self.operation == "delete":
+            return not valid
+        return valid and row["mirrored_revision"] != self.revision
+
+    def apply(self, state: State) -> bool:
+        """Called under the target lock. A newer sync may already have overtaken this plan."""
+        with state.connect() as db:
+            if not self.pending(db):
+                return False
+        _job(json.loads(self.binding), self.operation, json.loads(self.payload))
+        with state.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self.pending(db):
+                return False
+            if self.operation == "delete":
+                db.execute("DELETE FROM memory_mirrors WHERE project=? AND endpoint=? AND id=?", self.key)
+            else:
+                db.execute("UPDATE memory_mirrors SET revision=? WHERE project=? AND endpoint=? AND id=?",
+                           (self.revision, *self.key))
+        return True
+
+
+def _mirror_plan(db: sqlite3.Connection, project_id: str, project: dict | None, rebuild: bool) -> list[_MirrorChange]:
     from ergora.configuration.bindings import validate_binding
 
-    project = state.project(project_id) if project is None else project
-    binding = components.resolve_binding(project, "memory")["binding"]
-    validate_binding("memory", binding)
-    # A per-project file lock spans remote requests, without holding a SQLite write transaction.
-    lockdir = state.root / "locks"
-    lockdir.mkdir(exist_ok=True)
-    with file_lock(lockdir / f"memory-{project_id}.lock"):
-        current = {item["record"]["id"]: item for item in catalog(state, project_id)["records"]}
-        with state.connect() as db:
-            if binding["tool"] == "reme":
-                db.execute("BEGIN IMMEDIATE")
-                for item in current.values():
-                    if item["validity"] != "valid":
-                        continue
-                    doc = item["record"]
-                    db.execute("INSERT OR IGNORE INTO memory_mirrors VALUES (?, ?, ?, 0, ?)",
-                               (project_id, binding["endpoint"], doc["id"], json.dumps(binding)))
-            mirrors = list(db.execute("SELECT * FROM memory_mirrors WHERE project=?", (project_id,)))
-        changed = 0
-        for row in mirrors:
-            doc = current[row["id"]]["record"]
-            remote_binding = json.loads(row["binding"])
-            if binding["tool"] == "reme" and binding["endpoint"] == row["endpoint"]:
-                remote_binding = binding
-                with state.connect() as db:
-                    db.execute("UPDATE memory_mirrors SET binding=? WHERE project=? AND endpoint=? AND id=?",
-                               (json.dumps(binding), project_id, row["endpoint"], doc["id"]))
-            path = f"digest/ergora/{project_id}/{doc['id']}.md"
-            if _validity(doc, datetime.fromisoformat(now())) != "valid":
-                _job(remote_binding, "delete", {"path": path})
-                with state.connect() as db:
-                    db.execute("DELETE FROM memory_mirrors WHERE project=? AND endpoint=? AND id=?",
-                               (project_id, row["endpoint"], doc["id"]))
-                changed += 1
-            elif rebuild or row["revision"] != doc["revision"]:
-                _job(remote_binding, "write", {"path": path, "name": doc["id"], "content": doc["text"],
-                     "metadata": {"ergora_project": project_id, "ergora_revision": doc["revision"],
-                                  "source": doc["source"], "expires_at": doc.get("expires_at")}})
-                with state.connect() as db:
-                    db.execute("UPDATE memory_mirrors SET revision=?, binding=? WHERE project=? AND endpoint=? AND id=?",
-                               (doc["revision"], json.dumps(remote_binding), project_id, row["endpoint"], doc["id"]))
-                changed += 1
+    registered = db.execute("SELECT document FROM projects WHERE id=?", (project_id,)).fetchone()
+    active = components.resolve_binding(json.loads(registered["document"]), "memory")["binding"]
+    selected = active if project is None else components.resolve_binding(project, "memory")["binding"]
+    validate_binding("memory", selected)
+    active_binding = json.dumps(active, sort_keys=True)
+    current = {doc["id"]: doc for doc in _latest_documents(db, project_id)}
+    observed = datetime.fromisoformat(now())
+    valid = {key for key, doc in current.items() if _validity(doc, observed) == "valid"}
+    if selected["tool"] == "reme":
+        binding = json.dumps(selected, sort_keys=True)
+        db.executemany("INSERT OR IGNORE INTO memory_mirrors VALUES (?, ?, ?, 0, ?)",
+                       ((project_id, selected["endpoint"], key, binding) for key in valid))
+        db.execute("UPDATE memory_mirrors SET binding=? WHERE project=? AND endpoint=? AND binding<>?",
+                   (binding, project_id, selected["endpoint"], binding))
+    changes = []
+    for row in db.execute("SELECT * FROM memory_mirrors WHERE project=?", (project_id,)).fetchall():
+        doc = current[row["id"]]
+        is_valid = row["id"] in valid
+        if row["revision"] == doc["revision"]:
+            if is_valid and not rebuild:
+                continue
+            # A rebuild or expiry delete can invalidate the acknowledged copy even if its reply is lost.
+            db.execute("UPDATE memory_mirrors SET revision=0 WHERE project=? AND endpoint=? AND id=?",
+                       (project_id, row["endpoint"], row["id"]))
+        changes.append(_MirrorChange.plan(row, doc, is_valid, active_binding))
+    return changes
+
+
+def _sync_targets(state: State, locks: Path, changes: list[_MirrorChange]) -> int:
+    changed = 0
+    while len(changes) > 1:
+        waiting = []
+        for change in changes:
+            with ExitStack() as held:
+                try:
+                    held.enter_context(file_lock(locks / change.lock_name, blocking=False))
+                except BlockingIOError:
+                    waiting.append(change)
+                    continue
+                changed += change.apply(state)
+        # Any one of the occupied targets can become available first.
+        if len(waiting) == len(changes):
+            time.sleep(0.05)
+        changes = waiting
+    if changes:
+        change = changes[0]
+        with file_lock(locks / change.lock_name):
+            changed += change.apply(state)
+    return changed
+
+
+def sync(state: State, project_id: str, rebuild: bool = False, *, project: dict | None = None) -> dict:
+    state.project(project_id)  # Only a registered project ID can name the planning lock.
+    locks = state.root / "locks" / "memory-mirrors"
+    locks.mkdir(parents=True, exist_ok=True)
+    with file_lock(locks.parent / f"memory-{project_id}.lock"), state.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        changes = _mirror_plan(db, project_id, project, rebuild)
+    changed = _sync_targets(state, locks, changes)
     return {"project": project_id, "changes_acknowledged": changed, "index_visibility": "eventual; controlled by ReMe watcher"}
 
 

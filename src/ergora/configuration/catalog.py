@@ -174,6 +174,19 @@ def _parse_agent_minimum(minimum: object) -> tuple[str, str, str, tuple[str, ...
     return min_tool, model, effort_field, supported, floor
 
 
+def _agent_route_label(binding: object) -> str:
+    tool, model = (binding.get("tool"), binding.get("model")) if isinstance(binding, dict) else (None, None)
+    return f"{tool or '(unspecified tool)'}:{model or '(default model)'}"
+
+
+def _require_agent_effort(binding: dict, effort_field: str, supported: tuple[str, ...], floor: str) -> None:
+    effort = binding.get(effort_field)
+    if effort not in supported or supported.index(effort) < supported.index(floor):
+        raise ValueError(
+            f"Agent invocation got {effort!r} on {_agent_route_label(binding)}, requires {effort_field} at least {floor}"
+        )
+
+
 def _validate_switched_agent_minimum(binding: dict, min_tool: str, min_floor: str) -> None:
     target_tool = binding["tool"]
     spec = _linear_effort_spec(target_tool)
@@ -186,14 +199,13 @@ def _validate_switched_agent_minimum(binding: dict, min_tool: str, min_floor: st
         cap = _cross_provider_effort_cap(target_tool, model)
         if cap is not None and cap in supported and supported.index(effective_floor) > supported.index(cap):
             effective_floor = cap
-    effort = binding.get(effort_field)
-    if effort not in supported or supported.index(effort) < supported.index(effective_floor):
-        raise ValueError(f"Agent invocation requires {effort_field} at least {effective_floor}")
+    _require_agent_effort(binding, effort_field, supported, effective_floor)
     if target_tool == "antigravity-cli" and isinstance(model, str):
         info = antigravity_model_effort_info(model)
         if info is not None and info[0] in supported and supported.index(info[0]) < supported.index(effective_floor):
             raise ValueError(
-                f"Agent invocation requires Antigravity model tier at least {effective_floor} (got {model!r})"
+                f"Agent invocation got model tier {info[0]!r} on {_agent_route_label(binding)}, "
+                f"requires Antigravity model tier at least {effective_floor}"
             )
 
 
@@ -207,20 +219,22 @@ def validate_agent_minimum(
     if minimum is None:
         return
     min_tool, min_model, min_effort_field, min_supported, min_floor = _parse_agent_minimum(minimum)
-    if not allow_provider_switch:
-        if not isinstance(binding, dict) or binding.get("tool") != min_tool or binding.get("model") != min_model:
-            provider_label = "Codex" if min_tool == "codex" else min_tool
+    if allow_provider_switch:
+        if not isinstance(binding, dict) or not isinstance(binding.get("tool"), str):
             raise ValueError(
-                f"Agent invocation minimum requires explicit {provider_label} model {min_model}"
-                " (pass --allow-provider-switch with --backend-reason to authorize a cross-provider or alternate-model override)"
+                f"Agent invocation minimum got {_agent_route_label(binding)}, requires a valid tool binding "
+                f"that satisfies {min_tool}:{min_model} with {min_effort_field} at least {min_floor}"
             )
-        effort = binding.get(min_effort_field)
-        if effort not in min_supported or min_supported.index(effort) < min_supported.index(min_floor):
-            raise ValueError(f"Agent invocation requires {min_effort_field} at least {min_floor}")
+        _validate_switched_agent_minimum(binding, min_tool, min_floor)
         return
-    if not isinstance(binding, dict) or not isinstance(binding.get("tool"), str):
-        raise ValueError("Agent invocation minimum requires a valid tool binding")
-    _validate_switched_agent_minimum(binding, min_tool, min_floor)
+    if not isinstance(binding, dict) or binding.get("tool") != min_tool or binding.get("model") != min_model:
+        provider_label = "Codex" if min_tool == "codex" else min_tool
+        raise ValueError(
+            f"Agent invocation minimum got {_agent_route_label(binding)}, "
+            f"requires explicit {provider_label} model {min_model} with {min_effort_field} at least {min_floor}"
+            " (pass --allow-provider-switch with --backend-reason to authorize a cross-provider or alternate-model override)"
+        )
+    _require_agent_effort(binding, min_effort_field, min_supported, min_floor)
 
 
 def configuration(layer: str, tool: str, platform: str) -> dict:

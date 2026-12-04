@@ -2,7 +2,8 @@
 
 import asyncio
 import time
-from contextlib import ExitStack, suppress
+from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -18,6 +19,7 @@ from ergora.campaigns.application_impl.checks import (
 )
 from ergora.campaigns.application_impl.observation import (
     _observe,
+    _project_stop_admission,
     _read_original,
     _require_no_pending_rollover,
     _run_original_reader,
@@ -43,6 +45,7 @@ from ergora.campaigns.records import (
     require_assignment_bindings,
     require_assignment_successor,
     require_check_project,
+    require_stop_receipt,
     require_training_assignment_wait,
     result_document,
     rollover_intent,
@@ -58,6 +61,7 @@ from ergora.campaigns.records import (
     worker_queue,
     workflow_id,
 )
+from ergora.campaigns.worker_service import stop_generation
 from ergora.storage.state import State, file_lock
 
 
@@ -169,90 +173,153 @@ async def preview(state: State, project: str, campaign: str, path: Path, revisio
             'expires_at': plan['limits']['expires_at']}
 
 
+@dataclass
+class _CampaignStart:
+    state: State
+    files: CampaignFiles
+    revision: int
+    plan_sha: str
+    plan: dict
+
+    def selection(self):
+        return project_selection(self.state, self.state.project(self.files.project), self.revision, plan=self.plan)
+
+    def bindings(self):
+        return resolve('_freeze_recipients', _freeze_recipients)(self.state, self.files, self.revision, self.plan)
+
+    def prepare(self, training_wait):
+        self.files.ensure_directory()
+        with file_lock(self.files.lock, blocking=False):
+            opening, attempt, result = self.files.load()
+            if opening is None:
+                with State(self.state.root).connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    opening = resolve('_opening', _opening)(
+                        self.files, self.revision, self.plan, self.plan_sha, self.selection(), self.bindings(),
+                    )
+                    if training_wait is not None:
+                        opening['training_wait'] = require_training_assignment_wait(opening, training_wait)
+                    _future(opening)
+                    self.files.write('start-intent', opening)
+            else:
+                _require_original_plan(opening, self.revision, self.plan_sha, self.plan)
+            resolve('verify_registration', verify_registration)(self.state, opening)
+            return opening, attempt, result
+
+    def reserve(self, opening):
+        with file_lock(self.files.lock, blocking=False):
+            saved, attempt, result = self.files.load()
+            if saved != opening:
+                raise ValueError('Campaign start differs from its original intent')
+            if attempt is not None:
+                return attempt, result, False
+            with State(self.state.root).connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                if any(opening[key] != value for key, value in self.selection().items()):
+                    raise ValueError('Original project registration or scheduler changed before attempt')
+                bindings = {key: opening[key] for key in ('recipient_binding', 'assignment_binding') if key in opening}
+                if bindings and self.bindings() != bindings:
+                    raise ValueError('Frozen Campaign recipient changed before the original attempt')
+                _future(opening)
+                attempt = attempt_document(opening, str(uuid4()))
+                self.files.write('start-attempt', attempt)
+            return attempt, None, True
+
+    def preflight_failure(self, opening, error=None):
+        with file_lock(self.files.lock):
+            saved, attempt, result = self.files.load()
+            if saved != opening:
+                raise ValueError('Campaign start differs from its original intent')
+            output = resolve('_snapshot', _snapshot)(self.files, opening, attempt, result)
+            if result is not None:
+                return {**output, 'status': 'observed'}
+            if error is not None:
+                raise error
+            reason = 'connection_before_attempt' if attempt is None else 'connection_or_lookup'
+            return {**output, 'remote_status': 'unavailable', 'remote_error': reason}
+
+    def finish(self, opening, attempt, observed, acknowledged):
+        run_id = observed['run_id'] if observed['remote_status'] == 'original_observed' else None
+        if run_id is not None and (not uuid_text(run_id) or acknowledged not in (None, run_id)):
+            raise ValueError('Campaign observation differs from the acknowledged original Run')
+        with file_lock(self.files.lock):
+            saved, current, result = self.files.load()
+            if saved != opening or current != attempt:
+                raise ValueError('Campaign start receipt differs from its original attempt')
+            if result is not None:
+                if any(run != result['run_id'] for run in (run_id, acknowledged) if run is not None):
+                    raise ValueError('Campaign start receipt differs from its original Run')
+                if run_id is None:
+                    return {**resolve('_snapshot', _snapshot)(self.files, opening, attempt, result), 'status': 'observed'}
+            elif run_id is not None:
+                result = result_document(opening, attempt, run_id)
+                self.files.load_stop(opening, attempt, result)
+                self.files.write('start-result', result)
+        if run_id is not None:
+            observed.update(status='created' if acknowledged else 'observed', result_saved=True)
+        return observed
+
+    async def prepare_original(self):
+        opening, _, _ = self.files.load()
+        training_wait = None
+        if opening is None:
+            candidate = await _check_new_plan(self.state, self.files, self.revision, self.plan)
+            training_wait = candidate.get('training_wait')
+        return self.prepare(training_wait)
+
+    async def verify_training_wait(self, opening):
+        task = training_assignment_task(opening)
+        if task is not None:
+            proof = await resolve('_read_training_assignment_wait', _read_training_assignment_wait)(
+                self.state, self.files, opening, task)
+            if proof != opening['training_wait']:
+                raise ValueError('Original Campaign pending training proof changed before its first attempt')
+
+    async def run(self):
+        files = self.files
+        opening, attempt, result = await self.prepare_original()
+        output = resolve('_snapshot', _snapshot)(files, opening, attempt, result)
+        if result is not None:
+            return {**output, 'status': 'observed'}
+        runtime = resolve_temporal()
+        client = None
+        won = False
+        if attempt is None:
+            try:
+                async with asyncio.timeout(min(runtime.RPC_SECONDS, _future(opening))):
+                    client = await runtime.connect(opening)
+            except (TimeoutError, ConnectionError, runtime.RPCError):
+                return self.preflight_failure(opening)
+            try:
+                await self.verify_training_wait(opening)
+            except (OSError, ValueError, runtime.RPCError) as error:
+                return self.preflight_failure(opening, error)
+            attempt, result, won = self.reserve(opening)
+            output = resolve('_snapshot', _snapshot)(files, opening, attempt, result)
+            if result is not None:
+                return {**output, 'status': 'observed'}
+        acknowledged = None
+        if won:
+            remaining = opening['plan']['limits']['expires_at'] - resolve('time', time).time()
+            if remaining <= 0:
+                return {**output, 'remote_status': 'unavailable', 'remote_error': 'expiry_after_dispatch_checkpoint'}
+            with suppress(TimeoutError, ConnectionError, runtime.RPCError):
+                async with asyncio.timeout(min(runtime.RPC_SECONDS, remaining)):
+                    reply = await gateway('_gw_start')(runtime, client, opening, attempt)
+                    acknowledged = reply if uuid_text(reply) else None
+        observed = await resolve('_read_original', _read_original)(
+            runtime, output, opening, attempt, acknowledged, client=client,
+        )
+        return self.finish(opening, attempt, observed, acknowledged)
+
+
 async def create(state: State, project: str, campaign: str, path: Path, revision: int, plan_sha: str,
                  *, confirm: bool) -> dict:
     """Save one original dispatch before its bounded Start RPC; repeats only reconcile it."""
     if confirm is not True or type(revision) is not int or revision < 1 or not sha256(plan_sha):
         raise ValueError('Campaign creation requires --confirm, a positive --revision and a lowercase --plan-sha256')
     files = resolve('CampaignFiles', CampaignFiles)(state.root, project, campaign)
-    plan = read_plan(path, plan_sha)
-    runtime = resolve_temporal()
-    opening, _, _ = files.load()
-    training_wait = None
-    if opening is None:
-        # Reject unsupported or stale authorization before creating the campaign namespace.
-        training_wait = (await _check_new_plan(state, files, revision, plan)).get('training_wait')
-    files.ensure_directory()
-    with ExitStack() as dispatch:
-        dispatch.enter_context(file_lock(files.lock, blocking=False))
-        opening, attempt, result = files.load()
-        if opening is None:
-            with State(state.root).connect() as db:
-                db.execute('BEGIN IMMEDIATE')
-                selected = project_selection(state, state.project(project), revision, plan=plan)
-                opening = resolve('_opening', _opening)(
-                    files, revision, plan, plan_sha, selected,
-                    resolve('_freeze_recipients', _freeze_recipients)(state, files, revision, plan),
-                )
-                if training_wait is not None:
-                    opening['training_wait'] = require_training_assignment_wait(opening, training_wait)
-                _future(opening)
-                files.write('start-intent', opening)
-        else:
-            _require_original_plan(opening, revision, plan_sha, plan)
-        resolve('verify_registration', verify_registration)(state, opening)
-        output = resolve('_snapshot', _snapshot)(files, opening, attempt, result)
-        client = None
-        acknowledged_run = output['run_id']
-        attempted_here = attempt is None
-        if attempted_here:
-            try:
-                async with asyncio.timeout(min(runtime.RPC_SECONDS, _future(opening))):
-                    client = await runtime.connect(opening)
-            except (TimeoutError, ConnectionError, runtime.RPCError):
-                return {**output, 'remote_status': 'unavailable', 'remote_error': 'connection_before_attempt'}
-            task = training_assignment_task(opening)
-            if task is not None:
-                current_wait = await resolve(
-                    '_read_training_assignment_wait', _read_training_assignment_wait,
-                )(state, files, opening, task)
-                if current_wait != opening['training_wait']:
-                    raise ValueError('Original Campaign pending training proof changed before its first attempt')
-            with State(state.root).connect() as db:
-                db.execute('BEGIN IMMEDIATE')
-                selected = project_selection(state, state.project(project), revision, plan=plan)
-                if any(opening[key] != value for key, value in selected.items()):
-                    raise ValueError('Original project registration or scheduler changed before attempt')
-                bindings = {key: opening[key] for key in ('recipient_binding', 'assignment_binding') if key in opening}
-                if bindings and resolve('_freeze_recipients', _freeze_recipients)(state, files, revision, plan) != bindings:
-                    raise ValueError('Frozen Campaign recipient changed before the original attempt')
-                _future(opening)
-                attempt = attempt_document(opening, str(uuid4()))
-                files.write('start-attempt', attempt)
-            output = resolve('_snapshot', _snapshot)(files, opening, attempt, None)
-            remaining = opening['plan']['limits']['expires_at'] - resolve('time', time).time()
-            if remaining <= 0:
-                return {**output, 'remote_status': 'unavailable', 'remote_error': 'expiry_after_dispatch_checkpoint'}
-            try:
-                async with asyncio.timeout(min(runtime.RPC_SECONDS, remaining)):
-                    received_run = await gateway('_gw_start')(runtime, client, opening, attempt)
-                    if uuid_text(received_run):
-                        acknowledged_run = received_run
-            except (TimeoutError, ConnectionError, runtime.RPCError):
-                # An interrupted or ambiguous Start may already have been accepted. Never resend it.
-                pass
-        if result is not None:
-            # The original Start result is immutable. Its readback must leave the lock available for STOP.
-            dispatch.close()
-        observed = await resolve('_read_original', _read_original)(
-            runtime, output, opening, attempt, acknowledged_run, client=client,
-        )
-        if observed['remote_status'] != 'original_observed':
-            return observed
-        if result is None:
-            files.write('start-result', result_document(opening, attempt, observed['run_id']))
-        return {**observed, 'status': 'created' if attempted_here and acknowledged_run else 'observed',
-                'result_saved': True}
+    return await _CampaignStart(state, files, revision, plan_sha, read_plan(path, plan_sha)).run()
 
 
 def _check_rollover_fences(
@@ -370,83 +437,160 @@ async def rollover(state: State, project: str, campaign: str, *, confirm: bool) 
     return await resolve('status', status)(state, project, campaign, online=True)
 
 
+class _CampaignStop:
+    def __init__(self, state, files):
+        self.files = files
+        files.ensure_directory()
+        with file_lock(files.lock, blocking=False):
+            self.opening, self.start, result = files.load()
+            if self.start is None:
+                raise ValueError('Campaign stop requires a saved original start attempt')
+            resolve('verify_registration', verify_registration)(state, self.opening)
+            self.local_fence = local_readback_stop(self.opening)
+            intent, attempt, receipt = files.load_stop(self.opening, self.start, result)
+            self.start_result = result
+            self.first_run = result['run_id'] if result else None
+            if self.local_fence and intent is None:
+                original = self.first_run or files.load_checks(self.opening, self.start, None)[0]
+                if original is not None:
+                    intent = self.save_intent(original)
+            self.records = intent, attempt, receipt
+            self.worker_generation = stop_generation(files) if attempt is None else None
+            self.output = resolve('_snapshot', _snapshot)(files, self.opening, self.start, result)
+            self.first_run = self.first_run or (intent['run_id'] if intent else None)
+
+    def save_intent(self, run_id):
+        intent = stop_intent(self.opening, identity(self.start), run_id)
+        self.files.write('stop-intent', intent)
+        return intent
+
+    def current_records(self):
+        opening, start, result = self.files.load()
+        if (opening != self.opening or start != self.start
+                or (self.start_result is not None and self.start_result != result)
+                or (result is not None and self.first_run is not None and result['run_id'] != self.first_run)):
+            raise ValueError('Campaign STOP differs from the saved original start or Run')
+        if result is not None:
+            self.first_run = result['run_id']
+        records = self.files.load_stop(opening, start, result)
+        if any(old is not None and old != new for old, new in zip(self.records, records, strict=True)):
+            raise ValueError('Campaign STOP differs from its original intent, attempt or receipt')
+        return records
+
+    def snapshot(self):
+        intent, _, _ = self.records
+        target = {'current_run_id': intent['run_id']} if intent and intent['run_id'] != self.first_run else {}
+        return {**self.output, **target, 'run_id': self.first_run,
+                'stop': resolve('_stop_snapshot', _stop_snapshot)(self.records, local_fence=self.local_fence)}
+
+    def reserve(self, handle, successor, supported):
+        with file_lock(self.files.lock, blocking=False):
+            intent, attempt, receipt = self.current_records()
+            if intent is not None and intent['run_id'] != handle.run_id:
+                raise ValueError('Campaign STOP is saved for a Run outside its current verified authority')
+            if attempt is None:
+                _require_no_pending_rollover(self.files, self.opening, self.start, handle, successor)
+            won = supported and attempt is None and stop_generation(self.files) == self.worker_generation
+            if won:
+                intent = intent or self.save_intent(handle.run_id)
+                attempt = update_attempt(intent, 'ergora-campaign-stop:' + str(uuid4()))
+                self.files.write('stop-attempt', attempt)
+            self.records = intent, attempt, receipt
+            return won
+
+    def commit(self, receipt):
+        with file_lock(self.files.lock):
+            intent, attempt, saved = self.current_records()
+            result = {'receipt': receipt}
+            if ((intent, attempt) != self.records[:2] or attempt is None
+                    or saved not in (None, result)):
+                raise ValueError('Campaign STOP receipt differs from its original attempt')
+            require_stop_receipt(intent, attempt, receipt)
+            if saved is None:
+                self.files.write('stop-result', result)
+            self.records = intent, attempt, result
+
+    def unavailable(self, remote_status, error):
+        with file_lock(self.files.lock):
+            self.records = self.current_records()
+            if self.records[2] is not None:
+                return self.snapshot()
+            return {**self.snapshot(), 'remote_status': remote_status, 'remote_error': error}
+
+    async def run(self):
+        output = self.snapshot()
+        if self.records[2] is not None:
+            return output
+        runtime = resolve_temporal()
+        try:
+            async with asyncio.timeout(runtime.RPC_SECONDS):
+                client = await runtime.connect(self.opening)
+                handle, description, successor = await runtime.current(
+                    client, self.files, self.opening, self.start, self.first_run)
+        except runtime.RPCError as error:
+            remote_status = 'original_not_found' if error.status == runtime.RPCStatusCode.NOT_FOUND else 'unavailable'
+            return self.unavailable(remote_status, error.status.name)
+        except (TimeoutError, ConnectionError):
+            return self.unavailable('unavailable', 'connection_or_lookup')
+        self.first_run = self.first_run or (successor['predecessor_run_id'] if successor else handle.run_id)
+        probing = self.records[1] is None and description.status == runtime.WorkflowExecutionStatus.RUNNING
+        if probing:
+            _require_no_pending_rollover(self.files, self.opening, self.start, handle, successor)
+        supported = probing and await runtime.stop_supported(handle, self.opening)
+        won = self.reserve(handle, successor, supported)
+        if won:
+            return await self.send(runtime, client, successor)
+        output = self.snapshot()
+        if self.records[2] is not None:
+            return output
+        if probing and self.records[1] is None:
+            output['stop'].update(remote_status='worker_unavailable', retryable=True)
+        observed = await resolve('_observe', _observe)(
+            runtime, output, client, handle, description, self.opening, self.records,
+            not output['stop']['retryable'], successor=successor,
+        )
+        return self.save_observed(observed)
+
+    async def send(self, runtime, client, successor):
+        intent, attempt, _ = self.records
+        command = {'intent': intent, 'attempt': attempt}
+        scope = {'first_run_id': self.first_run} if successor is not None else {}
+        receipt = None
+        with suppress(TimeoutError, ConnectionError, runtime.RPCError):
+            async with asyncio.timeout(runtime.RPC_SECONDS):
+                receipt = await gateway('_gw_stop')(runtime, client, command, **scope)
+        if receipt is not None:
+            self.commit(receipt)
+        observed = await resolve('_read_original', _read_original)(
+            runtime, self.snapshot(), self.opening, self.start, self.first_run, client=client,
+            read_state=True, stop_records=self.records, files=self.files,
+        )
+        return self.save_observed(observed)
+
+    def save_observed(self, observed):
+        receipt = observed['stop']['receipt']
+        if self.records[2] is not None:
+            return observed
+        if receipt is not None:
+            self.commit(receipt)
+            observed['stop']['result_saved'] = True
+        else:
+            with file_lock(self.files.lock):
+                self.records = self.current_records()
+                if self.records[2] is not None:
+                    observed['stop'] = self.snapshot()['stop']
+                    _project_stop_admission(self.opening, observed, local_stop=self.local_fence)
+        return observed
+
+
 async def stop(state: State, project: str, campaign: str, *, confirm: bool) -> dict:
     """Request one stop on the original Run. A saved attempt only permits readback."""
     if confirm is not True:
         raise ValueError('Campaign stop requires explicit --confirm')
     files = resolve('CampaignFiles', CampaignFiles)(state.root, project, campaign)
-    _, start_attempt, _ = files.load()
-    if start_attempt is None:
+    if files.load()[1] is None:
         raise ValueError('Campaign stop requires a saved original start attempt')
-    files.ensure_directory()
-    with file_lock(files.lock, blocking=False):
-        opening, start_attempt, start_result = files.load()
-        assert opening is not None and start_attempt is not None
-        resolve('verify_registration', verify_registration)(state, opening)
-        records = files.load_stop(opening, start_attempt, start_result)
-        intent, attempt, result = records
-        local_fence = local_readback_stop(opening)
-        if local_fence and intent is None:
-            original_run = start_result['run_id'] if start_result is not None else files.load_checks(opening, start_attempt, None)[0]
-            if original_run is not None:
-                # Stop local admission and the original native reaper before depending on the remote Worker.
-                intent = stop_intent(opening, identity(start_attempt), original_run)
-                files.write('stop-intent', intent)
-                records = (intent, attempt, result)
-        output = {
-            **resolve('_snapshot', _snapshot)(files, opening, start_attempt, start_result),
-            'stop': resolve('_stop_snapshot', _stop_snapshot)(records, local_fence=local_fence),
-        }
-        run_id = output['run_id'] or (intent['run_id'] if intent else None)
-        runtime = resolve_temporal()
-        try:
-            async with asyncio.timeout(runtime.RPC_SECONDS):
-                client = await runtime.connect(opening)
-                handle, description, successor = await runtime.current(client, files, opening, start_attempt, run_id)
-        except runtime.RPCError as error:
-            remote_status = 'original_not_found' if error.status == runtime.RPCStatusCode.NOT_FOUND else 'unavailable'
-            return {**output, 'remote_status': remote_status, 'remote_error': error.status.name}
-        except (TimeoutError, ConnectionError):
-            return {**output, 'remote_status': 'unavailable', 'remote_error': 'connection_or_lookup'}
-        if attempt is None:
-            _require_no_pending_rollover(files, opening, start_attempt, handle, successor)
-        if intent is not None and intent['run_id'] != handle.run_id:
-            raise ValueError('Campaign STOP is saved for a Run outside its current verified authority')
-        if attempt is None and description.status == runtime.WorkflowExecutionStatus.RUNNING:
-            if not await runtime.stop_supported(handle, opening):
-                output['stop'].update(remote_status='worker_unavailable', retryable=True)
-                return await resolve('_observe', _observe)(
-                    runtime, output, client, handle, description, opening, records, False, successor=successor,
-                )
-            if intent is None:
-                intent = stop_intent(opening, identity(start_attempt), description.run_id)
-                files.write('stop-intent', intent)
-            attempt = update_attempt(intent, 'ergora-campaign-stop:' + str(uuid4()))
-            files.write('stop-attempt', attempt)
-            command = {'intent': intent, 'attempt': attempt}
-            try:
-                async with asyncio.timeout(runtime.RPC_SECONDS):
-                    scope = {'first_run_id': run_id} if successor is not None else {}
-                    receipt = await gateway('_gw_stop')(runtime, client, command, **scope)
-            except (TimeoutError, ConnectionError, runtime.RPCError):
-                receipt = None
-            if receipt is not None:
-                result = {'receipt': receipt}
-                files.write('stop-result', result)
-            records = (intent, attempt, result)
-            output['stop'] = resolve('_stop_snapshot', _stop_snapshot)(records, local_fence=local_fence)
-            observed = await resolve('_read_original', _read_original)(
-                runtime, output, opening, start_attempt, run_id, client=client,
-                read_state=True, stop_records=records, files=files,
-            )
-        else:
-            observed = await resolve('_observe', _observe)(
-                runtime, output, client, handle, description, opening, records, True, successor=successor,
-            )
-        if result is None and observed['stop']['receipt'] is not None:
-            files.write('stop-result', {'receipt': observed['stop']['receipt']})
-            observed['stop']['result_saved'] = True
-        return observed
+    return await _CampaignStop(state, files).run()
 
 
 async def manage_worker(state: State, project: str, campaign: str, action: str, *, confirm=False, timeout=30) -> dict:

@@ -11,6 +11,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fixtures.gpu_support import (
@@ -30,6 +31,22 @@ from ergora.runtime import gpu_pool as local_gpu_pool
 pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Linux local GPU resource-owner contract')
 
 
+def test_public_pool_reads_and_module_cli_reject_windows_before_opening(tmp_path, monkeypatch, capsys):
+    config = _configuration(tmp_path)
+    monkeypatch.setattr(local_gpu_pool, 'sys', SimpleNamespace(platform='win32'))
+    monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+    monkeypatch.delattr(os, 'O_NONBLOCK', raising=False)
+    for read in (local_gpu_pool.observe_lease, local_gpu_pool.observe_closed_release):
+        with pytest.raises(ValueError, match='Linux'):
+            read(config, 'session', '0' * 64)
+    with pytest.raises(ValueError, match='Linux'):
+        local_gpu_pool.LocalGpuPool.connect(config)
+    source = tmp_path / 'pool.json'
+    source.write_text(json.dumps(config), encoding='utf-8')
+    for command in ('session', 'close'):
+        assert local_gpu_pool.main([command, '--config', str(source)]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result['status'] == 'unavailable' and 'Linux' in result['reason']
 
 
 def _origin(tmp_path):
@@ -707,8 +724,6 @@ def test_client_rejects_a_reply_with_another_session_or_epoch(tmp_path, field):
 
 
 def test_exact_lease_observation_never_adopts_unconfirmed_owner_state(monkeypatch):
-    from types import SimpleNamespace
-
     owner = object.__new__(local_gpu_pool._Session)
     owner.session = {'session_id': '0' * 32}
     owner.journal_raw = b'original-committed-journal'
@@ -736,8 +751,6 @@ def test_exact_lease_observation_never_adopts_unconfirmed_owner_state(monkeypatc
 
 
 def test_closed_session_retries_close_completion_until_finished(monkeypatch):
-    from types import SimpleNamespace
-
     owner = object.__new__(local_gpu_pool._Session)
     owner.finished = False
     owner.fatal = None

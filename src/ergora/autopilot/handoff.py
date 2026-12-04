@@ -14,12 +14,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TypeGuard
 
-import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
 from ergora.autopilot import (
     _checkpoints,
     _dispatch,
     _owner_receipts,
+    _receipts,
     _scheduler,
     _store,
     engine,
@@ -57,8 +57,6 @@ MAX_METRICS_BYTES = 65_536
 MAX_METRICS_DEPTH = 56
 MAX_NOTES_CHARS = 8_192
 MAX_SUMMARY_CHARS = 8_192
-MAX_LEAF_RESULT_BYTES = 8_388_608
-MAX_LEAF_TASK_BYTES = 1_048_576
 
 _RUN_ID_RE = re.compile(r"^[a-f0-9]{12,64}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -69,27 +67,6 @@ _UPSTREAM_PRODUCER_LINE_RE = re.compile(
     r"(?: verdict=[a-z_-]+)?|custom runner attempt=[^\]]+)\]$"
 )
 _UPSTREAM_SUMMARY_PREFIXES = ("  Verified Summary: ", "  Unverified Custom Runner Summary: ")
-
-_REQUEST_CHANGES_TOKENS = frozenset(
-    {
-        "request-changes",
-        "request_changes",
-        "changes-requested",
-        "changes_requested",
-        "needs-changes",
-        "needs_changes",
-        "reject",
-        "rejected",
-        "revise",
-        "fail",
-        "failed",
-        "deny",
-        "denied",
-        "block",
-        "blocked",
-    }
-)
-_APPROVE_TOKENS = frozenset({"approve", "approved", "pass", "passed", "accept", "accepted"})
 
 _ACRONYM_BOUNDARY_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
@@ -150,7 +127,7 @@ _EXPECTED_EVIDENCE_FILE_KEYS = frozenset(
         "included_in_context_files",
     }
 )
-_EXPECTED_EVIDENCE_PACKET_KEYS = frozenset(
+_REQUIRED_EVIDENCE_PACKET_KEYS = frozenset(
     {
         "schema_version",
         "kind",
@@ -441,16 +418,6 @@ _TRUST_REPORT_FIELDS = (
 )
 
 
-@dataclass(frozen=True)
-class _SpecialistSelection:
-    allowed_optional_paths: set[str]
-    required_paths: set[str]
-    min_specialists: int
-    selected_groups: set[str]
-    skipped_groups: set[str]
-    skipped_paths: set[str]
-
-
 @dataclass
 class _VerifiedRunAcceptance:
     report: dict[str, Any]
@@ -692,93 +659,6 @@ def _verify_manifest_on_disk(
     return manifest_agents, manifest_root, omitted
 
 
-def _classify_verdict_token(raw_value: Any) -> str | None:
-    if not isinstance(raw_value, str) or not raw_value.strip():
-        return None
-    token = raw_value.strip().lower()
-    if token in _REQUEST_CHANGES_TOKENS:
-        return "request-changes"
-    if token in _APPROVE_TOKENS:
-        return "approve"
-    return None
-
-
-def _derive_result_verdict(result_doc: dict[str, Any], role: str) -> str | None:
-    verdict = next(
-        (
-            v
-            for k in ("decision", "verdict", "review_verdict")
-            if (v := _classify_verdict_token(result_doc.get(k))) is not None
-        ),
-        None,
-    )
-    if verdict is None and role == "reviewer":
-        return "unknown"
-    return verdict
-
-
-def _verify_result_file_on_disk(
-    state: State,
-    agent_run_id: str,
-    expected_sha256: str,
-    leaf_path: str,
-) -> tuple[bytes, dict[str, Any]]:
-    runs_dir = state.root / "runs"
-    _reject_symlink_chain(runs_dir, "Agent runs storage", include_self=True)
-    if not runs_dir.exists() or not runs_dir.is_dir():
-        raise ValueError(f"Leaf {leaf_path} receipt storage directory is missing")
-    leaf_dir = runs_dir / agent_run_id
-    if leaf_dir.parent != runs_dir or not leaf_dir.exists() or is_link(leaf_dir) or not leaf_dir.is_dir():
-        raise ValueError(f"Leaf {leaf_path} agent run directory is missing or symlinked: {agent_run_id}")
-    result_path = leaf_dir / "result.json"
-    raw, _ = _read_verified_regular_file(
-        result_path,
-        max_bytes=MAX_LEAF_RESULT_BYTES,
-        label=f"Leaf {leaf_path} result receipt",
-    )
-    actual_sha = hashlib.sha256(raw).hexdigest()
-    if actual_sha != expected_sha256:
-        raise ValueError(
-            f"Leaf {leaf_path} result receipt SHA-256 mismatch on disk "
-            f"(expected {expected_sha256[:12]}, got {actual_sha[:12]})"
-        )
-    try:
-        document = parse_json(raw.decode("utf-8"), f"Leaf result {leaf_path}", finite=True, bounded=True)
-    except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
-        raise ValueError(f"Leaf {leaf_path} result receipt is not valid finite JSON: {error}") from error
-    if not isinstance(document, dict):
-        raise ValueError(f"Leaf {leaf_path} result receipt must decode to a JSON object")
-    return raw, document
-
-
-def _read_verified_leaf_task_text(
-    state: State,
-    agent_run_id: str,
-    expected_task_sha256: str,
-    leaf_path: str,
-) -> str:
-    runs_dir = state.root / "runs"
-    _reject_symlink_chain(runs_dir, "Agent runs storage", include_self=True)
-    input_dir = runs_dir / f"{agent_run_id}.input"
-    if input_dir.parent != runs_dir or not input_dir.exists() or is_link(input_dir) or not input_dir.is_dir():
-        raise ValueError(f"Leaf {leaf_path} frozen input directory is missing or symlinked: {agent_run_id}")
-    raw, _ = _read_verified_regular_file(
-        input_dir / "task.txt",
-        max_bytes=MAX_LEAF_TASK_BYTES,
-        label=f"Leaf {leaf_path} frozen task",
-    )
-    actual_sha = hashlib.sha256(raw).hexdigest()
-    if actual_sha != expected_task_sha256:
-        raise ValueError(
-            f"Leaf {leaf_path} frozen task SHA-256 mismatch on disk "
-            f"(expected {expected_task_sha256[:12]}, got {actual_sha[:12]})"
-        )
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError as error:
-        raise ValueError(f"Leaf {leaf_path} frozen task is not valid UTF-8: {error}") from error
-
-
 def _task_lines(task_text: str) -> list[str]:
     return task_text.replace("\r\n", "\n").removesuffix("\n").split("\n")
 
@@ -859,22 +739,6 @@ def _verify_frozen_leaf_task(
             )
 
 
-def _verify_original_task(
-    verify_ctx: _LeafVerificationContext, leaf: dict[str, Any], supplied: dict[str, Any], nstate: dict[str, Any],
-) -> tuple[int, bytes]:
-    if not verify_ctx.owner_backed:
-        if supplied.get("leaf_envelope") is not None:
-            raise ValueError(f"Owner-bound leaf {leaf['path']} requires its original owner receipts")
-        expected_sha = _validate_sha256(supplied["request"].get("task_sha256"), f"Leaf {leaf['path']} task_sha256")
-        text = _read_verified_leaf_task_text(verify_ctx.state, nstate["last_run_id"], expected_sha, leaf["path"])
-        _verify_frozen_leaf_task(text, leaf["path"], verify_ctx)
-        return 0, b""
-    dispatch_round = nstate.get("completed_round")
-    if not _is_exact_int(dispatch_round) or supplied.get("leaf_envelope") is None:
-        raise ValueError(f"Leaf {leaf['path']} has no structured input for its original dispatch round")
-    return dispatch_round, _dispatch.read_bound_leaf_task(supplied, verify_ctx.run, leaf, dispatch_round)
-
-
 def _verify_single_leaf_receipt(
     verify_ctx: _LeafVerificationContext,
     leaf: dict[str, Any],
@@ -882,163 +746,26 @@ def _verify_single_leaf_receipt(
     *,
     used_as_producer: bool,
 ) -> _VerifiedLeaf:
-    state = verify_ctx.state
     run = verify_ctx.run
-    leaf_path = str(leaf["path"])
-    nstate = (run.get("node_states") or {}).get(leaf_path)
-    if not isinstance(nstate, dict) or nstate.get("status") != "completed" or report_row.get("status") != "completed":
-        raise ValueError(f"Leaf {leaf_path} is not completed in run {run['run_id']}")
-    if verify_ctx.owner_backed and nstate.get("used_custom_runner") is True:
-        raise ValueError(f"Leaf {leaf_path} is missing original Agent evidence from its custom runner")
-
-    agent_run_id = nstate.get("last_run_id")
-    if not isinstance(agent_run_id, str) or _SAFE_ID_RE.fullmatch(agent_run_id) is None:
-        raise ValueError(f"Leaf {leaf_path} has missing or invalid agent_run_id")
-    input_digest = _validate_sha256(nstate.get("last_input_digest"), f"Leaf {leaf_path} input_digest")
-    expected_sha = _validate_sha256(nstate.get("output_sha256"), f"Leaf {leaf_path} output_sha256")
+    original = _receipts.verify_leaf(verify_ctx.state, run, leaf)
+    receipt = original.receipt
     if (
-        report_row.get("agent_run_id") != agent_run_id
-        or report_row.get("input_digest") != input_digest
-        or report_row.get("output_sha256") != expected_sha
-        or report_row.get("verdict") != nstate.get("verdict")
+        report_row.get("status") != "completed" or report_row.get("agent_run_id") != receipt["agent_run_id"]
+        or report_row.get("input_digest") != receipt["input_digest"] or report_row.get("output_sha256") != receipt["result_sha256"]
+        or report_row.get("verdict") != receipt["verdict"]
     ):
-        raise ValueError(f"Leaf {leaf_path} acceptance_report receipt differs from run node state")
-
-    raw_bytes, result_doc = _verify_result_file_on_disk(state, agent_run_id, expected_sha, leaf_path)
-    actual_verdict = _derive_result_verdict(result_doc, str(leaf["role"]))
-    if nstate.get("verdict") != actual_verdict:
-        raise ValueError(
-            f"Leaf {leaf_path} recorded verdict {nstate.get('verdict')!r} differs from on-disk result verdict {actual_verdict!r}"
-        )
-
-    observed = agent_runs.inspect_run(state, str(run["project"]), agent_run_id)
-    run_meta = observed.get("run") or {}
-    result_obs = observed.get("result") or {}
-    input_obs = observed.get("input") or {}
-    prompt_obs = observed.get("prompt") or {}
-    raw_req = input_obs.get("request")
-    input_req: dict[str, Any] = raw_req if isinstance(raw_req, dict) else {}
-    if (
-        run_meta.get("status") != "succeeded"
-        or run_meta.get("role") != str(leaf["role"])
-        or run_meta.get("input_digest") != input_digest
-        or run_meta.get("result_sha256") != expected_sha
-        or not input_obs.get("available")
-        or input_obs.get("digest") != input_digest
-        or input_req.get("instance") != leaf_path
-        or input_req.get("preview_sha256") != run.get("preview_sha256")
-        or not prompt_obs.get("available")
-        or not result_obs.get("available")
-        or result_obs.get("sha256") != expected_sha
-    ):
-        raise ValueError(f"Leaf {leaf_path} failed independent agent_runs.inspect_run verification ({agent_run_id})")
-
-    dispatch_round, task = _verify_original_task(verify_ctx, leaf, input_obs, nstate)
-
-    raw_binding = run_meta.get("binding")
-    binding: dict[str, Any] = raw_binding if isinstance(raw_binding, dict) else {}
-    receipt = {
-        "node": leaf_path,
-        "short_node": str(leaf["short_path"]),
-        "role": str(leaf["role"]),
-        "agent_ref": dict(leaf["ref"]),
-        "agent_run_id": agent_run_id,
-        "input_digest": input_digest,
-        "prompt_sha256": str(prompt_obs["sha256"]),
-        "result_sha256": expected_sha,
-        "result_bytes": len(raw_bytes),
-        "result_relpath": f"runs/{agent_run_id}/result.json",
-        "backend": binding.get("tool"),
-        "model": binding.get("model"),
-        "verdict": actual_verdict,
-        "summary": nstate.get("summary"),
-        "verified": True,
-    }
+        raise ValueError(f"Leaf {leaf['path']} acceptance_report receipt differs from run node state")
+    node = run["node_states"][leaf["path"]]
+    if verify_ctx.owner_backed and node.get("used_custom_runner") is True:
+        raise ValueError(f"Leaf {leaf['path']} is missing original Agent evidence from its custom runner")
+    if not verify_ctx.owner_backed:
+        _verify_frozen_leaf_task(original.task.decode("utf-8-sig"), leaf["path"], verify_ctx)
+        _dispatch.verify_opening_rendering(original.task, run, leaf, original.dispatch_round)
     rendered = (
-        _dispatch.render_original_upstream(_upstream_reference(receipt), result_doc, leaf["role"])
+        _dispatch.render_original_upstream(_upstream_reference(receipt), original.document, leaf["role"])
         if verify_ctx.owner_backed and used_as_producer else []
     )
-    return _VerifiedLeaf(receipt, rendered, task, dispatch_round, input_obs.get("leaf_envelope"))
-
-
-def _authoritative_required_paths(
-    coverage: dict[str, Any],
-    manifest_agents: dict[str, dict[str, Any]],
-) -> set[str]:
-    required: set[str] = {
-        path for path, inst in manifest_agents.items() if inst.get("role") == "reviewer"
-    }
-    for entry in coverage.get("required_leaves") or ():
-        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-            required.add(entry["path"])
-    for key in ("probe_leaf", "design_leaf", "review_leaf"):
-        entry = coverage.get(key)
-        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-            required.add(entry["path"])
-    return required
-
-
-def _authoritative_optional_groups(
-    coverage: dict[str, Any],
-    manifest_agents: dict[str, dict[str, Any]],
-    run_id: str,
-) -> tuple[dict[str, str], set[str], int]:
-    optional_groups = coverage.get("optional_domain_groups")
-    if not isinstance(optional_groups, dict) or not optional_groups:
-        raise ValueError(f"Autopilot run {run_id} authoritative coverage lacks optional_domain_groups")
-    min_specialists = coverage.get("min_specialists")
-    if not _is_exact_int(min_specialists) or not (1 <= min_specialists <= len(optional_groups)):
-        raise ValueError(f"Autopilot run {run_id} authoritative coverage has invalid min_specialists")
-    required_paths = _authoritative_required_paths(coverage, manifest_agents)
-    group_to_leaf: dict[str, str] = {}
-    for group_id, spec in optional_groups.items():
-        if not isinstance(group_id, str) or not isinstance(spec, dict) or not isinstance(spec.get("leaf_path"), str):
-            raise ValueError(f"Autopilot run {run_id} authoritative coverage has malformed optional group {group_id!r}")
-        leaf_path = spec["leaf_path"]
-        if leaf_path not in manifest_agents or leaf_path in required_paths:
-            raise ValueError(f"Autopilot run {run_id} authoritative optional group points to invalid leaf: {leaf_path!r}")
-        group_to_leaf[group_id] = leaf_path
-    return group_to_leaf, required_paths, min_specialists
-
-
-def _resolve_specialist_selection(
-    raw_groups: Any,
-    auth_coverage: dict[str, Any],
-    manifest_agents: dict[str, dict[str, Any]],
-    run_id: str,
-) -> _SpecialistSelection:
-    group_to_leaf, required_paths, min_specialists = _authoritative_optional_groups(
-        auth_coverage, manifest_agents, run_id
-    )
-    if not isinstance(raw_groups, list) or not raw_groups:
-        raise ValueError(f"Autopilot run {run_id} config.specialist_groups must be a non-empty list")
-    selected: set[str] = set()
-    for entry in raw_groups:
-        if not isinstance(entry, str) or entry not in group_to_leaf or entry in selected:
-            raise ValueError(
-                f"Autopilot run {run_id} config.specialist_groups contains invalid or duplicate group: {entry!r}"
-            )
-        selected.add(entry)
-    if len(selected) < min_specialists:
-        raise ValueError(
-            f"Autopilot run {run_id} selects {len(selected)} specialist group(s), "
-            f"below authoritative minimum {min_specialists}"
-        )
-    allowed_optional_paths = set(group_to_leaf.values())
-    skipped_groups = set(group_to_leaf) - selected
-    skipped_paths = {group_to_leaf[group] for group in skipped_groups}
-    if len(allowed_optional_paths - skipped_paths) < min_specialists:
-        raise ValueError(
-            f"Autopilot run {run_id} leaves fewer active specialists than authoritative minimum {min_specialists}"
-        )
-    return _SpecialistSelection(
-        allowed_optional_paths=allowed_optional_paths,
-        required_paths=required_paths,
-        min_specialists=min_specialists,
-        selected_groups=selected,
-        skipped_groups=skipped_groups,
-        skipped_paths=skipped_paths,
-    )
+    return _VerifiedLeaf(receipt, rendered, original.task, original.dispatch_round, original.supplied_input.get("leaf_envelope"))
 
 
 def _validate_admission_group_list(raw: Any, expected: set[str], label: str, run_id: str) -> None:
@@ -1052,7 +779,7 @@ def _validate_admission_group_list(raw: Any, expected: set[str], label: str, run
 
 def _verify_declared_skipped_list(
     raw_skipped: Any,
-    selection: _SpecialistSelection,
+    selection: _receipts.SpecialistSelection,
     manifest_agents: dict[str, dict[str, Any]],
     run_id: str,
 ) -> set[str]:
@@ -1076,7 +803,7 @@ def _verify_declared_skipped_list(
 
 def _verify_specialist_admission_projection(
     admission_cov: dict[str, Any],
-    selection: _SpecialistSelection,
+    selection: _receipts.SpecialistSelection,
     manifest_agents: dict[str, dict[str, Any]],
     run_id: str,
 ) -> None:
@@ -1137,19 +864,7 @@ def _declared_skipped_leaf_paths(
             )
         return set()
 
-    workflow_meta = run.get("workflow")
-    declared_preset = workflow_meta.get("preset") if isinstance(workflow_meta, dict) else None
-    if declared_preset is not None and not isinstance(declared_preset, str):
-        raise ValueError(f"Autopilot run {run_id} has invalid workflow.preset metadata")
-    auth_coverage = workflow_definitions.preset_coverage_for_root(
-        manifest_root, preset_id=declared_preset, include_historical=True,
-    )
-    if not isinstance(auth_coverage, dict) or auth_coverage.get("kind") != "specialist-fanout":
-        raise ValueError(
-            f"Autopilot run {run_id} declares specialist_groups outside an authoritative specialist-fanout preset"
-        )
-
-    selection = _resolve_specialist_selection(raw_groups, auth_coverage, manifest_agents, run_id)
+    selection = _receipts.historical_selection(run, manifest_agents, manifest_root)
     if isinstance(admission_cov, dict):
         _verify_specialist_admission_projection(admission_cov, selection, manifest_agents, run_id)
     return set(selection.skipped_paths)
@@ -1210,14 +925,7 @@ def _verify_reviewer_verdicts(
         raise ValueError(f"Autopilot run {run_id} has zero verified reviewer receipts for frozen manifest")
     if {receipt["node"] for receipt in reviewer_receipts} != manifest_reviewers:
         raise ValueError(f"Autopilot run {run_id} verified reviewer receipts do not match frozen manifest reviewers")
-    expected_reviews = tuple(
-        {
-            "node": item["short_node"],
-            "verdict": item["verdict"],
-            "review_requirement": manifest_agents[item["node"]].get("review_requirement", "required"),
-        }
-        for item in reviewer_receipts
-    )
+    expected_reviews = tuple(_receipts.review_row(item, manifest_agents[item["node"]]) for item in reviewer_receipts)
     recorded_reviews = report.get("review_verdicts")
     expected_report_rows = list(expected_reviews)
     if _historical_review_report(leaves or [], recorded_reviews):
@@ -1353,6 +1061,15 @@ def _verify_live_run_for_handoff(
     skipped = omitted if omitted is not None else _declared_skipped_leaf_paths(run, manifest_agents, manifest_root)
     verified_receipts = _verify_all_leaf_receipts(state, run, acceptance, manifest_agents, skipped)
     return acceptance, verified_receipts, canonical_sha256(verified_receipts)
+
+
+def _require_compatible_kind(kind: str, owner_head: str | None, receipts: list[dict]) -> None:
+    if owner_head is not None and kind == "training-experiment" and not any(
+        receipt["role"] == "experiment-planner" for receipt in receipts
+    ):
+        raise ValueError(
+            "A training-experiment handoff requires an original experiment-planner receipt. Use development-work for reviews."
+        )
 
 
 def _compact_receipt_ref(receipt: dict[str, Any]) -> dict[str, Any]:
@@ -1590,8 +1307,7 @@ def export_execution_handoff(
 
     run = engine.inspect_run(state, safe_run_id)
     acceptance, verified_receipts, receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
-    if acceptance.owner_head_sha256 is not None and safe_kind != "training-experiment":
-        raise ValueError("Owner-backed Autopilot handoff requires the specialist training-experiment kind")
+    _require_compatible_kind(safe_kind, acceptance.owner_head_sha256, verified_receipts)
     report = {**acceptance.report, "all_reviews_approved": acceptance.all_reviews_approved}
 
     if safe_kind == "training-experiment":
@@ -1717,6 +1433,7 @@ def _verify_handoff_matches_run(
         or record.get("owner_head_sha256") != owner_head_sha256
     ):
         raise ValueError(f"Autopilot handoff {record['handoff_id']} does not match live completed run {safe_run_id}")
+    _require_compatible_kind(record["handoff_kind"], owner_head_sha256, record["leaf_receipts"])
 
 
 def inspect_handoff(state: State, run_id: str, handoff_id: str) -> dict[str, Any]:
@@ -1982,17 +1699,9 @@ def _validate_single_evidence_file_entry(entry: Any, seen: set[str], name: str) 
     return entry
 
 
-def _validate_evidence_file_entries(entries: Any, name: str) -> list[dict[str, Any]]:
-    if not isinstance(entries, list) or not (1 <= len(entries) <= MAX_EVIDENCE_FILES):
-        raise ValueError(f"Evidence packet must reference 1 to {MAX_EVIDENCE_FILES} files: {name}")
-    seen: set[str] = set()
-    return [_validate_single_evidence_file_entry(entry, seen, name) for entry in entries]
-
-
 def _validate_next_round_inputs(
     record: dict[str, Any],
     entries: list[dict[str, Any]],
-    recorded_evidence_sha: str,
     name: str,
 ) -> None:
     next_inputs = record.get("next_round_inputs")
@@ -2031,7 +1740,7 @@ def _validate_next_round_inputs(
         "handoff_kind": record["handoff_kind"],
         "handoff_sha256": record["handoff_sha256"],
         "evidence_id": record["evidence_id"],
-        "evidence_sha256": recorded_evidence_sha,
+        "evidence_sha256": record["evidence_sha256"],
         "correctness_passed": record["correctness_passed"],
         "evidence_trust_level": record["evidence_trust_level"],
         "operator_attestation": record["operator_attestation"],
@@ -2044,41 +1753,25 @@ def _validate_next_round_inputs(
         raise ValueError(f"Evidence packet next_round_inputs binding mismatch: {name}")
 
 
-def _validate_evidence_packet_digests(record: dict[str, Any], name: str) -> list[dict[str, Any]]:
-    run_id = record.get("run_id")
-    handoff_id = record.get("handoff_id")
-    if not isinstance(run_id, str) or not isinstance(handoff_id, str):
-        raise ValueError(f"Evidence packet run_id and handoff_id must be strings: {name}")
-    _validate_run_id(run_id)
-    _validate_handoff_id(handoff_id)
-    _validate_sha256(record.get("handoff_sha256"), "handoff_sha256")
-    recorded_evidence_sha = _validate_sha256(record.get("evidence_sha256"), "evidence_sha256")
-    recorded_packet_sha = _validate_sha256(record.get("packet_sha256"), "packet_sha256")
-
+def _evidence_digest_error(record: dict[str, Any]) -> str | None:
     packet_body = {k: v for k, v in record.items() if k != "packet_sha256"}
-    if canonical_sha256(packet_body) != recorded_packet_sha:
-        raise ValueError(f"Evidence packet digest mismatch: {name}")
-    core_body = {k: v for k, v in packet_body.items() if k not in ("evidence_sha256", "next_round_inputs")}
-    if canonical_sha256(core_body) != recorded_evidence_sha:
-        raise ValueError(f"Evidence core digest mismatch: {name}")
-
-    _validate_optional_text(record.get("summary"), "summary", max_len=MAX_SUMMARY_CHARS)
-    metrics = record.get("metrics")
-    if not isinstance(metrics, dict):
-        raise ValueError(f"Evidence packet metrics must be a mapping: {name}")
-    _validate_metrics(metrics)
-    entries = _validate_evidence_file_entries(record.get("evidence_files"), name)
-    _validate_next_round_inputs(record, entries, recorded_evidence_sha, name)
-    return entries
+    if canonical_sha256(packet_body) != record["packet_sha256"]:
+        return "Evidence packet digest mismatch (packet_sha256)"
+    if "next_input_sha256" in record and canonical_sha256(record["next_round_inputs"]) != record["next_input_sha256"]:
+        return "Next-round input digest mismatch (next_input_sha256)"
+    core = {k: v for k, v in packet_body.items() if k not in ("evidence_sha256", "next_round_inputs", "next_input_sha256")}
+    if canonical_sha256(core) != record["evidence_sha256"]:
+        return "Evidence core digest mismatch (evidence_sha256)"
+    return None
 
 
-def _read_and_validate_evidence_packet(packet_path: Path) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
-    resolved, record = _load_evidence_packet_json(packet_path)
+def _validate_evidence_packet_header(record: dict[str, Any], name: str) -> None:
     if (
-        set(record) != _EXPECTED_EVIDENCE_PACKET_KEYS
+        record.keys() - {"next_input_sha256"} != _REQUIRED_EVIDENCE_PACKET_KEYS
         or not _is_exact_int(record.get("schema_version"))
         or record["schema_version"] != 1
         or record.get("kind") != "autopilot-execution-evidence"
+        or not isinstance(record["handoff_kind"], str)
         or record.get("handoff_kind") not in HANDOFF_KINDS
         or not isinstance(record.get("evidence_id"), str)
         or _SAFE_ID_RE.fullmatch(record["evidence_id"]) is None
@@ -2087,7 +1780,18 @@ def _read_and_validate_evidence_packet(packet_path: Path) -> tuple[Path, dict[st
         or not isinstance(record.get("recorded_at"), str)
         or not record["recorded_at"].strip()
     ):
-        raise ValueError(f"Corrupted evidence packet schema: {resolved.name}")
+        raise ValueError(f"Corrupted evidence packet schema: {name}")
+    entries = record["evidence_files"]
+    if not isinstance(entries, list) or not (1 <= len(entries) <= MAX_EVIDENCE_FILES):
+        raise ValueError(f"Evidence packet must reference 1 to {MAX_EVIDENCE_FILES} files: {name}")
+
+
+def _validate_evidence_bindings(record: dict[str, Any], name: str) -> list[dict[str, Any]]:
+    if not isinstance(record["run_id"], str) or not isinstance(record["handoff_id"], str):
+        raise ValueError(f"Evidence packet run_id and handoff_id must be strings: {name}")
+    _validate_run_id(record["run_id"])
+    _validate_handoff_id(record["handoff_id"])
+    _validate_sha256(record["handoff_sha256"], "handoff_sha256")
     if record.get("execution_authorized") is not False:
         raise ValueError("Evidence packet violates execution_authorized=false invariant")
     if type(record.get("correctness_passed")) is not bool:
@@ -2102,9 +1806,15 @@ def _read_and_validate_evidence_packet(packet_path: Path) -> tuple[Path, dict[st
         or not isinstance(record.get("operator_attestation"), dict)
         or canonical_json_bytes(record["operator_attestation"]) != canonical_json_bytes(expected_attestation)
     ):
-        raise ValueError(f"Evidence packet operator_attestation metadata mismatch: {resolved.name}")
-    entries = _validate_evidence_packet_digests(record, resolved.name)
-    return resolved, record, entries
+        raise ValueError(f"Evidence packet operator_attestation metadata mismatch: {name}")
+    _validate_optional_text(record["summary"], "summary", max_len=MAX_SUMMARY_CHARS)
+    if not isinstance(record["metrics"], dict):
+        raise ValueError(f"Evidence packet metrics must be a mapping: {name}")
+    _validate_metrics(record["metrics"])
+    seen: set[str] = set()
+    entries = [_validate_single_evidence_file_entry(entry, seen, name) for entry in record["evidence_files"]]
+    _validate_next_round_inputs(record, entries, name)
+    return entries
 
 
 def _verify_referenced_evidence_file(entry: dict[str, Any]) -> dict[str, Any]:
@@ -2144,29 +1854,110 @@ def _verify_referenced_evidence_file(entry: dict[str, Any]) -> dict[str, Any]:
 
 def verify_evidence_packet(packet_path: Path) -> dict[str, Any]:
     """Independently verify an evidence packet and every referenced evidence file SHA-256."""
-    resolved, record, entries = _read_and_validate_evidence_packet(packet_path)
+    resolved, record = _load_evidence_packet_json(packet_path)
+    _validate_evidence_packet_header(record, resolved.name)
+    digest_error = _evidence_digest_error(record)
+    result = {
+        "schema_version": 1, "kind": "autopilot-evidence-verification",
+        "packet_path": str(resolved), "evidence_id": record["evidence_id"],
+        "packet_digest_verified": digest_error is None, "file_count": len(record["evidence_files"]),
+        "execution_authorized": False,
+    }
+    if digest_error is not None:
+        return {**result, "verified": False, "status": "failed", "verified_files": 0,
+                "files": [], "errors": [digest_error]}
+    entries = _validate_evidence_bindings(record, resolved.name)
     file_results = [_verify_referenced_evidence_file(entry) for entry in entries]
     errors = [f"{item.get('path') or '<unknown>'}: {item['error']}" for item in file_results if not item["verified"]]
     all_verified = bool(file_results) and not errors
     return {
-        "schema_version": 1,
-        "kind": "autopilot-evidence-verification",
+        **result,
         "verified": all_verified,
         "status": "verified" if all_verified else "failed",
-        "packet_path": str(resolved),
-        "evidence_id": record["evidence_id"],
         "run_id": record["run_id"],
         "handoff_id": record["handoff_id"],
         "handoff_kind": record["handoff_kind"],
         "handoff_sha256": record["handoff_sha256"],
         "evidence_sha256": record["evidence_sha256"],
         "packet_sha256": record["packet_sha256"],
-        "execution_authorized": False,
         "evidence_trust_level": record["evidence_trust_level"],
         "operator_attestation": dict(record["operator_attestation"]),
         "correctness_passed": record["correctness_passed"],
-        "file_count": len(file_results),
         "verified_files": sum(1 for item in file_results if item["verified"]),
         "files": file_results,
         "errors": errors,
     }
+
+
+def summarize_handoffs(run_dir: Path, *, max_items: int = 32) -> dict[str, Any]:
+    """Sample recorded metadata for status without verifying receipts or referenced files.
+
+    The item limit covers both record types. Large, unreadable, malformed, or
+    unsampled records make the summary truncated. Digest flags report presence.
+    """
+    from itertools import islice
+
+    if not _is_exact_int(max_items) or max_items < 0:
+        raise ValueError("max_items must be a non-negative integer")
+
+    def read_metadata(path: Path) -> dict[str, Any]:
+        raw, _ = _read_verified_regular_file(path, max_bytes=128 * 1024, label="Handoff status record")
+        record = parse_json(raw.decode("utf-8"), "Handoff status record", finite=True, bounded=True)
+        is_evidence = path.name.startswith("evidence-")
+        expected_kind = "autopilot-execution-evidence" if is_evidence else "autopilot-execution-handoff"
+        id_key = "evidence_id" if is_evidence else "handoff_id"
+        expected_id = path.stem.removeprefix("evidence-") if is_evidence else path.stem
+        if not isinstance(record, dict) or record.get("kind") != expected_kind or record.get(id_key) != expected_id:
+            raise ValueError("Invalid handoff status record identity")
+        handoff_id = _validate_handoff_id(record.get("handoff_id", ""))
+        metadata: dict[str, Any] = {
+            "handoff_id": handoff_id,
+            "kind": _validate_kind(record.get("handoff_kind", "")),
+        }
+        if is_evidence:
+            fields = ("recorded_at", "evidence_sha256", "packet_sha256")
+            attestation = record.get("operator_attestation")
+            metadata.update(
+                evidence_id=expected_id,
+                attestation_count=int(isinstance(attestation, dict) and type(attestation.get("correctness_passed")) is bool),
+            )
+        else:
+            timestamp_key = "exported_at" if "exported_at" in record else "created_at"
+            fields = (timestamp_key, "handoff_sha256", "receipts_sha256")
+        time_key, digest_key, integrity_key = fields
+        timestamp = _validate_optional_text(record.get(time_key, ""), time_key, max_len=64)
+        metadata.update({
+            "recorded_at" if is_evidence else "exported_at": timestamp or None,
+            "digest_present": bool(record.get(digest_key)),
+            "integrity_present": bool(record.get(integrity_key)),
+        })
+        return metadata
+
+    directory = run_dir / "handoffs"
+    handoffs: list[dict[str, Any]] = []
+    evidence: list[dict[str, Any]] = []
+    summary = {"handoffs": handoffs, "evidence": evidence, "attestation_count": 0, "truncated": False}
+    scan_limit = max(32, max_items * 4)
+    try:
+        _reject_symlink_chain(directory, "handoff status directory")
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in islice(entries, scan_limit + 1)]
+    except FileNotFoundError:
+        return summary
+    except (OSError, ValueError):
+        summary["truncated"] = True
+        return summary
+
+    records = [name for name in names[:scan_limit] if name.startswith(("ho-", "handoff-", "evidence-"))
+               and name.endswith(".json")]
+    summary["truncated"] = len(names) > scan_limit or len(records) > max_items
+    for name in sorted(records)[:max_items]:
+        try:
+            metadata = read_metadata(directory / name)
+        except (OSError, ValueError, RecursionError):
+            summary["truncated"] = True
+            continue
+        rows = evidence if "evidence_id" in metadata else handoffs
+        rows.append(metadata)
+    summary["attestation_count"] = sum(item["attestation_count"] for item in evidence)
+    return summary

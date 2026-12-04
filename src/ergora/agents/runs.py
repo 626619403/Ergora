@@ -252,6 +252,8 @@ def _admit_input(state: State, project_id: str, source: Path, *, backend: str | 
 def _admission(state, project_id, prepared, *, backend, model, reason, mode, codex_config, binding_override,
                effort=None, use_project_bindings=False, routing_profile=None, allow_provider_switch=False):
     """Share selection and evidence, while each caller owns its authority checks."""
+    if prepared["request"].get("operator_evidence") and mode != "task-mcp":
+        raise ValueError("This input delivers its sealed operator evidence through task-mcp")
     project = state.project(project_id)
     leaf = next(item for item in prepared['composition']['instances'] if item['path'] == prepared['request']['instance'])
     permissions = leaf['permissions']
@@ -277,7 +279,7 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
     ):
         raise ValueError("Frozen original evidence requires an Antigravity reviewer in readonly-tools mode")
     policy = _composition_policy(
-        leaf['role'], binding, definition['definition'].get('invocation_minimum'), mode,
+        leaf, binding, mode,
         (codex_config, allow_provider_switch), prompt_bytes=prepared["request"]["prompt_bytes"],
     )
     chain = []
@@ -315,12 +317,21 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
     return document
 
 
-def _composition_policy(role, binding, minimum, mode, policy_options, *, prompt_bytes: int | None = None):
+def _validate_leaf_minimum(leaf: dict, binding: object, allow_provider_switch: bool) -> None:
+    try:
+        components.validate_agent_minimum(
+            binding, leaf.get('invocation_minimum'), allow_provider_switch=allow_provider_switch,
+        )
+    except ValueError as error:
+        raise ValueError(f"Leaf {leaf['path']} (role={leaf['role']}): {error}") from error
+
+
+def _composition_policy(leaf, binding, mode, policy_options, *, prompt_bytes: int | None = None):
     codex_config, allow_provider_switch = (
         policy_options if isinstance(policy_options, tuple) else (policy_options, False)
     )
-    agents.validate_binding(role, binding, formal=True)
-    components.validate_agent_minimum(binding, minimum, allow_provider_switch=allow_provider_switch)
+    agents.validate_binding(leaf['role'], binding, formal=True)
+    _validate_leaf_minimum(leaf, binding, allow_provider_switch)
     adapter = agent_backends.for_binding(binding, {"codex": {"config": codex_config}})
     adapter.check_invocation()
     adapter.check_mode(mode)
@@ -338,7 +349,7 @@ def preflight_graph_leaf(leaf, codex_config, *, binding=None, allow_provider_swi
     check_restricted_permissions(leaf["permissions"], mode)
     selected = binding if binding is not None else leaf['backend_request']
     _composition_policy(
-        leaf['role'], selected, leaf.get('invocation_minimum'), mode,
+        leaf, selected, mode,
         (codex_config, allow_provider_switch), prompt_bytes=prompt_bytes,
     )
 
@@ -1137,9 +1148,7 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
             and isinstance(document.get('backend_reason'), str)
             and bool(document['backend_reason'].strip())
         )
-        components.validate_agent_minimum(
-            document.get('binding'), leaf.get('invocation_minimum'), allow_provider_switch=switch_ok
-        )
+        _validate_leaf_minimum(leaf, document.get('binding'), switch_ok)
         observed["input"] = {"available": True, **prepared}
     except (OSError, ValueError, RecursionError) as error:
         observed["input"] = {"available": False, **native_sources.observation_failure(error)}
@@ -1251,6 +1260,10 @@ def output(state: State, project_id: str, run_id: str, *, native_history: bool =
 
 # Ordinary native sessions live in the original run store. Provider state is
 # private to one root; immutable input/attempt/final packets are owned here.
+class ObservationLimitError(ValueError):
+    """A session has more recorded turns than can be observed together."""
+
+
 class SessionRejected(ValueError):
     """This turn's admission ended before reserving or launching native work."""
 
@@ -1454,8 +1467,10 @@ def _session_turns(state, project, ident):
     with state.connect() as db:
         rows = db.execute("SELECT document FROM agent_runs WHERE project=? AND json_extract(document,'$.session.id')=? ORDER BY rowid LIMIT ?",
                           (project, ident, _MAX_SESSION_TURNS + 1)).fetchall()
-    if not rows or len(rows) > _MAX_SESSION_TURNS:
-        raise ValueError(f'Unknown session or session exceeds the {_MAX_SESSION_TURNS}-turn observation limit')
+    if not rows:
+        raise native_sources.RunNotFound('Unknown session in this project')
+    if len(rows) > _MAX_SESSION_TURNS:
+        raise ObservationLimitError(f'Session exceeds the {_MAX_SESSION_TURNS}-turn observation limit')
     turns = [_observe_session_run(state, parse_json(row[0], 'Session run', finite=True, bounded=True)) for row in rows]
     previous = None
     for ordinal, turn in enumerate(turns):

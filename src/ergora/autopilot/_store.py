@@ -5,11 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
+from types import MethodType
 from typing import Any
+from weakref import WeakKeyDictionary, WeakMethod, ref
 
-from ergora.autopilot import _owner_receipts, profiles
+from ergora.autopilot import _owner_receipts, _receipts, profiles
 from ergora.autopilot._types import (
     MAX_CONTEXT_FILE_BYTES,
     MAX_EVIDENCE_FILE_BYTES,
@@ -18,12 +22,17 @@ from ergora.autopilot._types import (
     MAX_TOTAL_CONTEXT_BYTES,
     RUN_ID_RE,
     SAFE_SLUG_RE,
+    DispatchTicket,
+    ExecContext,
+    LeafOutcome,
+    LeafRunner,
 )
 from ergora.definitions import workflows as workflow_definitions
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
     check_input_path,
+    fsync_directory,
     is_link,
     parse_json,
     read_regular_bytes,
@@ -39,6 +48,54 @@ REVIEW_STAGE_MEASURED_ADOPTION = "measured-adoption"
 MEASURED_ADOPTION_STATUS_MISSING = "missing_evidence"
 MEASURED_ADOPTION_STATUS_UNAVAILABLE = "unavailable_requires_trusted_readback"
 _OWNER_RUN_VIEW = "autopilot-owner-run-view"
+
+
+@dataclass(frozen=True)
+class _RunnerReceipt:
+    origin: Callable[[], LeafRunner | None]
+    attempt: str
+    input_digest: str
+    round: int
+    outcome: LeafOutcome
+
+
+_runner_outcomes: WeakKeyDictionary[State, dict[tuple[str, str], _RunnerReceipt]] = WeakKeyDictionary()
+_runner_lock = Lock()
+
+
+def _runner_reference(runner: LeafRunner) -> Callable[[], LeafRunner | None]:
+    try:
+        return WeakMethod(runner) if isinstance(runner, MethodType) else ref(runner)
+    except TypeError:
+        # Some callable objects with slots do not support weak references.
+        return lambda: runner
+
+
+def _same_runner(original: LeafRunner | None, current: LeafRunner) -> bool:
+    if isinstance(original, MethodType) and isinstance(current, MethodType):
+        return original.__self__ is current.__self__ and original.__func__ is current.__func__
+    return original is current
+
+
+def remember_runner_outcome(ctx: ExecContext, ticket: DispatchTicket, outcome: LeafOutcome) -> None:
+    assert ctx.leaf_runner is not None
+    receipt = _RunnerReceipt(_runner_reference(ctx.leaf_runner), ticket.agent_run_id, ticket.input_digest, ticket.round_num, outcome)
+    with _runner_lock:
+        _runner_outcomes.setdefault(ctx.state, {})[ticket.run_id, ticket.leaf["path"]] = receipt
+
+
+def live_runner_outcome(ctx: ExecContext, run: dict, path: str) -> LeafOutcome | None:
+    if ctx.leaf_runner is None or "owner_clock" in run:
+        return None
+    node = run["node_states"][path]
+    with _runner_lock:
+        entry = _runner_outcomes.get(ctx.state, {}).get((run["run_id"], path))
+    if entry is None or node.get("used_custom_runner") is not True or not _same_runner(entry.origin(), ctx.leaf_runner):
+        return None
+    if ((entry.attempt, entry.input_digest, entry.round) != (node.get("last_run_id"), node.get("last_input_digest"), node.get("completed_round"))
+            or (entry.outcome.output_sha256, entry.outcome.verdict) != (node.get("output_sha256"), node.get("verdict"))):
+        return None
+    return entry.outcome
 
 
 def validate_run_id(run_id: str) -> str:
@@ -131,12 +188,32 @@ def save_run_state(directory: Path, run: dict[str, Any], *, owner_opening: bool 
     return persisted
 
 
-def _write_owner_view(directory: Path, snapshot: dict[str, Any]) -> None:
+def _owner_view_bytes(snapshot: dict[str, Any]) -> bytes:
     view = {
         "schema_version": 1, "kind": _OWNER_RUN_VIEW, "run_id": snapshot["run_id"],
         "project": snapshot["project"], "round": snapshot["round"], "status": snapshot["status"],
     }
-    write_atomic_bytes(directory / "state.json", canonical_json_bytes(view) + b"\n", mode=0o600)
+    return canonical_json_bytes(view) + b"\n"
+
+
+def _write_owner_view(directory: Path, snapshot: dict[str, Any]) -> None:
+    write_atomic_bytes(directory / "state.json", _owner_view_bytes(snapshot), mode=0o600)
+
+
+def confirm_decision_view(directory: Path, snapshot: dict[str, Any]) -> None:
+    """Confirm published names after a retry, including a rename whose directory sync failed."""
+    if "owner_clock" not in snapshot:
+        fsync_directory(directory)
+        return
+    fsync_directory(directory / "owner-receipts")
+    try:
+        view = read_regular_bytes(directory / "state.json", max_bytes=MAX_RUN_STATE_BYTES)
+    except FileNotFoundError:
+        view = None
+    if view != _owner_view_bytes(snapshot):
+        _write_owner_view(directory, snapshot)
+    else:
+        fsync_directory(directory)
 
 
 def recommit_run_reservation(directory: Path, pending: _owner_receipts.PendingReservation) -> None:
@@ -596,18 +673,28 @@ def frozen_review_requirement(leaf: dict[str, Any], instance: dict[str, Any], ru
     return requirement
 
 
-def bind_frozen_review_requirements(run_dir: Path, run: dict[str, Any]) -> list[dict[str, Any]]:
+def require_unique_leaf_paths(leaves: list[dict[str, Any]], label: str) -> None:
+    if len({str(leaf["path"]) for leaf in leaves}) != len(leaves):
+        raise ValueError(f"{label} contains duplicate leaf paths")
+
+
+def bind_frozen_review_requirements(
+    run_dir: Path, run: dict[str, Any], *, complete: bool = False,
+) -> list[dict[str, Any]]:
     """Bind review requirements for this operation while preserving the original admitted leaves."""
     checked = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
     if checked["digest"] != run["manifest_digest"] or checked["manifest"]["preview_sha256"] != run["preview_sha256"]:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest digest mismatch on disk")
-    agents = {
-        instance["path"]: instance for instance in checked["composition"]["instances"] if instance["kind"] == "agent"
-    }
+    instances = [instance for instance in checked["composition"]["instances"] if instance["kind"] == "agent"]
+    leaves = run["leaves"]
+    require_unique_leaf_paths(instances, "Frozen Autopilot manifest")
+    require_unique_leaf_paths(leaves, "Stored Autopilot run")
+    agents = {instance["path"]: instance for instance in instances}
     bound_leaves = []
-    for leaf in run["leaves"]:
+    for leaf in leaves:
         instance = agents.get(leaf["path"])
-        if instance is None or instance["role"] != leaf["role"]:
+        if (instance is None or instance["role"] != leaf["role"] or instance.get("ref") != leaf.get("ref")
+                or ("short_path" in leaf and leaf["short_path"] != leaf["path"].removeprefix("root/"))):
             raise ValueError(f"Autopilot run {run['run_id']} leaf {leaf['path']} differs from frozen manifest instance")
         if instance["role"] == "reviewer":
             requirement = frozen_review_requirement(leaf, instance, run["run_id"])
@@ -617,6 +704,13 @@ def bind_frozen_review_requirements(run_dir: Path, run: dict[str, Any]) -> list[
     bound_reviewers = {leaf["path"] for leaf in bound_leaves if leaf["role"] == "reviewer"}
     if bound_reviewers != manifest_reviewers:
         raise ValueError(f"Autopilot run {run['run_id']} reviewer leaves differ from frozen manifest reviewers")
+    if complete:
+        missing = agents.keys() - {leaf["path"] for leaf in leaves}
+        if missing:
+            allowed = (_receipts.historical_selection(run, agents, checked["manifest"]["root"]).skipped_paths
+                       if run["config"].get("specialist_groups") else set())
+            if missing != allowed:
+                raise ValueError(f"Autopilot run {run['run_id']} completed leaves do not match the frozen manifest selection")
     return bound_leaves
 
 

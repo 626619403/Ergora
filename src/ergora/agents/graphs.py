@@ -119,7 +119,8 @@ def _graph_authority_sha(receipt):
     authority = [receipt[name] for name in _RECOVERY_FIELDS]
     if 'pause_before_route' in receipt:
         authority.append(receipt['pause_before_route'])
-    for name in ('fixed_follow_up', 'follow_up_parent', 'packaging_consultation', 'leaf_bindings', 'mode', 'workspace'):
+    for name in ('fixed_follow_up', 'follow_up_parent', 'packaging_consultation', 'leaf_bindings', 'mode', 'workspace',
+                 'render_policy'):
         if name in receipt:
             authority.append([name, receipt[name]])
     return hashlib.sha256(_bounded_json(authority, _RECEIPT_LIMIT)).hexdigest()
@@ -197,7 +198,7 @@ def _fixed_follow_up_binding(composition, selector, selection, max_prompt_bytes,
     _verify_sources(child, inputs)
     _fixed_review_context(child, inputs, selection.manifest_digest)
     if preflight:
-        _preflight_leaves(child, inputs, max_prompt_bytes, None)
+        _preflight_leaves(_GraphLeafInputs(child, max_prompt_bytes, workflows.RENDER_POLICY_V2), inputs, None)
     if 'wait_seconds' in inputs['check']:
         raise ValueError('Fixed review follow-up requires a completed original check')
     root = child['instances'][0]
@@ -233,14 +234,74 @@ def _check_reservation(directory, receipt, sequence, attempt):
         raise native_sources.ArtifactIdentityError(detail)
 
 
-def _reconstruct_graph_input(composition, source, path, task, limit):
-    prepared = workflows.inspect_input(source)
-    expected, _ = workflows.compile_input(composition, path, _bounded_json(task, limit), limit,
-                                          input_origin='workflow-port')
-    if native_sources.encode(prepared['request']) != native_sources.encode(expected):
-        raise native_sources.ArtifactIdentityError(
-            f'Saved graph input differs from its reconstructed task or manifest: {path}')
-    return prepared
+class _GraphLeafInputs:
+    """Compile, prepare and reconstruct workflow ports under the graph's opening policy."""
+
+    def __init__(self, composition: dict, limit: int, policy: object):
+        self.composition = composition
+        self.limit = limit
+        count = sum(node['kind'] == 'agent' for node in composition['instances'])
+        self.scoped = workflows.uses_scoped_rendering(policy) and count > 1
+
+    @classmethod
+    def from_receipt(cls, composition: dict, receipt: dict):
+        return cls(composition, receipt['max_prompt_bytes'], receipt.get('render_policy'))
+
+    def compile(self, path: str, task: bytes) -> dict:
+        request, _ = workflows.compile_input(self.composition, path, task, self.limit,
+                                             input_origin='workflow-port', leaf_scope_note=self.scoped)
+        return request
+
+    def prepare(self, manifest, path, task, destination, digest):
+        return workflows.prepare_input_from_manifest(manifest, path, task, destination, self.limit,
+            manifest_digest=digest, input_origin='workflow-port', leaf_scope_note=self.scoped)
+
+    def reconstruct(self, source, path, task):
+        prepared = workflows.inspect_input(source)
+        expected = self.compile(path, _bounded_json(task, self.limit))
+        if native_sources.encode(prepared['request']) != native_sources.encode(expected):
+            raise native_sources.ArtifactIdentityError(
+                f'Saved graph input differs from its reconstructed task or manifest: {path}')
+        return prepared
+
+    def matches(self, request, instance):
+        if not isinstance(request, dict):
+            return False
+        expected = {key: self.composition[key] for key in ('root', 'grant', 'preview_sha256')}
+        expected.update(instance=instance, input_origin='workflow-port', max_prompt_bytes=self.limit,
+                        leaf_scope_note=True if self.scoped else None)
+        return native_sources.encode({key: request.get(key) for key in expected}) == native_sources.encode(expected)
+
+    def flow_map_task(self, path, original, result, task_sha256, producer):
+        original_task = _bounded_json(original, self.limit)
+        flow = validate_flow_map_payload(
+            original, result, expected_task_sha256=hashlib.sha256(original_task).hexdigest(),
+            producer_task_sha256=task_sha256, producer=producer,
+        )
+        task = {'task': original, 'flow_map': flow, 'flow_map_producer': producer}
+        try:
+            bundles.check_document_tree(task, 'FlowMap profile input')
+        except ValueError as error:
+            raise FlowMapBlocked('oversize-flow-map', producer) from error
+        try:
+            self.compile(path, _bounded_json(task, self.limit))
+        except workflows.PromptCapacityError as error:
+            raise FlowMapBlocked('oversize-flow-map', producer) from error
+        except UnicodeEncodeError as error:
+            raise FlowMapBlocked('invalid-flow-map', producer) from error
+        return task
+
+    def flow_map_block_reason(self, path, original, evidence, block):
+        task_sha256, result = evidence
+        if task_sha256 != hashlib.sha256(_bounded_json(original, self.limit)).hexdigest():
+            return 'receipt-reported'
+        try:
+            self.flow_map_task(path, original, result, task_sha256, block['producer'])
+        except FlowMapBlocked as error:
+            if str(error) != block['reason']:
+                raise ValueError('Saved FlowMap block differs from the original producer evidence') from error
+            return 'corroborated'
+        raise ValueError('Original producer evidence does not establish the saved FlowMap block')
 
 
 def _expected_leaf_binding(node, leaf_bindings=None):
@@ -480,26 +541,6 @@ def validate_flow_map_payload(original: object, result: dict, *, expected_task_s
     return flow
 
 
-def _checked_flow_map_task(composition, path, original, result, task_sha256, producer, limit):
-    original_task = _bounded_json(original, limit)
-    flow = validate_flow_map_payload(
-        original, result, expected_task_sha256=hashlib.sha256(original_task).hexdigest(),
-        producer_task_sha256=task_sha256, producer=producer,
-    )
-    task = {'task': original, 'flow_map': flow, 'flow_map_producer': producer}
-    try:
-        bundles.check_document_tree(task, 'FlowMap profile input')
-    except ValueError as error:
-        raise FlowMapBlocked('oversize-flow-map', producer) from error
-    try:
-        workflows.compile_input(composition, path, _bounded_json(task, limit), limit, input_origin='workflow-port')
-    except workflows.PromptCapacityError as error:
-        raise FlowMapBlocked('oversize-flow-map', producer) from error
-    except UnicodeEncodeError as error:
-        raise FlowMapBlocked('invalid-flow-map', producer) from error
-    return task
-
-
 def _flow_map_blocks(receipt, nodes):
     paths = {path for path, node in nodes.items() if 'required_flow_map' in node}
     values = _observed_attempts(receipt, 'flow_map_blocks', paths)
@@ -577,6 +618,7 @@ class _GraphRun:
                  *, recovery=None, lock_fd=None):
         self.state, self.project = state, project
         self.composition = composition
+        self.leaf_inputs = _GraphLeafInputs.from_receipt(composition, receipt)
         self.nodes = {item['path']: item for item in composition['instances']}
         self.directory, self.receipt, self.deadline = directory, receipt, deadline
         self.codex_config = codex_config
@@ -692,7 +734,7 @@ class _GraphRun:
         _apply_leaf_binding_options(self.receipt, path, options)
         try:
             task_bytes = _bounded_json(task, limit)
-            request, _ = workflows.compile_input(self.composition, path, task_bytes, limit, input_origin='workflow-port')
+            request = self.leaf_inputs.compile(path, task_bytes)
             runs.preflight_graph_leaf(
                 node, self.codex_config, binding=options.get('binding_override'),
                 allow_provider_switch=bool(options.get('allow_provider_switch')), mode=mode,
@@ -702,9 +744,7 @@ class _GraphRun:
             self.check_active()
         source = self.directory / f"input-{len(self.receipt['leaves']) + 1}"
         if self.unreserved is None:
-            prepared = workflows.prepare_input_from_manifest(self.directory/'manifest', path,
-                task_bytes, source, limit, input_origin='workflow-port',
-                manifest_digest=self.receipt['manifest_digest'])
+            prepared = self.leaf_inputs.prepare(self.directory/'manifest', path, task_bytes, source, self.receipt['manifest_digest'])
         else:
             prepared = self.recovery_input(source, path, task)
             if (path, prepared['digest']) != self.unreserved:
@@ -1190,8 +1230,8 @@ class _GraphRun:
         if attempt is None or attempt['status'] != 'succeeded' or attempt.get('result_sha256') is None:
             raise FlowMapBlocked('unverified-producer')
         producer = {key: attempt[key] for key in ('instance', 'run_id', 'input_digest', 'result_sha256')}
-        return _checked_flow_map_task(self.composition, node['path'], original, produced['result'],
-                                      self.leaf_task_hashes.get(path), producer, self.receipt['max_prompt_bytes'])
+        return self.leaf_inputs.flow_map_task(node['path'], original, produced['result'],
+                                              self.leaf_task_hashes.get(path), producer)
 
     def agent_task(self, node, opened):
         parent = node['parent']
@@ -1273,7 +1313,7 @@ class _GraphRun:
             opened[path] = self.ports(parent, opened[parent], node['inputs'])
 
     def recovery_input(self, source, path, task):
-        return _reconstruct_graph_input(self.composition, source, path, task, self.receipt['max_prompt_bytes'])
+        return self.leaf_inputs.reconstruct(source, path, task)
 
     def recover_leaf(self, node, attempt, prepared, sequence):
         path, run_id = node['path'], attempt.get('run_id')
@@ -1733,9 +1773,9 @@ def admit_tools(state, project, composition, inputs, allowed_tools):
     return bindings
 
 
-def _preflight_leaves(composition, inputs, max_prompt_bytes, codex_config, context=None, *, mode='text-only'):
+def _preflight_leaves(leaf_inputs, inputs, codex_config, context=None, *, mode='text-only'):
     selected_packaging, leaf_bindings = context if isinstance(context, tuple) else (context, None)
-    nodes = {node['path']: node for node in composition['instances']}
+    nodes = {node['path']: node for node in leaf_inputs.composition['instances']}
     branches = [path for node in nodes.values() if node['kind'] == 'choose-agent' for path in node['branches']]
     for path, leaf in nodes.items():
         if leaf['kind'] != 'agent' or any(path == branch or path.startswith(branch + '/') for branch in branches):
@@ -1748,9 +1788,7 @@ def _preflight_leaves(composition, inputs, max_prompt_bytes, codex_config, conte
                 task = inputs[port]
                 if selected_packaging is not None and path == selected_packaging['requester']:
                     task = packaging.requester_task(task, selected_packaging)
-                request, _ = workflows.compile_input(
-                    composition, path, _bounded_json(task, max_prompt_bytes), max_prompt_bytes, input_origin='workflow-port',
-                )
+                request = leaf_inputs.compile(path, _bounded_json(task, leaf_inputs.limit))
                 prompt_bytes = request['prompt_bytes']
             runs.preflight_graph_leaf(
                 leaf, codex_config,
@@ -1763,6 +1801,15 @@ def _preflight_leaves(composition, inputs, max_prompt_bytes, codex_config, conte
             raise RouteBlocked(path, str(error)) from error
 
 
+def _check_consultation_mode(packaging_consultation, fixed_follow_up, mode):
+    if type(packaging_consultation) is not bool:
+        raise ValueError('packaging_consultation must be a boolean')
+    if packaging_consultation and fixed_follow_up is not None:
+        raise ValueError('Select either the packaging consultation or a pinned fixed review')
+    if mode == 'readonly-tools' and (packaging_consultation or fixed_follow_up is not None):
+        raise ValueError('Packaging consultation and pinned fixed reviews require text-only mode')
+
+
 def preflight_graph(composition, inputs, max_prompt_bytes, *, manifest_digest=None, recoverable=False,
                     pause_before_route=None, codex_config=None, packaging_consultation=False, fixed_follow_up=None,
                     leaf_bindings=None, mode='text-only'):
@@ -1771,19 +1818,17 @@ def preflight_graph(composition, inputs, max_prompt_bytes, *, manifest_digest=No
         _check_route_pause(composition, pause_before_route, recoverable)
     encoded = _graph_inputs(composition, inputs, max_prompt_bytes, recoverable=recoverable, leaf_bindings=leaf_bindings,
                             mode=mode)
-    if type(packaging_consultation) is not bool:
-        raise ValueError('packaging_consultation must be a boolean')
-    if packaging_consultation and fixed_follow_up is not None:
-        raise ValueError('Select either the packaging consultation or a pinned fixed review')
-    if mode == 'readonly-tools' and (packaging_consultation or fixed_follow_up is not None):
-        raise ValueError('Packaging consultation and pinned fixed reviews require text-only mode')
+    _check_consultation_mode(packaging_consultation, fixed_follow_up, mode)
     selected_packaging = packaging.binding(composition, inputs, pause_before_route) if packaging_consultation else None
     _verify_sources(composition, inputs)
     fixed = None
     if any(node['kind'] == 'verify-fixed-check' for node in composition['instances']):
         fixed = _fixed_review_context(composition, json.loads(encoded), manifest_digest)
-    _preflight_leaves(composition, inputs, max_prompt_bytes, codex_config, (selected_packaging, leaf_bindings), mode=mode)
-    options = {'leaf_bindings': leaf_bindings} if leaf_bindings is not None else {}
+    options: dict = {'render_policy': workflows.RENDER_POLICY_V2}
+    leaf_inputs = _GraphLeafInputs(composition, max_prompt_bytes, options['render_policy'])
+    _preflight_leaves(leaf_inputs, inputs, codex_config, (selected_packaging, leaf_bindings), mode=mode)
+    if leaf_bindings is not None:
+        options['leaf_bindings'] = leaf_bindings
     # The implicit default keeps the original text-only recovery digest and run IDs.
     if mode != 'text-only':
         options['mode'] = mode
@@ -2089,32 +2134,17 @@ def _observed_attempts(receipt, name, paths, *, required=False):
     return attempts
 
 
-def _matches_graph_input(request, manifest, instance, max_prompt_bytes):
-    if not isinstance(request, dict):
-        return False
-    actual = (
-        request.get('root'), request.get('grant'), request.get('preview_sha256'),
-        request.get('instance'), request.get('input_origin'), request.get('max_prompt_bytes')
-    )
-    expected = (
-        manifest['root'], manifest['grant'], manifest['preview_sha256'],
-        instance, 'workflow-port', max_prompt_bytes
-    )
-    return actual == expected and native_sources.encode(actual) == native_sources.encode(expected)
-
-
-def _observe_reserved_input(directory, attempt, manifest, max_prompt_bytes):
+def _observe_reserved_input(directory, attempt, leaf_inputs):
     try:
         checked = workflows.inspect_input(directory / f"input-{attempt['sequence']}")
-        if checked['digest'] != attempt['input_digest'] or not _matches_graph_input(
-                checked['request'], manifest, attempt['instance'], max_prompt_bytes):
+        if checked['digest'] != attempt['input_digest'] or not leaf_inputs.matches(checked['request'], attempt['instance']):
             raise native_sources.ArtifactIdentityError('Reserved input differs from its original attempt or graph manifest')
     except (ValueError, OSError, RecursionError) as error:
         return native_sources.observation_failure(error)
     return {'state': 'available', 'digest': checked['digest'], 'task_sha256': checked['request']['task_sha256']}
 
 
-def _observe_leaf_run(state, project, receipt, manifest, attempt, node, remaining_result_bytes, *, flow_evidence=None):
+def _observe_leaf_run(state, project, receipt, leaf_inputs, attempt, node, remaining_result_bytes, *, flow_evidence=None):
     try:
         observed = runs.inspect_run(state, project, attempt['run_id'], max_result_bytes=max(1, remaining_result_bytes))
     except native_sources.RunNotFound as error:
@@ -2131,8 +2161,7 @@ def _observe_leaf_run(state, project, receipt, manifest, attempt, node, remainin
             or run.get('project_revision') != receipt['project_revision']
             or run.get('formal_execution_authorized') is not False
             or not _matches_leaf_policy(run, node, receipt)
-            or not _matches_graph_input(run.get('input_request'), manifest,
-                                       attempt['instance'], receipt['max_prompt_bytes'])):
+            or not leaf_inputs.matches(run.get('input_request'), attempt['instance'])):
         return {'state': 'mismatch', 'error': 'Original Agent run differs from its graph attempt'}, 0, None
     source = {'state': 'available', 'status': run.get('status'),
               'record_created': run.get('started'), 'record_finished': run.get('finished')}
@@ -2505,8 +2534,8 @@ def _read_fixed_follow_up(state, project, parent_receipt, parent_recovery, child
         if attempt['run_id'] != _recovery_run_id(receipt, leaf['path']):
             raise native_sources.ArtifactIdentityError('Original follow-up output producer differs from its reservation')
         _check_reservation(child, receipt, 1, attempt)
-        prepared = _reconstruct_graph_input(composition, child / 'input-1', leaf['path'],
-                                            binding['inputs']['task'], receipt['max_prompt_bytes'])
+        leaf_inputs = _GraphLeafInputs.from_receipt(composition, receipt)
+        prepared = leaf_inputs.reconstruct(child / 'input-1', leaf['path'], binding['inputs']['task'])
         if prepared['digest'] != attempt['input_digest']:
             raise native_sources.ArtifactIdentityError('Original follow-up input differs from its reservation')
         observation['source'] = {key: attempt.get(key)
@@ -2586,10 +2615,9 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
             raise native_sources.ArtifactIdentityError('Packaging request differs from the original graph clock')
         requester = attempts[binding['requester']]
         _check_reservation(directory, receipt, requester['sequence'], requester)
-        requester_input = _reconstruct_graph_input(composition, directory / f"input-{requester['sequence']}",
-                                                   requester['instance'],
-                                                   packaging.requester_task(receipt['inputs']['task'], binding),
-                                                   receipt['max_prompt_bytes'])
+        leaf_inputs = _GraphLeafInputs.from_receipt(composition, receipt)
+        requester_input = leaf_inputs.reconstruct(directory / f"input-{requester['sequence']}", requester['instance'],
+                                                  packaging.requester_task(receipt['inputs']['task'], binding))
         if requester_input['digest'] != requester['input_digest']:
             raise native_sources.ArtifactIdentityError('Saved packaging question differs from its original requester attempt')
         limit = original['result_limit']
@@ -2607,8 +2635,8 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
         if recipient is None:
             raise native_sources.ArtifactIdentityError('Packaging reply has no original recipient attempt')
         _check_reservation(directory, receipt, recipient['sequence'], recipient)
-        prepared = _reconstruct_graph_input(composition, directory / f"input-{recipient['sequence']}",
-                                            recipient['instance'], packaging.task(expected), receipt['max_prompt_bytes'])
+        prepared = leaf_inputs.reconstruct(directory / f"input-{recipient['sequence']}", recipient['instance'],
+                                           packaging.task(expected))
         if prepared['digest'] != recipient['input_digest']:
             raise native_sources.ArtifactIdentityError('Saved packaging input differs from its original recipient attempt')
         specialist = runs.inspect_run(state, project, recipient['run_id'], max_result_bytes=limit - result['bytes'])
@@ -2714,6 +2742,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
         if type(revision) is not int:
             raise ValueError('Fixed-check graph receipt requires an integer project revision')
         fixed_review = {**fixed_review, 'project_revision': revision}
+    leaf_inputs = _GraphLeafInputs.from_receipt(composition, receipt)
     agent_nodes = {node['path']: node for node in nodes if node['kind'] == 'agent'}
     selectors = {node['path']: node for node in nodes if node['kind'] == 'choose-agent'}
     leaves = _observed_attempts(receipt, 'leaves', agent_nodes, required=True)
@@ -2755,9 +2784,9 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
                     or block['result_sha256'] != leaf.get('result_sha256')):
                 raise ValueError('Invalid saved profile result block for this Agent attempt')
             attempt['profile_result_block'] = block
-        attempt['reserved_input'] = _observe_reserved_input(directory, attempt, manifest, receipt['max_prompt_bytes'])
+        attempt['reserved_input'] = _observe_reserved_input(directory, attempt, leaf_inputs)
         attempt['original_run'], result_bytes, choice = _observe_leaf_run(
-            state, project, receipt, manifest, attempt, node, remaining,
+            state, project, receipt, leaf_inputs, attempt, node, remaining,
             flow_evidence=flow_evidence if leaf['instance'] in flow_producer_paths else None)
         remaining -= result_bytes
         attempts[leaf['instance']] = attempt
@@ -2838,20 +2867,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
                 raise ValueError('Saved FlowMap block differs from the original producer attempt')
             port = _root_input_port(agent_nodes[path], nodes_by_path, 'task')
             if port is not None and original_path in flow_evidence:
-                task_sha256, original_result = flow_evidence[original_path]
-                original_task = _bounded_json(inputs[port], receipt['max_prompt_bytes'])
-                if task_sha256 != hashlib.sha256(original_task).hexdigest():
-                    observed_blocks.append({**block, 'reason_state': reason_state})
-                    continue
-                try:
-                    _checked_flow_map_task(composition, path, inputs[port], original_result, task_sha256,
-                                           producer, receipt['max_prompt_bytes'])
-                except FlowMapBlocked as error:
-                    if str(error) != block['reason']:
-                        raise ValueError('Saved FlowMap block differs from the original producer evidence') from error
-                else:
-                    raise ValueError('Original producer evidence does not establish the saved FlowMap block')
-                reason_state = 'corroborated'
+                reason_state = leaf_inputs.flow_map_block_reason(path, inputs[port], flow_evidence[original_path], block)
         observed_blocks.append({**block, 'reason_state': reason_state})
     tool_runs = _tool_observations(state, project, receipt, nodes)
     recorded_paths = {'root', *attempts, *flow_blocks, *(item['instance'] for item in reads + decisions + tool_runs)}

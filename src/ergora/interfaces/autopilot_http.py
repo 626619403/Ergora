@@ -20,6 +20,7 @@ _NOT_FOUND_RE = re.compile(
 _CONFLICT_RE = re.compile(
     r"^(?:"
     r"Stale or duplicate decision_id\b"
+    r"|Conflicting request for committed decision_id\b"
     r"|Autopilot profile already exists: "
     r"|Autopilot checkpoint expired for run [a-f0-9]{12,64}:"
     r"|Autopilot run [a-f0-9]{12,64} ("
@@ -57,6 +58,7 @@ class StartRunPayload(AutopilotPayload):
     wall_seconds: int | None = Field(default=None, ge=10, le=86_400)
     max_rounds: int | None = Field(default=None, ge=1, le=20)
     checkpoint_ttl_seconds: int | None = Field(default=None, ge=1, le=604_800)
+    owner_receipts: bool = False
     advance: bool = False
 
 
@@ -68,6 +70,7 @@ class DecideRunPayload(AutopilotPayload):
     action: Literal["approve", "revise", "abort"]
     decision_id: str = Field(min_length=1, max_length=64)
     note: str | None = Field(default=None, max_length=16_384)
+    carryover_blockers: list[str] | None = None
     advance: bool = False
 
 
@@ -155,6 +158,7 @@ def _start_run_action(state: State, body: StartRunPayload) -> dict[str, Any]:
         wall_seconds=body.wall_seconds,
         max_rounds=body.max_rounds,
         checkpoint_ttl_seconds=body.checkpoint_ttl_seconds,
+        owner_receipts=body.owner_receipts,
         auto_advance=body.advance,
     )
     run = engine.start_run(state, profile_name=profile_name, raw_config=raw_config, options=options)
@@ -242,6 +246,7 @@ def _register_run_routes(router: APIRouter, state: State) -> None:
                         expected_decision_id=body.decision_id,
                         auto_advance=body.advance,
                     ),
+                    carryover_blockers=body.carryover_blockers,
                 ),
             )
         )

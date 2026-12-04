@@ -19,9 +19,9 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 from ergora.storage.assets import parse_json as _parse_json
+from ergora.storage.urls import parse_http_url
 
 A2A_PROTOCOL_VERSION = "1.0"
 MAX_RESPONSE_BYTES = 262_144
@@ -35,7 +35,6 @@ TERMINAL_TASK_STATES: frozenset[str] = frozenset(
     }
 )
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _VERSION_RE = re.compile(r"1\.0(?:\.\d+)?")
 _TOKEN_MIN_LEN = 32
 _TOKEN_MAX_LEN = 1024
@@ -72,24 +71,13 @@ def require_positive_finite(value: Any, *, name: str) -> float:
 
 def check_origin_url(url: str) -> str:
     """Validate and normalize an A2A peer origin URL."""
-    if not isinstance(url, str) or not url:
-        raise ValueError("A2A peer URL must be a non-empty string")
-    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch.isspace() for ch in url):
-        raise ValueError("A2A peer URL must not contain whitespace or control characters")
-    if "?" in url or "#" in url:
-        raise ValueError("A2A peer URL must be an origin without path, query, or fragment")
-    parts = urlsplit(url)
     try:
-        _ = parts.port
+        parts = parse_http_url(url)
     except ValueError as error:
-        raise ValueError(f"A2A peer URL has an invalid port: {error}") from error
-    if parts.scheme not in {"https", "http"} or not parts.hostname:
-        raise ValueError("A2A peer URL must be an absolute HTTP(S) origin")
-    if parts.username is not None or parts.password is not None:
-        raise ValueError("A2A peer URL must not contain embedded credentials")
-    if parts.path not in {"", "/"} or parts.query or parts.fragment:
+        raise ValueError(f"Invalid A2A peer URL: {error}") from None
+    if parts.path not in {"", "/"}:
         raise ValueError("A2A peer URL must be an origin without path, query, or fragment")
-    if parts.scheme == "http" and parts.hostname not in _LOOPBACK_HOSTS:
+    if parts.scheme == "http" and not parts.is_loopback:
         raise ValueError("HTTP A2A peers are allowed only on loopback; use HTTPS otherwise")
     return url.rstrip("/")
 

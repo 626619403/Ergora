@@ -7,6 +7,8 @@ import os
 import shutil
 import stat
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from itertools import pairwise
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -16,14 +18,18 @@ import yaml
 
 import ergora.definitions.skills as skill_assets
 from ergora.configuration import validation as contracts
+from ergora.configuration.document_yaml import load_document_yaml
 from ergora.storage.assets import (
     check_document_tree as check_document_tree,
 )
 from ergora.storage.assets import (
     digest_tree,
     fsync_directory,
+    fsync_tree,
     inventory_tree,
     is_link,
+    publish_directory,
+    write_atomic_bytes,
 )
 from ergora.storage.assets import (
     parse_json as parse_json,
@@ -48,56 +54,18 @@ def read_json(path: Path, expected: str | None = None) -> Any:
     return parse_json(encoded.decode("utf-8-sig"), path.name)
 
 
-class _DocumentLoader(yaml.SafeLoader):
-    """Compose a bounded JSON data tree without aliases or YAML-specific values."""
-
-    _JSON_TAGS = frozenset(f"tag:yaml.org,2002:{kind}" for kind in ("map", "seq", "str", "int", "float", "bool", "null"))
-
-    def __init__(self, text):
-        self.depth = self.values = 0
-        super().__init__(text)
-
-    def compose_node(self, parent, index):
-        if self.check_event(yaml.AliasEvent):
-            raise ValueError("Definition documents do not accept YAML aliases")
-        self.depth += 1
-        self.values += 1
-        if self.depth > 64 or self.values > 100_000:
-            raise ValueError("Definition document exceeds 64 levels / 100000 values")
-        try:
-            node = super().compose_node(parent, index)
-            if node is None:
-                return None
-            if node.tag not in self._JSON_TAGS:
-                raise ValueError(f"Definition document requires JSON-compatible YAML tags: {node.tag}")
-            return node
-        finally:
-            self.depth -= 1
-
-    def construct_mapping(self, node, deep=False):
-        result = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if not isinstance(key, str):
-                raise ValueError("Definition document mapping keys must be strings")
-            if key in result:
-                raise ValueError(f"Duplicate YAML key in definition document: {key}")
-            result[key] = self.construct_object(value_node, deep=deep)
-        return result
-
-
 def convert_document(text: str, format: str = "json") -> dict:
     """Convert editor text; library admission and publication remain separate."""
     try:
         if format == "json":
             definition = parse_json(text.removeprefix("\ufeff"), "definition document")
+            check_document_tree(definition, "Definition document")
         elif format == "yaml":
-            definition = yaml.load(text, Loader=_DocumentLoader)  # noqa: S506  # _DocumentLoader subclasses yaml.SafeLoader
+            definition = load_document_yaml(text, "Definition document", json_only=True)
         else:
             raise ValueError(f"Unsupported definition document format: {format}")
         if not isinstance(definition, dict):
             raise ValueError("Definition document requires an object root")
-        check_document_tree(definition, "Definition document")
         encoded = json.dumps(definition, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         return {"definition": definition, "json": encoded,
                 "yaml": yaml.safe_dump(definition, sort_keys=True, allow_unicode=True)}
@@ -197,6 +165,60 @@ def inspect_bundle(source: Path, filename: str, schemas: dict[int, dict], label:
             "resources": resources, "path": str(source)}
 
 
+def _copy_member(source: str, destination: str) -> str:
+    copied = shutil.copyfile(source, destination)
+    os.chmod(copied, 0o600 | (os.stat(source).st_mode & 0o111))
+    return copied
+
+
+def _stage_bundle(source: str, destination: Path) -> None:
+    shutil.copytree(source, destination, symlinks=True, copy_function=_copy_member, dirs_exist_ok=True)
+    destination.chmod(0o700)
+
+
+def _publish_tree(staged: Path, destination: Path) -> None:
+    fsync_tree(staged)
+    publish_directory(staged, destination)
+
+
+def _prepare_export_parent(directory: Path) -> Path:
+    missing = []
+    while directory != directory.parent and not directory.exists():
+        missing.append(directory.name)
+        directory = directory.parent
+    parent = directory.resolve(strict=True)
+    for name in reversed(missing):
+        child = parent / name
+        try:
+            child.mkdir()
+            created = True
+        except FileExistsError:
+            if not child.is_dir():
+                raise
+            created = False
+        try:
+            fsync_directory(parent)
+        except OSError:
+            if created:
+                with suppress(OSError):
+                    child.rmdir()
+            raise
+        parent = child.resolve(strict=True)
+    return parent
+
+
+def _sync_orphan(directory: Path, files: dict) -> None:
+    if os.name == "nt":
+        # Older imports copied the read-only attribute. Flushing a Windows file needs write access.
+        for name in files:
+            member = directory / name
+            mode = member.lstat().st_mode
+            if stat.S_ISREG(mode) and not mode & stat.S_IWUSR and not is_link(member):
+                member.chmod(mode | stat.S_IWUSR)
+    fsync_tree(directory)
+    fsync_directory(directory.parent)
+
+
 class DefinitionLibrary:
     """Verify historical identity; admit imports before publishing immutable objects."""
 
@@ -246,22 +268,68 @@ class DefinitionLibrary:
 
     @staticmethod
     def _publish_index(store: Path, index: dict) -> None:
-        destination = store / "index.json"
+        encoded = (json.dumps(index, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        write_atomic_bytes(store / "index.json", encoded, mode=0o600)
+
+    def _check_directories(self, path: Path, expected: list[str] | None) -> None:
+        if expected is not None:
+            _, _, actual = inventory_tree(path, label=self.label, max_directories=500, max_depth=32)
+            if actual != expected:
+                raise ValueError(f"{self.label} object has different directories; choose a new version")
+
+    def _install(self, copy: Path, staged: dict, expected_directories: list[str] | None) -> Path:
+        definition = staged["definition"]
+        identity, version, digest = definition["id"], definition["version"], staged["digest"]
+        self._check_store()
+        self._check_directories(copy, expected_directories)
+        if not self.store.exists():
+            library = copy.parent / "library"
+            (library / "objects").mkdir(parents=True, mode=0o700)
+            _publish_tree(copy, library / "objects" / digest)
+            self._publish_index(library, {"schema_version": 1, "definitions": {identity: {version: digest}}})
+            publish_directory(library, self.store)
+            return self.store / "objects" / digest
+
+        index = self._index()
+        # Only the locked index writer creates sibling pending files in the library.
+        for pending in self.store.glob(".pending-*"):
+            pending.unlink()
+        registered = index["definitions"].get(identity, {}).get(version)
+        destination, present = self._publication_target(identity, version, digest, registered)
+        if present:
+            self._check_directories(destination, expected_directories)
+            if registered is not None:
+                # Retry the last directory flush if the index or first library rename became visible.
+                fsync_directory(self.store)
+                fsync_directory(self.store.parent)
+                return destination
+            # A previous rename may have stopped before its parent was flushed.
+            _sync_orphan(destination, staged["files"])
+        else:
+            _publish_tree(copy, destination)
+        index["definitions"].setdefault(identity, {})[version] = digest
+        self._publish_index(self.store, index)
+        return destination
+
+    @contextmanager
+    def _import_stage(self) -> Iterator[Path]:
+        # The library lock makes abandoned staging directories distinguishable from live copies.
+        scratch = self.root / f".{self.kind}-import"
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        if is_link(scratch):
+            raise ValueError(f"{self.label} import staging requires a real directory")
+        abandoned = list(scratch.iterdir())
+        if any(not path.name.startswith("stage-") or is_link(path) or not path.is_dir() for path in abandoned):
+            raise ValueError(f"Unexpected content in {self.label} import staging directory")
         try:
-            mode = stat.S_IMODE(destination.stat().st_mode)
-        except FileNotFoundError:
-            mode = None
-        with tempfile.TemporaryDirectory(prefix=".index-", dir=store) as temporary:
-            path = Path(temporary) / "index.json"
-            encoded = (json.dumps(index, sort_keys=True, indent=2) + "\n").encode("utf-8")
-            with path.open("wb") as stream:
-                stream.write(encoded)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if mode is not None:
-                path.chmod(mode)
-            path.replace(destination)
-            fsync_directory(store)
+            with tempfile.TemporaryDirectory(prefix="stage-", dir=scratch) as temporary:
+                stage = Path(temporary)
+                for path in abandoned:
+                    path.rename(stage / path.name)
+                yield stage / "bundle"
+        finally:
+            if not any(scratch.iterdir()):
+                scratch.rmdir()
 
     def import_bundle(
         self, source: Path, *, expected_directories: list[str] | None = None, expected_digest: str | None = None,
@@ -269,43 +337,12 @@ class DefinitionLibrary:
         original = self.inspect_import(source)
         if expected_digest is not None and original["digest"] != expected_digest:
             raise ValueError(f"{self.label} source differs from the expected package digest")
-        with tempfile.TemporaryDirectory(prefix=f".{self.kind}-import-", dir=self.root) as temporary:
-            copy = Path(temporary) / "bundle"
-            shutil.copytree(original["path"], copy, symlinks=True)
-            copy.chmod(copy.stat().st_mode | stat.S_IWUSR)
+        with file_lock(self.root / f".{self.kind}-definitions.lock"), self._import_stage() as copy:
+            _stage_bundle(original["path"], copy)
             staged = self.inspect_import(copy)
             if staged["digest"] != original["digest"]:
                 raise ValueError(f"{self.label} source changed while importing; retry a stable source")
-            definition = staged["definition"]
-            identity, version, digest = definition["id"], definition["version"], staged["digest"]
-            with file_lock(self.root / f".{self.kind}-definitions.lock"):
-                self._check_store()
-                if expected_directories is not None:
-                    _, _, directories = inventory_tree(copy, label=self.label, max_directories=500, max_depth=32)
-                    if directories != expected_directories:
-                        raise ValueError(f"{self.label} candidate directories changed before publication")
-                if not self.store.exists():
-                    # Publish the first object and reference as one complete library.
-                    library = Path(temporary) / "library"
-                    (library / "objects").mkdir(parents=True, mode=0o700)
-                    copy.rename(library / "objects" / digest)
-                    self._publish_index(library, {"schema_version": 1, "definitions": {identity: {version: digest}}})
-                    library.rename(self.store)
-                    return {**staged, "path": str(self.store / "objects" / digest)}
-                index = self._index()
-                registered = index["definitions"].get(identity, {}).get(version)
-                destination, present = self._publication_target(identity, version, digest, registered)
-                if present:
-                    if expected_directories is not None:
-                        _, _, directories = inventory_tree(destination, label=self.label, max_directories=500, max_depth=32)
-                        if directories != expected_directories:
-                            raise ValueError(f"{self.label} object has different directories; choose a new version")
-                else:
-                    copy.rename(destination)
-                if registered is None:
-                    index["definitions"].setdefault(identity, {})[version] = digest
-                    # Interrupted publication may leave a complete unreferenced object.
-                    self._publish_index(self.store, index)
+            destination = self._install(copy, staged, expected_directories)
         return {**staged, "path": str(destination)}
 
     def lookup(self, identity: str, version: str, *, material: bool = False) -> dict | None:
@@ -336,17 +373,17 @@ class DefinitionLibrary:
         destination = destination.expanduser().absolute()
         if destination.exists() or destination.is_symlink():
             raise ValueError(f"Choose a new {self.label} export directory")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=f".{self.kind}-export-", dir=destination.parent) as temporary:
-            copy = Path(temporary) / "bundle"
-            shutil.copytree(document["path"], copy, symlinks=True)
-            copy.chmod(copy.stat().st_mode | stat.S_IWUSR)
+        parent = _prepare_export_parent(destination.parent)
+        with tempfile.TemporaryDirectory(prefix=f".{self.kind}-export-", dir=parent) as temporary:
+            copy = Path(temporary)
+            _stage_bundle(document["path"], copy)
             staged = self.inspect(copy)
             if staged["digest"] != document["digest"]:
                 raise ValueError(f"Stored {self.label} content changed while exporting")
-            if destination.exists() or destination.is_symlink():
-                raise ValueError(f"{self.label} export destination appeared; it was not replaced")
-            copy.rename(destination)
+            try:
+                _publish_tree(copy, parent / destination.name)
+            except FileExistsError as error:
+                raise ValueError(f"Choose a new {self.label} export directory") from error
         return {"digest": document["digest"], "destination": str(destination)}
 
     def read_file(self, identity: str, version: str, base_digest: str, path: str, *, offset: int = 0,

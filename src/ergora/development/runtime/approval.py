@@ -19,7 +19,8 @@ from ergora._paths import DATA_ROOT
 from ergora.development import plan_methods
 from ergora.development.runtime.creation import bounded_native_readers
 from ergora.development.runtime.submission import _Submission
-from ergora.native.history import find_signal_event
+from ergora.native.history import DispatchJournal, DispatchRecorded, find_signal_event
+from ergora.storage.assets import fsync_directory
 from ergora.storage.state import file_lock
 
 
@@ -792,6 +793,8 @@ class _Approval:
         self.submission = _Submission(payload)
         self.creation = self.submission.creation
         self.core, self.sha = self.creation.core, self.creation.sha
+        self.journal = DispatchJournal(self.creation.lock_path, self.load, self.status,
+                                       self.submission.require_run)
         if payload['operation'] != 'list':
             self.select_decision(payload['decision_id'])
 
@@ -893,7 +896,6 @@ class _Approval:
                 'signal_delivery': receipt['delivery'] if receipt is not None else None}
 
     def list_records(self) -> dict:
-        self.prepare()
         if self.payload['run_id'] != self.run_id:
             raise ValueError('Approval lookup must pin the original submitted run ID')
         records = []
@@ -919,45 +921,81 @@ class _Approval:
                 'workflow_id': self.start_intent['workflow_id'], 'run_id': self.run_id,
                 'runtime_status': 'not_queried', 'records': records}
 
+    def require_owner(self, intent: dict) -> None:
+        if intent['approval']['actor_id'] != self.actor():
+            raise ValueError('Approval owner identity changed; the original decision cannot be impersonated')
+        if time.time() >= intent['approval']['expires_at']:
+            raise ValueError('Approval expired; inspect the current plan and make a new explicit decision with a new ID')
+
     async def dispatch(self, intent: dict) -> dict:
         with bounded_native_readers(self.creation):
             return await self._dispatch(intent)
 
     async def _dispatch(self, intent: dict) -> dict:
+        try:
+            with self.journal.prefer_receipt(intent):
+                await self.send(intent)
+        except DispatchRecorded as peer:
+            return peer.status
+        return self.journal.signal_receipt(intent, self.result_path, self.receipt(intent, 'acknowledged', None))
+
+    async def send(self, intent: dict) -> None:
         from dev_platform.adapter import publish
         from dev_platform.workflow import DevelopmentWorkflow
 
-        if intent['approval']['actor_id'] != self.actor():
-            raise ValueError('Approval owner identity changed; the original decision cannot be impersonated')
-        if time.time() >= intent['approval']['expires_at']:
-            raise ValueError('Approval expired; inspect the current plan and make a new explicit decision with a new ID')
+        self.require_owner(intent)
         handle, _, _ = await self.submission.lookup_run(self.start_intent, intent['run_id'])
         status = await handle.query(DevelopmentWorkflow.status, rpc_timeout=timedelta(seconds=20))
         method = intent['approval'].get('method_addendum')
         original_plan = method['original_plan_sha256'] if method is not None else intent['plan_sha256']
-        if (status['phase'] != 'AWAITING_PLAN_APPROVAL' or status['request_sha256'] != self.spec['request_sha256']
-                or status['plan_sha256'] != original_plan):
-            raise ValueError('Approval must name the exact plan currently awaiting an owner decision')
-        if method is not None:
-            _require_method_window(status, self.submission)
-        publish(self.approval_path(intent), intent['approval'])
-        self.core.write(self.attempt_path, self.attempt(intent))
+        with self.journal.locked(intent) as current:
+            self.journal.require_prepared(current)
+            if (status['phase'] != 'AWAITING_PLAN_APPROVAL' or status['request_sha256'] != self.spec['request_sha256']
+                    or status['plan_sha256'] != original_plan):
+                raise ValueError('Approval must name the exact plan currently awaiting an owner decision')
+            if method is not None:
+                _require_method_window(status, self.submission)
+            self.require_owner(intent)
+            publish(self.approval_path(intent), intent['approval'])
+            fsync_directory(self.approval_path(intent).parent)
+            self.journal.write(self.attempt_path, self.attempt(intent))
         await handle.signal(DevelopmentWorkflow.approve_plan, self.signal(intent), rpc_timeout=timedelta(seconds=20))
-        self.core.write(self.result_path, self.receipt(intent, 'acknowledged', None))
-        return self.status(intent)
 
     async def reconcile(self, intent: dict) -> dict:
         with bounded_native_readers(self.creation):
             return await self._reconcile(intent)
 
     async def _reconcile(self, intent: dict) -> dict:
-        handle, _, converter = await self.submission.lookup_run(self.start_intent, intent['run_id'])
-        event_id = await find_signal_event(handle, converter, 'approve_plan', self.signal(intent))
+        try:
+            with self.journal.prefer_receipt(intent):
+                handle, _, converter = await self.submission.lookup_run(self.start_intent, intent['run_id'])
+                event_id = await find_signal_event(handle, converter, 'approve_plan', self.signal(intent))
+        except DispatchRecorded as peer:
+            return peer.status
         if event_id is not None:
-            self.core.write(self.result_path, self.receipt(intent, 'history', event_id))
-            return self.status(intent)
-        return {**self.status(intent), 'reconciliation': 'signal_not_found',
+            return self.journal.signal_receipt(intent, self.result_path, self.receipt(intent, 'history', event_id))
+        with self.journal.locked(intent) as current:
+            if current['result_saved']:
+                return current
+        return {**current, 'reconciliation': 'signal_not_found',
                 'instruction': 'Delivery remains uncertain; query the original run, do not resend this decision'}
+
+    def prepare_intent(self, intent: dict | None) -> dict:
+        if self.payload['run_id'] != self.run_id:
+            raise ValueError('Approval must pin the original submitted run ID')
+        method = None
+        if 'methods' in self.payload or 'original_plan_sha256' in self.payload:
+            method = plan_methods.addendum(self.submission.input.document, self.run_id,
+                self.payload.get('original_plan_sha256'), self.payload.get('methods'))
+        if intent is not None:
+            if (intent['plan_sha256'] != self.payload['plan_sha256']
+                    or intent['approval'].get('method_addendum') != method):
+                raise ValueError('Decision ID already names a different plan; inspect its original intent')
+            return {'created': False, 'approval': self.status(intent)}
+        intent = self.record(self.creation.project['revision'], self.payload['plan_sha256'],
+                             'owner-' + uuid.uuid4().hex, int(time.time()), self.actor(), method)
+        self.journal.write(self.intent_path, intent)
+        return {'created': True, 'approval': self.status(intent)}
 
     async def run(self) -> dict:
         with bounded_native_readers(self.creation):
@@ -965,11 +1003,9 @@ class _Approval:
 
     async def _run(self) -> dict:
         operation = self.payload['operation']
-        if operation == 'list':
-            return self.list_records()
-        if operation == 'status':
+        if operation in ('list', 'status'):
             self.prepare()
-            return self.status(self.load())
+            return self.list_records() if operation == 'list' else self.status(self.load())
         preparing = operation in ('prepare', 'prepare-resume')
         # Preparation runs while the parent reserves the project revision. It
         # must never retain the control DB while waiting for a remote task lock.
@@ -977,21 +1013,7 @@ class _Approval:
             self.prepare()
             intent = self.load()
             if operation == 'prepare':
-                if self.payload['run_id'] != self.run_id:
-                    raise ValueError('Approval must pin the original submitted run ID')
-                method = None
-                if 'methods' in self.payload or 'original_plan_sha256' in self.payload:
-                    method = plan_methods.addendum(self.submission.input.document, self.run_id,
-                        self.payload.get('original_plan_sha256'), self.payload.get('methods'))
-                if intent is not None:
-                    if (intent['plan_sha256'] != self.payload['plan_sha256']
-                            or intent['approval'].get('method_addendum') != method):
-                        raise ValueError('Decision ID already names a different plan; inspect its original intent')
-                    return {'created': False, 'approval': self.status(intent)}
-                intent = self.record(self.creation.project['revision'], self.payload['plan_sha256'],
-                                     'owner-' + uuid.uuid4().hex, int(time.time()), self.actor(), method)
-                self.core.write(self.intent_path, intent)
-                return {'created': True, 'approval': self.status(intent)}
+                return self.prepare_intent(intent)
             if intent is None or self.sha(intent) != self.payload['intent_sha256']:
                 raise ValueError('Approval recovery requires the exact original decision intent digest')
             status = self.status(intent)
@@ -1001,13 +1023,13 @@ class _Approval:
                 raise ValueError('Unsupported approval operation')
             if status['status'] == 'requested':
                 return status
-            if status['attempt_saved']:
-                return await self.reconcile(intent) if operation == 'resume' else status
-            return await self.dispatch(intent)
+        if status['attempt_saved']:
+            return await self.reconcile(intent) if operation == 'resume' else status
+        return await self.dispatch(intent)
 
 
 def main() -> None:
-    """Approval locks only its network phase; plan inspection is read-only."""
+    """Publish the original decision and reconcile its signal against the exact Run."""
     from agent_platform.core import Blocked, environment
     from dev_platform.runtime import RuntimeNotFound
     from temporalio.service import RPCError

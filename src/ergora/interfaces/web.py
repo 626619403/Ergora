@@ -31,6 +31,7 @@ import ergora.operations.services as services
 import ergora.operations.tools as tools
 from ergora import __version__
 from ergora._paths import DATA_ROOT
+from ergora.agents.native_sources import RunNotFound
 from ergora.configuration import catalog as components
 from ergora.interfaces.autopilot_http import build_autopilot_router
 from ergora.interfaces.campaign_http import register_campaign_routes
@@ -210,7 +211,8 @@ def create_app(home: Path | None = None, *, auth_token: str | None = None,
 
     @application.exception_handler(ValueError)
     async def application_error(request, error):
-        return JSONResponse({"error": str(error)}, status_code=400)
+        status = 404 if isinstance(error, RunNotFound) else 400
+        return JSONResponse({"error": str(error)}, status_code=status)
 
     @application.exception_handler(OSError)
     async def filesystem_error(request, error):

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ergora.development.runtime.creation import bounded_native_readers
 from ergora.development.runtime.submission import _Submission
+from ergora.native.history import DispatchJournal, DispatchRecorded
 from ergora.storage.git import offline_git_command
 from ergora.storage.state import file_lock, now
 
@@ -24,6 +25,8 @@ class _Export:
         self.submission = _Submission(payload)
         self.creation = self.submission.creation
         self.core, self.sha = self.creation.core, self.creation.sha
+        self.journal = DispatchJournal(self.creation.lock_path, self.load, self.status,
+                                       self.submission.require_run)
         self.repo = Path(self.creation.project['repo'])
         prefix = 'ergora/task-exports/' + self.creation.task_id
         self.intent_path = self.creation.path(prefix + '.intent.json')
@@ -226,28 +229,48 @@ class _Export:
 
         if await self.branch_sha(intent) != intent['candidate_sha']:
             raise ValueError('Export branch no longer names the exact candidate; preserve the original intent')
+        with self.journal.locked(intent) as current:
+            self.require_checkpoint(intent, attempt, outcome)
+            if current['result_saved']:
+                return current
+            self.require_native(intent)
+            claim = self.creation.optional(self.creation.target / 'cli-ingress.json')
+            if claim is not None and self.sha(claim) != self.sha(self.submission.ingress_claim()):
+                raise ValueError('Export ingress ownership differs from the original local task claim')
+            released = release(self.spec, outcome)
+            self.journal.write(self.native_path, self.native(intent))
+            self.journal.write(self.result_path, self.receipt(attempt, released))
+            return self.status(intent)
+
+    def require_checkpoint(self, intent: dict, attempt: dict, outcome: dict) -> None:
+        if (self.sha(self.creation.document(self.attempt_path)) != self.sha(attempt)
+                or self.sha(attempt) != self.sha(self.attempt(intent, self.sha(outcome)))):
+            raise ValueError('Original export outcome changed; preserve the saved checkpoint')
+
+    def require_native(self, intent: dict) -> None:
         native = self.creation.optional(self.native_path)
         if native is not None and self.sha(native) != self.sha(self.native(intent)):
             raise ValueError('Native export record conflicts with the original export intent')
-        released = release(self.spec, outcome)
-        self.core.write(self.native_path, self.native(intent))
-        self.core.write(self.result_path, self.receipt(attempt, released))
-        return self.status(intent)
 
     async def dispatch(self, intent: dict) -> dict:
         with bounded_native_readers(self.creation):
             return await self._dispatch(intent)
 
     async def _dispatch(self, intent: dict) -> dict:
-        outcome = await self.outcome(intent)
-        current = await self.branch_sha(intent)
-        if current is not None and current != intent['candidate_sha']:
-            raise ValueError('Export branch already exists at a different commit')
-        native = self.creation.optional(self.native_path)
-        if native is not None and self.sha(native) != self.sha(self.native(intent)):
-            raise ValueError('Native export record conflicts with the original export intent')
+        try:
+            with self.journal.prefer_receipt(intent):
+                outcome = await self.outcome(intent)
+                current = await self.branch_sha(intent)
+        except DispatchRecorded as peer:
+            return peer.status
         attempt = self.attempt(intent, self.sha(outcome))
-        self.core.write(self.attempt_path, attempt)
+        with self.journal.locked(intent) as saved:
+            if saved['status'] != 'prepared':
+                return saved
+            if current is not None and current != intent['candidate_sha']:
+                raise ValueError('Export branch already exists at a different commit')
+            self.require_native(intent)
+            self.journal.write(self.attempt_path, attempt)
         if current is None:
             source = self.creation.path('workspaces/' + self.creation.task_id + '/repo.git')
             await self.git('fetch', '--no-tags', '--no-write-fetch-head', str(source), intent['candidate_sha'],
@@ -262,13 +285,21 @@ class _Export:
             return await self._reconcile(intent)
 
     async def _reconcile(self, intent: dict) -> dict:
-        outcome = await self.outcome(intent)
+        try:
+            with self.journal.prefer_receipt(intent):
+                outcome = await self.outcome(intent)
+                current = await self.branch_sha(intent)
+        except DispatchRecorded as peer:
+            return peer.status
         attempt = self.creation.document(self.attempt_path)
         if self.sha(attempt) != self.sha(self.attempt(intent, self.sha(outcome))):
             raise ValueError('Original export outcome changed; preserve the saved checkpoint')
-        current = await self.branch_sha(intent)
         if current is None:
-            return {**self.status(intent), 'reconciliation': 'branch_not_found',
+            with self.journal.locked(intent) as saved:
+                self.require_checkpoint(intent, attempt, outcome)
+                if saved['result_saved']:
+                    return saved
+            return {**saved, 'reconciliation': 'branch_not_found',
                     'instruction': 'Export remains uncertain; inspect the original candidate and branch, do not recreate it implicitly'}
         if current != intent['candidate_sha']:
             raise ValueError('Export branch names a different commit; recovery cannot move it')
@@ -284,7 +315,7 @@ class _Export:
         if self.native_path.exists():
             raise ValueError('Native export already exists without this intent; legacy exports cannot be adopted')
         intent = self.record(self.creation.project['revision'], self.payload['candidate_sha'], self.payload['branch'], self.actor())
-        self.core.write(self.intent_path, intent)
+        self.journal.write(self.intent_path, intent)
         return {'created': True, 'export': self.status(intent)}
 
     async def run(self) -> dict:
@@ -312,9 +343,9 @@ class _Export:
                 raise ValueError('Unsupported task export operation')
             if intent['actor_id'] != self.actor():
                 raise ValueError('Export actor changed; the original intent cannot be impersonated')
-            if status['attempt_saved']:
-                return await self.reconcile(intent) if operation == 'resume' else status
-            return await self.dispatch(intent)
+        if status['attempt_saved']:
+            return await self.reconcile(intent) if operation == 'resume' else status
+        return await self.dispatch(intent)
 
 
 def main() -> None:

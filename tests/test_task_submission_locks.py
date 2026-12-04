@@ -71,24 +71,30 @@ def test_revision_changes_between_prepare_and_dispatch_keep_the_authorized_snaps
     assert _calls(submitted_creation).count('start')==1
 
 
-def test_remote_submission_holds_only_the_task_lock_and_other_projects_can_write(submitted_creation,native_client,monkeypatch):
-    state=submitted_creation[0]
-    projects.create(state,'other-project',Path(submitted_creation[1]['repo']))
-    monkeypatch.setenv('ERGORA_TEST_SUBMISSION_SCENARIO','slow-connect')
+def test_remote_submission_leaves_task_and_project_writes_available(submitted_creation, native_client, monkeypatch):
+    state = submitted_creation[0]
+    root = _root(submitted_creation)
+    projects.create(state, 'other-project', Path(submitted_creation[1]['repo']))
+    monkeypatch.setenv('ERGORA_TEST_SUBMISSION_SCENARIO', 'parked-connect')
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending=pool.submit(_start,submitted_creation)
-        deadline=time.monotonic()+15
-        while 'connect' not in _calls(submitted_creation):
-            assert time.monotonic()<deadline
-            time.sleep(.05)
-        assert projects.bind(state,'other-project','memory',{'tool':'sqlite'},1)['revision']==2
-        assert not pending.done(), 'Other project writer waited for remote submission'
-        with pytest.raises(ValueError,match='temporarily unavailable|locked|would block'):
-            _start(submitted_creation)
-        assert projects.bind(state,'other-project','memory',{'tool':'sqlite'},2)['revision']==3
-        assert pending.result(timeout=15)['status']=='submitted'
-    assert _calls(submitted_creation).count('start')==1
-    assert _calls(submitted_creation).count('doctor')==1
+        pending = pool.submit(_start, submitted_creation)
+        try:
+            deadline = time.monotonic() + 15
+            while 'connect' not in _calls(submitted_creation):
+                assert not pending.done() and time.monotonic() < deadline
+                time.sleep(.05)
+            assert projects.bind(state, 'other-project', 'memory', {'tool': 'sqlite'}, 1)['revision'] == 2
+            with file_lock(root / 'ergora/task-creations/new-task.lock', blocking=False):
+                assert not pending.done()
+            assert _start(submitted_creation)['status'] == 'prepared'
+            monkeypatch.setenv('ERGORA_TEST_SUBMISSION_SCENARIO', 'normal')
+            peer = _resume(submitted_creation)
+            assert peer['status'] == 'submitted' and not pending.done()
+        finally:
+            (root / 'sdk-fixture/release-connect').touch()
+        assert pending.result(timeout=15) == peer
+    assert _calls(submitted_creation).count('start') == 1
+    assert not (root / 'ergora/task-submissions/new-task.rejection.json').exists()
 
 
 @pytest.mark.parametrize('operation',['create','resume-create'])

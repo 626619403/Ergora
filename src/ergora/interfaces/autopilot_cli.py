@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from ergora.autopilot import engine, handoff, profiles, supervisor
-from ergora.storage.assets import parse_json, read_raw
+from ergora.definitions.workflows import presets_by_id
+from ergora.storage.assets import parse_json, read_raw, write_atomic_text
 from ergora.storage.state import State, resolve_home
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
@@ -366,7 +367,8 @@ def _format_pending_decision_lines(run: dict[str, Any]) -> list[str]:
     ]
     expires_at = _clean_inline(pending.get("expires_at"))
     if expires_at:
-        lines.append(f"  Expires At : {expires_at}")
+        suffix = " (overdue)" if run.get("checkpoint_overdue") else ""
+        lines.append(f"  Expires At : {expires_at}{suffix}")
     return lines
 
 
@@ -400,6 +402,8 @@ def format_run_human(
         lines.append(f"  Trust    : stage={stage} | level={level} | measured_adoption_eligible={elig_text}")
     lines.extend(format_admission_lines(run.get("admission"), indent=""))
     lines.extend(format_advisory_blocker_lines(run.get("advisory_blocker_handoffs"), indent=""))
+    if "handoff_summary" in run:
+        lines.append(supervisor.format_handoff_summary(run["handoff_summary"]))
     if events:
         seq_note = f" (latest seq #{latest_event_seq})" if latest_event_seq is not None else ""
         lines.append(f"Events{seq_note}:")
@@ -430,6 +434,56 @@ def _execution_exit_code(run: dict[str, Any]) -> int:
 def _emit_json(payload: Any, code: int = 0) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return code
+
+
+def _frozen_input_handle(entry: Any) -> Any:
+    if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+        return entry
+    handle = {key: value for key, value in entry.items() if key != "text"}
+    if "size" not in handle and "text_bytes" not in handle:
+        handle["text_bytes"] = len(entry["text"].encode("utf-8"))
+    return {**handle, "omitted": True, "identity_kind": "frozen_input"}
+
+
+def _node_with_excerpt_pointer(node: Any) -> Any:
+    if not isinstance(node, dict) or not isinstance(node.get("response_excerpt"), str):
+        return node
+    return {
+        **node,
+        "response_excerpt": {
+            "omitted": True,
+            "identity_kind": "display_excerpt",
+            "excerpt_bytes": len(node["response_excerpt"].encode("utf-8")),
+            "last_run_id": node.get("last_run_id"),
+            "output_sha256": node.get("output_sha256"),
+        },
+    }
+
+
+def _compact_run(run: dict[str, Any]) -> dict[str, Any]:
+    """Project inline text for display; any state SHA still identifies the stored run."""
+    view = dict(run)
+    context = run.get("initial_context")
+    if isinstance(context, dict):
+        view["initial_context"] = {
+            **context,
+            **{
+                field: [_frozen_input_handle(entry) for entry in context[field]]
+                for field in ("context_files", "source_excerpts", "evidence_files")
+                if isinstance(context.get(field), list)
+            },
+        }
+    nodes = run.get("node_states")
+    if isinstance(nodes, dict):
+        view["node_states"] = {path: _node_with_excerpt_pointer(node) for path, node in nodes.items()}
+    return view
+
+
+def _emit_run(args: Any, run: dict[str, Any], code: int = 0) -> int:
+    if getattr(args, "output_format", "json") == "human":
+        print(format_run_human(run))
+        return code
+    return _emit_json(_compact_run(run) if getattr(args, "compact", False) else run, code)
 
 
 def _format_human_stream_entry(entry: dict[str, Any]) -> str:
@@ -508,6 +562,9 @@ def _register_handoff_parser(ops: Any) -> None:
     verify = commands.add_parser("verify", help="Verify an evidence packet and its referenced file digests")
     verify.add_argument("packet", type=Path, help="Path to the recorded evidence packet")
 
+    for parser in (export, listing, inspect, attach, verify):
+        _add_output_format_argument(parser)
+
 
 def _add_stream_arguments(parser: Any) -> None:
     parser.add_argument(
@@ -523,14 +580,19 @@ def _add_stream_arguments(parser: Any) -> None:
     )
 
 
-def _add_output_format_argument(parser: Any) -> None:
+def _add_output_format_argument(parser: Any, *, default: str = "json") -> None:
     parser.add_argument(
         "--format",
         choices=("json", "human"),
-        default="json",
+        default=default,
         dest="output_format",
-        help="Output format: json (default) or human-readable summary",
+        help=f"Output format: json or human-readable summary (default: {default})",
     )
+
+
+def _add_run_output_arguments(parser: Any) -> None:
+    _add_output_format_argument(parser)
+    parser.add_argument("--compact", action="store_true", help="Omit large inline text from JSON run output")
 
 
 def _register_run_parsers(ops: Any) -> None:
@@ -563,16 +625,16 @@ def _register_run_parsers(ops: Any) -> None:
     start_cmd.add_argument("--no-advance", action="store_true", help="Freeze manifest and stop before advancing leaves")
     start_cmd.add_argument(
         "--owner-receipts", action="store_true",
-        help="Record original owner receipts for a Linux text-only specialist run with manual final acceptance",
+        help="Record original owner receipts on Linux for text-only workflows with read-only leaves and manual final acceptance",
     )
-    _add_output_format_argument(start_cmd)
+    _add_run_output_arguments(start_cmd)
     _add_stream_arguments(start_cmd)
 
     status_cmd = ops.add_parser("status", help="Inspect full state and pending decision card for an Autopilot run")
     status_cmd.add_argument("run_id", help="Autopilot run ID")
     status_cmd.add_argument("--events", action="store_true", help="Include recent structured progress events")
     status_cmd.add_argument("--events-limit", type=int, default=50, help="Max recent events when --events is set")
-    _add_output_format_argument(status_cmd)
+    _add_run_output_arguments(status_cmd)
 
     events_cmd = ops.add_parser("events", help="Read structured progress events for an Autopilot run")
     events_cmd.add_argument("run_id", help="Autopilot run ID")
@@ -582,7 +644,7 @@ def _register_run_parsers(ops: Any) -> None:
 
     advance_cmd = ops.add_parser("advance", help="Continue a runnable (--no-advance) Autopilot run")
     advance_cmd.add_argument("run_id", help="Autopilot run ID")
-    _add_output_format_argument(advance_cmd)
+    _add_run_output_arguments(advance_cmd)
     _add_stream_arguments(advance_cmd)
 
     runs_cmd = ops.add_parser("runs", help="List recorded Autopilot runs")
@@ -602,6 +664,10 @@ def register_autopilot_parser(commands: Any) -> None:
     _register_handoff_parser(ops)
     _register_run_parsers(ops)
 
+    init_cmd = ops.add_parser("init", help="Write a starter Autopilot YAML config")
+    init_cmd.add_argument("--workflow", default="training-optimization", help="Bundled workflow preset")
+    init_cmd.add_argument("--out", type=Path, help="Create a new file instead of writing to stdout")
+
     decide_cmd = ops.add_parser("decide", help="Approve, revise, or abort a paused Autopilot checkpoint")
     decide_cmd.add_argument("run_id", help="Autopilot run ID")
     decide_cmd.add_argument("action", choices=("approve", "revise", "abort"))
@@ -615,11 +681,13 @@ def register_autopilot_parser(commands: Any) -> None:
         help="Explicitly carry an advisory blocker handoff ID into the next revision round (repeatable)",
     )
     decide_cmd.add_argument("--no-advance", action="store_true", help="Record decision without auto-resuming")
+    _add_run_output_arguments(decide_cmd)
     _add_stream_arguments(decide_cmd)
 
     stop_cmd = ops.add_parser("stop", help="Stop an active or paused Autopilot run immediately")
     stop_cmd.add_argument("run_id", help="Autopilot run ID")
     stop_cmd.add_argument("--reason", help="Explicit operator stop reason")
+    _add_output_format_argument(stop_cmd)
 
     cp_cmd = ops.add_parser("checkpoint", help="Add or remove a human checkpoint on any DAG node of a run")
     cp_cmd.add_argument("run_id", help="Autopilot run ID")
@@ -633,7 +701,25 @@ def register_autopilot_parser(commands: Any) -> None:
     chat_cmd.add_argument("--config", type=Path, help="Bind a YAML/TOML/JSON config file")
     chat_cmd.add_argument("--run", dest="run_id", help="Attach to an existing Autopilot run ID")
     chat_cmd.add_argument("-m", "--message", help="Send a single non-interactive Supervisor message")
-    chat_cmd.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
+    _add_output_format_argument(chat_cmd, default="human")
+    chat_cmd.add_argument(
+        "--json", action="store_const", const="json", dest="output_format", help="Alias for --format json",
+    )
+
+
+def _handle_init(args: Any) -> int:
+    presets = presets_by_id()
+    if args.workflow not in presets:
+        raise ValueError(f"Unknown workflow preset {args.workflow!r}. Available presets: {', '.join(sorted(presets))}")
+    config = f"project: demo\nworkflow: {args.workflow}\ngoal: Describe the outcome to achieve\n"
+    if args.out is None:
+        print(config, end="")
+    else:
+        try:
+            write_atomic_text(args.out, config, exclusive=True)
+        except FileExistsError as error:
+            raise ValueError(f"Refusing to overwrite existing config: {args.out}") from error
+    return 0
 
 
 def _handle_profile(state: State, args: Any) -> int:
@@ -655,7 +741,7 @@ def _handle_profile(state: State, args: Any) -> int:
     raise ValueError(f"Unsupported autopilot profile operation: {op!r}")
 
 
-def _handle_attach_evidence(state: State, args: Any) -> int:
+def _attach_evidence(state: State, args: Any) -> dict[str, Any]:
     metrics = None
     if args.metrics is not None:
         raw = read_raw(args.metrics, handoff.MAX_METRICS_BYTES)
@@ -668,28 +754,62 @@ def _handle_attach_evidence(state: State, args: Any) -> int:
         metrics=metrics,
         summary=args.summary,
     )
-    return _emit_json(handoff.attach_execution_evidence(state, args.run_id, args.handoff_id, submission))
+    return handoff.attach_execution_evidence(state, args.run_id, args.handoff_id, submission)
+
+
+def _format_handoff_result(op: str, result: dict[str, Any]) -> str:
+    if op == "list":
+        entries = result["handoffs"]
+        return "\n".join([
+            f"Recorded handoffs: {len(entries)}",
+            *(f"  {_clean_inline(item['handoff_id'])} ({_clean_inline(item['handoff_kind'])})" for item in entries),
+        ])
+    if op == "verify":
+        summary = (
+            f"Evidence {_clean_inline(result['evidence_id'])}: {result['status']} "
+            f"({result['verified_files']}/{result['file_count']} files verified)"
+        )
+        return "\n".join([summary, *(_clean_inline(error) for error in result.get("errors", []))])
+    if op == "attach-evidence":
+        return (
+            f"Recorded evidence {_clean_inline(result['evidence_id'])} for handoff "
+            f"{_clean_inline(result['handoff_id'])} ({len(result['evidence_files'])} files, operator attestation)"
+            f"\n  {_clean_inline(result['path'])}"
+        )
+    path = result.get("exported_path", result["path"])
+    return (
+        f"Handoff {_clean_inline(result['handoff_id'])} ({_clean_inline(result['handoff_kind'])})"
+        f"\n  {_clean_inline(path)}"
+    )
+
+
+def _emit_handoff(args: Any, result: dict[str, Any], code: int = 0) -> int:
+    if getattr(args, "output_format", "json") == "human":
+        print(_format_handoff_result(args.handoff_op, result))
+        return code
+    return _emit_json(result, code)
 
 
 def _handle_handoff(args: Any) -> int:
     op = args.handoff_op
     if op == "verify":
         result = handoff.verify_evidence_packet(args.packet)
-        return _emit_json(result, 0 if result["verified"] else 1)
+        return _emit_handoff(args, result, 0 if result["verified"] else 1)
 
     state = State(getattr(args, "home", None), existing_only=True)
     if op == "export":
-        return _emit_json(
+        return _emit_handoff(
+            args,
             handoff.export_execution_handoff(
                 state, args.run_id, kind=args.kind, output_dir=args.output_dir, notes=args.notes
             )
         )
     if op == "list":
-        return _emit_json({"schema_version": 1, "handoffs": handoff.list_handoffs(state, args.run_id)})
+        return _emit_handoff(args, {"schema_version": 1, "handoffs": handoff.list_handoffs(state, args.run_id)})
     if op == "inspect":
-        return _emit_json(handoff.inspect_handoff(state, args.run_id, args.handoff_id))
+        return _emit_handoff(args, handoff.inspect_handoff(state, args.run_id, args.handoff_id))
     if op == "attach-evidence":
-        return _handle_attach_evidence(state, args)
+        return _emit_handoff(args, _attach_evidence(state, args))
     raise ValueError(f"Unsupported autopilot handoff operation: {op!r}")
 
 
@@ -704,13 +824,14 @@ def _handle_chat(state: State, args: Any) -> int:
         ),
     )
     session_id = session["session_id"]
+    as_json = getattr(args, "output_format", "human") == "json"
     if args.message is not None:
         turn = supervisor.handle_message(state, session_id, args.message)
-        if args.as_json:
+        if as_json:
             return _emit_json(turn)
         print(turn["reply"])
         return 0
-    if args.as_json:
+    if as_json:
         return _emit_json(session)
     print(f"Supervisor session {session_id} ready. Type 'help' for commands or 'exit' to leave.")
     while True:
@@ -755,35 +876,34 @@ def _handle_start(state: State, args: Any) -> int:
     )
     run = engine.start_run(state, profile_name=args.profile, config_path=args.config, options=options)
     code = _execution_exit_code(run)
-    if str(getattr(args, "output_format", "json")) == "human":
-        print(format_run_human(run))
-        return code
+    if getattr(args, "output_format", "json") == "human":
+        return _emit_run(args, run, code)
     admission = run.get("admission")
     if stream_enabled and stream_format == "human" and isinstance(admission, dict):
         admission_lines = format_admission_lines({**admission, "diagnostics": []}, indent="")
         if admission_lines:
             sys.stderr.write("\n".join(admission_lines) + "\n")
             sys.stderr.flush()
-    return _emit_json(run, code)
+    return _emit_run(args, run, code)
 
 
 def _handle_status(state: State, args: Any) -> int:
     run = engine.inspect_run(state, args.run_id)
-    output_format = str(getattr(args, "output_format", "json"))
+    summary = supervisor.summarize_run_handoffs(state, args.run_id)
+    human = getattr(args, "output_format", "json") == "human"
+    if human or summary["handoffs"] or summary["evidence"] or summary["truncated"]:
+        run = {**run, "handoff_summary": summary}
     if getattr(args, "events", False):
         events_doc = engine.read_run_events(state, args.run_id, after_seq=0, limit=int(args.events_limit))
-        if output_format == "human":
+        if human:
             print(format_run_human(run, events=events_doc["events"], latest_event_seq=events_doc["latest_seq"]))
             return 0
-        return _emit_json({
+        run = {
             **run,
             "events": events_doc["events"],
             "latest_event_seq": events_doc["latest_seq"],
-        })
-    if output_format == "human":
-        print(format_run_human(run))
-        return 0
-    return _emit_json(run)
+        }
+    return _emit_run(args, run)
 
 
 def _handle_events(state: State, args: Any) -> int:
@@ -798,11 +918,7 @@ def _handle_events(state: State, args: Any) -> int:
 def _handle_advance(state: State, args: Any) -> int:
     on_event = _build_stream_callback(bool(getattr(args, "stream", False)), str(getattr(args, "stream_format", "human")))
     run = engine.advance_run(state, args.run_id, on_event=on_event)
-    code = _execution_exit_code(run)
-    if str(getattr(args, "output_format", "json")) == "human":
-        print(format_run_human(run))
-        return code
-    return _emit_json(run, code)
+    return _emit_run(args, run, _execution_exit_code(run))
 
 
 def _handle_decide(state: State, args: Any) -> int:
@@ -820,14 +936,18 @@ def _handle_decide(state: State, args: Any) -> int:
         ),
         carryover_blockers=list(raw_carryover) if raw_carryover else None,
     )
-    return _emit_json(run, 0 if args.no_advance else _execution_exit_code(run))
+    return _emit_run(args, run, 0 if args.no_advance else _execution_exit_code(run))
 
 
 def handle_autopilot(args: Any) -> int:
     """Dispatch ``ergora workflow autopilot`` subcommands."""
     if args.operation == "handoff":
         return _handle_handoff(args)
-    state = State(resolve_home(getattr(args, "home", None)))
+    if args.operation == "init":
+        return _handle_init(args)
+    if getattr(args, "compact", False) and getattr(args, "output_format", "json") != "json":
+        raise ValueError("--compact requires --format json")
+    state = State(resolve_home(getattr(args, "home", None)), read_only=args.operation == "status")
     handlers = {
         "profile": _handle_profile,
         "start": _handle_start,
@@ -836,7 +956,7 @@ def handle_autopilot(args: Any) -> int:
         "advance": _handle_advance,
         "runs": lambda st, a: _emit_json({"schema_version": 1, "runs": engine.list_runs(st, project_id=a.project)}),
         "decide": _handle_decide,
-        "stop": lambda st, a: _emit_json(engine.stop_run(st, a.run_id, reason=a.reason)),
+        "stop": lambda st, a: _emit_run(a, engine.stop_run(st, a.run_id, reason=a.reason)),
         "checkpoint": lambda st, a: _emit_json(
             engine.set_checkpoint(
                 st,

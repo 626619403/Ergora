@@ -385,7 +385,7 @@ def _format_autopilot_panel_text(snapshot: dict[str, Any] | None, *, events_limi
         opts = ", ".join(cp.get("options") or ())
         lines.append(
             f"  Badge      : [CHECKPOINT WAITING] {cp['short_node']} ({cp['phase']}) "
-            f"decision={str(cp.get('decision_id') or '')[:8]} options=[{opts}]"
+            f"decision={cp.get('decision_id') or ''} options=[{opts}]"
         )
     admission_lines = format_admission_lines(snapshot.get("admission"), indent="  ", limits=_TUI_ADMISSION_LIMITS)
     if admission_lines:

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from ergora.development.runtime.creation import bounded_native_readers
 from ergora.development.runtime.status import VerifiedSpecClient
 from ergora.development.runtime.submission import _Submission
-from ergora.native.history import find_signal_event
+from ergora.native.history import DispatchJournal, DispatchRecorded, find_signal_event
 from ergora.storage.state import file_lock
 
 
@@ -20,6 +20,8 @@ class _Cancellation:
         self.submission = _Submission(payload)
         self.creation = self.submission.creation
         self.core, self.sha = self.creation.core, self.creation.sha
+        self.journal = DispatchJournal(self.creation.lock_path, self.load, self.status,
+                                       self.submission.require_run)
         self.request_id = self.core.slug(payload['request_id'])
         prefix = 'ergora/task-cancellations/' + self.creation.task_id + '/' + self.request_id
         self.intent_path = self.creation.path(prefix + '.intent.json')
@@ -123,31 +125,55 @@ class _Cancellation:
 
                 async def signal(method, payload, **kwargs):
                     nonlocal acknowledged
-                    operation.core.write(operation.attempt_path, operation.attempt(intent))
+                    with operation.journal.locked(intent) as current:
+                        operation.journal.require_prepared(current)
+                        if intent['actor_id'] != operation.actor():
+                            raise ValueError('Cancellation actor changed before dispatch')
+                        operation.journal.write(operation.attempt_path, operation.attempt(intent))
                     await handle.signal(method, {**payload, 'ergora_operation_sha256': operation.sha(intent)}, **kwargs)
                     acknowledged = True
 
                 return SimpleNamespace(signal=signal), description
 
-        runtime = RecordedCancellation(VerifiedSpecClient(await connect(), self.submission.input.document), task_queue())
-        await runtime.cancel(self.spec, intent['run_id'], intent['reason'])
+        try:
+            with self.journal.prefer_receipt(intent):
+                runtime = RecordedCancellation(VerifiedSpecClient(await connect(), self.submission.input.document), task_queue())
+                await runtime.cancel(self.spec, intent['run_id'], intent['reason'])
+        except DispatchRecorded as peer:
+            return peer.status
         receipt = (self.receipt(intent, 'acknowledged', None) if acknowledged else
                    self.closed_receipt(intent, runtime.description.status.name))
-        self.core.write(self.result_path, receipt)
-        return self.status(intent)
+        return self.journal.signal_receipt(intent, self.result_path, receipt)
 
     async def reconcile(self, intent: dict) -> dict:
         with bounded_native_readers(self.creation):
             return await self._reconcile(intent)
 
     async def _reconcile(self, intent: dict) -> dict:
-        handle, _, converter = await self.submission.lookup_run(self.start_intent, intent['run_id'])
-        event_id = await find_signal_event(handle, converter, 'request_cancel', self.signal(intent))
+        try:
+            with self.journal.prefer_receipt(intent):
+                handle, _, converter = await self.submission.lookup_run(self.start_intent, intent['run_id'])
+                event_id = await find_signal_event(handle, converter, 'request_cancel', self.signal(intent))
+        except DispatchRecorded as peer:
+            return peer.status
         if event_id is not None:
-            self.core.write(self.result_path, self.receipt(intent, 'history', event_id))
-            return self.status(intent)
-        return {**self.status(intent), 'reconciliation': 'signal_not_found',
+            return self.journal.signal_receipt(intent, self.result_path, self.receipt(intent, 'history', event_id))
+        with self.journal.locked(intent) as current:
+            if current['result_saved']:
+                return current
+        return {**current, 'reconciliation': 'signal_not_found',
                 'instruction': 'Delivery remains uncertain; query the original run, do not resend this request'}
+
+    def prepare_intent(self, intent: dict | None) -> dict:
+        if self.payload['run_id'] != self.run_id:
+            raise ValueError('Cancellation must pin the original submitted run ID')
+        if intent is not None:
+            if intent['reason'] != self.payload['reason']:
+                raise ValueError('Request ID already names a different reason; inspect its original intent')
+            return {'created': False, 'cancellation': self.status(intent)}
+        intent = self.record(self.creation.project['revision'], self.payload['reason'], self.actor())
+        self.journal.write(self.intent_path, intent)
+        return {'created': True, 'cancellation': self.status(intent)}
 
     async def run(self) -> dict:
         with bounded_native_readers(self.creation):
@@ -163,15 +189,7 @@ class _Cancellation:
             self.prepare()
             intent = self.load()
             if operation == 'prepare':
-                if self.payload['run_id'] != self.run_id:
-                    raise ValueError('Cancellation must pin the original submitted run ID')
-                if intent is not None:
-                    if intent['reason'] != self.payload['reason']:
-                        raise ValueError('Request ID already names a different reason; inspect its original intent')
-                    return {'created': False, 'cancellation': self.status(intent)}
-                intent = self.record(self.creation.project['revision'], self.payload['reason'], self.actor())
-                self.core.write(self.intent_path, intent)
-                return {'created': True, 'cancellation': self.status(intent)}
+                return self.prepare_intent(intent)
             if intent is None or self.sha(intent) != self.payload['intent_sha256']:
                 raise ValueError('Cancellation recovery requires the exact original request intent digest')
             status = self.status(intent)
@@ -181,13 +199,13 @@ class _Cancellation:
                 raise ValueError('Unsupported cancellation operation')
             if status['status'] in ('requested', 'already_closed'):
                 return status
-            if status['attempt_saved']:
-                return await self.reconcile(intent) if operation == 'resume' else status
-            return await self.dispatch(intent)
+        if status['attempt_saved']:
+            return await self.reconcile(intent) if operation == 'resume' else status
+        return await self.dispatch(intent)
 
 
 def main() -> None:
-    """Keep cancellation side effects under the task lock and outside the control DB."""
+    """Deliver the reserved cancellation to its original Run."""
     from agent_platform.core import Blocked, environment
     from dev_platform.runtime import RuntimeNotFound
     from temporalio.service import RPCError

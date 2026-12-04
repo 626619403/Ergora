@@ -20,6 +20,21 @@ import ergora.improvement.skill_adoption as skills
 from ergora.storage.state import State
 
 
+@pytest.mark.parametrize("frontmatter,reason", [
+    ("name: &name demo\ndescription: *name", "YAML aliases"),
+    ("name: demo\nname: other\ndescription: Demo", "Duplicate YAML key"),
+    ("name: demo\ndescription: Demo\nmetadata: {key: a, key: b}", "Duplicate YAML key"),
+    ("name: demo\ndescription: Demo\nmetadata: {1: value}", "keys must be strings"),
+    (r'name: "demo\0"', "NUL"),
+    ('name: demo\n' + r'description: "Demo\0"', "NUL"),
+    ('name: demo\ndescription: Demo\n' + r'metadata: {key: ["bad\0value"]}', "NUL"),
+    ('name: demo\ndescription: Demo\n' + r'metadata: {"bad\0key": value}', "NUL"),
+])
+def test_skill_frontmatter_rejects_unsafe_yaml(frontmatter, reason):
+    with pytest.raises(ValueError, match=reason):
+        skill_assets.parse_metadata(f"---\n{frontmatter}\n---\nBody\n")
+
+
 @pytest.fixture
 def skill_project(tmp_path):
     repo = tmp_path / "repo"

@@ -8,12 +8,149 @@ import subprocess
 import sys
 import zipfile
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
+from fixtures.agents_support import create_agent_project
 from fixtures.workflow_support import canonical, sha, text_evidence
 
 import ergora.development.handoff as handoff
 import ergora.interfaces.cli as cli
+from ergora.autopilot import experiment_cards
+from ergora.autopilot import handoff as autopilot_handoff
+
+
+@pytest.mark.parametrize("handoff_id", ["ho-0123456789ab", "handoff-0123456789ab"])
+def test_autopilot_handoff_summary_bounded_metadata(tmp_path, handoff_id):
+    assert autopilot_handoff.summarize_handoffs(tmp_path) == {
+        "handoffs": [], "evidence": [], "attestation_count": 0, "truncated": False,
+    }
+    directory = tmp_path / "handoffs"
+    directory.mkdir()
+    timestamp = "2026-01-01T10:00:00Z"
+    handoff_record = {
+        "kind": "autopilot-execution-handoff", "handoff_kind": "training-experiment", "handoff_id": handoff_id,
+        "created_at": timestamp, "handoff_sha256": "a" * 64, "receipts_sha256": "b" * 64,
+        "leaf_receipts": [{"path": "unavailable-result.json"}],
+    }
+    evidence_record = {
+        "kind": "autopilot-execution-evidence", "handoff_kind": "training-experiment", "handoff_id": handoff_id,
+        "evidence_id": "abcdef012345", "recorded_at": timestamp, "evidence_sha256": "c" * 64,
+        "operator_attestation": {"correctness_passed": False}, "evidence_files": [{"path": "unavailable.log"}],
+    }
+    (directory / f"{handoff_id}.json").write_text(json.dumps(handoff_record), encoding="utf-8")
+    (directory / "evidence-abcdef012345.json").write_text(json.dumps(evidence_record), encoding="utf-8")
+    assert autopilot_handoff.summarize_handoffs(tmp_path) == {
+        "handoffs": [{
+            "handoff_id": handoff_id, "kind": "training-experiment", "exported_at": timestamp,
+            "digest_present": True, "integrity_present": True,
+        }],
+        "evidence": [{
+            "handoff_id": handoff_id, "kind": "training-experiment", "evidence_id": "abcdef012345",
+            "recorded_at": timestamp, "attestation_count": 1, "digest_present": True, "integrity_present": False,
+        }],
+        "attestation_count": 1, "truncated": False,
+    }
+    limited = autopilot_handoff.summarize_handoffs(tmp_path, max_items=1)
+    assert len(limited["handoffs"]) + len(limited["evidence"]) == 1
+    assert limited["truncated"] is True
+    (directory / "handoff-oversized.json").write_bytes(b"x" * (128 * 1024 + 1))
+    (directory / "handoff-malformed.json").write_text("{", encoding="utf-8")
+    partial = autopilot_handoff.summarize_handoffs(tmp_path)
+    assert len(partial["handoffs"]) == len(partial["evidence"]) == 1
+    assert partial["truncated"] is True
+
+
+@pytest.mark.parametrize("digest", ["packet_sha256", "next_input_sha256", "evidence_sha256"])
+def test_autopilot_handoff_digest_failure_is_an_offline_verification_result(tmp_path, monkeypatch, capsys, digest):
+    state, repo = create_agent_project(tmp_path)
+    run_id, handoff_id = "a" * 16, "ho-example"
+    (state.root / "autopilot" / "runs" / run_id / "handoffs").mkdir(parents=True)
+    recorded = {"project": "demo", "run_id": run_id, "handoff_id": handoff_id,
+                "handoff_kind": "training-experiment", "handoff_sha256": "b" * 64}
+    monkeypatch.setattr(autopilot_handoff, "inspect_handoff", lambda *_: recorded)
+    evidence_file = repo / "observation.txt"
+    evidence_file.write_text("measured", encoding="utf-8")
+    packet = autopilot_handoff.attach_execution_evidence(
+        state, run_id, handoff_id, autopilot_handoff.EvidenceSubmission([evidence_file], correctness_passed=True),
+    )
+    path = Path(packet["path"])
+    document = json.loads(path.read_bytes())
+    if digest == "next_input_sha256":
+        document[digest] = sha(document["next_round_inputs"])
+        document["packet_sha256"] = sha({k: v for k, v in document.items() if k != "packet_sha256"})
+        path.write_bytes(canonical(document))
+    assert autopilot_handoff.verify_evidence_packet(path)["verified"] is True
+
+    document[digest] = "0" * 64
+    if digest != "packet_sha256":
+        document["packet_sha256"] = sha({k: v for k, v in document.items() if k != "packet_sha256"})
+    path.write_bytes(canonical(document))
+    monkeypatch.setattr(autopilot_handoff, "_verify_referenced_evidence_file", lambda _: pytest.fail("Read unverified file"))
+    home = tmp_path / "offline-home"
+    command = ["--home", str(home), "workflow", "autopilot", "handoff", "verify", str(path)]
+    assert cli.main([*command, "--format", "json"]) == 1
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert not output.err
+    assert result["status"] == "failed" and result["verified"] is False and result["packet_digest_verified"] is False
+    assert result["evidence_id"] == packet["evidence_id"]
+    assert result["file_count"] == 1 and result["verified_files"] == 0 and result["files"] == []
+    assert digest in result["errors"][0]
+    assert cli.main([*command, "--format", "human"]) == 1
+    human = capsys.readouterr()
+    assert "failed (0/1 files verified)" in human.out and digest in human.out
+    assert not human.err and not home.exists()
+
+
+@pytest.fixture
+def experiment_card_document():
+    return {
+        "experiment_cards": [{
+            "id": "fused-optimizer", "baseline_ref": "commit:0123456789abcdef",
+            "candidate_delta": "Fuse the optimizer update.\n```", "resource_budget": {"gpu_hours": 2.5, "max_steps": 120},
+            "falsification_condition": "Stop if steady-state step time exceeds 420 ms", "status": "falsified",
+        }],
+        "falsified_constraints": [{
+            "card_id": "fused-optimizer", "observed_metric": {"step_ms": 428.25},
+            "window": "steps 41–80", "stop_reason": "Step time exceeded threshold", "hardware_bound": "memory bandwidth",
+        }],
+    }
+
+
+def test_experiment_cards_round_trip(experiment_card_document):
+    document = experiment_card_document
+    encoded = experiment_cards.format_experiment_cards(document)
+    markdown = experiment_cards.format_experiment_cards(document, output_format="markdown")
+    assert json.loads(encoded) == document
+    assert markdown == f"```json\n{encoded}```\n"
+    assert experiment_cards.parse_experiment_cards(markdown) == document
+    replayed = experiment_cards.parse_experiment_cards(encoded)
+    assert replayed == document
+    replayed["experiment_cards"][0]["resource_budget"]["gpu_hours"] = 4
+    assert document["experiment_cards"][0]["resource_budget"]["gpu_hours"] == 2.5
+    duplicate_key = encoded.replace('"id": ', '"id": "duplicate", "id": ')
+    with pytest.raises(ValueError, match="Duplicate field"):
+        experiment_cards.parse_experiment_cards(duplicate_key)
+
+
+@pytest.mark.parametrize(("table", "field", "value", "error"), [
+    ("experiment_cards", "command", "launch training", "requires exactly"),
+    ("experiment_cards", "id", "spaces in id", "short identifier"),
+    ("experiment_cards", "baseline_ref", "", "nonempty text"),
+    ("experiment_cards", "candidate_delta", "x" * 513, "nonempty text"),
+    ("experiment_cards", "resource_budget", {"gpu_hours": -1}, "finite number"),
+    ("experiment_cards", "resource_budget", {"gpu_hours": True}, "finite number"),
+    ("falsified_constraints", "observed_metric", {"step_ms": float("inf")}, "finite number"),
+    ("falsified_constraints", "card_id", "unknown", "must reference"),
+    ("falsified_constraints", "hardware_bound", [], "nonempty text"),
+])
+def test_experiment_cards_reject_invalid_fields(experiment_card_document, table, field, value, error):
+    experiment_card_document[table][0][field] = value
+    with pytest.raises(ValueError, match=error):
+        experiment_cards.format_experiment_cards(experiment_card_document)
+    with pytest.raises(ValueError, match=error):
+        experiment_cards.parse_experiment_cards(json.dumps(experiment_card_document))
 
 
 def collect(evidence, tmp_path):

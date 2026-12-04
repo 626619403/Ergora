@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/operations/autopilot.md) · [Documentation](../README.md)
 
-`ergora workflow autopilot` lets you start a workflow from a 3–5 line YAML, TOML, or JSON file (or a saved reusable profile), run proposal and independent review nodes automatically under frozen budgets and manifests, insert manual `human` checkpoints on any DAG node before or during a run, observe live execution progress across CLI, TUI, and Web Console, hand accepted proposals to explicit training or development preparation, and converse with a persistent Template Supervisor.
+`ergora workflow autopilot` lets you start a workflow from a 3–5 line YAML, TOML, or JSON file (or a saved reusable profile), run proposal and independent review nodes automatically under frozen budgets and manifests, insert manual `human` checkpoints on compiled Agent leaves or at `final_accept` before or during a run, observe live execution progress across CLI, TUI, and Web Console, hand accepted proposals to explicit training or development preparation, and converse with a persistent Template Supervisor.
 
 ## 1. Quick Start: 4-Line Config
 
@@ -71,11 +71,11 @@ By default:
   - `budget.inactivity_timeout_seconds` defaults to `600` seconds and cancels a leaf only when the backend produces no output activity for that window, matching standalone leaf invocation semantics.
   - `budget.leaf_timeout_seconds` is an optional explicit hard upper bound per leaf when you want to cap total single-leaf runtime regardless of ongoing output.
   - Both are always bounded by the remaining run-level `budget.wall_seconds` budget.
-- When an independent reviewer leaf returns a change-request verdict (such as `request-changes` or `needs-changes`), Autopilot automatically loops into the next revision round up to `budget.max_rounds`, threading reviewer feedback into downstream prompts.
-- Reviewer verdicts fail closed: if a reviewer omits an explicit approval verdict, Autopilot pauses for human acceptance even if `auto_accept: true` is configured.
-- The run pauses at `final_accept` (`status: awaiting_acceptance`) with a structured `acceptance_report` so the operator performs final sign-off.
+- Reviewer leaves default to `review_requirement: required`. Only a required reviewer’s `request-changes` verdict triggers automatic revision. Autopilot carries the feedback into the next round if `budget.max_rounds` allows it.
+- `auto_accept: true` requires at least one `required` reviewer and an explicit `approve` verdict from every required reviewer. An `advisory` verdict can inform the operator without triggering revision or blocking auto-acceptance. Handoff still verifies receipts for every reviewer in the frozen manifest, including advisory reviewers.
+- By default, the run pauses at `final_accept` (`status: awaiting_acceptance`) with a structured `acceptance_report` so the operator performs final sign-off.
 
-To pause at any intermediate DAG node (before, after, or both), configure `human_gates` or `checkpoints` in your config or pass `--human-gate` at launch:
+To pause before or after a compiled Agent leaf, or at both points, configure `human_gates` or `checkpoints` in your config or pass `--human-gate` at launch:
 
 ```yaml
 project: demo-opt
@@ -101,7 +101,7 @@ inputs:
     - docs/perf-notes.md
 ```
 
-Target names match either a full leaf path (`root/design/synthesize`), a unique suffix (`design/synthesize`), or `final_accept`.
+At launch and during a run, specify a full Agent leaf path (`root/design/synthesize`), a unique suffix (`design/synthesize`), or `final_accept`. The final checkpoint occurs after the round. Structural joins such as `root/gather` cannot be checkpoint targets.
 
 This example uses each leaf's definition-selected backend, model, and effort. If Codex leaves need a custom inference provider, set `routing.codex_config` to the Codex TOML path. This supplies inference fields to Codex leaves while the workflow still determines backend selection and tool permissions. Create `docs/perf-notes.md` in the registered checkout or replace it with an existing repository-relative file. [Codex inference settings](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf)
 
@@ -125,7 +125,7 @@ ergora workflow autopilot decide RUN_ID approve --decision-id DECISION_ID --note
 ergora workflow autopilot decide RUN_ID revise --decision-id DECISION_ID --note "Include batch=8 variance"
 ergora workflow autopilot decide RUN_ID abort --note "Switching workload"
 
-# Dynamically add or remove a checkpoint under the original run identity
+# Dynamically add or remove a leaf checkpoint under the original run identity
 ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode human --when before
 ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode auto
 
@@ -162,8 +162,8 @@ Supported Supervisor directives include `profiles`, `use profile <name>`, `load 
 The local Web Console (`ergora ui web`, see [Web Console](console.md)) exposes the same Autopilot state and Supervisor sessions over `/api/autopilot/*`:
 
 - **Run list, profiles, and live detail**: manage saved profiles (`/api/autopilot/profiles`), launch or browse Autopilot runs by project (`GET` / `POST /api/autopilot/runs`), and inspect node progress, concurrency status, and leaf receipts (`GET /api/autopilot/runs/{run_id}`).
-- **Checkpoint approval cards**: when a run pauses at an intermediate node or `final_accept`, the dashboard renders the pending decision card with `approve`, `revise`, and `abort` actions bound to the exact `decision_id` compare-and-swap token (`POST /api/autopilot/runs/{run_id}/decide`).
-- **Live control**: advance runnable runs (`POST /api/autopilot/runs/{run_id}/advance`), toggle per-node `human`/`auto` checkpoints under the original run identity (`POST /api/autopilot/runs/{run_id}/checkpoint`), and trigger immediate `STOP` (`POST /api/autopilot/runs/{run_id}/stop`) without waiting on an in-flight leaf.
+- **Checkpoint approval cards**: when a run pauses at a leaf checkpoint or `final_accept`, the dashboard renders the pending decision card with `approve`, `revise`, and `abort` actions bound to the exact `decision_id` compare-and-swap token (`POST /api/autopilot/runs/{run_id}/decide`).
+- **Live control**: advance runnable runs (`POST /api/autopilot/runs/{run_id}/advance`), toggle `human`/`auto` checkpoints for a leaf or `final_accept` under the original run identity (`POST /api/autopilot/runs/{run_id}/checkpoint`), and trigger immediate `STOP` (`POST /api/autopilot/runs/{run_id}/stop`) without waiting on an in-flight leaf.
 - **Supervisor chat panel**: converse with persistent bilingual Supervisor sessions directly from the browser (`GET /api/autopilot/sessions`, `POST /api/autopilot/chat`) while sharing state with CLI and TUI sessions.
 
 All mutating `/api/autopilot/*` requests retain the Web Console's same-origin check and `X-Ergora-Request: 1` guard.

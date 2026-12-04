@@ -42,7 +42,7 @@ ergora run campaign status my-project first-plan --online
 
 离线 `status` 无需 Temporal SDK，仅读取已保存的启动、停止与任务尝试记录。已保存的任务条目包含其本地 Run ID 与 Update ID，并报告 `status: not_requested`。在线 `status` 会校验原始启动 History，并分别报告 Temporal Run 状态以及任何观察到的工作流状态。当 Worker 离线时，运行中的工作流可能无法返回工作流状态。仅当能够校验原始完成记录时，才会报告到期阶段。
 
-如果启动结果不确定，请先执行 `status --online`，再使用相同的项目、Campaign ID、精确计划字节、修订版本与摘要重复执行 `create`，以保存经校验的原始启动记录。一旦分派尝试已保存，即使当前项目的调度器配置已更改，重复 `create` 仍只观察同一个原始启动。若服务不可用或原始 History 缺失，该尝试将保持不确定状态。
+如果启动结果不确定，请先执行 `status --online`，再使用相同的项目、Campaign ID、精确计划字节、修订版本与摘要重复执行 `create`，以保存经校验的原始启动记录。一旦分派尝试已保存，即使当前项目的调度器配置已更改，重复 `create` 仍只观察同一个原始启动。若服务不可用或原始 History 缺失，该尝试将保持不确定状态。 已保存启动回执时，重复调用直接返回原运行标识。
 
 ## 管理单个 Campaign Worker
 
@@ -64,7 +64,7 @@ Worker 会在启动窗口内重试瞬态连接失败与原 Run 校验读取；�
 
 `worker-service stop --confirm` 会关闭该 Campaign 的 Supervisor 并排空本地 Worker；之后可通过显式 `start` 重新轮询尚未关闭的原 Run。若要终止整个 Campaign，请在 Worker 可用时投递原 [Campaign STOP](#停止原-campaign-计划)。工作流关闭后 Worker 会退出，此时可执行 `worker-service stop` 释放剩余的服务所有者。原 Workflow、原生执行与资源回执各自保留对应的结果证据。
 
-当原 Campaign 命令正持有其控制锁，或已保存的 STOP 仍需 Worker 处理时，维护操作会保留该 Worker。未确认的停止会报告 `campaign_control_busy` 或 `campaign_stop_unresolved`；请重新读取原 STOP 与 Run，待关闭后再重试维护操作。如果 Campaign STOP 回复丢失，原命令会按同一 Update ID 对账。若在 STOP 尚未解决期间整个托管服务消失，请先对账原所有者与 History，再恢复轮询。未解决的 Update 始终保留其原始尝试身份。
+当原 Campaign 命令正持有其控制锁，或已保存的 STOP 仍需 Worker 处理时，维护操作会保留该 Worker。若在 STOP 能力检查期间开始关闭托管服务，请重复 STOP，在登记 Update 尝试前重新检查当前 Worker。未确认的停止会报告 `campaign_control_busy` 或 `campaign_stop_unresolved`；请重新读取原 STOP 与 Run，待关闭后再重试维护操作。如果 Campaign STOP 回复丢失，原命令会按同一 Update ID 对账。若在 STOP 尚未解决期间整个托管服务消失，请先对账原所有者与 History，再恢复轮询。未解决的 Update 始终保留其原始尝试身份。
 
 服务控制在预检后使用 1–60 秒的等待窗口。`control_outcome` 报告本地效果，确认启动成功还要求原队列就绪。并发启动或停止遇到原控制锁时会报告 `worker_control_busy` 且结果未确认；重试前请先读取原服务状态。原 Campaign 所有者在启动 Worker 前会再次核查关闭状态与已保存的 STOP。Campaign 的截止时钟持续走动。托管 Unix socket 与日志位于控制主目录下的 `campaigns/PROJECT/CAMPAIGN/svc`。如果新建 Supervisor 守护进程的临时 Unix socket 路径没有为 PID 后缀留出足够长度，请使用更短的持久控制主目录路径，或在创建时选择更短的 Campaign ID。
 

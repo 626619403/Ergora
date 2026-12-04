@@ -990,8 +990,22 @@ def test_standalone_graph_charges_parallel_results_to_one_budget(parallel_graph,
     assert max(original_sizes) <= 180 < sum(original_sizes)
 
 
+def _assert_graph_port_bundle(directory, task, *, scoped):
+    prepared = workflows.inspect_input(directory, material=True)
+    request = prepared['request']
+    raw = json.dumps(task, ensure_ascii=False, separators=(',', ':')).encode()
+    assert (directory / 'task.txt').read_bytes() == raw
+    assert request['task_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert request.get('leaf_scope_note', False) is scoped
+    leaf = next(node for node in prepared['composition']['instances'] if node['path'] == request['instance'])
+    note = workflows.LEAF_SCOPE_NOTE if scoped else ''
+    assert (directory / 'prompt.txt').read_bytes() == (
+        leaf['prompt'] + '\n\n' + note + 'Workflow task port (JSON value):\n'
+    ).encode() + raw
+
+
 @pytest.mark.skipif(sys.platform != 'linux', reason='Recoverable standalone graphs require Linux/WSL2')
-@pytest.mark.parametrize('case', ['resume', 'lost-outcome', 'unknown', 'expired', 'clock', 'project', 'result-budget',
+@pytest.mark.parametrize('case', ['resume', 'archived-rendering', 'lost-outcome', 'unknown', 'expired', 'clock', 'project', 'result-budget',
                                   'route-before', 'route-after', 'route-none'])
 def test_standalone_graph_resume_retains_the_original_work(prepared, tmp_path, case):
     import signal
@@ -1060,6 +1074,14 @@ def controlled(backend, request):
 
 backends.CodexBackend.command = controlled
 backends.CodexBackend.check_invocation = lambda self: None
+if case == 'archived-rendering' and checkpoint != 'none':
+    # Create a historical opening before its authority hash and first reservation are written.
+    preflight = graphs.preflight_graph
+    def historical_opening(*args, **kwargs):
+        encoded, fixed, options = preflight(*args, **kwargs)
+        del options['render_policy']
+        return encoded, fixed, options
+    graphs.preflight_graph = historical_opening
 if case == 'result-budget':
     graphs._RESULT_LIMIT = 1200
 if clock_jump == 'jump':
@@ -1294,6 +1316,9 @@ raise SystemExit(main(sys.argv[6:]))
         _assert_resumed_route(settled, saved, choice, original_run, repeated, observed, task, new_leaves, state)
         return
     next_leaf, = new_leaves
+    assert ('render_policy' in saved) == (case != 'archived-rendering')
+    _assert_graph_port_bundle(directory / 'input-1', task, scoped=case != 'archived-rendering')
+    _assert_graph_port_bundle(directory / 'input-2', first_result['document'], scoped=case != 'archived-rendering')
     assert next_leaf['instance'] == 'root/second' and next_leaf['run_id'] != first['run_id']
     assert [row['task'] for row in observed] == [task, first_result['document']]
     if case == 'result-budget':
@@ -1305,11 +1330,15 @@ raise SystemExit(main(sys.argv[6:]))
         assert settled['status'] == 'succeeded' and settled['outputs']['result'] == observed[1]['result']
         assert len(agent_runs.runs(state, 'demo')) == 2
         if case == 'resume':
-            finished = receipt_path.read_bytes()
-            refused = resume()
-            assert refused.returncode == 2 and 'terminal or explicitly stopped graph' in refused.stderr
-            assert receipt_path.read_bytes() == finished and recovery.read_bytes() == original_budget
-            assert len(calls.read_text(encoding='utf-8').splitlines()) == 2
+            _assert_terminal_resume_refused(resume, receipt_path, recovery, original_budget, calls)
+
+
+def _assert_terminal_resume_refused(resume, receipt_path, recovery, original_budget, calls):
+    finished = receipt_path.read_bytes()
+    refused = resume()
+    assert refused.returncode == 2 and 'terminal or explicitly stopped graph' in refused.stderr
+    assert receipt_path.read_bytes() == finished and recovery.read_bytes() == original_budget
+    assert len(calls.read_text(encoding='utf-8').splitlines()) == 2
 
 
 def _assert_resumed_route(settled, saved, choice, original, repeated, calls, task, new_leaves, state):
@@ -4777,10 +4806,9 @@ else:
         assert len(list(destination.glob('input-*'))) == len(leaves)
     elif reason is None:
         assert receipt['status']=='succeeded'
-        profile, = [row['task'] for row in calls if row['stage']=='profile']
-        expected_map = 'train.py:1 损失 → 梯度 🧪' if case == 'success' else 'train.py:1 loss -> backward'
-        assert profile['task']==task and profile['flow_map']['map']==expected_map
-        assert profile['flow_map_producer']==original_flow
+        assert receipt['render_policy'] == workflows.RENDER_POLICY_V2
+        _assert_graph_port_bundle(destination / 'input-1', task, scoped=True)
+        _assert_profile_consumed_map(calls, task, case, original_flow)
 
         def original_reply(path):
             leaf = leaves[path]
@@ -4860,6 +4888,13 @@ else:
         separate_schema = json.loads((separate_protocol/'schema.json').read_bytes())
         assert separate_schema['properties']['artifacts']['required'] == ['response']
         assert separate_schema['properties']['artifacts']['properties']['response']['type'] == 'string'
+
+
+def _assert_profile_consumed_map(calls, task, case, original_flow):
+    profile, = [row['task'] for row in calls if row['stage']=='profile']
+    expected_map = 'train.py:1 损失 → 梯度 🧪' if case == 'success' else 'train.py:1 loss -> backward'
+    assert profile['task']==task and profile['flow_map']['map']==expected_map
+    assert profile['flow_map_producer']==original_flow
 
 
 def test_freeze_rejects_unknown_required_flow_map_port(prepared):

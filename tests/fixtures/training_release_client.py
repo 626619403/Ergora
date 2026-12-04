@@ -43,7 +43,12 @@ class Service(base.Service):
         binding = Binding(**(await spec())['binding'])
         if base.scenario == 'status-binding':
             binding = replace(binding, manifest_sha='e' * 64)
-        status = Status('POLLING' if base.scenario == 'phase-not-ready' else 'AWAITING_RELEASE', binding,
+        if base.scenario == 'parked-phase':
+            base.storage.with_suffix('.query-held').touch()
+            while not base.storage.with_suffix('.release-query').exists():
+                await base.asyncio.sleep(.01)
+        phase = 'POLLING' if base.scenario in ('phase-not-ready', 'parked-phase') else 'AWAITING_RELEASE'
+        status = Status(phase, binding,
                         'local-perf-alpha', '0' * 64 if base.scenario == 'evidence-mismatch' else evidence(), None)
         return QueryWorkflowResponse(query_result=Payloads(payloads=await base.converter.encode([asdict(status)])))
 

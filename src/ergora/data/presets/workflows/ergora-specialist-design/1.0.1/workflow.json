@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "ergora-specialist-design",
+  "version": "1.0.1",
+  "description": "Cross-domain experiment synthesis over upstream runtime probe and domain specialist screening outputs.",
+  "resources": [
+    {
+      "id": "ergora-specialist-design-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "ad7b1900acfba5036f3237b8bd2e86f2d3b9cd3e005fafd2a6cbd4de44bb8dd0"
+    }
+  ],
+  "permissions": {
+    "read": [
+      "workspace",
+      "definitions"
+    ],
+    "write": [],
+    "shell": false,
+    "network": []
+  },
+  "limits": {
+    "depth": 8,
+    "instances": 128,
+    "concurrency": 4,
+    "material_bytes": 262144
+  },
+  "inputs": [
+    "task"
+  ],
+  "outputs": {
+    "result": {
+      "node": "synthesize",
+      "output": "result"
+    }
+  },
+  "nodes": [
+    {
+      "id": "synthesize",
+      "ref": {
+        "kind": "agent",
+        "id": "ergora-experiment-designer",
+        "version": "2.1.4",
+        "digest": "9e298d69cefcabf95543e25bec5077e9910ff50d5ac31bc82394e1a494ce07fb"
+      },
+      "role": "experiment-planner",
+      "depends_on": [],
+      "inputs": {
+        "task": {
+          "input": "task"
+        }
+      },
+      "permissions": {
+        "read": [
+          "workspace",
+          "definitions"
+        ],
+        "write": [],
+        "shell": false,
+        "network": []
+      }
+    }
+  ]
+}

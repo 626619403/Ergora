@@ -14,6 +14,7 @@ from ergora.agents.backend_adapters.headless import HeadlessCliBackend, check_he
 from ergora.data.drivers.deepseek import native_history_page
 from ergora.definitions.bundles import parse_json
 from ergora.runtime import processes
+from ergora.storage.urls import parse_http_url
 
 
 class DeepSeekHarnessBackend(AgentBackend):
@@ -27,18 +28,13 @@ class DeepSeekHarnessBackend(AgentBackend):
         return self.binding["python"]
 
     def validate_binding(self, role: str, *, formal: bool = False) -> None:
+        # Schema errors may quote the rejected value.
+        if "base_url" in self.binding:
+            try:
+                parse_http_url(self.binding["base_url"])
+            except ValueError as error:
+                raise ValueError(f"{role} binding at /base_url: {error}") from None
         super().validate_binding(role, formal=formal)
-        from urllib.parse import urlsplit
-
-        base_url = self.binding["base_url"]
-        if (not isinstance(base_url, str) or not base_url
-                or any(ch.isspace() or ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in base_url)):
-            raise ValueError("DeepSeek base_url requires HTTP(S), without whitespace or control characters")
-        url = urlsplit(base_url)
-        if (url.scheme not in ("http", "https") or not url.hostname
-                or url.username is not None or url.password is not None or url.query or url.fragment):
-            raise ValueError("DeepSeek base_url requires HTTP(S), without credentials, query or fragment")
-        _ = url.port
 
     def check_invocation(self) -> None:
         if sys.platform != "linux":

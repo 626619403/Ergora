@@ -228,6 +228,32 @@ def test_foreign_or_nonawaiting_run_never_receives_a_release(archive, submitted_
     assert not (runtime / 'training/approvals').exists()
 
 
+def test_release_returns_peer_receipt_after_the_original_query_loses_its_phase(archive, submitted_archive):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ergora.storage.state import file_lock
+
+    started, select, record = submitted_archive
+    select('parked-phase')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(approve, archive, started)
+        try:
+            deadline = time.monotonic() + 20
+            while not record.with_suffix('.query-held').exists():
+                assert not first.done() and time.monotonic() < deadline
+                time.sleep(.02)
+            with file_lock(archive[2] / 'ergora/training-approvals/alpha.lock', blocking=False):
+                decision = training.approval(archive[0], 'demo', 'alpha')
+            select('accepted')
+            peer = recover(archive, decision)
+            assert peer['release_requested'] and not first.done()
+        finally:
+            record.with_suffix('.release-query').touch()
+        assert first.result(timeout=20) == peer
+    assert json.loads(record.read_bytes())['signals'] == 1
+
+
 def test_interruption_after_native_receipt_reuses_original_bytes_and_expiry(archive, submitted_archive):
     state, _, runtime, _, _, _, _ = archive
     started, select, record = submitted_archive

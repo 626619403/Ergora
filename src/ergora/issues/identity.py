@@ -9,7 +9,8 @@ import hashlib
 import json
 import math
 import re
-from urllib.parse import urlsplit
+
+from ergora.storage.urls import parse_http_url
 
 _APIS = {'github': 'https://api.github.com', 'gitlab': 'https://gitlab.com/api/v4'}
 
@@ -32,16 +33,14 @@ def tracker_identity(binding: dict) -> dict:
         if name in binding and (not isinstance(binding[name], str) or not re.fullmatch(pattern, binding[name])):
             raise ValueError('Invalid tracker configuration field: ' + name)
     api = binding.get('api_url', _APIS[provider])
-    if not isinstance(api, str) or not api or re.search(r'[\s\x00-\x1f\x7f-\x9f]', api):
-        raise ValueError('Tracker API requires a nonempty URL without whitespace or control characters')
-    api = api.rstrip('/')
-    url = urlsplit(api)
-    if (not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment
-            or url.scheme not in ('http', 'https')
-            or (url.scheme == 'http' and url.hostname not in ('127.0.0.1', '::1', 'localhost'))):
-        raise ValueError('Tracker API requires HTTPS (HTTP only on loopback), without credentials, query or fragment')
-    _ = url.port  # Validates port range via urlsplit.port
-    return {'provider': provider, 'api_url': api, 'project': project}
+    # Saved origins retain their spelling, including an explicit DNS root dot.
+    try:
+        url = parse_http_url(api, allow_trailing_dot=True)
+    except ValueError as error:
+        raise ValueError(f'Invalid tracker API URL: {error}') from None
+    if url.scheme == 'http' and not url.is_loopback:
+        raise ValueError('Tracker API requires HTTPS (HTTP only on loopback)')
+    return {'provider': provider, 'api_url': api.rstrip('/'), 'project': project}
 
 
 def _object(value, fields: set) -> None:

@@ -281,7 +281,7 @@ def test_workflow_retrospective_rejects_binary_skill_support_files_at_its_own_bo
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX permission modes and umask")
 @pytest.mark.parametrize("kind", ["agent", "workflow"])
 @pytest.mark.parametrize("mode", [0o600, 0o664])
-def test_import_and_revision_preserve_existing_index_mode(tmp_path, kind, mode):
+def test_import_and_revision_publish_a_private_index(tmp_path, kind, mode):
     previous_umask = os.umask(0o002)
     try:
         state = State(tmp_path / "state")
@@ -290,13 +290,13 @@ def test_import_and_revision_preserve_existing_index_mode(tmp_path, kind, mode):
         original = agent if kind == "agent" else workflows.import_bundle(state, write_bundle(
             tmp_path / "workflow", definition("mode-preservation", [leaf("review", ref(agent, "agent"))])))
         index = state.root / f"{kind}-definitions/index.json"
-        assert index.stat().st_mode & 0o7777 == 0o664
+        assert index.stat().st_mode & 0o7777 == 0o600
         before = json.loads(index.read_bytes())
         index.chmod(mode)
         updated = {**original["definition"], "version": "1.0.1"}
         published = owner.revise(state, updated["id"], original["definition"]["version"],
                                  original["digest"], updated, publish=True)
-        assert index.stat().st_mode & 0o7777 == mode
+        assert index.stat().st_mode & 0o7777 == 0o600
         after = json.loads(index.read_bytes())
         expected = deepcopy(before)
         expected["definitions"][updated["id"]][updated["version"]] = published["digest"]
@@ -1028,13 +1028,13 @@ def test_workflow_versions_export_and_offline_backup_preserve_the_complete_refer
 def test_failed_first_workflow_publication_leaves_no_library_and_can_retry(base, monkeypatch):
     state, agent, directory = base
     source = write_bundle(directory / "review", definition("review", [leaf("review", agent)]))
-    original = Path.replace
+    original = os.replace
     def interrupted(path, destination):
         if Path(destination).name == "index.json":
             raise OSError("interrupted reference publication")
         return original(path, destination)
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "replace", interrupted)
+        patch.setattr(os, "replace", interrupted)
         with pytest.raises(OSError, match="interrupted"):
             workflows.import_bundle(state, source)
     assert not (state.root / "workflow-definitions").exists()
@@ -1316,3 +1316,44 @@ def test_input_file_limit_counts_published_assets_without_temporary_locks(base, 
             workflows.prepare_input(state.root, "review", "1.0.0", "root/review", grant(), b"Review.", target, 30000)
         assert not target.exists()
     assert not list(directory.glob(".composition-bundle-*"))
+
+
+@pytest.mark.parametrize("damage", ["body", "missing", "extra", "ordinal", "uri", "size", "name", "prompt"])
+def test_sealed_operator_evidence_requires_its_exact_manifest_and_members(base, damage):
+    state, agent, directory = base
+    imported(base, definition("review", [leaf("review", agent)]))
+    target = directory / "prepared"
+    evidence = workflows.OperatorEvidence("metrics.txt", "\ufeff耗时\r\n".encode())
+    original = workflows.prepare_input(state.root, "review", "1.0.0", "root/review", grant(), b"Inspect.",
+                                       target, 30_000, operator_evidence=(evidence, evidence))
+    request = original["request"]
+    first, second = request["operator_evidence"]
+    member = target / "assets" / first["uri"]
+    assert member.read_bytes() == evidence.content
+    assert workflows.inspect_input(target)["digest"] == original["digest"]
+    if damage == "body":
+        member.write_bytes(b"x" * len(evidence.content))
+    elif damage == "missing":
+        member.unlink()
+    elif damage == "extra":
+        member.with_name("extra.txt").write_bytes(evidence.content)
+    elif damage == "prompt":
+        (target / "prompt.txt").write_bytes(b"Changed prompt")
+    else:
+        first[damage] = {"ordinal": 2, "uri": second["uri"], "size": len(evidence.content) + 1, "name": "../host"}[damage]
+        (target / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    with pytest.raises(ValueError):
+        workflows.inspect_input(target)
+
+
+def test_empty_operator_evidence_preserves_direct_input_identity(base):
+    state, agent, directory = base
+    imported(base, definition("review", [leaf("review", agent)]))
+    args = (state.root, "review", "1.0.0", "root/review", grant(), b"Inspect.")
+    plain = workflows.prepare_input(*args, directory / "plain", 30_000)
+    empty = workflows.prepare_input(*args, directory / "empty", 30_000, operator_evidence=(), leaf_scope_note=False)
+    assert plain["digest"] == empty["digest"]
+    assert "operator_evidence" not in empty["request"] and "leaf_scope_note" not in empty["request"]
+    assert workflows.LEAF_SCOPE_NOTE.encode() not in (directory / "plain" / "prompt.txt").read_bytes()
+    with pytest.raises(ValueError, match="workflow port"):
+        workflows.prepare_input(*args, directory / "direct", 30_000, leaf_scope_note=True)

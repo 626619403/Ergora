@@ -5,11 +5,13 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +20,7 @@ import ergora.definitions.agents as definitions
 import ergora.definitions.bundles as definition_bundles
 import ergora.definitions.skills as skill_assets
 import ergora.operations.backups as backups
+import ergora.storage.assets as assets
 from ergora.configuration import validation as contracts
 from ergora.storage.state import SCHEMA_VERSION, State
 
@@ -36,6 +39,246 @@ def revise(source, change):
     document = json.loads(path.read_text(encoding="utf-8"))
     change(document)
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def publication_events(monkeypatch):
+    events = []
+
+    def tree(path):
+        assets.fsync_tree(path)
+        events.append(("tree", path))
+
+    sync_directory = assets.fsync_directory
+
+    def directory(path, **kwargs):
+        sync_directory(path, **kwargs)
+        events.append(("directory", path))
+
+    def publish(staged, destination):
+        events.append(("publish", destination))
+        assets.publish_directory(staged, destination)
+
+    def index(path, data, *, mode):
+        assert mode == 0o600
+        events.append(("index", path))
+        assets.write_atomic_bytes(path, data, mode=mode)
+
+    monkeypatch.setattr(definition_bundles, "fsync_tree", tree)
+    monkeypatch.setattr(assets, "fsync_directory", directory)
+    monkeypatch.setattr(definition_bundles, "fsync_directory", directory)
+    monkeypatch.setattr(definition_bundles, "publish_directory", publish)
+    monkeypatch.setattr(definition_bundles, "write_atomic_bytes", index)
+    return events
+
+
+def test_tree_sync_flushes_every_member_before_its_directories(tmp_path, monkeypatch):
+    nested = tmp_path / "skill" / "scripts"
+    nested.mkdir(parents=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    members = [tmp_path / "agent.json", nested / "tool"]
+    for path in members:
+        path.touch()
+    events = []
+    fsync = os.fsync
+    sync_directory = assets.fsync_directory
+
+    def flush(fd):
+        details = os.fstat(fd)
+        if stat.S_ISREG(details.st_mode):
+            events.append(next(path for path in members if os.path.samestat(path.stat(), details)))
+        fsync(fd)
+
+    def directory(path, **kwargs):
+        sync_directory(path, **kwargs)
+        events.append(path)
+
+    monkeypatch.setattr(os, "fsync", flush)
+    monkeypatch.setattr(assets, "fsync_directory", directory)
+    assets.fsync_tree(tmp_path)
+    assert set(events[:2]) == set(members)
+    assert len(events) == 6 and set(events[2:]) == {empty, nested, nested.parent, tmp_path}
+    assert events.index(nested) < events.index(nested.parent)
+    assert events[-1] == tmp_path
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_import_flushes_object_before_publishing_its_index(bundle, tmp_path, publication_events, first):
+    state = State(tmp_path / "state")
+    if not first:
+        definitions.import_bundle(state, EXAMPLES / "architecture-reviewer")
+    publication_events.clear()
+    imported = definitions.import_bundle(state, bundle)
+    tree_at = next(i for i, event in enumerate(publication_events) if event[0] == "tree")
+    _, staged = publication_events[tree_at]
+    _, target = publication_events[tree_at + 1]
+    store = target.parent.parent
+    assert target.relative_to(store) == Path("objects") / imported["digest"]
+    expected = [("directory", staged), ("tree", staged), ("publish", target), ("directory", target.parent),
+                ("index", store / "index.json"), ("directory", store)]
+    if first:
+        expected += [("publish", state.root / "agent-definitions"), ("directory", state.root)]
+    else:
+        assert store == state.root / "agent-definitions"
+    assert publication_events[tree_at - 1:] == expected
+
+
+@pytest.mark.parametrize("interruption", ["before-object", "object-parent", "index-replace"])
+def test_import_retries_after_process_exit_at_publication_boundaries(bundle, tmp_path, publication_events, interruption):
+    state = State(tmp_path / "state")
+    previous = definitions.import_bundle(state, EXAMPLES / "architecture-reviewer")
+    expected = definitions.inspect_bundle(bundle)
+    store = state.root / "agent-definitions"
+    index = store / "index.json"
+    before = index.read_bytes()
+    target = store / "objects" / expected["digest"]
+    child = """
+import os, sys
+from pathlib import Path
+from ergora.definitions import agents, bundles
+from ergora.storage import assets
+
+root, source, boundary, digest = sys.argv[1:]
+objects = Path(root) / 'agent-definitions' / 'objects'
+def crash_at(original, target):
+    def interrupted(*args, **kwargs):
+        if target in args:
+            os._exit(73)
+        return original(*args, **kwargs)
+    return interrupted
+if boundary == 'before-object':
+    bundles.publish_directory = crash_at(assets.publish_directory, objects / digest)
+elif boundary == 'object-parent':
+    assets.fsync_directory = crash_at(assets.fsync_directory, objects)
+else:
+    os.replace = crash_at(os.replace, objects.parent / 'index.json')
+agents.library(Path(root)).import_bundle(Path(source))
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(state.root), str(bundle), interruption,
+                             expected["digest"]], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 73, result.stderr
+    assert index.read_bytes() == before
+    assert target.exists() == (interruption != "before-object")
+    publication_events.clear()
+    recovered = definitions.import_bundle(state, bundle)
+    assert recovered == {**expected, "path": str(target)}
+    if interruption != "before-object":
+        assert publication_events[-4:] == [("tree", target), ("directory", target.parent),
+                                           ("index", index), ("directory", store)]
+    assert definitions.get(state, "architecture-reviewer", "1.0.0") == previous
+    assert definitions.get(state, "kernel-implementer", "1.0.0") == recovered
+    assert set(store.iterdir()) == {index, target.parent}
+    assert set(target.parent.iterdir()) == {target, Path(previous["path"])}
+    assert not list(state.root.glob(".agent-import*"))
+
+
+@pytest.mark.parametrize("kind", ["file", "directory", pytest.param("symlink", marks=pytest.mark.skipif(
+    os.name == "nt", reason="creating Windows symlinks requires a grant"))])
+def test_export_preserves_a_destination_created_at_publication(bundle, tmp_path, monkeypatch, kind):
+    state = State(tmp_path / "state")
+    definitions.import_bundle(state, bundle)
+    target = tmp_path / "export"
+    external = tmp_path / "missing"
+    created = []
+
+    def competing(staged, destination):
+        assert staged.parent == destination.parent
+        if kind == "directory":
+            destination.mkdir()
+        elif kind == "file":
+            destination.write_bytes(b"existing")
+        else:
+            destination.symlink_to(external)
+        created.append(destination.lstat())
+        assets.publish_directory(staged, destination)
+
+    monkeypatch.setattr(definition_bundles, "publish_directory", competing)
+    with pytest.raises(ValueError, match="new Agent export"):
+        definitions.export(state, "kernel-implementer", "1.0.0", target)
+    assert os.path.samestat(created[0], target.lstat())
+    if kind == "directory":
+        assert not list(target.iterdir())
+    elif kind == "file":
+        assert target.read_bytes() == b"existing"
+    else:
+        assert target.readlink() == external
+    assert not list(tmp_path.glob(".agent-export-*"))
+
+
+def test_windows_recovery_flushes_a_verified_readonly_orphan(bundle, tmp_path, monkeypatch):
+    state = State(tmp_path / "state")
+    definitions.import_bundle(state, EXAMPLES / "architecture-reviewer")
+    index = state.root / "agent-definitions/index.json"
+    previous = index.read_bytes()
+    imported = definitions.import_bundle(state, bundle)
+    index.write_bytes(previous)
+    member = Path(imported["path"]) / "instructions.md"
+    original = member.read_bytes()
+    member.write_bytes(b"damaged")
+    member.chmod(0o444)
+    monkeypatch.setattr(definition_bundles, "os", SimpleNamespace(name="nt", chmod=os.chmod, stat=os.stat))
+    with pytest.raises(ValueError, match="mismatch"):
+        definitions.import_bundle(state, bundle)
+    assert index.read_bytes() == previous and not member.stat().st_mode & stat.S_IWUSR
+    member.chmod(0o600)
+    member.write_bytes(original)
+    member.chmod(0o444)
+    assert definitions.import_bundle(state, bundle) == imported
+    assert member.stat().st_mode & stat.S_IWUSR
+    assert definitions.get(state, "kernel-implementer", "1.0.0") == imported
+
+
+def test_export_flushes_complete_bundle_with_original_executable_bits(bundle, tmp_path, publication_events):
+    skill = bundle / "skills/kernel-measurement"
+    tool = skill / "tool"
+    tool.write_bytes(b"skill attachment")
+    tool.chmod(0o754)
+    revise(bundle, lambda item: next(r for r in item["resources"] if r["kind"] == "skill").update(
+        digest=skill_assets.digest_tree(skill)[0]))
+    (bundle / "instructions.md").chmod(0o444)
+    source = definitions.inspect_bundle(bundle)
+    state = State(tmp_path / "state")
+    imported = definitions.import_bundle(state, bundle)
+    target = tmp_path / "new" / "nested" / "share"
+    publication_events.clear()
+    try:
+        exported = definitions.export(state, "kernel-implementer", "1.0.0", target)
+    finally:
+        (bundle / "instructions.md").chmod(0o600)
+    assert exported["digest"] == imported["digest"] == source["digest"] == definitions.inspect_bundle(target)["digest"]
+    assert publication_events[:2] == [("directory", tmp_path), ("directory", tmp_path / "new")]
+    assert publication_events[-3][0] == "tree" and publication_events[-3][1].parent == target.parent
+    assert publication_events[-2:] == [("publish", target), ("directory", target.parent)]
+    if os.name == "posix":
+        for root in (target, Path(imported["path"])):
+            assert stat.S_IMODE((root / tool.relative_to(bundle)).stat().st_mode) == 0o710
+            assert stat.S_IMODE((root / "instructions.md").stat().st_mode) == 0o600
+
+
+def test_export_retries_failed_parent_creation_through_original_path(bundle, tmp_path, monkeypatch):
+    state = State(tmp_path / "state")
+    imported = definitions.import_bundle(state, bundle)
+    parent = tmp_path / "exports"
+    parent.mkdir()
+    alias = parent
+    if os.name == "posix":
+        alias = tmp_path / "alias"
+        alias.symlink_to(parent, target_is_directory=True)
+    target = alias / "new" / "nested" / "shared"
+
+    def interrupted(path):
+        assert path == parent
+        raise OSError("interrupted parent flush")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(definition_bundles, "fsync_directory", interrupted)
+        with pytest.raises(OSError, match="interrupted parent flush"):
+            definitions.export(state, "kernel-implementer", "1.0.0", target)
+    assert not list(parent.iterdir())
+    exported = definitions.export(state, "kernel-implementer", "1.0.0", target)
+    assert exported == {"digest": imported["digest"], "destination": str(target)}
+    assert definitions.inspect_bundle(target)["digest"] == imported["digest"]
 
 
 def test_complementary_examples_material_and_filtering_share_backend_without_sharing_identity(tmp_path):
@@ -368,13 +611,13 @@ def test_copy_failure_and_failed_reference_publication_can_retry_without_partial
     assert not (state.root / "agent-definitions").exists()
     assert definitions.definitions(state) == []
     assert backups.create(state.root, tmp_path / "after-copy-failure", offline=True)["agent_definitions"] == 0
-    original_replace = Path.replace
+    original_replace = os.replace
     def fail_index(path, target):
         if Path(target).name == "index.json":
             raise OSError("interrupted index")
         return original_replace(path, target)
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "replace", fail_index)
+        patch.setattr(os, "replace", fail_index)
         with pytest.raises(OSError, match="interrupted index"):
             definitions.import_bundle(state, bundle)
     assert not (state.root / "agent-definitions/index.json").exists()
@@ -386,7 +629,7 @@ def test_copy_failure_and_failed_reference_publication_can_retry_without_partial
     original_index = (state.root / "agent-definitions/index.json").read_bytes()
     revise(bundle, lambda item: item.update(version="1.0.1", description="New version"))
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "replace", fail_index)
+        patch.setattr(os, "replace", fail_index)
         with pytest.raises(OSError, match="interrupted index"):
             definitions.import_bundle(state, bundle)
     assert (state.root / "agent-definitions/index.json").read_bytes() == original_index
@@ -534,6 +777,9 @@ def test_unsafe_trees_rejected_before_reading_or_traversing_external_content(bun
         (bundle / ".git").mkdir()
     with pytest.raises(ValueError, match="symlinks|special files|.git"):
         definitions.inspect_bundle(bundle)
+    if unsafe != "git":
+        with pytest.raises(ValueError, match="symlinks|regular file"):
+            assets.fsync_tree(bundle)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires a real Windows junction")
@@ -546,6 +792,8 @@ def test_windows_junction_rejected_before_descent(bundle, tmp_path):
     try:
         with pytest.raises(ValueError, match="reparse points"):
             definitions.inspect_bundle(bundle)
+        with pytest.raises(ValueError, match="reparse points"):
+            assets.fsync_tree(bundle)
     finally:
         link.rmdir()
 

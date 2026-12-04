@@ -107,6 +107,13 @@ plugins:
             Permissions & Grants: 权限与最小授权
             Proposals, Execution & Gates: 提案、执行与证据门禁
             Goal Mode & Recovery: 目标锁定与恢复
+            Design: 设计原理
+            Design Philosophy: 设计哲学与第一性原理
+            Storage & Safety Foundations: 底层存储与安全原语
+            Modular Composition: 模块化组合与清单
+            Execution & Data Plane: 执行层与只读协议
+            Authority, Evidence & Recovery: 权威性、证据与恢复
+            Code Organization, Governance & RSI: 代码组织、治理与 RSI
             Guides & Examples: 功能指南与使用样例
             Training Optimization: 训练优化
             Training Overview: 训练总览
@@ -194,6 +201,13 @@ nav:
       - Permissions & Grants: concepts/permissions-and-grants.md
       - Proposals, Execution & Gates: concepts/proposals-execution-and-gates.md
       - Goal Mode & Recovery: concepts/goal-mode-and-recovery.md
+  - Design:
+      - Design Philosophy: design/overview.md
+      - Storage & Safety Foundations: design/storage-and-identity.md
+      - Modular Composition: design/composition-and-definitions.md
+      - Execution & Data Plane: design/execution-and-data-plane.md
+      - Authority, Evidence & Recovery: design/authority-evidence-and-handoff.md
+      - Code Organization, Governance & RSI: design/interfaces-governance-and-rsi.md
   - Guides & Examples:
       - Training Optimization:
           - Training Overview: training/overview.md

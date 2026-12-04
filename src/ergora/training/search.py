@@ -13,6 +13,7 @@ import math
 import os
 import re
 import stat
+import sys
 import tempfile
 from copy import deepcopy
 from decimal import Decimal
@@ -812,9 +813,47 @@ def _durable_packet(directory, expected_sha256):
     return read(directory, sha256=expected_sha256)
 
 
+def _prepare_original_trials(state: State, project_id: str, expected_revision: int, saved: dict) -> list[dict]:
+    """Resume native publication from the durable packet's original intents."""
+    import ergora.training.application as training
+
+    packet = saved['plan']
+    results = []
+    for logical_choice in packet['choices']:
+        for name in ('screen', 'full'):
+            choice = logical_choice['stages'][name]
+            ident = choice['experiment_id']
+            try:
+                authenticate_preparation(state, project_id, saved)
+                observed = training.preparation(state, project_id, ident)
+                if observed['status'] == 'not_recorded':
+                    observed = training.prepare_experiment(state, project_id, expected_revision=expected_revision,
+                        preview_sha256=choice['native_preview_sha256'], **choice['native_request'])
+                elif observed['status'] in ('intent_saved', 'partially_prepared', 'prepared'):
+                    from ergora.training.materials import validate_preparation_intent
+                    checked_intent = validate_preparation_intent(observed['intent'])
+                    if not _identical(checked_intent['body'], choice['native_plan']) or checked_intent['preview_sha256'] != choice['native_preview_sha256']:
+                        raise ValueError('Native preparation belongs to a different original intent')
+                    if observed['status'] != 'prepared':
+                        observed = training.resume_prepare(state, project_id, ident, expected_revision, observed['intent_sha256'])
+                else:
+                    raise ValueError('Original native preparation cannot be resumed from ' + observed['status'])
+                if observed['status'] != 'prepared' or not _identical(preparation_preview_body(observed['intent']), choice['native_plan']):
+                    raise ValueError('Original native preparation did not return its exact completed plan')
+                authenticate_preparation(state, project_id, saved)
+                manifest = choice['native_plan']['files']['training/manifests/' + ident + '.json'].encode('utf-8')
+                results.append({'ordinal': logical_choice['ordinal'], 'stage': name, 'experiment_id': ident, 'status': observed['status'],
+                                'intent_sha256': observed['intent_sha256'], 'confirmed_preview_sha256': observed['confirmed_preview_sha256'], 'manifest_sha256': _raw_sha(manifest)})
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise ValueError('Search packet ' + saved['sha256'] + ' stopped at original experiment ' + ident + ': ' + str(error)) from error
+    return results
+
+
 def prepare(state: State, project_id: str, request: dict, expected_revision: int,
             preview_sha256: str, destination: Path) -> dict:
     """Publish input once, then prepare or resume each exact original native intent."""
+    if sys.platform != 'linux':
+        raise ValueError('Training search preparation requires Linux; use WSL2 on Windows')
     import ergora.training.application as training
 
     request, _, _ = _request(request)
@@ -857,34 +896,7 @@ def prepare(state: State, project_id: str, request: dict, expected_revision: int
     packet = saved['plan']
     _check_project(state, project_id, packet)
     _check_sources(state, project, packet, saved['preparation_materials'])
-    results = []
-    for logical_choice in packet['choices']:
-        for name in ('screen', 'full'):
-            choice = logical_choice['stages'][name]
-            ident = choice['experiment_id']
-            try:
-                authenticate_preparation(state, project_id, saved)
-                observed = training.preparation(state, project_id, ident)
-                if observed['status'] == 'not_recorded':
-                    observed = training.prepare_experiment(state, project_id, expected_revision=expected_revision,
-                        preview_sha256=choice['native_preview_sha256'], **choice['native_request'])
-                elif observed['status'] in ('intent_saved', 'partially_prepared', 'prepared'):
-                    from ergora.training.materials import validate_preparation_intent
-                    checked_intent = validate_preparation_intent(observed['intent'])
-                    if not _identical(checked_intent['body'], choice['native_plan']) or checked_intent['preview_sha256'] != choice['native_preview_sha256']:
-                        raise ValueError('Native preparation belongs to a different original intent')
-                    if observed['status'] != 'prepared':
-                        observed = training.resume_prepare(state, project_id, ident, expected_revision, observed['intent_sha256'])
-                else:
-                    raise ValueError('Original native preparation cannot be resumed from ' + observed['status'])
-                if observed['status'] != 'prepared' or not _identical(preparation_preview_body(observed['intent']), choice['native_plan']):
-                    raise ValueError('Original native preparation did not return its exact completed plan')
-                authenticate_preparation(state, project_id, saved)
-                manifest = choice['native_plan']['files']['training/manifests/' + ident + '.json'].encode('utf-8')
-                results.append({'ordinal': logical_choice['ordinal'], 'stage': name, 'experiment_id': ident, 'status': observed['status'],
-                                'intent_sha256': observed['intent_sha256'], 'confirmed_preview_sha256': observed['confirmed_preview_sha256'], 'manifest_sha256': _raw_sha(manifest)})
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                raise ValueError('Search packet ' + saved['sha256'] + ' stopped at original experiment ' + ident + ': ' + str(error)) from error
+    results = _prepare_original_trials(state, project_id, expected_revision, saved)
     return {'directory': str(destination), 'sha256': saved['sha256'], 'project': project_id,
             'project_revision': expected_revision, 'status': 'prepared', 'experiments': results,
             'coverage': dict(_COVERAGE)}

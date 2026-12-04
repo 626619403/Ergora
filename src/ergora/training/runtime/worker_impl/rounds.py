@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import asdict
 from pathlib import Path
 
@@ -298,12 +298,7 @@ def _round_gate(payload, plan, admission, ready, active, *, history=False):
     return operation, intent, owner
 
 
-def _trial_gate(payload, plan, admission, ready, active):
-    """Authenticate the fixed parent even for a trial that creates no child intent."""
-    from perf_temporal.connection import connect
-
-    from ergora.training.runtime.status import authenticate_round_collection
-
+def _trial_local_gate(payload, plan, admission, ready, active):
     active()
     state = resolve('State', State)(Path(admission.authorization['control_home']))
     if state.project(plan['project']['id']) != plan['project']:
@@ -314,17 +309,41 @@ def _trial_gate(payload, plan, admission, ready, active):
     binding = {'cycle_id': admission.authorization['cycle_id'],
         'authorization_sha256': admission.authorization['sha256'], 'task_queue': TASK_QUEUE, 'controller': controller}
     execution_evidence.authenticate_cycle_binding(binding, plan, admission, ready)
+    admission.check()
+    active()
+    return admission.controller_intent()
+
+
+def _trial_gate(payload, plan, admission, ready, active):
+    """Authenticate the fixed parent even for a trial that creates no child intent."""
+    from perf_temporal.connection import connect
+
+    from ergora.training.runtime.status import authenticate_round_collection
+
+    intent = _trial_local_gate(payload, plan, admission, ready, active)
+    controller = payload['start_context']['controller']
     request = {'workflow_input': payload['activity_context']['workflow_input'],
         'ordinal': payload['identity']['ordinal'], 'predecessor': controller['predecessor']}
 
     async def parent():
         async with asyncio.timeout(protocol.cycle_operation_remaining(payload)):
             client = await connect()
-            await authenticate_round_collection(client, admission.controller_intent(), controller, request,
+            await authenticate_round_collection(client, intent, controller, request,
                 payload['activity_context'], timeout=protocol.cycle_operation_remaining(payload))
     asyncio.run(parent())
     admission.check()
     active()
+    return intent
+
+
+@contextmanager
+def _trial_publication(payload, plan, admission, ready, active):
+    authenticated = _trial_gate(payload, plan, admission, ready, active)
+    lock = admission.directory.parent / ('.' + admission.authorization['cycle_id'] + '.lock')
+    with file_lock(lock, blocking=False):
+        protocol._match(_trial_local_gate(payload, plan, admission, ready, active), authenticated,
+                        'Original authenticated controller intent')
+        yield
 
 
 def _trial_ref(path, raw):
@@ -335,11 +354,24 @@ def _trial_save(path, value, root, active):
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
     if len(raw) > protocol.ARTIFACT_LIMIT:
         raise _CycleCapacityError('Complete original trial artifact exceeds 10 MB')
-    _round_sync_file(path, root, active, raw=raw)
+    try:
+        _round_sync_file(path, root, active, raw=raw)
+    except FileExistsError:
+        if _round_sync_file(path, root, active) != raw:
+            raise ValueError('Saved trial artifact differs from the original publication') from None
     ref = _trial_ref(path, raw)
     if protocol.read_trial_reference(ref) != value:
         raise ValueError('Original trial artifact changed after durable synchronization')
     return ref
+
+
+def _trial_sample(path, value, fields, root, active):
+    if path.exists():
+        original = decode_record(protocol.read_raw(path, protocol.ARTIFACT_LIMIT))
+        if any(original[key] != value[key] for key in fields):
+            raise ValueError('Original trial evidence changed during reconciliation')
+        value = original
+    return _trial_save(path, value, root, active), value
 
 
 def _trial_analysis(payload, plan, admission, ready, active, packet_factory, phase, ordinal):
@@ -506,20 +538,10 @@ def _trial_operation(payload, plan, admission, ready, active):
                 'experiment': chain.intent['observation']['experiment'], 'screen': screen['result'],
                 'screen_policy': plan['search']['plan']['request']['screen_policy'],
                 'runtime': observed['runtime'], 'native': observed['native'], 'operation': payload['identity']['operation_id']}
-            observation_path = directory / 'observation.json'
-            if observation_path.exists():
-                old = decode_record(protocol.read_raw(observation_path, protocol.ARTIFACT_LIMIT))
-                if old['experiment'] != original_observation['experiment'] or old['screen'] != original_observation['screen']:
-                    raise ValueError('Original trial observation changed during lost-reply reconciliation')
-                original_observation = old
-            observation_ref = _trial_save(observation_path, original_observation, admission.directory, active)
-            cleanup_path = directory / 'cleanup.json'
-            if cleanup_path.exists():
-                original_cleanup = decode_record(protocol.read_raw(cleanup_path, protocol.ARTIFACT_LIMIT))
-                if any(original_cleanup[key] != cleanup[key] for key in ('owner', 'records', 'record_sha256', 'raw_sha256')):
-                    raise ValueError('Original trial cleanup inventory changed')
-                cleanup = original_cleanup
-            cleanup_ref = _trial_save(cleanup_path, cleanup, admission.directory, active)
+            observation_ref, original_observation = _trial_sample(directory / 'observation.json', original_observation,
+                ('experiment', 'screen'), admission.directory, active)
+            cleanup_ref, cleanup = _trial_sample(directory / 'cleanup.json', cleanup,
+                ('owner', 'records', 'record_sha256', 'raw_sha256'), admission.directory, active)
             profile_ref = _trial_save(directory / 'profile.json', diagnostics, admission.directory, active)
             operation_path = Path(plan['control_home']) / 'operations/training-cycles' / original_observation['operation'] / 'request.json'
             entry.update(kind='executed', observation=observation_ref,
@@ -536,12 +558,17 @@ def _trial_operation(payload, plan, admission, ready, active):
         report = {'schema_version': 1, 'kind': 'training-cycle-trial-prefix',
             'authorization_sha256': admission.authorization['sha256'], 'stage_map_sha256': entry['stage_map_sha256'],
             'source_operation_id': payload['identity']['operation_id'], 'baseline_analysis': baseline_analysis, 'trials': [*previous, entry]}
-        lock = admission.directory.parent / ('.' + admission.authorization['cycle_id'] + '.lock')
-        with file_lock(lock, blocking=False):
-            _trial_gate(payload, plan, admission, ready, active)
-            execution_evidence._trial_entry_sources(entry, plan, admission, ready, active, provisional_operation_id=payload['identity']['operation_id'])
+        with _trial_publication(payload, plan, admission, ready, active):
+            execution_evidence._trial_entry_sources(entry, plan, admission, ready, active,
+                provisional_operation_id=payload['identity']['operation_id'])
+            if path.exists():
+                saved = decode_record(protocol.read_raw(path, protocol.ARTIFACT_LIMIT))
+                # A peer can finish the same logical ordinal under its own observation operation.
+                protocol._match(saved, {**report, 'source_operation_id': saved['source_operation_id']},
+                                'Original trial prefix')
+                report = saved
             _trial_save(path, report, admission.directory, active)
-        raw = protocol.read_raw(path, protocol.ARTIFACT_LIMIT)
+            raw = protocol.read_raw(path, protocol.ARTIFACT_LIMIT)
     pin = protocol.trial_pin(path, raw, report)
     # Inspect the entire newly published prefix before returning a continuation.
     next_controller = {**controller, 'ordinal': ordinal + 1, 'predecessor': {'prefix': pin, 'acceptance': entry}}

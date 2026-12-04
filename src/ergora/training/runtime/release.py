@@ -18,7 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from ergora.native.history import find_signal_event
+from ergora.native.history import DispatchJournal, DispatchRecorded, find_signal_event
+from ergora.storage.assets import fsync_directory
 from ergora.storage.state import file_lock
 from ergora.training.runtime.context import _native_bytes
 from ergora.training.runtime.submission import _MEMO_KEY, _Submission
@@ -38,6 +39,9 @@ class _Release:
         self.run_id = submitted['run_id']
         self.spec = self.start['observation']['experiment']['spec']
         self.prefix = 'ergora/training-approvals/' + self.submission.ident
+
+        self.journal = DispatchJournal(self.path('.lock'), self.load, self.status,
+                                       self.submission.require_run)
 
     def path(self, suffix: str) -> Path:
         return self.submission.adapter.safe_file(self.submission.root, self.prefix + suffix)
@@ -157,7 +161,72 @@ class _Release:
             raise ValueError('Original training run has no matching start intent memo')
         return handle, description.status == WorkflowExecutionStatus.RUNNING, client.data_converter
 
+    def check_owner(self, intent: dict, owner_path: Path) -> dict:
+        raw = self.submission.adapter.read_raw(owner_path)
+        value = json.loads(raw)
+        expected = {'binding': self.spec['binding'], 'evidence_sha256': intent['evidence_sha256'],
+                    'decision': 'approve', 'role': 'owner', 'actor_id': intent['actor_id'],
+                    'expires_at': value['expires_at'], 'revoked': False}
+        if (self.sha(value) != self.sha(expected) or owner_path.stat().st_uid != os.getuid()
+                or owner_path.stat().st_mode & 0o077 or not time.time() < value['expires_at']):
+            raise ValueError('Original owner receipt identity, privacy, expiry or revocation changed; no renewal is allowed')
+        ready = self.ready(intent, hashlib.sha256(raw).hexdigest(), value['expires_at'])
+        created = self.optional('.receipt-attempt.json')
+        if created is None or self.sha(ready) != self.sha(self.ready(
+                intent, created['receipt_sha256'], created['expires_at'])):
+            raise ValueError('Original owner receipt bytes or expiry differ from the creation attempt')
+        return ready
+
+    def publish_owner(self, intent, owner_path, value, original_write):
+        with self.journal.locked(intent) as current:
+            self.journal.require_prepared(current)
+            if self.optional('.receipt-attempt.json') is None:
+                if owner_path.exists():
+                    raise ValueError('Owner receipt has no original creation attempt; do not adopt it')
+                self.journal.write(self.path('.receipt-attempt.json'), self.owner_attempt(
+                    intent, hashlib.sha256(_native_bytes(value, 'Native owner receipt')).hexdigest(), value['expires_at']))
+                original_write(owner_path, value)
+                fsync_directory(owner_path.parent)
+            elif not owner_path.exists():
+                raise ValueError('Original owner receipt creation is uncertain or missing; do not mint a replacement')
+            # A restart retains the original bytes and expiry. The worker still
+            # evaluates the original receipt; this is only a delivery checkpoint.
+            self.journal.write(self.path('.receipt-ready.json'), self.check_owner(intent, owner_path))
+
+    def pinned_client(self, handle, intent, owner_path):
+        timeout = timedelta(seconds=self.payload['timeout'])
+
+        async def query(method, **kwargs):
+            return await asyncio.wait_for(handle.query(method, rpc_timeout=timeout, **kwargs), self.payload['timeout'])
+
+        async def signal(method, value, **kwargs):
+            if self.sha(asdict(value)) != self.sha(self.signal(intent)):
+                raise ValueError('Native release differs from its original owner decision')
+            with self.journal.locked(intent) as current:
+                self.journal.require_prepared(current)
+                self.preflight(intent)
+                if intent['actor_id'] != self.actor() or self.check_owner(intent, owner_path) != current['owner_receipt']:
+                    raise ValueError('Original owner decision changed before release')
+                self.journal.write(self.path('.attempt.json'), self.attempt(intent))
+            await handle.signal(method, value, rpc_timeout=timeout, **kwargs)
+
+        def fixed_handle(workflow_id, **kwargs):
+            if workflow_id != intent['workflow_id']:
+                raise ValueError('Native approval selected another workflow')
+            return SimpleNamespace(query=query, signal=signal)
+
+        return SimpleNamespace(get_workflow_handle=fixed_handle,
+                               get_workflow_handle_for=lambda _method, workflow_id: fixed_handle(workflow_id))
+
     def dispatch(self, intent: dict) -> dict:
+        try:
+            with self.journal.prefer_receipt(intent):
+                self.send(intent)
+        except DispatchRecorded as peer:
+            return peer.status
+        return self.journal.signal_receipt(intent, self.path('.result.json'), self.receipt(intent, 'acknowledged'))
+
+    def send(self, intent: dict) -> None:
         from agent_platform import training as owner
         from perf_temporal import client as native
         from perf_temporal import connection
@@ -170,7 +239,6 @@ class _Release:
         original_connect, original_native_connect = connection.connect, native.connect
         original_uuid, original_write, original_subprocess = owner.uuid, owner.write, owner.subprocess
         original_argv = sys.argv
-        timeout = timedelta(seconds=self.payload['timeout'])
 
         async def connect():
             # lookup uses the original connector while both original CLI stages
@@ -183,55 +251,12 @@ class _Release:
             if not running:
                 raise ValueError('Original training run is closed; no new release signal was sent')
 
-            async def query(method, **kwargs):
-                return await asyncio.wait_for(handle.query(method, rpc_timeout=timeout, **kwargs), self.payload['timeout'])
-
-            async def signal(method, value, **kwargs):
-                if self.sha(asdict(value)) != self.sha(self.signal(intent)):
-                    raise ValueError('Native release differs from its original owner decision')
-                self.preflight(intent)
-                check_owner()
-                self.core.write(self.path('.attempt.json'), self.attempt(intent))
-                await handle.signal(method, value, rpc_timeout=timeout, **kwargs)
-
-            def fixed_handle(workflow_id, **kwargs):
-                if workflow_id != intent['workflow_id']:
-                    raise ValueError('Native approval selected another workflow')
-                return SimpleNamespace(query=query, signal=signal)
-
-            return SimpleNamespace(get_workflow_handle=fixed_handle,
-                                   get_workflow_handle_for=lambda _method, workflow_id: fixed_handle(workflow_id))
-
-        def check_owner() -> dict:
-            raw = self.submission.adapter.read_raw(owner_path)
-            value = json.loads(raw)
-            expected = {'binding': self.spec['binding'], 'evidence_sha256': intent['evidence_sha256'],
-                        'decision': 'approve', 'role': 'owner', 'actor_id': intent['actor_id'],
-                        'expires_at': value['expires_at'], 'revoked': False}
-            if (self.sha(value) != self.sha(expected) or owner_path.stat().st_uid != os.getuid()
-                    or owner_path.stat().st_mode & 0o077 or not time.time() < value['expires_at']):
-                raise ValueError('Original owner receipt identity, privacy, expiry or revocation changed; no renewal is allowed')
-            ready = self.ready(intent, hashlib.sha256(raw).hexdigest(), value['expires_at'])
-            created = self.optional('.receipt-attempt.json')
-            if created is None or self.sha(ready) != self.sha(self.ready(
-                    intent, created['receipt_sha256'], created['expires_at'])):
-                raise ValueError('Original owner receipt bytes or expiry differ from the creation attempt')
-            return ready
+            return self.pinned_client(handle, intent, owner_path)
 
         def write(path, value):
             if Path(path) != owner_path:
                 raise ValueError('Native approval attempted an unrelated write')
-            if self.optional('.receipt-attempt.json') is None:
-                if owner_path.exists():
-                    raise ValueError('Owner receipt has no original creation attempt; do not adopt it')
-                self.core.write(self.path('.receipt-attempt.json'), self.owner_attempt(
-                    intent, hashlib.sha256(_native_bytes(value, 'Native owner receipt')).hexdigest(), value['expires_at']))
-                original_write(path, value)
-            elif not owner_path.exists():
-                raise ValueError('Original owner receipt creation is uncertain or missing; do not mint a replacement')
-            # A restart retains the original bytes and expiry. The worker still
-            # evaluates the original receipt; this is only a delivery checkpoint.
-            self.core.write(self.path('.receipt-ready.json'), check_owner())
+            self.publish_owner(intent, owner_path, value, original_write)
 
         def release(argv, **kwargs):
             expected = [str(owner.PYTHON), '-m', 'perf_temporal.client', 'release',
@@ -252,17 +277,36 @@ class _Release:
         finally:
             connection.connect, native.connect = original_connect, original_native_connect
             owner.uuid, owner.write, owner.subprocess, sys.argv = original_uuid, original_write, original_subprocess, original_argv
-        self.core.write(self.path('.result.json'), self.receipt(intent, 'acknowledged'))
-        return self.status(intent)
 
     async def reconcile(self, intent: dict) -> dict:
-        handle, _, converter = await self.lookup()
-        event_id = await find_signal_event(handle, converter, 'request_release', self.signal(intent))
+        try:
+            with self.journal.prefer_receipt(intent):
+                handle, _, converter = await self.lookup()
+                event_id = await find_signal_event(handle, converter, 'request_release', self.signal(intent))
+        except DispatchRecorded as peer:
+            return peer.status
         if event_id is not None:
-            self.core.write(self.path('.result.json'), self.receipt(intent, 'history', event_id))
-            return self.status(intent)
-        return {**self.status(intent), 'reconciliation': 'signal_not_found',
+            return self.journal.signal_receipt(intent, self.path('.result.json'), self.receipt(intent, 'history', event_id))
+        with self.journal.locked(intent) as current:
+            if current['result_saved']:
+                return current
+        return {**current, 'reconciliation': 'signal_not_found',
                 'instruction': 'Delivery remains uncertain; preserve this decision, do not resend or mint a new owner receipt'}
+
+    def prepare_intent(self, intent: dict | None) -> dict:
+        if self.payload['run_id'] != self.run_id:
+            raise ValueError('Training approval must pin the original submitted run ID')
+        if intent is not None:
+            if intent['evidence_sha256'] != self.payload['evidence_sha256']:
+                raise ValueError('This experiment already has a different original owner decision')
+            return {'created': False, 'approval': self.status(intent)}
+        observed = self.preflight()
+        if observed['archive']['evidence_sha256'] != self.payload['evidence_sha256']:
+            raise ValueError('Confirm the exact original archived evidence SHA-256')
+        intent = self.record(self.submission.project['revision'], self.payload['evidence_sha256'],
+                             self.actor(), uuid.uuid4().hex, observed['files'])
+        self.journal.write(self.path('.intent.json'), intent)
+        return {'created': True, 'approval': self.status(intent)}
 
     def run(self) -> dict:
         operation = self.payload['operation']
@@ -282,32 +326,20 @@ class _Release:
         with file_lock(lock, blocking=False):
             intent = self.load()
             if operation == 'prepare':
-                if self.payload['run_id'] != self.run_id:
-                    raise ValueError('Training approval must pin the original submitted run ID')
-                if intent is not None:
-                    if intent['evidence_sha256'] != self.payload['evidence_sha256']:
-                        raise ValueError('This experiment already has a different original owner decision')
-                    return {'created': False, 'approval': self.status(intent)}
-                observed = self.preflight()
-                if observed['archive']['evidence_sha256'] != self.payload['evidence_sha256']:
-                    raise ValueError('Confirm the exact original archived evidence SHA-256')
-                intent = self.record(self.submission.project['revision'], self.payload['evidence_sha256'],
-                                     self.actor(), uuid.uuid4().hex, observed['files'])
-                self.core.write(self.path('.intent.json'), intent)
-                return {'created': True, 'approval': self.status(intent)}
+                return self.prepare_intent(intent)
             if intent is None or self.sha(intent) != self.payload['intent_sha256']:
                 raise ValueError('Training approval recovery requires the exact original intent SHA-256')
             status = self.status(intent)
             if operation == 'prepare-resume' or status['status'] == 'requested':
                 return status
-            from temporalio.service import RPCError
+        from temporalio.service import RPCError
 
-            try:
-                if status['attempt_saved']:
-                    return asyncio.run(asyncio.wait_for(self.reconcile(intent), self.payload['timeout'])) if operation == 'resume' else status
-                return self.dispatch(intent)
-            except RPCError as error:
-                raise ValueError('Training release RPC failed: ' + error.status.name) from error
+        try:
+            if status['attempt_saved']:
+                return asyncio.run(asyncio.wait_for(self.reconcile(intent), self.payload['timeout'])) if operation == 'resume' else status
+            return self.dispatch(intent)
+        except RPCError as error:
+            raise ValueError('Training release RPC failed: ' + error.status.name) from error
 
 
 def main() -> None:

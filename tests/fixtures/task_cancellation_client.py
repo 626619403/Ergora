@@ -52,6 +52,11 @@ class Handle:
         yield SimpleNamespace(HasField=lambda key:key=='workflow_execution_started_event_attributes',event_id=1,
             workflow_execution_started_event_attributes=SimpleNamespace(input=SimpleNamespace(payloads=['spec'])))
         if kwargs['page_size']==100:
+            if scenario == 'parked-history-error':
+                (root / 'signal-held').touch()
+                while not (root / 'release-signal').exists():
+                    await asyncio.sleep(.01)
+                raise RPCError('Earlier history read failed', RPCStatusCode.UNAVAILABLE, b'')
             if scenario=='history-rpc-unavailable':
                 raise RPCError('history unavailable',RPCStatusCode.UNAVAILABLE,b'')
             if history.exists():
@@ -81,6 +86,10 @@ class Handle:
         (root/'cancellation-handler.json').write_text(json.dumps({'reason':workflow.cancel_reason}))
         with history.open('a',encoding='utf-8') as stream:
             stream.write(json.dumps(body)+'\n')
+        if scenario == 'parked-ack':
+            (root / 'signal-held').touch()
+            while not (root / 'release-signal').exists():
+                await asyncio.sleep(.01)
         if scenario=='lost-ack':
             raise TimeoutError('Signal acknowledgment was lost')
 

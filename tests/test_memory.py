@@ -3,16 +3,21 @@ import shutil
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Queue
 
 import pytest
 
 import ergora.configuration.bindings as bindings
 import ergora.configuration.projects as projects
 import ergora.improvement.memory as memory
-from ergora.storage.state import State
+from ergora.issues.identity import tracker_identity
+from ergora.issues.remote_readonly import build_readonly_binding
+from ergora.storage.state import State, file_lock
 
 
 @pytest.fixture
@@ -123,6 +128,259 @@ def test_reme_revalidates_inflight_results_and_cleans_expired_mirrors(memories, 
     assert memory.sync(state, "alpha")["changes_acknowledged"] == 0
 
 
+@pytest.fixture
+def reme_memory(memories):
+    projects.bind(memories, "alpha", "memory", {"tool": "reme", "endpoint": "https://a.invalid"}, 1)
+    doc = memory.save(memories, "alpha", "original text", {"uri": "manual:note", "revision": "r1"})
+    return memories, doc
+
+
+def _mirror_revision(state, doc):
+    with state.connect() as db:
+        row = db.execute("SELECT revision FROM memory_mirrors WHERE project=? AND endpoint=? AND id=?",
+                         ("alpha", "https://a.invalid", doc["id"])).fetchone()
+    return row[0] if row else None
+
+
+@contextmanager
+def _park_first_mirror_request(state, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    requests = []
+    completed = Queue()
+
+    def remote(binding, operation, payload):
+        request = (binding["endpoint"], operation, payload)
+        requests.append(request)
+        if len(requests) == 1:
+            entered.set()
+            assert release.wait(10), "The parked request was never released"
+        completed.put(request)
+        return {"success": True}
+
+    monkeypatch.setattr(memory, "_job", remote)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        original = workers.submit(memory.sync, state, "alpha")
+        try:
+            assert entered.wait(5), "The first request never reached ReMe"
+            yield workers, original, requests[0], completed
+        finally:
+            release.set()
+
+
+def test_reme_peer_can_save_read_and_sync_another_item_while_a_write_is_parked(reme_memory, monkeypatch):
+    state, first = reme_memory
+    second = memory.save(state, "alpha", "second text", first["source"])
+    with _park_first_mirror_request(state, monkeypatch) as (workers, original, parked, completed):
+        peer_doc = second if first["id"] == parked[2]["name"] else first
+        edit = memory.save(state, "alpha", "updated text", peer_doc["source"], peer_doc["id"], 1)
+        assert memory.history(state, "alpha", peer_doc["id"]) == [peer_doc, edit]
+        peer = workers.submit(memory.sync, state, "alpha")
+        _, operation, payload = completed.get(timeout=5)
+        assert (operation, payload["name"], payload["content"]) == ("write", edit["id"], edit["text"])
+
+    assert original.result()["changes_acknowledged"] == peer.result()["changes_acknowledged"] == 1
+    assert completed.get_nowait() == parked
+    assert completed.empty()  # The original plan also included the superseded peer text.
+    assert _mirror_revision(state, edit) == 2
+
+
+def test_reme_peer_can_sync_the_same_item_to_another_endpoint_while_a_write_is_parked(reme_memory, monkeypatch):
+    state, _ = reme_memory
+    with _park_first_mirror_request(state, monkeypatch) as (workers, original, parked, completed):
+        projects.bind(state, "alpha", "memory", {"tool": "reme", "endpoint": "https://b.invalid"}, 2)
+        peer = workers.submit(memory.sync, state, "alpha")
+        assert completed.get(timeout=5) == ("https://b.invalid", "write", parked[2])
+
+    assert original.result()["changes_acknowledged"] == peer.result()["changes_acknowledged"] == 1
+    assert completed.get_nowait() == parked and completed.empty()
+
+
+def test_reme_sync_can_resume_either_of_two_occupied_targets(reme_memory, monkeypatch):
+    state, first = reme_memory
+    second = memory.save(state, "alpha", "second text", first["source"])
+    releases = {doc["id"]: threading.Event() for doc in (first, second)}
+    entered = Queue()
+    updated = threading.Event()
+
+    def remote(binding, operation, payload):
+        if payload["metadata"]["ergora_revision"] == 1:
+            entered.put(payload["name"])
+            assert releases[payload["name"]].wait(15)
+        else:
+            updated.set()
+        return {"success": True}
+
+    monkeypatch.setattr(memory, "_job", remote)
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        try:
+            original = workers.submit(memory.sync, state, "alpha")
+            parked = entered.get(timeout=5)
+            peer = workers.submit(memory.sync, state, "alpha")
+            available = entered.get(timeout=5)
+            assert available != parked
+            memory.save(state, "alpha", "new revision", first["source"], available, 1)
+            retrying = threading.Event()
+            attempted = set()
+
+            def observe_lock(path, **options):
+                if path in attempted:
+                    retrying.set()
+                attempted.add(path)
+                return file_lock(path, **options)
+
+            monkeypatch.setattr(memory, "file_lock", observe_lock)
+            newest = workers.submit(memory.sync, state, "alpha")
+            assert retrying.wait(5), "The newest sync never encountered both busy targets"
+            releases[available].set()
+            assert updated.wait(5), "The available target is waiting for an unrelated request"
+        finally:
+            for release in releases.values():
+                release.set()
+        assert sum(task.result()["changes_acknowledged"] for task in (original, peer, newest)) == 2
+
+
+@pytest.mark.parametrize("first_operation", ["write", "delete"])
+def test_reme_orders_a_write_and_delete_and_rejects_the_stale_ack(reme_memory, monkeypatch, first_operation):
+    state, doc = reme_memory
+    if first_operation == "delete":
+        monkeypatch.setattr(memory, "_job", lambda *_: {"success": True})
+        memory.sync(state, "alpha")
+        memory.delete(state, "alpha", doc["id"], 1)
+    with _park_first_mirror_request(state, monkeypatch) as (workers, original, parked, completed):
+        assert parked[1] == first_operation
+        if first_operation == "write":
+            memory.delete(state, "alpha", doc["id"], 1)
+        else:
+            memory.save(state, "alpha", "renewed", doc["source"], doc["id"], 2)
+        contended = threading.Event()
+
+        def observe_lock(path, **options):
+            if path.name != "memory-alpha.lock" and not contended.is_set():
+                with pytest.raises(BlockingIOError), file_lock(path, blocking=False):
+                    pass
+                contended.set()
+            return file_lock(path, **options)
+
+        monkeypatch.setattr(memory, "file_lock", observe_lock)
+        revisions_at_send = []
+        send = memory._job
+
+        def observe_send(binding, operation, payload):
+            revisions_at_send.append(_mirror_revision(state, doc))
+            return send(binding, operation, payload)
+
+        monkeypatch.setattr(memory, "_job", observe_send)
+        peer = workers.submit(memory.sync, state, "alpha")
+        assert contended.wait(5), "The peer never reached the in-flight target"
+        assert completed.empty()
+
+    assert original.result()["changes_acknowledged"] == 0
+    assert peer.result()["changes_acknowledged"] == 1
+    assert completed.get_nowait() == parked
+    _, operation, payload = completed.get_nowait()
+    assert payload["path"] == parked[2]["path"] and completed.empty()
+    if first_operation == "write":
+        assert operation == "delete" and revisions_at_send == [0]
+        assert _mirror_revision(state, doc) is None
+    else:
+        assert operation == "write" and payload["content"] == "renewed" and revisions_at_send == [1]
+        assert _mirror_revision(state, doc) == 3
+
+
+@pytest.mark.parametrize("change", ["binding", "expiry"])
+def test_reme_ack_rechecks_binding_and_expiry_at_the_same_revision(reme_memory, monkeypatch, change):
+    state, doc = reme_memory
+    clock = {"now": "2030-04-01T02:00:00+00:00"}
+    monkeypatch.setattr(memory, "now", lambda: clock["now"])
+    doc = memory.save(state, "alpha", doc["text"], doc["source"], doc["id"], 1, expires_at="2030-04-01T02:30:00Z")
+    calls = []
+
+    def remote(binding, operation, payload):
+        calls.append((operation, binding.get("token_env")))
+        if len(calls) == 1:
+            if change == "binding":
+                projects.bind(state, "alpha", "memory", {**binding, "token_env": "ROTATED_REME_FIXTURE"}, 2)
+            else:
+                clock["now"] = doc["expires_at"]
+        return {"success": True}
+
+    monkeypatch.setattr(memory, "_job", remote)
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 0
+    assert _mirror_revision(state, doc) == 0
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 1
+    assert calls == [("write", None), ("write", "ROTATED_REME_FIXTURE") if change == "binding" else ("delete", None)]
+
+
+@pytest.mark.parametrize("active", [{"tool": "sqlite"}, {"tool": "reme", "endpoint": "https://a.invalid",
+                                                          "token_env": "CURRENT_REME_FIXTURE"}])
+def test_reme_recall_uses_the_selected_credential_snapshot(reme_memory, monkeypatch, active):
+    state, doc = reme_memory
+    calls = []
+
+    def remote(binding, operation, payload):
+        calls.append((operation, binding.get("token_env")))
+        if operation == "search":
+            return {"success": True, "metadata": {"results": [{"path": path} for path in payload["search_filter"]["paths"]]}}
+        return {"success": True}
+
+    monkeypatch.setattr(memory, "_job", remote)
+    memory.sync(state, "alpha")
+    selected = projects.bind(state, "alpha", "memory", {"tool": "reme", "endpoint": "https://a.invalid",
+                             "token_env": "ROTATED_REME_FIXTURE"}, 2)
+    projects.bind(state, "alpha", "memory", active, 3)
+    edit = memory.save(state, "alpha", "updated text", doc["source"], doc["id"], 1)
+    assert memory.search(state, "alpha", "updated", project=selected)["results"] == [edit]
+    memory.delete(state, "alpha", doc["id"], 2)
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 1
+    assert calls == [("write", None), ("write", "ROTATED_REME_FIXTURE"), ("search", "ROTATED_REME_FIXTURE"),
+                     ("delete", active.get("token_env", "ROTATED_REME_FIXTURE"))]
+
+
+def test_reme_retries_when_the_clock_reverses_during_an_expiry_delete(reme_memory, monkeypatch):
+    state, doc = reme_memory
+    before = "2030-04-01T02:00:00+00:00"
+    expiry = "2030-04-01T02:30:00+00:00"
+    clock = {"now": before}
+    monkeypatch.setattr(memory, "now", lambda: clock["now"])
+    doc = memory.save(state, "alpha", doc["text"], doc["source"], doc["id"], 1, expires_at=expiry)
+    files = {}
+
+    def remote(binding, operation, payload):
+        if operation == "delete":
+            del files[payload["path"]]
+            clock["now"] = before
+        else:
+            files[payload["path"]] = payload["content"]
+        return {"success": True}
+
+    monkeypatch.setattr(memory, "_job", remote)
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 1
+    clock["now"] = expiry
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 0 and not files
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 1
+    assert list(files.values()) == [doc["text"]]
+
+
+def test_reme_timeout_leaves_failed_rebuild_dirty_and_releases_locks(reme_memory, monkeypatch):
+    state, doc = reme_memory
+    monkeypatch.setattr(memory, "_job", lambda *_: {"success": True})
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 1
+
+    def timeout(*_):
+        raise TimeoutError("ReMe response timed out")
+
+    monkeypatch.setattr(memory, "_job", timeout)
+    with pytest.raises(TimeoutError, match="timed out"):
+        memory.sync(state, "alpha", rebuild=True)
+    assert _mirror_revision(state, doc) == 0
+    for path in (state.root / "locks").rglob("*.lock"):
+        with file_lock(path, blocking=False):
+            assert path.stat().st_size == 0
+    monkeypatch.setattr(memory, "_job", lambda *_: {"success": True})
+    assert memory.sync(state, "alpha")["changes_acknowledged"] == 1
+    assert _mirror_revision(state, doc) == doc["revision"]
+
+
 def test_reme_rejects_cleartext_project_and_saved_mirror(memories, monkeypatch):
     binding = {"tool": "reme", "endpoint": "http://reme.invalid", "token_env": "SAVED_REME_FIXTURE"}
     monkeypatch.setenv("SAVED_REME_FIXTURE", "saved-fixture-token")
@@ -173,6 +431,39 @@ _LAYER_URL_ERRORS = {
     "reviewer": "DeepSeek base_url requires HTTP",
     "tracker": "Tracker API requires HTTPS",
 }
+
+
+@pytest.mark.parametrize("api_url", [
+    "https://example.invalid/api?",
+    "https://example.invalid/api#",
+    "https://example.invalid:0/api",
+    "https://example.invalid|other/api",
+    "https://fixture-user:fixture-secret@example.invalid:bad/api",
+])
+def test_tracker_and_readonly_tool_reject_invalid_urls_without_exposing_credentials(api_url):
+    with pytest.raises(ValueError) as identity_error:
+        tracker_identity(_binding_with_url("tracker", api_url))
+    with pytest.raises(ValueError) as readonly_error:
+        build_readonly_binding("octo/repo", api_url=api_url, allow_custom_api_url=True)
+    for error in (identity_error, readonly_error):
+        assert api_url not in str(error.value)
+        assert "fixture-user" not in str(error.value) and "fixture-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("layer", ["tracker", "memory", "reviewer"])
+def test_binding_rejects_credentials_before_schema_diagnostics(layer):
+    api_url = "https://fixture-user:fixture-secret@ host.invalid/\x00"
+    with pytest.raises(ValueError) as refusal:
+        bindings.validate_binding(layer, _binding_with_url(layer, api_url))
+    assert "fixture-user" not in str(refusal.value) and "fixture-secret" not in str(refusal.value)
+    assert refusal.value.__cause__ is None
+
+
+def test_tracker_identity_retains_historical_api_spelling():
+    binding = {"tool": "gitlab", "project": "Team/Sub/Repo", "api_url": "HTTPS://Git.Example.Test.:0443/api/v4///"}
+    assert tracker_identity(binding) == {
+        "provider": "gitlab", "project": "Team/Sub/Repo", "api_url": "HTTPS://Git.Example.Test.:0443/api/v4",
+    }
 
 
 @pytest.mark.parametrize(

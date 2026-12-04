@@ -2,7 +2,7 @@
 
 [English](../../operations/autopilot.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-`ergora workflow autopilot` 支持通过 3–5 行 YAML、TOML 或 JSON 配置（或保存后的可复用配置档）一键启动工作流：在冻结清单与预算上限内**默认自动提出并自动独立审查**，允许在运行前或运行中对**任意 DAG 节点**插入 `human` 人工检查点，支持在 CLI、TUI 与 Web 控制台实时观测运行进度，支持将验收通过的提案安全交接给正式训练或开发准备链路，并提供中英双语持久化**模板监管者**对话入口。
+`ergora workflow autopilot` 支持通过 3–5 行 YAML、TOML 或 JSON 配置（或保存后的可复用配置档）一键启动工作流：在冻结清单与预算上限内**默认自动提出并自动独立审查**，允许在运行前或运行中为编译后的 Agent 叶节点或 `final_accept` 设置 `human` 人工检查点，支持在 CLI、TUI 与 Web 控制台实时观测运行进度，支持将验收通过的提案安全交接给正式训练或开发准备链路，并提供中英双语持久化**模板监管者**对话入口。
 
 ## 1. 快速上手：4 行配置
 
@@ -71,11 +71,11 @@ ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.j
   - `budget.inactivity_timeout_seconds` 默认为 `600` 秒，仅当后端在该窗口内持续无输出活动时触发取消，与独立叶调用的默认无输出超时语义一致。
   - `budget.leaf_timeout_seconds` 为可选的显式单叶硬上限，用于在你希望无论是否有持续输出都限制单叶总耗时时启用。
   - 上述两者始终受限于整图剩余的 `budget.wall_seconds` 预算。
-- 当独立审查节点返回需修改结论（如 `request-changes`、`needs-changes`）时，Autopilot 会在 `budget.max_rounds` 上限内自动携带审稿意见开启下一轮修订。
-- 审稿结论采用 fail-closed 原则：若审查节点未给出显式通过结论，即便配置了 `auto_accept: true`，Autopilot 也会停下等待人工验收。
+- 审查叶节点默认采用 `review_requirement: required`（必需）。只有必需审查者给出 `request-changes` 才会触发自动修订。若尚未达到 `budget.max_rounds`，Autopilot 将审查意见带入下一轮。
+- 启用 `auto_accept: true` 时，必须至少有一位 `required` 审查者，且每位必需审查者都须明确给出 `approve`。`advisory`（建议性）结论供操作者参考，不触发自动修订，也不阻止自动验收。交接时仍须核验冻结清单中每位审查者的回执，包括建议性审查者。
 - 所有叶节点完成后默认停在最终验收门禁 `final_accept`（`status: awaiting_acceptance`），生成结构化 `acceptance_report` 供操作者最终确认。
 
-如需在任意中间 DAG 节点（执行前 `before`、执行后 `after` 或前后 `both`）暂停等待人工决策，可在配置文件中使用 `human_gates` / `checkpoints`，或在启动时传入 `--human-gate`：
+如需在编译后的 Agent 叶节点（执行前 `before`、执行后 `after` 或前后 `both`）暂停等待人工决策，可在配置文件中使用 `human_gates` / `checkpoints`，或在启动时传入 `--human-gate`：
 
 ```yaml
 project: demo-opt
@@ -101,7 +101,7 @@ inputs:
     - docs/perf-notes.md
 ```
 
-节点目标支持完整路径（`root/design/synthesize`）、唯一后缀（`design/synthesize`）或 `final_accept`。
+启动时与运行中均可指定 Agent 叶节点的完整路径（`root/design/synthesize`）、唯一后缀（`design/synthesize`）或 `final_accept`。最终检查点在本轮结束后生效。`root/gather` 等结构性汇合节点不能作为检查点目标。
 
 示例沿用各叶定义中的后端、模型和推理强度。如果 Codex 叶需要自定义推理服务，请将 `routing.codex_config` 指向 Codex TOML 文件。该设置为 Codex 叶提供推理配置，后端选择和工具权限仍由工作流决定。在登记的工作区创建 `docs/perf-notes.md`，或将其替换为仓库内已有文件的相对路径。[Codex 推理设置](../definitions/workflows/leaf-calls.md#调用准备好的叶)
 
@@ -125,7 +125,7 @@ ergora workflow autopilot decide RUN_ID approve --decision-id DECISION_ID --note
 ergora workflow autopilot decide RUN_ID revise --decision-id DECISION_ID --note "补充 batch=8 方差数据"
 ergora workflow autopilot decide RUN_ID abort --note "切换工作负载"
 
-# 在运行中按原运行身份动态插入或移除任意节点的检查点
+# 在运行中按原运行身份动态插入或移除叶节点检查点
 ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode human --when before
 ergora workflow autopilot checkpoint RUN_ID design/synthesize --mode auto
 
@@ -162,8 +162,8 @@ ergora workflow autopilot chat --session sup-opt --profile opt-train -m "启动 
 本地 Web 控制台（`ergora ui web`，详见[本地 Web 控制台](console.md)）通过 `/api/autopilot/*` 暴露同一套 Autopilot 运行状态与监管者会话：
 
 - **配置档、运行列表与实时详情**：管理已保存配置档（`/api/autopilot/profiles`），按项目启动或浏览 Autopilot 运行记录（`GET` / `POST /api/autopilot/runs`），并查看节点进度、并行分支状态与叶节点回执（`GET /api/autopilot/runs/{run_id}`）。
-- **检查点审批卡片**：当运行暂停在中间节点或 `final_accept` 时，界面展示带精确 `decision_id` CAS 校验的待决策卡片，支持一键提交 `approve`、`revise` 与 `abort`（`POST /api/autopilot/runs/{run_id}/decide`）。
-- **运行中无阻塞控制**：继续推进待推进运行（`POST /api/autopilot/runs/{run_id}/advance`）、按原运行身份动态切换任意节点的 `human` / `auto` 检查点（`POST /api/autopilot/runs/{run_id}/checkpoint`），或在不阻塞运行中叶进程的情况下立即触发人工 `STOP`（`POST /api/autopilot/runs/{run_id}/stop`）。
+- **检查点审批卡片**：当运行暂停在叶节点检查点或 `final_accept` 时，界面展示带精确 `decision_id` CAS 校验的待决策卡片，支持一键提交 `approve`、`revise` 与 `abort`（`POST /api/autopilot/runs/{run_id}/decide`）。
+- **运行中无阻塞控制**：继续推进待推进运行（`POST /api/autopilot/runs/{run_id}/advance`）、按原运行身份动态切换叶节点或 `final_accept` 的 `human` / `auto` 检查点（`POST /api/autopilot/runs/{run_id}/checkpoint`），或在不阻塞运行中叶进程的情况下立即触发人工 `STOP`（`POST /api/autopilot/runs/{run_id}/stop`）。
 - **监管者对话面板**：直接在浏览器中与中英双语持久化监管者交互（`GET /api/autopilot/sessions`、`POST /api/autopilot/chat`），与 CLI 及 TUI 共享同一会话与运行状态。
 
 所有写入类 `/api/autopilot/*` 请求均沿用控制台同源校验与 `X-Ergora-Request: 1` 安全护栏。

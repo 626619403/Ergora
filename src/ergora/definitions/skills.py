@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from ergora.configuration.document_yaml import load_document_yaml
 from ergora.storage.assets import digest_tree
 from ergora.storage.state import State, file_lock, now
 
@@ -17,15 +18,10 @@ def metadata(directory: Path) -> dict:
 
 def parse_metadata(text: str) -> dict:
     """Read the same Agent Skills metadata before or after directory publication."""
-    import yaml
-
     text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     if not text.startswith("---\n") or "\n---\n" not in text[4:]:
         raise ValueError("SKILL.md requires YAML frontmatter")
-    try:
-        frontmatter = yaml.safe_load(text[4:].split("\n---\n", 1)[0])
-    except yaml.YAMLError as error:
-        raise ValueError("Invalid skill YAML frontmatter") from error
+    frontmatter = load_document_yaml(text[4:].split("\n---\n", 1)[0], "skill YAML frontmatter")
     if not isinstance(frontmatter, dict):
         raise ValueError("Skill frontmatter must be a mapping")
     name = frontmatter.get("name")

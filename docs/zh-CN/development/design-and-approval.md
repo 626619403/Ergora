@@ -91,7 +91,7 @@ decision ID 是本次所有者决策的稳定标识。重复同一 ID 仅读取�
 
 `requested` 仅表示 SDK 已确认信号或原历史存在对应事件；`approval_accepted: null` 与 `execution_success: null` 不代表批准被接受或六阶段成功。工作流仍按原授权规则检查所有者、有效期、撤销与精确计划，须用 `task status --run-id RUN_ID` 检查实际进度。CLI 变更仅在 requested 时返回 0；HTTP 成功响应同样必须检查状态字段。
 
-审批操作记录存于执行状态目录 `ergora/task-approvals/TASK_ID/DECISION_ID.{intent,attempt,result}.json`，原所有者回执存于 `approvals/owner-UUID.json`，须与原任务、创建和提交记录一起保留。意图准备保留项目修订并无阻塞获取原任务锁；网络阶段释放控制库写锁，仅持同任务锁。准备与网络阶段各有 1–60 秒预算，父进程各另加 5 秒，本地预检另计。超时后先读记录再决定是否恢复。
+审批操作记录存于执行状态目录 `ergora/task-approvals/TASK_ID/DECISION_ID.{intent,attempt,result}.json`，原所有者回执存于 `approvals/owner-UUID.json`，须与原任务、创建和提交记录一起保留。意图准备保留项目修订并无阻塞获取原任务锁；发送方在查询 Temporal 和发送信号时释放两把锁，在登记决策尝试和保存回执时分别获取任务锁。准备与网络阶段各有 1–60 秒预算，父进程各另加 5 秒，本地预检另计。超时后先读记录再决定是否恢复。
 
 API：`GET/POST .../tasks/TASK_ID/approvals/DECISION_ID`，POST 正文含 `revision`/`run_id`/`plan_sha256`/`confirm`/`timeout`；同路径 `/resume` 的 POST 使用 `revision`/`intent_sha256`/`confirm`/`timeout`。`confirm` 必须为 true；写请求保留同源保护与 `X-Ergora-Request: 1`。旧参考入口创建/启动的任务继续由原 CLI 管理，本入口不接管旧运行。
 

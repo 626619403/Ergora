@@ -8,6 +8,7 @@ import sys
 from ergora.development.inputs import execution_input
 from ergora.development.runtime.creation import _Creation, bounded_native_readers
 from ergora.development.runtime.status import VerifiedSpecClient
+from ergora.native.history import DispatchJournal, DispatchRecorded
 from ergora.storage.state import file_lock
 
 _MEMO_KEY = 'ergora.submission_sha256'
@@ -24,6 +25,17 @@ class _Submission:
         self.attempt_path = self.creation.path(prefix + '.attempt.json')
         self.result_path = self.creation.path(prefix + '.result.json')
         self.rejection_path = self.creation.path(prefix + '.rejection.json')
+        self.journal = DispatchJournal(self.creation.lock_path, self.load, self.status)
+
+    def ingress_claim(self) -> dict:
+        return {'tracker': self.spec['request']['tracker'], 'owner': 'local-cli',
+                'task_id': self.creation.task_id, 'spec_sha256': self.sha(self.spec)}
+
+    def require_run(self, operation: dict) -> None:
+        start = self.load()
+        if (start is None or self.sha(start) != operation['submission_sha256']
+                or self.status(start)['run_id'] != operation['run_id']):
+            raise ValueError('Operation no longer matches the original submitted Run')
 
     def prepare(self, *, submitting: bool = False) -> None:
         record = self.creation.published()
@@ -122,11 +134,29 @@ class _Submission:
         with bounded_native_readers(self.creation):
             return await self._dispatch(intent)
 
+    async def reserve_start(self, runtime, intent, frozen):
+        from dev_platform.runtime import RuntimeNotFound
+
+        try:
+            _, description = await runtime.lookup(frozen)
+        except RuntimeNotFound:
+            pass
+        except ValueError:
+            self.journal.start_rejection(intent, self.rejection_path, self.rejection(intent, 'lookup_rejected', None))
+            raise
+        else:
+            self.journal.start_rejection(intent, self.rejection_path, self.rejection(intent, 'preexisting_run', description.run_id))
+            raise ValueError('Workflow already exists without this submission attempt; reconcile its owner')
+        with self.journal.locked(intent) as current:
+            self.journal.require_prepared(current)
+            self.input.require_dispatch()
+            self.journal.write(self.attempt_path, self.attempt(intent))
+
     async def _dispatch(self, intent: dict) -> dict:
         from agent_platform.cli import start_task
         from agent_platform.core import task_spec
         from agent_platform.doctor import report
-        from dev_platform.runtime import DevelopmentTransport, RuntimeNotFound
+        from dev_platform.runtime import DevelopmentTransport
         from temporalio.exceptions import WorkflowAlreadyStartedError
 
         task_id = self.creation.task_id
@@ -142,30 +172,22 @@ class _Submission:
 
         async def checkpointed_start(client, queue, frozen):
             runtime = DevelopmentTransport(VerifiedSpecClient(client, self.input.document), queue)
-            try:
-                _, description = await runtime.lookup(frozen)
-            except RuntimeNotFound:
-                pass
-            except ValueError:
-                self.core.write(self.rejection_path, self.rejection(intent, 'lookup_rejected', None))
-                raise
-            else:
-                self.core.write(self.rejection_path, self.rejection(intent, 'preexisting_run', description.run_id))
-                raise ValueError('Workflow already exists without this submission attempt; reconcile its owner')
-            self.input.require_dispatch()
-            self.core.write(self.attempt_path, self.attempt(intent))
+            await self.reserve_start(runtime, intent, frozen)
             self.input.require_dispatch()
             try:
                 return await runtime.start_once(frozen, memo={_MEMO_KEY: self.sha(intent)})
             except WorkflowAlreadyStartedError as error:
-                self.core.write(self.rejection_path, self.rejection(intent, 'start_conflict', error.run_id))
+                self.journal.start_rejection(intent, self.rejection_path, self.rejection(intent, 'start_conflict', error.run_id))
                 raise ValueError('Workflow was already started during submission; reconcile its owner') from error
 
-        observed = await start_task(task_id, spec, readiness=selected_report, start=checkpointed_start)
+        try:
+            with self.journal.prefer_receipt(intent):
+                observed = await start_task(task_id, spec, readiness=selected_report, start=checkpointed_start)
+        except DispatchRecorded as peer:
+            return peer.status
         if observed['workflow_id'] != intent['workflow_id']:
             raise ValueError('Native start returned a different workflow; reconcile the original ID')
-        self.core.write(self.result_path, self.receipt(intent, observed['run_id']))
-        return self.status(intent)
+        return self.journal.start_receipt(intent, self.result_path, self.receipt(intent, observed['run_id']))
 
     async def lookup_run(self, intent: dict, run_id: str | None = None):
         """Return the verified original run and its actual SDK payload converter."""
@@ -194,14 +216,33 @@ class _Submission:
         from temporalio.service import RPCError
 
         try:
-            _, description, _ = await self.lookup_run(intent)
+            with self.journal.prefer_receipt(intent):
+                _, description, _ = await self.lookup_run(intent)
+        except DispatchRecorded as peer:
+            return peer.status
         except RuntimeNotFound:
-            return {**self.status(intent), 'reconciliation': 'not_found',
+            with self.journal.locked(intent) as current:
+                if current['status'] != 'unknown':
+                    return current
+            return {**current, 'reconciliation': 'not_found',
                     'instruction': 'Dispatch remains uncertain; do not resubmit or change the task ID to bypass it'}
         except RPCError as error:
             raise ValueError(f'Original workflow lookup RPC failed: {error.status.name}; submission remains unknown') from error
-        self.core.write(self.result_path, self.receipt(intent, description.run_id))
-        return self.status(intent)
+        return self.journal.start_receipt(intent, self.result_path, self.receipt(intent, description.run_id))
+
+    def prepare_intent(self, intent: dict | None) -> dict:
+        if self.payload['creation_sha256'] != self.expected['creation_sha256']:
+            raise ValueError('Creation intent digest changed; inspect creation before starting')
+        if intent is not None:
+            return {'created': False, 'submission': self.status(intent)}
+        for path in (self.creation.target / 'cli-ingress.json',
+                     self.input.request_root(self.creation.path('requests')) / self.creation.task_id,
+                     self.creation.path('receipts/' + self.creation.task_id)):
+            if path.exists():
+                raise ValueError('Native admission or stage records already exist; legacy runs cannot be adopted')
+        intent = self.expected
+        self.journal.write(self.intent_path, intent)
+        return {'created': True, 'submission': self.status(intent)}
 
     async def run(self) -> dict:
         with bounded_native_readers(self.creation):
@@ -218,18 +259,7 @@ class _Submission:
             self.prepare(submitting=True)
             intent = self.load()
             if operation == 'prepare':
-                if self.payload['creation_sha256'] != self.expected['creation_sha256']:
-                    raise ValueError('Creation intent digest changed; inspect creation before starting')
-                if intent is not None:
-                    return {'created': False, 'submission': self.status(intent)}
-                for path in (self.creation.target / 'cli-ingress.json',
-                             self.input.request_root(self.creation.path('requests')) / self.creation.task_id,
-                             self.creation.path('receipts/' + self.creation.task_id)):
-                    if path.exists():
-                        raise ValueError('Native admission or stage records already exist; legacy runs cannot be adopted')
-                intent = self.expected
-                self.core.write(self.intent_path, intent)
-                return {'created': True, 'submission': self.status(intent)}
+                return self.prepare_intent(intent)
             if intent is None or self.payload['intent_sha256'] != self.sha(intent):
                 raise ValueError('Resume requires the exact original submission intent digest')
             status = self.status(intent)
@@ -239,10 +269,10 @@ class _Submission:
                 raise ValueError('Unsupported task submission operation')
             if status['status'] in ('submitted', 'rejected'):
                 return status
-            if status['attempt_saved']:
-                return await self.reconcile(intent) if operation == 'resume' else status
-            self.input.require_dispatch()
-            return await self.dispatch(intent)
+        if status['attempt_saved']:
+            return await self.reconcile(intent) if operation == 'resume' else status
+        self.input.require_dispatch()
+        return await self.dispatch(intent)
 
 
 def main() -> None:

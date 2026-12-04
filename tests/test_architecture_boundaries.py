@@ -71,7 +71,7 @@ def test_control_plane_import_graph_is_acyclic(local_dependencies):
     ("ergora.training.materials", {"ergora.storage.assets"}),
     ("ergora.definitions.graph_contracts", set()),
     ("ergora.development.route_errors", {"ergora.definitions.graph_contracts"}),
-    ("ergora.development.dags", {"ergora.definitions.graph_contracts", "ergora.development.route_errors"}), ("ergora.issues.identity", set()),
+    ("ergora.development.dags", {"ergora.definitions.graph_contracts", "ergora.development.route_errors"}), ("ergora.issues.identity", {"ergora.storage.urls"}),
     ("ergora.runtime.action_observations", set()),
     ("ergora.runtime.budget_clock", set()),
     ("ergora.development.budget", {

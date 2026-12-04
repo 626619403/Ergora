@@ -41,9 +41,9 @@ def _init_project(tmp_path: Path, project_id: str = "demo") -> tuple[State, Path
 def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
     for role in components.ROLE_CAPABILITIES:
         assert "antigravity-cli" in components.CHOICES[role], role
-    assert agent_backends.supported_modes("antigravity-cli") == ("native", "text-only", "readonly-tools")
+    assert agent_backends.supported_modes("antigravity-cli") == ("native", "text-only", "readonly-tools", "task-mcp")
     assert agent_backends.supports_mode("antigravity-cli", "text-only") is True
-    assert agent_backends.supports_mode("antigravity-cli", "task-mcp") is False
+    assert agent_backends.supports_mode("antigravity-cli", "task-mcp") is True
 
     adapter = agent_backends.for_binding({"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "high"})
     policy = adapter.composition_policy("text-only")
@@ -53,8 +53,10 @@ def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
     assert policy["capabilities"]["backend_sandbox"]["status"] == "advisory"
     assert policy["capabilities"]["backend_sandbox"]["requested"] == "native-sandbox"
     assert "no pre-execution tool-disable flag" in policy["model_tools"]
-    with pytest.raises(ValueError, match="no composition capability contract"):
-        adapter.composition_policy("task-mcp")
+    scoped = adapter.composition_policy("task-mcp")
+    assert scoped["capabilities"]["workspace_read"]["status"] == "unsupported"
+    assert scoped["native_companion_tools"] == ["finish"]
+    assert all(name in scoped["model_tools"] for name in ("manage_task", "list_resources", "read_resource"))
     with pytest.raises(ValueError, match="Unknown agent backend"):
         agent_backends.supported_modes("nonexistent-tool")
     for bad_model in ("--dangerously-skip-permissions", "-x", " gemini-2.5-pro", "gemini\n--sandbox"):
@@ -63,7 +65,7 @@ def test_antigravity_supports_all_specialist_roles_and_text_only_composition():
 
     catalog_view = tools.catalog()
     agy_entry = next(item for item in catalog_view["reviewer"] if item["tool"] == "antigravity-cli")
-    assert agy_entry["invocation_modes"] == ["native", "text-only", "readonly-tools"]
+    assert agy_entry["invocation_modes"] == list(agent_backends.supported_modes("antigravity-cli"))
     assert agy_entry["configuration"]["properties"]["effort"]["enum"] == ["low", "medium", "high", "xhigh", "max"]
     agents.validate_binding("inspector", {"tool": "antigravity-cli", "effort": "max"})
     with pytest.raises(ValueError):
@@ -1844,3 +1846,22 @@ def test_single_source_antigravity_fixed_tier_validation_for_bindings_and_autopi
     assert ("gemini-4-neon-xhigh", "xhigh") in observed_calls
     assert ("gemini-4-neon-high", "high") in observed_calls
     assert ("gemini-4-carbon-high", "high") in observed_calls
+
+
+def test_prepared_leaf_minimum_reports_binding_effort_and_leaf_context(tmp_path):
+    from fixtures.review_support import make_restricted_composition_prepared
+
+    binding = {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "max"}
+    state, _, prepared = make_restricted_composition_prepared(tmp_path)(
+        binding=binding, minimum={"model": binding["model"], "reasoning_effort": "max"},
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"root/review.*role=reviewer.*got 'high' on codex:gpt-6.2-sol.*reasoning_effort at least max",
+    ):
+        agent_runs.check_input(state, "demo", prepared, effort="high")
+    with pytest.raises(
+        ValueError,
+        match=r"got codex:gpt-6.1-sol.*requires explicit Codex model gpt-6.2-sol.*reasoning_effort at least max",
+    ):
+        agent_runs.check_input(state, "demo", prepared, model="gpt-6.1-sol")
