@@ -8,7 +8,6 @@ from temporalio import activity
 
 from ergora.agents import runs
 from ergora.agents.recipient_gate import (
-    TRAINING_PENDING_UNAVAILABLE,
     RecipientBlocked,
     RecipientGate,
     assignment_claim,
@@ -16,6 +15,7 @@ from ergora.agents.recipient_gate import (
     assignment_wait,
     attempt_record,
     check_wake_commands,
+    require_supported_recipient,
     stopped_receipt,
     verify_wake_intent,
 )
@@ -28,8 +28,6 @@ from ergora.graph.receipt_fields import (
     recipient_delivery_attempts,
     recipient_task,
     require_check_project,
-    training_assignment_task,
-    training_readback_task,
 )
 from ergora.runtime import budget_clock
 from ergora.storage.assets import canonical_sha256 as identity
@@ -73,13 +71,11 @@ class CodexRecipient:
     def _claim(self, state, result, attempt, name, independent, declaration):
         files, opening, start = self.files, self.opening, self.start
         gate = RecipientGate(files, opening, start, result, attempt, sealing=True)
-        training = training_assignment_task(opening) if independent else None
         with ExitStack() as held:
             if independent:
                 attempt['slot_release'] = self._first_slot(state, gate, held)
             while True:
-                admission = gate.admission() if training is None else gate.training_pending_admission(state)
-                with admission as pending:
+                with gate.admission():
                     if files._read(name) is not None:
                         return None, False
                     if independent and files._read('recipient-attempt') is not None:
@@ -94,8 +90,6 @@ class CodexRecipient:
                             except ValueError as error:
                                 authority_error = error
                                 break
-                        if training is not None and not pending:
-                            raise RecipientBlocked(TRAINING_PENDING_UNAVAILABLE)
                         files.write(name, attempt, before_publish=gate.require_open)
                         return gate, False
                 time.sleep(min(.15, max(0.0, gate.remaining())))
@@ -111,6 +105,7 @@ class CodexRecipient:
         independent = assigned is not None and intent.get('task_id') == assigned['task_id']
         if independent:
             task = assigned
+        require_supported_recipient(opening)
         verify_wake_intent(files, opening, start, run_id, task, intent)
         current, current_start, result = files.load()
         if current != opening or current_start != start:
@@ -180,26 +175,21 @@ class CodexRecipient:
         assigned = assignment_task(opening)
         independent = assigned is not None and intent.get('task_id') == assigned['task_id']
         update_wake = intent['source'].get('kind') in CHECK_WAKE_SOURCES
-        training = training_readback_task(task)
-        fixed_recovery = not training and 'recovery_activity_id' in intent['source']
+        require_supported_recipient(opening)
+        fixed_recovery = 'recovery_activity_id' in intent['source']
         if independent:
-            training = training_assignment_task(opening) is not None
-            commands = () if training else (assignment_wait(self.files, opening, self.start, self.run_id),)
+            commands = (assignment_wait(self.files, opening, self.start, self.run_id),)
             wake = await self.read_wake_history(commands, independent=True)
             if wake is None or wake.get('intent') != intent:
-                if training:
-                    raise ValueError('Campaign independent task lacks its verified original training wait and schedule')
                 raise ValueError('Campaign independent task lacks its verified original waiting Update and schedule')
-        elif update_wake or training or fixed_recovery:
+        elif update_wake or fixed_recovery:
             if update_wake:
                 commands = check_wake_commands(self.files, opening, self.start, self.run_id, task)
-            elif fixed_recovery:
+            else:
                 waiting = self.files.load_check(opening, self.start, self.run_id, task, waiting=True)
                 if waiting is None:
                     raise ValueError('Campaign fixed-check recovery delivery lacks its protected waiting attempt')
                 commands = (waiting,)
-            else:
-                commands = ()
             wake = await self.read_wake_history(commands)
             if wake is None or wake['intent'] != intent:
                 raise ValueError('Campaign check delivery lacks its verified original Update and schedule' if update_wake

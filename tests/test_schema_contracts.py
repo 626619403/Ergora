@@ -10,7 +10,6 @@ from referencing import Registry, Resource
 
 import ergora.configuration.bindings as bindings
 import ergora.configuration.projects as projects
-import ergora.experiments.search_space as training_search
 import ergora.improvement.evaluation as evaluation
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
@@ -103,15 +102,6 @@ def test_strict_validator_preserves_other_dialects_and_stock_lookup():
     schema = {"properties": {"value": {"$schema": Draft7Validator.META_SCHEMA["$id"], "type": "integer"}}}
     assert contracts.StrictValidator(schema).is_valid({"value": 1.0})
     assert validators.validator_for({"$schema": _DRAFT_2020_12}) is Draft202012Validator
-
-
-def test_training_search_rejects_final_newline_in_explicit_2020_12_subschema(search_request):
-    config = search_request["configuration"]
-    config["schema"]["properties"]["precision"] = {"$schema": _DRAFT_2020_12, "pattern": "^float32$"}
-    training_search._request(search_request)
-    config["template"]["precision"] = "float32\n"
-    with pytest.raises(ValueError, match=r"Complete candidate configuration at /precision: .* does not match"):
-        training_search._request(search_request)
 
 
 def test_pattern_properties_uses_ecma_end_anchor():

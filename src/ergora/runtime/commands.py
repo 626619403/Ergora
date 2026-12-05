@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import sysconfig
 from pathlib import Path
 
@@ -21,15 +20,3 @@ def registered_command(installation: Path, *, module: str, entrypoint: str = 'ma
                       f' sys.path.append({sysconfig.get_path("purelib")!r})\n')
     bootstrap += f'from ergora.{module} import {entrypoint};{entrypoint}({arguments})'
     return [str(installation / '.venv/bin/python'), '-P', '-c', bootstrap]
-
-
-def worker_command(installation: Path, *, module: str, entrypoint: str = 'main') -> list[str]:
-    """Run versioned workers with the selected native SDK and this package's code."""
-    return registered_command(installation, module=module, entrypoint=entrypoint, argument=str(installation))
-
-
-def training_budget_worker_command(installation: Path) -> list[str]:
-    """Budget readers use this application's dependencies and optional Temporal SDK."""
-    bootstrap = (f'import sys;sys.path.insert(0,{str(IMPORT_ROOT)!r});'
-                 f'from ergora.experiments.worker import main;main({str(installation)!r})')
-    return [sys.executable, '-P', '-c', bootstrap]

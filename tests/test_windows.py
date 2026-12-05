@@ -21,7 +21,6 @@ import ergora.improvement.evaluation as evaluation
 import ergora.improvement.kernel as kernel
 import ergora.operations.tools as tools
 import ergora.storage.assets as assets
-import ergora.storage.assets as native_files
 from ergora.autopilot import _store
 from ergora.storage.state import State
 
@@ -44,7 +43,6 @@ def windows_file_api(monkeypatch):
     monkeypatch.setattr(os, 'O_BINARY', 0x8000, raising=False)
     platform = SimpleNamespace(platform='win32')
     monkeypatch.setattr(assets, 'sys', platform)
-    monkeypatch.setattr(native_files, 'sys', platform)
     return api, convert
 
 
@@ -154,12 +152,10 @@ def test_windows_bounded_read_transfers_handle_to_crt(tmp_path, monkeypatch, win
         return fd
 
     convert.side_effect = open_file
-    if contract:
-        assert native_files is assets
 
     def read():
         if contract:
-            return native_files.read_windows_contract(path, limit)
+            return assets.read_windows_contract(path, limit)
         return assets.read_regular_bytes(path, max_bytes=limit)
 
     if limit < len(raw):

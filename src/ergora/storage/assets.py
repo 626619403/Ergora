@@ -593,9 +593,3 @@ def publish_directory(staged: Path, destination: Path) -> None:
     else:
         raise ValueError("Atomic directory publication is supported on Linux and Windows")
     fsync_directory(destination.parent)
-
-
-def cycle_analysis_path(control_home: Path, authorization_sha256: str, ordinal: int, phase: str = 'screen') -> Path:
-    """The single opportunity is independent of a caller's proposed packet/run ID."""
-    key = {'authorization_sha256': authorization_sha256, 'ordinal': ordinal, 'phase': phase}
-    return Path(control_home) / 'runs' / ('.cycle-analysis-' + canonical_sha256(key))

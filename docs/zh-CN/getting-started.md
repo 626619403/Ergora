@@ -2,7 +2,7 @@
 
 [English](../getting-started.md) · 简体中文 · [文档](../README.zh-CN.md)
 
-使用随包的 `training-flow-map` 工作流分析一份合成训练源码。安装预设、预览工作流和校验输入均可离线进行。运行叶节点还需要已完成认证的 [Codex CLI](agents/configuration.md)。
+使用随包的 `training-flow-map` 工作流分析一份合成训练源码。安装预设、预览工作流和校验输入均可离线进行。运行叶节点还需要已完成认证的 [Codex CLI](agents/configuration.md#安装与认证-agent-cli)。
 
 ## 1. 安装当前源码
 
@@ -43,7 +43,6 @@ mkdir -p "$WORK_DIR/demo-repo"
 
 cat > "$WORK_DIR/demo-repo/train.py" <<'EOF'
 """Synthetic training loop placeholder."""
-
 
 def run_step(batch_size: int = 8) -> float:
     return 1.0 / max(batch_size, 1)
@@ -159,7 +158,7 @@ ergora run graph leaf demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
 
 打开原运行记录。检查 `run.status` 为 `succeeded`，且 `input.available`、`result.available` 和 `prompt.input_compared` 均为 true。在 `result.document.artifacts.response` 中核对 `training-flow-map` 结果的 `source_sha256` 和 `baseline_sha256` 与任务输入一致，并审阅流图与证据缺口。若调用失败并返回运行 ID，请读取该原运行记录。
 
-后续可参阅[实验指南](training/overview.md)或[候选检查](development/run-and-recover.md)。
+使用已保存的流图[准备专家提案](training/proposals.md)，或[审查候选](development/run-and-recover.md)。
 
 ## 3. 核心功能：任务输入、运行角色、状态与证据
 
@@ -169,11 +168,11 @@ ergora run graph leaf demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
 
 `$WORK_DIR/task.json` 提供源码正文、提交 SHA 与基线摘要。`$WORK_DIR/grant.json` 固定工作区与定义的只读权限，以及深度、实例、并发与材料字节上限。`text-only` 将冻结材料放入 prompt，关闭项目文件、shell 与网络工具。后端仍连接其模型提供方，宿主进程仍保留操作系统权限。
 
-修改真实训练合同前，请参阅[准确准备训练实验](training/prepare-experiments.md)与[继承资源、权限和静态预算](definitions/workflows/permissions.md)。
+调度前检查展开后的权限。[继承资源、权限与静态预算](definitions/workflows/permissions.md)
 
 ### 3.2 运行角色与权限边界
 
-单叶流图由 `ergora-training-flow-analyst@1.1.2` 生成。需要部署更多专家时，`training-optimization-specialists` 提供运行时探针、四个并行领域、综合与独立测量审查。详见[优化专家与提案](training/specialists.md)。正式训练使用另行登记的原运行器与精确证据批准。
+流图叶节点分析输入源码。如需运行时探查、四个并行领域专家、方案综合和独立测量审查，请使用[优化专家](training/specialists.md)。
 
 ### 3.3 状态与可核验的证据回执
 
@@ -188,8 +187,6 @@ preview_sha256
 ```
 
 若运行成功，请核对原结果中的源码及基线摘要。
-
-真实多轮归档与批准命令见[读取训练证据并批准精确结果](training/evidence-and-approval.md)。
 
 ## 4. 保护真实运行的核心特性
 
@@ -221,10 +218,8 @@ ergora ui web
 Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授予批准。
 
 1. **提案**：`ergora-training-specialist-proposal@1.0.4` 在只读权限下给出优化建议（`training-flow-map`、实验方案与测量审查）。
-2. **执行**：已登记的可信运行器按单份批准后的实验 manifest 执行。
-3. **采用**：操作员审阅归档证据包，并按精确 `evidence_sha256` 决定采用或拒绝。
-
-失败尝试会保留在 `negative-results.jsonl` 与本地归档中，防止后续轮次重复已被否决的方案。
+2. **执行**需要为选定的作业请求显式授权。
+3. **采用**需要项目负责人核对该候选的实测结果与正确性检查。
 
 ## 5. 系统结构：组合、训练与恢复
 
@@ -238,25 +233,16 @@ Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授
 
 参阅[组合与冻结工作流](definitions/workflows/compose.md)及[工作流数据与执行合同](definitions/workflows/contracts.md)。
 
-### 5.2 实验提交与有界轮次
+### 5.2 在有界轮次中测量提案
 
-将 `demo-opt` 从参考性 `training-flow-map` 推进到真实硬件，需要按四个显式阶段依次完成。
-
-1. 预览并初始化版本化基线（`baseline.json` -> `baseline_sha256`）。
-2. 预览并登记可信运行器（`runner-template.example.json` -> `runner_sha256`）。
-3. 基于上述摘要准备精确实验 manifest。
-4. 显式提交已准备实验（`ergora run experiment start`），再启动受管执行（`ergora run experiment execute`），或授权带固定预算上限与停止观测的有限控制器。
-
-比较基线与候选前，请阅读[配对测量指南](training/overview.md)。实际采纳绑定确切的证据摘要。
-
-显式确认参阅[实验执行](training/execution.md)，有限选择参阅[有界轮次](training/controllers.md)。
+选择基准命令以及用于相同负载的候选和基线。设置轮数上限和截止时间，授权工具，读取原作业回执后再比较配对样本。[有界轮次](training/controllers.md) · [基准作业](operations/autopilot.md)
 
 ### 5.3 原身份恢复与离线备份
 
-真实运行可能失败、超时或断网。`$ERGORA_HOME` 保存控制元数据、定义、运行槽位（`runs/`）以及原始任务、运行、意图与实验 ID；外部执行 `STATE` 目录保存执行账本、工作区与 Temporal 数据库。
+控制目录保留定义、原始运行标识与回执。备份时同时保留外部执行状态和业务仓库。
 
 - **中断恢复**：使用原记录 ID 或 `intent_sha256` 恢复，而不是另起重复运行。
-- **未成功运行与实验**：先用 `ergora run graph leaf` 核查保存的叶运行记录，并通过只读归档读取器检查未成功的训练归档，再决定是否调整代码或预算。
+- **失败的叶节点**保留其输入和可用结果。使用 `ergora run graph leaf PROJECT RUN_ID` 读取原始运行。
 - **离线备份**：先停止所有写入方，再运行 `ergora ops state backup "$BACKUP/control" --offline` 与 `ergora ops state verify-backup "$BACKUP/control"` 备份 `$ERGORA_HOME`。完整任务恢复还需在同一离线窗口归档外部执行 `STATE`、Temporal 数据库与业务 Git 仓库。
 
 ```mermaid
@@ -273,7 +259,7 @@ flowchart LR
 
   State -->|"显式确认与精确摘要"| Run
   Repo -->|"固定提交与工作负载"| Run
-  Run -->|"证据包与保留归档"| Audit["只读门禁与归档读取器"]
+  Run -->|"作业句柄与观测"| Audit["检查配对样本和正确性"]
   Audit -->|"原身份对账与离线备份"| State
 ```
 
@@ -288,7 +274,7 @@ flowchart LR
 | 准备离线 wheel 或在原生 Windows 上运行 | [Linux/WSL2 安装](install/linux.md) · [Windows 安装](install/windows.md) |
 | 认证 Codex、Claude Code 或 DeepSeek Harness 后端 | [配置并认证 Agent](agents/configuration.md) · [单叶调用手册](definitions/workflows/leaf-calls.md) |
 | 登记真实仓库与可信检查 | [登记项目](projects/registration.md) |
-| 准备或运行登记实验 | [训练概览](training/overview.md) · [准备实验](training/prepare-experiments.md) |
+| 测量专家提案 | [专家选择](training/specialists.md) · [有界轮次](training/controllers.md) |
 | 采集 PR/MR 审查证据或执行复盘改进 | [审查材料](review/materials.md) · [改进工作流](improvement/workflow.md) |
 
 <details>

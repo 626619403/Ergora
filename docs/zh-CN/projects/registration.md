@@ -6,7 +6,7 @@
 
 ## 统一登记
 
-先满足[准备正式参考运行时](../install/linux.md#准备训练安装目录)的前置条件，再完成模型认证、平台设置与可信执行边界配置。登记仅校验定义与安装身份，不安装服务、不调用模型也不运行检查。仓库必须已有提交；三个执行目录必须为业务仓库之外的绝对路径，可使用持久用户目录。Windows 支持登记与检查配置，完整六阶段执行仍需 Linux/WSL2。
+安装[控制平面](../install/linux.md)，配置模型认证并选择可信检查。登记已有提交的 Git 仓库，提供仓库之外三个执行目录的绝对路径。登记时校验定义并记录项目修订。
 
 将以下内容保存为 `project.json` 并替换为真实绝对路径。检查采用 argv 数组并在可信检查进程中执行，`{repo}` 展开为任务 checkout 目录。下例仅适用于小型 Python 项目，实际使用请配置项目自身的行为、架构与知识检查：
 
@@ -45,7 +45,7 @@ ergora project registration my-project
 
 新项目使用 revision `0`；升级已有轻量项目时传入 `project show` 返回的当前修订。已有项目须保留同一 Git 根目录，未指定的工具绑定保持不变。可选 `bindings` 与 `project bind` 格式相同，缺少正式角色能力或 `stage-json` 协议会被拒绝。可选 `base_sha` 固定已有提交，省略时采用 HEAD。未知字段/版本会被拒绝，项目定义不保存 API 密钥。
 
-`large-change` 另需 `integration`、`compatibility` 与 `migration-rollback` 检查，`scope` 与 `baseline-regression` 由执行器提供。可同时登记多个模板，检查集合须满足全部开发模板。`training-optimization` 登记三种训练角色与执行位置；runner、工作负载、基线与实验另按[Agent 后端指南](../agents/backends.md)与[训练概览](../training/overview.md)配置，登记不表示训练已初始化或验收。
+使用 `large-change` 时需要提供 `integration`、`compatibility` 和 `migration-rollback`。执行器提供 `scope` 与 `baseline-regression`。同时选择多个模板时，须配置各开发模板要求的检查。
 
 配置目录下会生成：
 
@@ -87,7 +87,7 @@ ergora project resume-registration my-project --revision CURRENT_REVISION
 
 ## 读取已登记配置
 
-通过 `ergora project show PROJECT` 查看当前登记，通过 `ergora project config PROJECT` 查看生效绑定。实验与候选检查须使用已记录的项目修订和原操作身份。[候选检查](../development/run-and-recover.md)
+使用 `ergora project show PROJECT` 查看登记，使用 `ergora project config PROJECT` 查看有效绑定。[候选检查](../development/run-and-recover.md)使用记录的项目修订和原操作标识。
 
 ## 显式导入已有登记
 

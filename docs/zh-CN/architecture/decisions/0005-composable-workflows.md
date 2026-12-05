@@ -2,7 +2,7 @@
 
 [English](../../../architecture/decisions/0005-composable-workflows.md) · 简体中文 · [文档索引](../../../README.zh-CN.md)
 
-日期：2026-11-08。本 ADR 记录嵌套工作流决策，作为 [ADR 0004](0004-agent-composition.md) 的补充；当前配置、继承与权限契约参见[工作流契约指南](../../definitions/workflows/contracts.md)。
+日期：2026-11-08。本 ADR 记录嵌套工作流决策，作为 [ADR 0004](0004-agent-composition.md) 的补充；当前配置、继承与权限契约参见[工作流契约指南](../../definitions/workflows/contracts.md#定义与数据流)。
 
 ## 需求与当时缺口
 

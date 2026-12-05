@@ -115,11 +115,9 @@ ergora run agent run my-project reviewer --prompt review-request.md --timeout 30
 ergora run agent runs my-project
 ```
 
-`agent run` 会调用已认证模型并可能产生费用；初次排查仅使用配置页面与 `doctor` 即可。成功调用只证明进程与所需输出结构通过，不构成正式工作流的候选验收。页面操作见[本地控制台使用指南](../operations/console.md)，训练边界见[训练概览](../training/overview.md)。
+成功的 `agent run` 表明所选后端完成了一次已认证的模型调用。在[本地控制台](../operations/console.md)查看原结果，再单独评价候选。
 
 Windows 上命令与资料抓取使用 Job Object 管理生命周期：超时、取消或控制器关闭会终止其本地子进程，但不会限制该用户的文件/网络访问，也不为每个 Agent 提供安全沙箱；远端 API 请求与外部算力取消仍由对应服务负责。请以普通用户身份运行可信项目；前台 CLI 任务用 Ctrl+C 取消，资料观察也可在页面请求取消并核对终态。
-
-本地 `training submission` / `training cancellation` 可在原生 Windows 读取已保存操作记录且无需 Temporal SDK。`training baseline-preview` 可预览完整基线，实际 `init-baseline` 使用原 fcntl 锁且需 Linux/WSL2（两者均不需 SDK 或服务，见[实验准备](../training/prepare-experiments.md)）。`training runner-preview` / `register-runner` 沿用原登记器且需 Linux/WSL2 与 `ergora[temporal]`（无需服务）；`training experiment-preview` / `prepare` / `resume-prepare` 同样需 Linux/WSL2 与 `ergora[temporal]`；`training preparation` 虽不需 SDK 但当前入口仍限定 Linux/WSL2。实际 `training start` / `resume-start` / `cancel` / `resume-cancel` 以及 `stop-status` 的原执行器观察均在 Linux/WSL2 运行，不由 Windows Job Object 管理远端或训练作业，步骤与结果语义见[训练执行与恢复](../training/execution.md)。
 
 ## 离线接收与核验交接包
 
@@ -129,11 +127,11 @@ Windows 上命令与资料抓取使用 Job Object 管理生命周期：超时、
 ergora run handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 ```
 
-基础安装即可离线核包，无需启动控制台、Temporal 或模型，也不解压或执行材料。`verified` 仅证明包字节符合声明的合同/回执/材料关系，不认证来源也不推断执行成功，原取消结果保持不变；包自带摘要不证明来源，候选代码与原历史须另行核查。格式、限额与 Linux 侧收集见[收集与离线核对交接包](../development/evidence-and-export.md)。
+基础安装即可离线核包，无需启动控制台、Temporal 或模型，也不解压或执行材料。`verified` 仅证明包字节符合声明的合同/回执/材料关系，不认证来源也不推断执行成功，原取消结果保持不变；包自带摘要不证明来源，候选代码与原历史须另行核查。格式、限额与 Linux 侧收集见[收集与离线核对交接包](../development/evidence-and-export.md#离线收集与验证交接包)。
 
 ## 在 WSL2 中运行完整工作流
 
-通过 `ergora ops services status/start/stop/logs/shutdown` 进行的本地 Supervisor 管理仅运行于 Linux/WSL2；原生 Windows 会显式返回 WSL2 指引。安装控制平面或 Temporal SDK 不会自动启动这些服务，见[显式服务管理](../operations/services.md)。
+通过 `ergora ops services status/start/stop/logs/shutdown` 进行的本地 Supervisor 管理仅运行于 Linux/WSL2；原生 Windows 会显式返回 WSL2 指引。安装控制平面或 Temporal SDK 不会自动启动这些服务，见[显式服务管理](../operations/services.md#显式服务管理)。
 
 所选操作需要 Linux 时，请按 [Windows 安装说明](https://learn.microsoft.com/en-us/windows/wsl/install)启用 WSL2。
 
@@ -145,7 +143,7 @@ ergora run handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 
 先停止控制台与在途任务，切换到目标已发布源码提交，再用相同目录参数重跑同一安装命令。安装器会校验已有入口的归属、解释器路径与 SHA，拒绝覆盖其他应用或被手工修改的入口；遇冲突时请保留冲突文件并选择新的 `-BinDir`。同一源码可重复安装，项目状态保存在独立数据目录中。
 
-停止写入后备份完整 `ERGORA_HOME`（默认 data 目录）、业务 Git 仓库与外部工具配置。换机后重新安装应用并核对每个项目路径与登录状态。恢复与删除语义见[服务远程访问、恢复与维护](../operations/services.md)。
+停止写入后备份完整 `ERGORA_HOME`（默认 data 目录）、业务 Git 仓库与外部工具配置。换机后重新安装应用并核对每个项目路径与登录状态。恢复与删除语义见[服务远程访问、恢复与维护](../operations/services.md#远程访问恢复与维护)。
 
 在新路径登记新项目、导入精确模板并选择角色后端属于[换机与新项目重建](upgrades.md#换机与新项目重建)。续接历史任务要求同平台、原绝对数据目录与匹配状态；控制平面备份不包含外部执行 CONFIG/STATE、Temporal、业务 Git 或认证信息。当前数据库使用 schema 1 和 `ERG1` 应用标识。从其他 SQLite 基线切换时使用全新控制目录，并为每份安装保留准确的源码提交。回退前先留存升级后的状态，再恢复匹配的旧应用与旧备份，切勿手动降低 `user_version` 或只切 Git 代码。完整 Linux/WSL2 栈请按[联合备份与恢复](../operations/backup-recovery.md)处理；Windows 应用 CI 通过不证明活动工作流恢复。
 
@@ -157,7 +155,7 @@ ergora ops state backup "$HOME\Ergora-backups\snapshot-001" --offline
 ergora ops state verify-backup "$HOME\Ergora-backups\snapshot-001"
 ```
 
-恢复前先按 `state info` 显示的路径将当前目录移至另一持久位置留存，再运行 `ergora ops state restore "$HOME\Ergora-backups\snapshot-001" --offline`（自定义目录使用 `ergora --home ORIGINAL_HOME ops state restore ...`）。目标目录必须尚不存在，且须匹配清单中记录的原 Windows 主目录；工具不会改写绝对路径或跨 Windows/WSL2 转换 Skill 身份。完整文件清单、数据库版本与恢复边界见[数据库迁移与离线备份](../architecture/state-migrations.md)。
+恢复前先按 `state info` 显示的路径将当前目录移至另一持久位置留存，再运行 `ergora ops state restore "$HOME\Ergora-backups\snapshot-001" --offline`（自定义目录使用 `ergora --home ORIGINAL_HOME ops state restore ...`）。目标目录必须尚不存在，且须匹配清单中记录的原 Windows 主目录；工具不会改写绝对路径或跨 Windows/WSL2 转换 Skill 身份。完整文件清单、数据库版本与恢复边界见[数据库迁移与离线备份](../architecture/state-migrations.md#完整离线备份与恢复)。
 
 卸载时先停止前台进程，删除应用目录以及属于该安装的 `ergora.exe` 和 `ergora-install.json`，并从用户 PATH 中移除对应 bin 目录。数据目录属于独立资产，须显式决定是否保留其历史，切勿把整个 `%LOCALAPPDATA%\Ergora` 当作仅含可重建程序文件的目录直接删除。
 

@@ -297,9 +297,11 @@ def verify_agent_leaf(state: State, run: dict, leaf: dict, *, require_policy: bo
     summary, verdict, _ = extract_structured_fields(document, leaf["role"])
     if node.get("verdict") != verdict:
         raise ReceiptVerificationError(path, f"recorded verdict {node.get('verdict')!r} differs from on-disk result verdict {verdict!r}")
-    # A copied receipt retains the native snapshot's original storage location.
-    native_snapshot = observed["run"].get("input_path") or supplied["path"]
-    run_dir = Path(native_snapshot).parent.parent / "autopilot" / "runs" / run["run_id"]
+    control = state.root
+    if Path(observed["run"].get("inventory_root") or "").is_absolute():
+        # Absolute receipts bind to the control directory that issued them.
+        control = Path(observed["run"].get("input_path") or supplied["path"]).parent.parent
+    run_dir = control / "autopilot" / "runs" / run["run_id"]
     dispatch_round, task = read_bound_leaf_task(supplied, run, leaf, node.get("completed_round"), run_dir)
     binding = observed["run"].get("binding") or {}
     receipt = {

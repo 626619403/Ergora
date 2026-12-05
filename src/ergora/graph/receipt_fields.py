@@ -142,20 +142,6 @@ def training_gpu_release_task(task):
     return training_readback_task(task) and task['source']['kind'] == TRAINING_GPU_RELEASE_SOURCE
 
 
-def training_readback_action(task):
-    if training_gpu_release_task(task):
-        from ergora.runtime.action_observations import TrainingGpuRelease
-
-        return TrainingGpuRelease(**task['source']['locator'])
-    if training_screen_task(task):
-        from ergora.runtime.action_observations import TrainingScreenDecision
-
-        return TrainingScreenDecision(**task['source']['locator'])
-    from ergora.runtime.action_observations import TrainingFullResult
-
-    return TrainingFullResult(**task['source']['locator'], wait_for_live=task['source'].get('wait_for_live', False))
-
-
 def has_pending_checks(opening):
     return any(task['source'].get('pending') is True for task in tasks_by_id(opening).values())
 

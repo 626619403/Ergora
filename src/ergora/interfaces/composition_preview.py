@@ -15,7 +15,7 @@ def _path(value, name):
 
 
 def _standalone(state, project, composition, selection, result):
-    from ergora.agents import graphs, runs
+    from ergora.agents import graphs, runs, workflow_tools
     from ergora.evidence import agent_sources
 
     recoverable = selection.get('recoverable', False)
@@ -46,7 +46,7 @@ def _standalone(state, project, composition, selection, result):
     allowed = selection.get('allowed_tools', [])
     if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
         raise ValueError('Allowed workflow tools must be a list of capability IDs')
-    tools = graphs.admit_tools(state, project, composition, selection['inputs'], allowed)
+    tools = workflow_tools.admit_tools(state, project, composition, selection['inputs'], allowed)
     if tools:
         result['tool_bindings'] = tools
     if mode == 'readonly-tools':

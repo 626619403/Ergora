@@ -11,9 +11,9 @@ ergora run retrospective observe PROJECT --run RUN_ID --snapshot ROOT_DIGEST --s
 ergora run retrospective verify PROJECT --proposal PROPOSAL_DIGEST --suite suite.json --expected-best ROOT_DIGEST
 ```
 
-观察生成补丁时，将返回的 `proposal` 摘要传给 `verify`。验证器用同一组训练、验证和留出用例执行完整基线图与候选图。每个图回执绑定各自已校验的清单。回放支持纯数据的 Agent、工作流和汇合节点，要求有独立评审。套件固定评估器摘要、预期输出端口、质量检查、回放端点及容差。
+将返回的 `proposal` 摘要传给 `verify`。验证器以相同的训练、验证和留出用例运行基线图与候选图，分别校验清单。若包含基准作业，须在每个用例的 `tool_receipts` 中将编译后的工具路径绑定到原尝试标识，并保留请求端口和值。两个图读取相同的已核验输出，回放期间不启动作业。回执缺失、来自其他作业或受保护的工具请求有变更时，回放会被拒绝。
 
-晋升要求所有必需输出和审批通过，各用例质量在容差内，且成本和延迟满足限制。质量相当时，若删除操作减少了提示词字节数或执行节点数，并满足套件的简化规则，即可晋升。仅追加的 `observer-results.jsonl` 记录裁决、回放引用、差值及选定摘要。当前最优版本已变化或证据不完整时，结果为 `no-change`。晋升会发布下一不可变工作流版本，供后续运行使用。[自动驾驶](../operations/autopilot.md)
+晋升要求所有必需输出和审批通过，各用例质量在容差内，且成本和延迟满足限制。质量相当时，若删除操作减少了提示词字节数或执行节点数，并满足套件的简化规则，即可晋升。仅追加的 `observer-results.jsonl` 记录裁决、回放引用、差值及选定摘要。当前最优版本已变化或证据不完整时，结果为 `no-change`。普通工作流晋升会发布新的不可变版本。对于运行专用的专家基准流程，获胜清单归档供回放。实际执行须重新授权。[自动驾驶](../operations/autopilot.md)
 
 ## 为单个项目文档提出更正提案
 
@@ -152,7 +152,7 @@ ergora project skill adopt my-project --baseline-run BASELINE_RUN_ID --candidate
 ergora project skill rollback my-project SKILL_NAME BASELINE_DIGEST --revision ADOPTED_HEAD_REVISION --reason '回退理由'
 ```
 
-将占位符替换为 `register` 与两次运行返回的精确 suite 摘要与 run ID。`compare` 的 `eligible` 标志、完整可信证据、当前头与显式理由共同决定采用；若活动头已变化，原采用会被拒绝，应重选当前基线重新评价，而不能仅改修订号强推旧结果。`rollback` 使用采用后的头修订号，追加历史而不删除候选或旧评价。null 候选无需导出或强造改进。完整评价集与采用合同见[Skill 评价与采用](skills-and-evaluation.md)。
+将占位符替换为 `register` 与两次运行返回的精确 suite 摘要与 run ID。`compare` 的 `eligible` 标志、完整可信证据、当前头与显式理由共同决定采用；若活动头已变化，原采用会被拒绝，应重选当前基线重新评价，而不能仅改修订号强推旧结果。`rollback` 使用采用后的头修订号，追加历史而不删除候选或旧评价。null 候选无需导出或强造改进。完整评价集与采用合同见[Skill 评价与采用](skills-and-evaluation.md#skill-候选评价与采用)。
 
 ## 生成来源绑定的记忆复盘候选
 

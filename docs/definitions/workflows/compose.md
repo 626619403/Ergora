@@ -369,7 +369,7 @@ If the save response is lost, retain the original digest and query “Read saved
 
 ## Nested workflow definitions
 
-The basic installation uses `ergora workflow` to inspect, import, share and preview versioned Agent/subworkflow DAGs. A leaf preview includes all ancestor static materials, permission chains, named ports and global budgets. See [workflow composition](#compose-and-freeze-a-workflow) for examples, operation sequence and scope. Static preview starts no Agent; formal execution retains the original six-stage approval workflow.
+Use `ergora workflow` to inspect, import, share and preview versioned Agent and subworkflow DAGs. A leaf preview lists ancestor materials, permission chains, named ports and global budgets. Follow the [worked example](#run-the-example) for the command sequence. Formal execution retains the original six-stage approval contract.
 
 ### Browse and preview definitions in the page
 

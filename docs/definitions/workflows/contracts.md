@@ -81,7 +81,7 @@ ergora workflow preview review-requirements 1.0.0 --grant examples/composition/p
 ergora workflow prepare-manifest review-requirements 1.0.0 --grant examples/composition/preview-grant.json --directory ./review-requirements-manifest
 ```
 
-First import the structure reviewer and test-value reviewer from the beginning of this guide. Preview displays each leaf's declaration on `composition-preview` (`schema_version: 1`), and complete bundles/backups preserve the original identity.
+First import the structure reviewer and test-value reviewer using the [workflow composition example](compose.md#run-the-example). Preview displays each leaf's declaration on `composition-preview` (`schema_version: 1`), and complete bundles/backups preserve the original identity.
 
 Formal development supports this composition; see [workflow composition](compose.md). It must contain at least one required reviewer, and every required and advisory branch must finish. The selected output must point to an explicit all-join covering every member, including a single reviewer. Only after checking the same candidate, independent sessions, complete artifacts and actual model opinions does the trusted runner allow an advisory `request-changes` into the join with its original findings. Its original receipt remains `FAILED`, and the join records responsibility and opinion. Required requests for changes, runtime failure, missing output, timeout, contract violations and unconfirmed cleanup still block progress. Independent `run-input` calls only the selected leaf; it neither aggregates the workflow nor produces formal approval.
 

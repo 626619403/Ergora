@@ -36,6 +36,10 @@ def test_empty_global_library_imports_all_presets_and_shares_exact_cli_versions(
     client, state = library_console
     assert client.get('/api/agent-definitions').json() == []
     assert client.get('/api/workflow-definitions').json() == []
+    catalog = client.get('/api/bootstrap').json()['tools']
+    capabilities = {node['capability'] for layer in catalog.values() for tool in layer
+                    for node in tool.get('workflow_nodes', ())}
+    assert capabilities == {'job.local', 'job.k8s', 'kernel.generate', 'review.hotspots'}
     listed = client.get('/api/composition/presets').json()
     assert listed == workflows.presets()
     for preset in listed:

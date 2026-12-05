@@ -80,7 +80,7 @@ ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.j
 - 彼此无依赖且已就绪的 DAG 分支可在 `budget.max_concurrency` 上限内并行推进（同时受冻结图依赖边与祖先并发配额约束）。
 - 执行模式支持 `text-only`（默认）、`task-mcp` 和 `readonly-tools`。使用 `readonly-tools` 时，每个叶都须获得整个 `workspace` 的读取授权，并选择具备原生只读检查工具的后端。
 - 叶节点超时明确区分**无输出超时**与**硬时长上限**：
-  - `budget.inactivity_timeout_seconds` 默认为 `600` 秒，仅当后端在该窗口内持续无输出活动时触发取消，与独立叶调用的默认无输出超时语义一致。
+  - 提案预设默认空闲超时为 600 秒，审查预设为 1,200 秒。有输出活动时重新计算空闲时间。
   - `budget.leaf_timeout_seconds` 为可选的显式单叶硬上限，用于在你希望无论是否有持续输出都限制单叶总耗时时启用。
   - 上述两者始终受限于整图剩余的 `budget.wall_seconds` 预算。
 - 审查叶节点默认采用 `review_requirement: required`（必需）。只有必需审查者给出 `request-changes` 才会触发自动修订。若尚未达到 `budget.max_rounds`，Autopilot 将审查意见带入下一轮。
@@ -182,7 +182,7 @@ ergora workflow autopilot chat --session sup-opt --profile opt-train -m "启动 
 
 ## 6. 提案到执行的交接桥接与实测证据回流
 
-为已验收的提案导出交接单，再通过正式训练或开发入口准备工作并获得授权。将导出返回的交接 ID 填入 `HANDOFF_ID`。工作结束后挂载证据，将返回的证据包路径填入 `PACKET_PATH`。
+导出已接受的提案，将交接标识交给接收项目。授权工作完成后附上证据，再核验返回的证据包路径。
 
 ```bash
 ergora workflow autopilot handoff export RUN_ID --kind training-experiment
@@ -201,7 +201,7 @@ CLI 使用以下 `ergora.autopilot.handoff` API。
    - 仅接受已进入验收通过终态的运行（`status == "completed"` 且具备匹配的验收通过 `acceptance_report`）；对 `awaiting_acceptance`、`aborted`、`stopped`、`running` 与 `needs_reconciliation` 均严格 fail-closed 拒收。
    - 重新核验磁盘上的冻结工作流清单，并通过 `agent_runs.inspect_run` 逐一复核每个叶节点磁盘 `result.json` 的真实 SHA-256；任意回执缺失、被篡改或被替换为符号链接时立即拒收。
    - 支持两种显式目标类型，且始终硬锁 **`execution_authorized: false`**：
-     - `training-experiment` 交接绑定验收通过的运行 ID、清单 SHA-256、本次启用的冻结叶节点的已核验回执、候选摘要、工作负载和预算，以及未授权的 `experiment.json` 草案（`contract_approved: false`）。运行的专家组覆盖记录保留明确跳过的组。操作者通过 `ergora run experiment ...` 准备实验并明确授权执行。[准备精确训练实验](../training/prepare-experiments.md)
+     - `training-experiment` 交接包绑定已接受的运行、冻结清单、已核验的叶回执、拟用负载与预算。其 `experiment.json` 草案记录 `contract_approved: false`。基准作业须单独授权。[有界轮次](../training/controllers.md)
      - `development-work` 交接单绑定运行 ID、经核验的规划、契约及审查回执、仓内相对路径 `allowed_paths`、验收标准与约束。操作者通过项目自身的开发流程准备任务草稿并授权执行。Ergora 可收集独立审查材料并运行已登记的候选检查。[审查材料](../review/materials.md) · [候选检查](../development/run-and-recover.md#对已导出候选运行已登记的固定检查)
    - 以原子方式将不可变规范 JSON 交接单及 `handoff_sha256` 写入 `$ERGORA_HOME/autopilot/runs/<run_id>/handoffs/<handoff_id>.json`（可选同步导出到经校验的 `output_dir/handoff.json`）。读取时通过 `list_handoffs` 与 `inspect_handoff` 强制校验路径安全与摘要完整性。
 
@@ -216,8 +216,16 @@ CLI 使用以下 `ergora.autopilot.handoff` API。
 - **配置与指标零密钥**：严禁在配置文件、已保存配置档或挂载的实测指标中写入密钥字段（如 `api_key`、`token`、`secret`、`password`、`authorization`）；同时拒绝 YAML 锚点/别名、非 JSON 原生类型、`NaN` / `Infinity` 非有限数值与符号链接路径。
 - **上下文文件限仓内读取**：`inputs.task_file` 与 `inputs.context_files` 必须为仓库内普通相对路径，禁止 `..` 越界与中间符号链接，并受单文件（`64 KiB`）与总计（`256 KiB`）大小限制。
 - **绝不静默扩权**：Autopilot 仅执行只读叶准入（`text-only`、`task-mcp` 或 `readonly-tools`）。遇到申请工作区 `write`、`shell` 或 `network` 权限的叶节点时会自动 fail-closed（`workspace_handoff_required`），此时可中止运行，通过项目自身的开发流程取得工作区授权。获授权的作业工具可以执行冻结的请求。包含`choose-agent`、`verify-evidence` 或 `verify-fixed-check` 节点的图会在启动前拒收，需改用 `ergora workflow run`。
-- **显式执行交接门禁**：交接单始终固定 `execution_authorized: false`，读取时拒绝任何被篡改或伪造 `execution_authorized: true` 的记录。操作者需通过 `ergora run experiment` 或项目自身的开发流程另行授权执行。
+- **交接权限**。导出包记录 `execution_authorized: false`。接收项目依据自己的授权运行基准作业或候选检查。
 - **预算与超时硬约束**：Autopilot 与模板监管者均不能绕过冻结的 `budget.wall_seconds`、`budget.inactivity_timeout_seconds`、`budget.leaf_timeout_seconds`、`budget.max_concurrency`、`budget.max_rounds` 与 `budget.checkpoint_ttl_seconds` 上限。
 - **运行中无阻塞控制与失联恢复**：`stop` 与 `checkpoint` 均在推进锁之外立即登记控制意图，不会被正在运行的叶进程阻塞；`stop` 通过 `stop_requested` 通知底层回收子进程（`stopping` → `stopped`）并永久禁止再次推进。每次派发后端前，Autopilot 会先持久化具体 `agent_run_id` 与 `input_digest`（`status: dispatched`）；若驱动进程异常失联，后续 `advance` 仅只读核验该原尝试，在状态未明时保留 `needs_reconciliation`，绝不盲目重复拉起第二个后端进程。
 
-工具作业的显式授权、有限实验选集和指标反馈参见[有界实验轮次](../training/controllers.md)。
+[有界轮次、作业授权与指标反馈](../training/controllers.md)
+
+## 路由与恢复审查叶节点
+
+在 `routing.node_overrides` 中按编译后的叶路径设置覆盖项。例如 `root/review: {backend: codex, model: YOUR_MODEL_ID}` 指定该叶的后端与模型。路径取自展开后的工作流，所选后端须支持该模型。
+
+对于运行类型为 `review-leaves` 的预设，默认运行时限为 3,600 秒，空闲超时为 1,200 秒，轮数上限为一轮。使用 `ergora workflow autopilot start CONFIG --review-packet DIR`，其中目录须包含 `packet.json`。它是 `ergora run review prepare` 的输出目录，或 `ergora run review collect` 输出下的 `material/` 子目录。自动驾驶核验材料包摘要，并在上下文容量限制内冻结需求、证据与差异（每个文件 64 KiB，总计 256 KiB）。未改动的上下文文件按路径列出。
+
+只读 Agent 叶节点失败后，使用 `ergora workflow autopilot advance RUN_ID --retry-failed` 在原预算内重试符合条件的叶节点，并复用已核验的完成节点。部分完成的审查仍为未完成。

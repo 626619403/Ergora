@@ -1,3 +1,1 @@
 * text=auto eol=lf
-# Preserve the recorded comparator identity on every checkout.
-src/ergora/data/training/compare_runs.py -text

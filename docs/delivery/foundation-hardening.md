@@ -2,6 +2,8 @@
 
 [简体中文](../zh-CN/delivery/foundation-hardening.md) · [Current plan](../PLAN.md)
 
+This record describes the implementations and checks at the revisions cited below. For the current Job and graph interfaces, see the [module map](../architecture/module-map.md).
+
 ## Shared document admission
 
 URL readers share lexical validation. Tracker identity preserves the accepted historical API spelling. Definition, Skill and Autopilot YAML readers share a bounded loader and retain their own tag and anchor policies.

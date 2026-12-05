@@ -67,7 +67,7 @@ Ergora 改为基于冻结清单与运行契约的**结构化能力谓词**进行
 - 冻结的确定性只读 DAG；
 - 原生执行器与已核验的 Linux 时钟域；
 - 显式声明 `final_accept = {mode: "human", when: "after"}` 人工终态门禁；
-- 在 `handoff.py` 边界按工作流契约解耦导出类型（`training-experiment`、`development-work` 或 `review-only`），不再硬编码为训练实验。
+- 导出时选择 `training-experiment` 或 `development-work` 交接类型，均记录 `execution_authorized: false`。
 
 同时，存储准入诊断（`admission_clock`）仅输出稳定错误码、固定逻辑位置标签（`home`、`autopilot`、`autopilot/runs`、`ancestor`、`clock`）与可操作修复建议（如 `chmod 700`），严禁泄露宿主机绝对路径、真实 UID 或 procfs 标识。
 

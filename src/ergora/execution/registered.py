@@ -10,11 +10,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from ergora._paths import DATA_ROOT, IMPORT_ROOT
+from ergora._paths import IMPORT_ROOT
 from ergora.storage.assets import write_atomic_bytes, write_immutable_record
 
 ROOT = Path(os.environ.get("ERGORA_EXECUTION_INSTALLATION", Path(sys.prefix).parent))
-UPSTREAM = DATA_ROOT / "training"
 CONFIG = Path(os.environ.get("AGENTFLOW_CONFIG_DIR", Path.home() / ".config/multi-agent-platform"))
 STATE = Path(os.environ.get("AGENTFLOW_STATE_DIR", Path.home() / ".local/state/multi-agent-platform"))
 RUNTIME = STATE / 'runtime'
@@ -61,9 +60,7 @@ def environment() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(IMPORT_ROOT)
     env.update(TEMPORAL_ADDRESS="127.0.0.1:7233", TEMPORAL_NAMESPACE="default", TEMPORAL_LOCAL_DEV="1",
-               PERF_TASK_QUEUE="perf-experiments-v1",
-               PERF_CLUSTER_ADAPTER="ergora.experiments.runner:create_adapter", XDG_RUNTIME_DIR=str(RUNTIME),
-               MLFLOW_TRACKING_URI="http://127.0.0.1:5000", DO_NOT_TRACK="1", LANGCHAIN_TRACING_V2="false")
+               XDG_RUNTIME_DIR=str(RUNTIME), DO_NOT_TRACK="1", LANGCHAIN_TRACING_V2="false")
     secrets_file = CONFIG / "credentials.json"
     if secrets_file.exists():
         require(secrets_file.stat().st_mode & 0o077 == 0, "credentials.json must have mode 0600")

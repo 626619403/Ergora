@@ -373,7 +373,7 @@ def _test_command(options, root, directory):
     command = [sys.executable, '-u', '-m', 'pytest', '-p', 'pytest_phases', '-p', 'no:cacheprovider',
                '-c', str(root / 'pyproject.toml'),
                '--ci-results', str(directory), '-v', '--tb=short', '--durations=20',
-               '-o', 'faulthandler_timeout=90', '--junitxml=' + str(directory / 'junit.xml')]
+               '-o', f'faulthandler_timeout={180 if os.name == "nt" else 90}', '--junitxml=' + str(directory / 'junit.xml')]
     if options.group != 'all':
         command += ['--ci-group', options.group]
     if options.shards is not None:

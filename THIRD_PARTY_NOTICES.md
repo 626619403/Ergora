@@ -13,12 +13,11 @@ distributed under the MIT license. Copyright 2016–2025 The Cytoscape Consortiu
 The original header is retained, and the complete license is in
 [CYTOSCAPE-LICENSE.txt](src/ergora/data/console/vendor/CYTOSCAPE-LICENSE.txt).
 
-## Training and check sources
+## Check sources
 
-The training comparator, archive logic, experiment adapter, Temporal experiment
-workflow and process monitor derive from the previous reference distribution.
+The fixed-check process monitor derives from the previous reference distribution.
 Its original file inventory and source archive are recorded in revision
-`7f691a2a`. These sources retain their original provenance and license status.
+`7f691a2a`. The monitor retains its original provenance and license status.
 The Temporal CLI used for integration tests is pinned in [the CI declaration](scripts/ci/temporal-cli.json).
 
 ## Optional dependencies and tools

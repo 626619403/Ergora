@@ -264,7 +264,7 @@ def _finish_append(state: State, owner: Path) -> dict | None:
         return
     intent = json.loads(pending.read_bytes())
     row = intent["row"]
-    if row["verdict"] == "promote":
+    if row["verdict"] == "promote" and "frozen_incumbent" not in row:
         # Selection is committed by the ledger. Finish the immutable import first, including on recovery.
         ref = row["selected_digest"]
         library = workflows.library(state.root)
@@ -277,6 +277,7 @@ def _finish_append(state: State, owner: Path) -> dict | None:
             staged = workflows.library(owner / (row["proposal"] + "-replay") / "assets")
             bundle = staged.get(row["workflow"], row["version"])
             library.import_bundle(Path(bundle["path"]), expected_digest=ref)
+    _confirm_replay_selection(owner, row)
     data = canonical_json_bytes(row) + b"\n"
     with (owner / "observer-results.jsonl").open("a+b") as stream:
         if os.fstat(stream.fileno()).st_nlink != 1 or stream.seek(0, os.SEEK_END) < intent["offset"]:
@@ -304,16 +305,17 @@ def _record(state: State, owner: Path, row: dict, budget: ObserverBudget | None 
         assert budget is not None
         try:
             with file_lock(state.root / ".workflow-definitions.lock", timeout=budget.remaining()):
-                selected = _best(state, _observer_rows(owner), row["workflow"])
+                selected = _best(state, owner, row)
                 if selected != row["snapshot"]:
                     row["selected_digest"] = selected
                     raise ValueError("Incumbent changed before publication")
                 budget.remaining()
                 commit()
         except (ValueError, BlockingIOError) as error:
-            row.update(verdict="no-change", selected_digest=_best(state, _observer_rows(owner), row["workflow"]),
+            row.update(verdict="no-change", selected_digest=_best(state, owner, row),
                        reason=str(error))
             del row["version"]
+            row.pop("replay_selection", None)
             commit()
     else:
         commit()
@@ -322,12 +324,32 @@ def _record(state: State, owner: Path, row: dict, budget: ObserverBudget | None 
     return result
 
 
-def _best(state: State, rows: list[dict], workflow: str) -> str:
-    for row in reversed(rows):
+def _confirm_replay_selection(owner: Path, row: dict) -> None:
+    if row["verdict"] != "promote" or "frozen_incumbent" not in row:
+        return
+    if not re.fullmatch("[a-f0-9]{64}", row["proposal"]):
+        raise ValueError("Invalid archived replay proposal")
+    # The selected topology and its benchmark grant belong to the original run.
+    path = owner / (row["proposal"] + "-replay") / "candidate-manifest"
+    checked = workflows.inspect_manifest(check_input_path(path, owner))
+    root = checked["manifest"]["root"]
+    if (row.get("replay_selection") != {"path": path.relative_to(owner).as_posix(), "sha256": checked["digest"]}
+            or root["id"] != row["workflow"] or root["version"] != row["version"] or root["digest"] != row["selected_digest"]):
+        raise ValueError("Selected replay manifest differs from its archived benchmark revision")
+
+
+def _best(state: State, owner: Path, selection: dict) -> str:
+    workflow = selection["workflow"]
+    for row in reversed(_observer_rows(owner)):
         if row["workflow"] == workflow and row["verdict"] == "promote":
+            if "frozen_incumbent" in row:
+                _confirm_replay_selection(owner, row)
+                return row["selected_digest"]
             return workflows.library(state.root).get(workflow, row["version"])["digest"]
     installed = [d for d in workflows.library(state.root).documents() if d["definition"]["id"] == workflow]
     if not installed:
+        if selection.get("frozen_incumbent") == selection["snapshot"]:
+            return selection["snapshot"]
         raise ValueError("Workflow has no installed incumbent")
     return max(installed, key=lambda d: tuple(map(int, d["definition"]["version"].split("."))))["digest"]
 
@@ -355,6 +377,7 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
         rows = _observer_rows(owner)
         prior = next((r for r in rows if r["run"] == run), None)
         if prior:
+            _confirm_replay_selection(owner, prior)
             return prior
         proposal_file = attempt / "proposal.json"
         if proposal_file.exists():
@@ -364,22 +387,27 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
         reservation = attempt / "reservation.json"
         if reservation.exists():
             original = json.loads(reservation.read_bytes())
-            original["selected_digest"] = _best(state, rows, original["workflow"])
+            original["selected_digest"] = _best(state, owner, original)
             return _record(state, owner, {**original, "reason": "Reserved observer invocation has no confirmed reply"})
         row = _receipt(run, snapshot, None, None, snapshot)
         try:
             started = time.monotonic()
             row["suite"] = evaluation.workflow_suite_digest(suite)
             suite_digest, spec = _suite(suite, row["suite"])
-            selected = _best(state, rows, spec["workflow"])
-            row.update(suite=suite_digest, workflow=spec["workflow"], selected_digest=selected)
+            row["workflow"] = spec["workflow"]
+            telemetry, checked = retrospectives.observer_source(state, project, run, snapshot, spec, read)
+            if "frozen_incumbent" in telemetry:
+                row["frozen_incumbent"] = snapshot
+            selected = _best(state, owner, row)
+            row["selected_digest"] = selected
             if selected != snapshot:
                 raise ValueError("Stale selected workflow head")
-            telemetry, checked = retrospectives.observer_source(state, project, run, snapshot, spec, read)
             admission = check_milestone_rsi_admission(run, completed_milestones=[telemetry["run"]], recorded_reviews=rows)
             if not admission["admitted"]:
                 raise ValueError(admission["reason"])
-            budget = ObserverBudget.from_task(telemetry["wall_seconds"], telemetry["tokens"], wall_share, cost_share)
+            # Only metered Agent calls fund data-only inference. A Job contributes no allowance.
+            tokens = telemetry.get("agent_tokens", telemetry["tokens"])
+            budget = ObserverBudget.from_task(telemetry["wall_seconds"], tokens, wall_share, cost_share)
             budget.deadline = started + telemetry["wall_seconds"] * wall_share
             budget.remaining()
             source = Path(telemetry["manifest"])
@@ -394,7 +422,7 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
             if attempt.exists():
                 raise ValueError("Previous reserved observer invocation has no confirmed reply")
             _suite(suite, suite_digest)
-            if _best(state, rows, spec["workflow"]) != snapshot:
+            if _best(state, owner, row) != snapshot:
                 raise ValueError("Incumbent changed during observer admission")
             attempt.mkdir()
             write_immutable_record(reservation, row)
@@ -414,6 +442,8 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
             document = {"project": project, "run": run, "snapshot": snapshot, "suite": suite_digest, "patch": patch,
                         "telemetry": hashlib.sha256(canonical_json_bytes(telemetry)).hexdigest(),
                         "candidate": candidate["manifest"]["root"], "tokens": budget.tokens}
+            if "frozen_incumbent" in row:
+                document["frozen_incumbent"] = snapshot
             _suite(suite, suite_digest)
             if hashlib.sha256(canonical_json_bytes(read(state, project, run, snapshot))).hexdigest() != document["telemetry"]:
                 raise ValueError("Original run telemetry changed during observation")
@@ -441,11 +471,14 @@ def verify(state: State, project: str, proposal: str, suite: Path, expected_best
         run, snapshot = document["run"], document["snapshot"]
         prior = next((r for r in rows if r["run"] == run), None)
         if prior:
+            _confirm_replay_selection(owner, prior)
             return prior
         workflow = document["candidate"]["id"]
-        selected = _best(state, rows, workflow)
-        row = _receipt(run, snapshot, document["suite"], workflow, selected)
-        row.update(proposal=proposal, patch=hashlib.sha256(canonical_json_bytes(document["patch"])).hexdigest())
+        row = _receipt(run, snapshot, document["suite"], workflow, snapshot)
+        if "frozen_incumbent" in document:
+            row["frozen_incumbent"] = snapshot
+        selected = _best(state, owner, row)
+        row.update(selected_digest=selected, proposal=proposal, patch=hashlib.sha256(canonical_json_bytes(document["patch"])).hexdigest())
         scratch = owner / (proposal + "-replay")
         budget = ObserverBudget(time.monotonic() + document["seconds"], document["tokens"])
         try:
@@ -468,7 +501,8 @@ def verify(state: State, project: str, proposal: str, suite: Path, expected_best
             results = []
             for label, manifest in (("baseline", source), ("candidate", Path(candidate["path"]))):
                 _suite(suite, document["suite"])
-                result = evaluation.workflow_replay(manifest, spec, scratch / label, replay, budget, limits)
+                result = evaluation.workflow_replay(manifest, spec, scratch / label, replay, budget, limits,
+                                                    tool_attempts=telemetry["attempts"])
                 results.append(result)
                 row[label + "_replay"] = {"sha256": result["ref"], "path": str(Path(result["path"]).relative_to(owner))}
                 if not result["complete"]:
@@ -494,6 +528,9 @@ def verify(state: State, project: str, proposal: str, suite: Path, expected_best
                 _suite(suite, document["suite"])
                 budget.remaining()
                 row.update(verdict="promote", selected_digest=ref["digest"], version=ref["version"])
+                if "frozen_incumbent" in row:
+                    row["replay_selection"] = {"path": Path(candidate["path"]).relative_to(owner).as_posix(),
+                                               "sha256": candidate["digest"]}
         except (ValueError, OSError, KeyError, TypeError, RuntimeError) as error:
             row.update(reason=str(error))
         return _record(state, owner, row, budget)

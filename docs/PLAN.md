@@ -6,7 +6,7 @@ Read the root [cooperation rules](../AGENTS.md), this page and the active delive
 
 ## Active delivery
 
-The [site and wheel delivery](delivery/site-and-wheel.md) tracks local qualification of the integrated source at `67e8f233` and its guide updates. The qualification bundle identifies the exact committed candidate used for the two builds and every installed-wheel test group. The site checks passed. The local wheel rerun includes the naming correction to the parallel-recovery fixture.
+The integrated candidate at `2659786c` passed local site and Linux wheel qualification. Strict MkDocs rendered 80 page pairs. Six installed-wheel groups passed 3,340 tests and skipped 22, covering all 3,362 collected tests exactly once. Ruff, Pyright and the fresh-install smoke checks passed. [Delivery record](delivery/site-and-wheel.md) Links in both languages now lead to the corresponding sections.
 
 The [portability follow-up](delivery/site-and-wheel.md#graph-input-verification-and-supervisor-shutdown) reduced file opens across six graph cases by 56% and verified Supervisor shutdown during socket and PID cleanup. The eight selected Linux source suites passed 707 tests, with one native-platform skip. Hosted Linux and native Windows results for the corrected source remain pending.
 
@@ -20,7 +20,7 @@ Historical development records retain the exact plan, candidate, trusted checks 
 
 ## Remaining boundaries
 
-- Finite training selection is distinct from adaptive candidate generation and automatic per-round profiling.
+- Benchmark scoring requires original Job evidence for the frozen workload and candidate. Real GPU performance and model quality require measurements on the selected target.
 - Stored design policy and source material are distinct from executable trusted human gates; general Repeat and unsupported mixed graphs remain separate work.
 - Real service recovery, native platform behavior, model quality and GPU workload/performance need their own evidence.
 - Source, installed wheel, live services, actual model/experiment behavior and a candidate's own CI certify different scopes.

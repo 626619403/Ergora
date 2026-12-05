@@ -2,7 +2,19 @@
 
 English · [简体中文](../zh-CN/delivery/site-and-wheel.md)
 
-The current candidate pairs the operator guides with the integrated graph, attachment and retrospective interfaces at `67e8f233`. Its local qualification bundle binds the candidate commit, single wheel digest, Linux collection and static checks. [Qualification procedure](../architecture/testing.md)
+## Integrated guides and installed wheel
+
+The operator guides now cover specialist proposal handoff, explicitly granted benchmark Jobs and candidate checks. The site contains 80 English and Chinese page pairs. The local qualification bundle identifies the committed source and exact reproducible wheel used by every Linux test group.
+
+The source governance, architecture and terminal-demo suites passed all 78 cases. The strict build rendered 80 pages per language. The audit verified the language alternates and every local link and fragment. Vale reported zero alerts. Installed-wheel qualification compares the complete collection against six Linux groups using the same wheel. The candidate-bound bundle records their individual results and the final verdict.
+
+At `2659786c`, two independent builds produced the same 310-entry wheel with SHA-256 `5774bb43bb74bfa41d350b3185588305c5f1406e2e41d4d3159b1efc6c2724b2`. All six Linux groups passed. The 3,340 passes and 22 skips accounted for every one of the 3,362 collected tests, with zero failures and no overlap. Ruff and Pyright exited successfully. A separate fresh install verified the five presets, both Autopilot flags, retrospective help and lazy Job providers. The delivery-record update uses the same build epoch, `SOURCE_DATE_EPOCH=1796473492`, to rebuild and qualify these bytes at the final commit.
+
+Comparing article links by their corresponding headings identified 17 guides with different section targets. After aligning the links, all 80 pairs agreed on local page and section destinations. The rendered site resolved 21,566 local references, including 4,896 fragments.
+
+## Earlier qualification at `67e8f233`
+
+That candidate pairs the operator guides with the integrated graph, attachment and retrospective interfaces at `67e8f233`. Its local qualification bundle binds the candidate commit, single wheel digest, Linux collection and static checks. [Qualification procedure](../architecture/testing.md)
 
 Source governance and architecture checks passed 79 cases. Strict MkDocs rendered 87 page pairs. The rendered-site audit resolved every local page, asset and fragment reference. Vale reported zero alerts. The candidate-bound bundle records the installed-wheel verdict and group coverage.
 

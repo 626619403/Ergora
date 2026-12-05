@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/architecture/module-map.md) · [Documentation](../README.md)
 
-The 15 top-level Python packages under `src/ergora/` have the following owners. Both CLI launchers call `ergora.interfaces.cli:main`.
+The 14 top-level Python packages under `src/ergora/` have the following owners. Both CLI launchers call `ergora.interfaces.cli:main`.
 
 |Package|Responsibility|
 |---|---|
@@ -13,7 +13,6 @@ The 15 top-level Python packages under `src/ergora/` have the following owners. 
 |[development](../../src/ergora/development/)|Review material, review DAGs and source packets|
 |[evidence](../../src/ergora/evidence/)|Portable handoff verification, original Agent and Job evidence and MCP cleanup|
 |[execution](../../src/ergora/execution/)|Registered fixed candidate checks and their executor|
-|[experiments](../../src/ergora/experiments/)|Frozen baselines and runners, submission, bounded selection, paired evidence, archives and approval|
 |[graph](../../src/ergora/graph/)|Ready-node window, tool lifecycle, bounded LoopNode, STOP, original decisions and receipts|
 |[improvement](../../src/ergora/improvement/)|Memory, evaluation, retrospective candidates and research|
 |[interfaces](../../src/ergora/interfaces/)|CLI parser, HTTP routes, TUI and transport-specific presentation|
@@ -28,4 +27,6 @@ The 15 top-level Python packages under `src/ergora/` have the following owners. 
 
 Import `JobSpec`, `JobHandle`, `JobObservation`, `JobArtifacts`, `JobState`, `JobRunner` and `get_job_runner` from `ergora.runtime.jobs`. Selecting `local` or `k8s` loads the corresponding provider on demand.
 
-`agents.review_requests` binds source packets to Agent Runs. `evidence.agent_sources` reads original Agent artifacts, and `definitions.agents` owns `result_schema` and `validate_result`. Autopilot verifies Agent receipts in `autopilot._agent_receipts` and scores Job evidence in `autopilot.benchmark`. Experiment evidence uses `experiments.mlflow` to read tracking data.
+`agents.review_requests` binds source packets to Agent Runs. `evidence.agent_sources` reads their artifacts. `definitions.agents` owns result validation. Autopilot verifies Agent receipts in `autopilot._agent_receipts` and scores Job evidence in `autopilot.benchmark`.
+
+[agents/flow_map.py](../../src/ergora/agents/flow_map.py) resolves the original FlowMap producer and validates its source and baseline digests. [agents/workflow_tools.py](../../src/ergora/agents/workflow_tools.py) binds each installed tool to an explicitly granted capability and a unique selected root request before dispatch. [execution/process_monitor.py](../../src/ergora/execution/process_monitor.py) monitors the fixed-check process and its descendants.

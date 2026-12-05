@@ -57,7 +57,7 @@ def stack(request):
             f"[supervisord]\n[unix_http_server]\nfile={runtime}/supervisor.sock\n"
             "[rpcinterface:supervisor]\nsupervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface\n"
             "[supervisorctl]\n[include]\nfiles=supervisor.d/*.ini\n")
-        for service_name in ("temporal", "mlflow", "training-worker"):
+        for service_name in ("temporal", "mlflow"):
             (config / "supervisor.d" / (service_name + ".ini")).write_text(
                 f"[program:{service_name}]\ncommand=unused\nstdout_logfile={runtime}/logs/{service_name}.log\n"
                 f"stderr_logfile={runtime}/logs/{service_name}.err.log\n")
@@ -119,9 +119,6 @@ def test_selected_start_is_idempotent_and_does_not_autostart_other_programs(stac
     managed = configparser.ConfigParser(interpolation=None)
     managed.read(runtime / "ergora-services/supervisord.ini")
     assert "run candidate-check worker demo" in managed["program:candidate-check-worker"]["command"]
-    assert "from ergora.experiments.worker import main;main(" in managed["program:training-budget-worker"]["command"]
-    assert "ergora.experiments.worker import experiment_main" in managed["program:training-worker"]["command"]
-    assert managed["program:training-budget-worker"]["stdout_logfile"] != managed["program:training-worker"]["stdout_logfile"]
 
     def refuse_launch_check(*_):
         pytest.fail("An existing Supervisor does not bind a temporary socket")

@@ -14,6 +14,6 @@ The standalone runner in `agents.graphs` and the Autopilot scheduler both call `
 
 `graph.loop.LoopNode` checks STOP and enforces the original round cap. With a metric target, it checks a finite observation in the requested direction. Experiment cards and falsified constraints carry validated feedback. A Temporal caller can checkpoint, wait and continue under the original deadline. [Bounded rounds](../training/controllers.md)
 
-## Observe a job or experiment
+## Observe the original Job
 
-A job node requires a selected job request, shell permission and a tool grant. `runtime.jobs` returns a provider handle for observation, cancellation and artifact reads. The local runner supervises processes. The Kubernetes runner checks the Job UID, Pod identities and deletion. `experiments` additionally owns preparation, runner binding, paired comparisons and archived evidence. A missing acknowledgement requires checking the original operation. [Module map](module-map.md)
+A command Job requires a selected root request, shell permission and an explicit tool grant. Save the provider handle for observation, cancellation and artifact reads. After a lost reply, reconcile the local process or Kubernetes Job UID and its Pods through that handle. [Module map](module-map.md)

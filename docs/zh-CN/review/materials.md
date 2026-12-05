@@ -2,7 +2,7 @@
 
 [English](../../review/materials.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
 
-`ergora run review` 会将精确的本地 Git 变更保存为完整、可离线读取的材料包（packet）。它还可以读取显式指定的 GitHub / GitLab PR / MR 来源，并将其绑定到同一个来源材料包中。材料采集和审查输入准备不需要 Agent 登录、项目登记、数据库或 Temporal；实际的模型调用通过现有的组合入口执行。有关完整报告以及远端评论的适用范围，请参阅[调用并汇总冻结的审查者](invoke-and-aggregate.md)。
+`ergora run review` 会将精确的本地 Git 变更保存为完整、可离线读取的材料包（packet）。它还可以读取显式指定的 GitHub / GitLab PR / MR 来源，并将其绑定到同一个来源材料包中。材料采集和审查输入准备不需要 Agent 登录、项目登记、数据库或 Temporal；实际的模型调用通过现有的组合入口执行。有关完整报告以及远端评论的适用范围，请参阅[调用并汇总冻结的审查者](invoke-and-aggregate.md#覆盖范围限制与进一步审查)。
 
 ## 准备材料
 

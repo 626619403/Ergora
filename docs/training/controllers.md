@@ -1,4 +1,4 @@
-# Bounded experiment rounds
+# Bound Autopilot rounds and benchmark Jobs
 
 English · [简体中文](../zh-CN/training/controllers.md) · [Documentation](../README.md)
 
@@ -19,7 +19,3 @@ The selected feedback Agent returns a JSON string in `artifacts.response` with t
 A tool node selects `job.local` or `job.k8s`. Bind its `request` port to an operator-supplied root input and grant shell permission in the containing workflow. Autopilot reads the root tool input from `inputs.extra`. A local request contains `command` (literal argv) and `timeout_seconds`. Kubernetes also requires `image`, `namespace` and `context`. Explicitly grant each selected capability with `ergora workflow autopilot start CONFIG --allow-tool job.local`. Graph inspection reads the recorded operation ID and result.
 
 The tool grant freezes a wall-clock deadline for the job graph. Checkpoint waits count against that deadline. When a coordinator is lost, advance or stop the original run to reconcile the retained provider handle. A pending Kubernetes deletion keeps the run stopping until the original Pods drain.
-
-For a registered finite experiment selection, prepare its measured plan with `experiments.consent.create` and confirm its budget and selected executions with `authorize_controller`. Serve the original Temporal queues with `ergora run experiment worker INSTALLATION`. Bind `experiment.selection` to the operator's `selection_id` and `authorization_sha256` at a root input and explicitly grant that capability. The worker advances only after verifying the original measured prefix. A bounded screen or qualified skip retains its own verdict and count. The original workflow ID, attempt, run, deadlines and cleanup owner stay bound to the selection.
-
-[Original finite-controller protocol](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/training/controllers.md) · [Experiment evidence](evidence-and-approval.md)

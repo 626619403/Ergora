@@ -59,6 +59,8 @@ def test_local_http_boundary_and_packaged_assets(console):
         seen.add(name)
         imports = re.findall(r"""from\s+["'](\./[^"']+\.js)["']""", module.text)
         pending.update(urljoin(name, path) for path in imports if urljoin(name, path) not in seen)
+    assert client.get("/api/projects/demo/training").status_code == 404
+    assert client.get("/api/projects/demo/dashboard").json()["kernel_runs"] == []
     assert client.get("/assets/vendor/cytoscape.min.js").status_code == 200
     payload = {"id": "third", "repo": str(repo)}
     assert client.post("/api/projects", json=payload, headers={"X-Ergora-Request": ""}).status_code == 403

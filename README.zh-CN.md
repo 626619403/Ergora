@@ -4,11 +4,11 @@
 
 [English](README.md) · 简体中文
 
-**面向仓库审查和训练实验的多 Agent 工作流、候选检查与执行证据。**
+**用于代码审查、训练优化提案和候选检查的多智能体工作流。**
 
 Ergora 将项目目标、角色、允许的变更、可信检查与独立审查绑定到原始执行证据。每个项目保留自己的 Git 仓库和工单命名空间。
 
-通过 CLI 和本地控制台管理 Agent 与工作流定义、训练实验及其证据。[文档](docs/README.zh-CN.md)按任务组织。[当前计划](docs/zh-CN/PLAN.md)记录实现与验证范围。
+通过 CLI 和本地控制台管理定义、工作流运行及其回执。[文档](docs/README.zh-CN.md) · [当前实现](docs/zh-CN/PLAN.md)
 
 五个随包预设共用 `src/ergora/data/presets/skills/` 中的共享 Skill 库。独立运行图与带检查点的 Autopilot 共用 `graph/` 内核，重复轮次受有界 `LoopNode` 控制。获得授权的作业使用 `local` 或 `k8s` 运行器。登记实验保留基线、运行器与原始证据。`RENDER_POLICY_V3` 将共享字节放在提示词开头，可供 KV 前缀缓存复用。每次测量通过 `resource_meter` 记录耗时、提示词字节数、剩余容量与轮次。[框架导览](docs/zh-CN/architecture/framework-tour.md)
 
@@ -39,7 +39,7 @@ ergora ui web
 |---|---|
 |定义专家或嵌套工作流|[Agent 定义](docs/zh-CN/definitions/agents.md)和[工作流组合](docs/zh-CN/definitions/workflows/compose.md)|
 |采集和审查精确 PR/MR 材料|[审查材料](docs/zh-CN/review/materials.md)，然后[明确调用审查者并汇总](docs/zh-CN/review/invoke-and-aggregate.md)|
-|准备和执行训练实验|[训练概览](docs/zh-CN/training/overview.md)|
+|设计和测量训练优化方案|[专家提案](docs/zh-CN/training/proposals.md) · [基准作业](docs/zh-CN/operations/autopilot.md)|
 |运行有界轮次并核对原始图回执|[图决策与持久等待](docs/zh-CN/improvement/campaigns.md)|
 |根据原始证据撰写报告|[证据报告](docs/zh-CN/review/evidence-reports.md)|
 |将复盘用于后续任务|[改进工作流](docs/zh-CN/improvement/workflow.md)|
@@ -57,7 +57,7 @@ ergora ui web
 
 Ergora `0.2.0` 适用于在单机上对可信项目进行小规模试用。Linux 和原生 Windows 支持控制平面；[Windows 指南](docs/zh-CN/install/windows.md)说明执行边界。固定检查执行器使用当前可信容器和 Unix 用户，没有逐 Agent 的操作系统隔离。
 
-训练提案、kernel 建议和证据索引不能证明实际训练质量或性能。明确授权的[有限控制器](docs/zh-CN/training/controllers.md)在同一原始预算下使用冻结候选。自适应候选生成、自动逐轮 profiling、一般 Repeat 和不支持的混合图仍有各自独立的实现与验收要求。
+在[有界轮次](docs/zh-CN/training/controllers.md)中，操作人授权基准工具并设定轮数上限和截止时间。采用改动前，须根据原始作业的配对观测评价性能，并检查负载质量。
 
 后端可用性、支持模式、认证、实际执行和业务质量是独立事实。不支持的操作会明确失败。源码检查、wheel 安装、真实服务、模型行为、GPU 结果及候选的 [GitHub Actions](https://github.com/inferiorMouse/Ergora/actions)（`portability.yml`、`quality-gates.yml` 与独立的 `graph-temporal.yml`）各自保留自己的证据。
 

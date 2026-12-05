@@ -30,7 +30,6 @@ import ergora.evidence.agent_sources as agent_sources
 import ergora.improvement.document_corrections as document_corrections
 from ergora._paths import IMPORT_ROOT
 from ergora.agents.recipient_gate import (
-    TRAINING_PENDING_UNAVAILABLE,
     RecipientBlocked,
     RecipientGate,
     require_payload_support,
@@ -43,7 +42,7 @@ from ergora.definitions.graph_contracts import fixed_check_review
 from ergora.definitions.workflows import OriginalEvidenceRef
 from ergora.graph.receipts import CampaignFiles
 from ergora.runtime import budget_clock, processes
-from ergora.storage.assets import cycle_analysis_path, inventory_tree, is_link, publish_directory
+from ergora.storage.assets import inventory_tree, is_link, publish_directory
 from ergora.storage.state import State, file_lock, now
 
 _MAX_SESSION_TURNS = 10_000
@@ -575,8 +574,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         active()
         snapshot.parent.mkdir(parents=True, exist_ok=True)
         if "inventory_root" in prepared:
-            workflow_definitions.bind_input_inventory(snapshot, prepared)
-            document["inventory_root"] = prepared["inventory_root"]
+            document["inventory_root"] = workflow_definitions.bind_input_inventory(snapshot, prepared)
         shutil.copytree(prepared["path"], snapshot, symlinks=True, copy_function=copy_resource)
         saved = workflow_definitions.inspect_input(snapshot, material=True, expected_owner=prepared.get("inventory_root"))
         active()
@@ -696,40 +694,6 @@ def runs(state: State, project_id: str) -> list[dict]:
 
 
 
-def _analysis_identity(prepared, authority):
-    slot = authority['slot']
-    contracts.validate(slot['ordinal'], {'type': 'integer', 'minimum': -1, 'maximum': 31}, 'Analysis ordinal')
-    if slot['phase'] != ('baseline' if slot['ordinal'] == -1 else 'screen'):
-        raise ValueError('Analysis phase differs from its original ordinal')
-    request, composition = prepared['request'], prepared['composition']
-    if 'original_evidence' in request:
-        raise ValueError('Frozen original evidence requires an independent reviewer input')
-    leaf = next(item for item in composition['instances'] if item['path'] == request['instance'])
-    if (leaf['kind'] != 'agent' or leaf['ref']['digest'] != slot['definition_digest']
-            or prepared['digest'] != authority['input_digest']
-            or request['preview_sha256'] != authority['composition_preview_sha256']
-            or request['prompt_sha256'] != authority['prompt_sha256']
-            or request['task_sha256'] != agent_sources.sha(authority['packet'])
-            or slot['packet_sha256'] != request['task_sha256']
-            or authority['mode'] not in ('text-only', 'task-mcp')):
-        raise ValueError('Analysis input differs from the complete frozen slot and packet')
-    if (Path(prepared['path']) / 'task.txt').read_bytes() != agent_sources.encode(authority['packet']):
-        raise ValueError('Analysis task is not the complete canonical packet')
-    permissions = leaf['permissions']
-    if permissions['write'] or permissions['shell'] or permissions['network']:
-        raise ValueError('Analysis requires an actual readonly leaf')
-    path, chain = leaf['path'], []
-    instances = {item['path']: item for item in composition['instances']}
-    while path is not None:
-        member = instances[path]
-        chain.append(member)
-        path = member['parent']
-    expected_run = agent_sources.sha(slot)[:32]
-    if authority['fixed_run_id'] != expected_run:
-        raise ValueError('Analysis run differs from its deterministic original slot')
-    return expected_run, leaf, list(reversed(chain))
-
-
 def confirm_original_input(prepared, *, active=lambda: None):
     """Synchronize and recheck an already verified complete Agent input."""
     root = Path(prepared['path'])
@@ -762,252 +726,6 @@ def confirm_original_result(state, observed, *, active):
     if hashlib.sha256(raw).hexdigest() != result['sha256']:
         raise agent_sources.ArtifactIdentityError('Original Agent result changed during durable confirmation')
     active()
-
-
-def _analysis_cleanup(state, intent, attempt, *, durable):
-    storage, run_id = state.root / 'runs', intent['run_id']
-    raw = agent_sources.artifact(storage / run_id, 'process-cleanup.json', agent_sources.PACKET_BYTES, confirm_durable=durable)
-    cleanup = parse_json(raw.decode('utf-8'), 'Original model cleanup', finite=True, bounded=True)
-    if (cleanup.get('kind') != 'supervised-process-cleanup' or cleanup['owner'] != attempt['owner']
-            or cleanup['model'] is None or cleanup['model_waited'] is not True
-            or cleanup['remaining_children'] != [] or type(cleanup['returncode']) is not int
-            or any(item['process'] is None or item['wait_pid'] != item['process']['pid']
-                   or type(item['wait_status']) is not int for item in cleanup['descendants'])):
-        raise ValueError('Original model tree lacks confirmed waits and complete cleanup')
-    result: dict[str, Any] = {'model': {'state': 'reaped', 'sha256': hashlib.sha256(raw).hexdigest(), 'observation': cleanup},
-                              'MCP': {'state': 'not_requested'}}
-    if intent['authority']['mode'] == 'task-mcp':
-        scope_raw = agent_sources.artifact(storage, run_id + '.scope.json', task_mcp.MAX_SCOPE_BYTES, confirm_durable=durable)
-        scope_sha = hashlib.sha256(scope_raw).hexdigest()
-        mcp: dict[str, Any] = {'state': 'closed', 'scope_sha256': scope_sha}
-        for phase in ('preflight', 'native'):
-            audit = agent_sources.artifact(storage, run_id + '.mcp-' + phase + '.jsonl', 1_000_000, confirm_durable=durable)
-            mcp[phase] = task_mcp.verify_cleanup(audit, scope_sha)
-        result['MCP'] = mcp
-    return result
-
-
-def _analysis_preparation_cleanup(state, run_id, attempt):
-    folder = state.root / 'runs' / (run_id + '.preparation-cleanup')
-    raw = agent_sources.artifact(folder, 'record.json', agent_sources.PACKET_BYTES, confirm_durable=True)
-    cleanup = parse_json(raw.decode('utf-8'), 'Original preparation cleanup', finite=True, bounded=True)
-    if (cleanup['kind'] != 'composition-preparation-cleanup' or cleanup['owner'] != attempt['owner']
-            or cleanup['remaining_children'] != [] or not isinstance(cleanup['descendants'], list)
-            or any(item['process'] is None or item['wait_pid'] != item['process']['pid']
-                   or type(item['wait_status']) is not int for item in cleanup['descendants'])):
-        raise ValueError('Original preparation tree lacks complete cleanup')
-    return {'state': 'not_started', 'preparation_sha256': hashlib.sha256(raw).hexdigest(), 'observation': cleanup}
-
-
-def inspect_cycle_analysis(state: State, project_id: str, run_id: str, *, authority: dict | None = None) -> dict:
-    """Confirm the same original receipt; never admit, run, or recover an effect."""
-    agent_sources.session_id(run_id, 'Analysis run ID')
-    state.project(project_id)
-    if authority is None:
-        authority = agent_sources.record(state, project_id, run_id)['cycle_analysis']
-    assert authority is not None
-    slot = authority['slot']
-    folder = cycle_analysis_path(state.root, slot['authorization_sha256'], slot['ordinal'], slot['phase'])
-    observed = {'schema_version': 1, 'kind': 'training-cycle-analysis-receipt', 'slot': slot, 'run_id': run_id,
-                'intent_sha256': None, 'attempt_sha256': None, 'outcome': 'needs_reconciliation',
-                'result_sha256': None, 'cleanup': {'model': {'state': 'unknown'}, 'MCP': {'state': 'unknown'}},
-                'receipt_sha256': None}
-    try:
-        intent = agent_sources.packet(folder, 'intent.json', confirm_durable=True)
-        attempt = agent_sources.packet(folder, 'attempt.json', confirm_durable=True)
-        observed.update(intent_sha256=agent_sources.sha(intent), attempt_sha256=agent_sources.sha(attempt))
-        if (intent['project'] != project_id or intent['run_id'] != run_id or intent['authority'] != authority
-                or attempt['intent_sha256'] != observed['intent_sha256']):
-            raise ValueError('Analysis opportunity differs from its original intent/attempt')
-        if (folder / 'interrupted').exists() or (folder / 'interrupted').is_symlink():
-            raise ValueError('Original parent stopped during final analysis receipt synchronization')
-        final = agent_sources.packet(folder / 'final', confirm_durable=True)
-        receipt = final['receipt']
-        if (final['receipt_sha256'] != agent_sources.sha(receipt) or receipt['slot'] != slot
-                or receipt['run_id'] != run_id or receipt['intent_sha256'] != observed['intent_sha256']
-                or receipt['attempt_sha256'] != observed['attempt_sha256']):
-            raise ValueError('Analysis receipt differs from its original opportunity')
-        if receipt['outcome'] == 'provisional':
-            confirmation = agent_sources.packet(folder / 'confirmation', confirm_durable=True)
-            if (confirmation['schema_version'] != 1 or confirmation['kind'] != 'training-cycle-analysis-confirmation'
-                    or confirmation['run_id'] != run_id or confirmation['receipt_sha256'] != final['receipt_sha256']
-                    or confirmation['intent_sha256'] != observed['intent_sha256']
-                    or confirmation['attempt_sha256'] != observed['attempt_sha256']
-                    or confirmation['operation_sha256'] != agent_sources.sha(authority['operation'])
-                    or confirmation['owner'] != attempt['owner'] or confirmation['boot_id'] != attempt['boot_id']
-                    or type(confirmation['confirmed_ns']) is not int or confirmation['confirmed_ns'] < attempt['started_ns']
-                    or type(confirmation['remaining_seconds']) not in (int, float)
-                    or not 0 < confirmation['remaining_seconds'] <= authority['maximum_seconds']
-                    or confirmation['confirmed_ns'] - attempt['started_ns'] >= authority['maximum_seconds'] * 1_000_000_000):
-                raise ValueError('Analysis has no original owner confirmation within its fixed allowance')
-            origin = authority['preparation']
-            path = Path(origin['path'])
-            raw_origin = agent_sources.artifact(path.parent, path.name, origin['bytes'], confirm_durable=True)
-            preparation = parse_json(raw_origin.decode('utf-8'), 'Original slot preparation', finite=True, bounded=True)
-            if (hashlib.sha256(raw_origin).hexdigest() != origin['sha256'] or len(raw_origin) != origin['bytes']
-                    or preparation['kind'] != 'training-cycle-analysis-preparation'
-                    or preparation['authorization_sha256'] != slot['authorization_sha256']
-                    or preparation['ordinal'] != slot['ordinal'] or preparation['phase'] != slot['phase']
-                    or preparation['operation_id'] != authority['operation']['identity']['operation_id']
-                    or preparation['boot_id'] != confirmation['boot_id']
-                    or type(preparation['started_ns']) is not int or preparation['started_ns'] > attempt['started_ns']
-                    or confirmation['confirmed_ns'] - preparation['started_ns'] >= authority['maximum_seconds'] * 1_000_000_000
-                    or confirmation['remaining_seconds'] > authority['maximum_seconds'] -
-                    (confirmation['confirmed_ns'] - preparation['started_ns']) / 1_000_000_000):
-                raise ValueError('Analysis confirmation lost its immutable slot preparation origin')
-            saved = workflow_definitions.inspect_input(state.root / 'runs' / (run_id + '.input'), material=True)
-            _analysis_identity(saved, authority)
-            confirm_original_input(saved)
-            raw = agent_sources.artifact(state.root / 'runs' / run_id, 'result.json', 8_388_608, confirm_durable=True)
-            if hashlib.sha256(raw).hexdigest() != receipt['result_sha256']:
-                raise ValueError('Analysis result changed from the original receipt')
-            agent_definitions.validate_result(parse_json(raw.decode('utf-8'), 'Analysis result', finite=True, bounded=True),
-                                   agent_definitions.result_schema(['response'], final['role'] == 'reviewer'))
-            prompt = agent_sources.artifact(state.root / 'runs' / (run_id + '.protocol'), 'prompt.txt',
-                               saved['request']['prompt_bytes'], confirm_durable=True)
-            if prompt != saved['prompt'].encode('utf-8'):
-                raise ValueError('Analysis original prompt differs from its complete snapshot')
-            if (_analysis_cleanup(state, intent, attempt, durable=True) != receipt['cleanup']
-                    or receipt['cleanup']['model']['observation']['returncode'] != 0):
-                raise ValueError('Analysis cleanup differs from its original receipt')
-        return {**receipt, 'receipt_sha256': final['receipt_sha256'],
-                'receipt': {'path': str(folder / 'final' / 'record.json'),
-                            'sha256': hashlib.sha256(agent_sources.encode(final)).hexdigest()}}
-    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
-        return {**observed, 'error': str(error)}
-
-
-def _reserve_analysis(state, project_id, prepared, authority, run_id, chain, folder, stop_requested):
-    import ergora.experiments.consent as training_cycles
-    import ergora.experiments.execution_records as training_execution_protocol
-    slot = authority['slot']
-    reservation = nullcontext()
-    execution: Any = None
-    experiment: Any = None
-    if slot['ordinal'] >= 0:
-        plan, authorization = training_execution_protocol.resolve_cycle_snapshot(authority['operation'])
-        execution = authorization['execution']
-        experiment = plan['definition']['candidates'][slot['ordinal']]['experiment_id']
-        submission = Path(execution['state_directory']) / 'ergora' / 'training-submissions'
-        agent_sources.directory_identity(submission)
-        reservation = file_lock(submission / (experiment + '.lock'), blocking=False)
-    # The original submission lock precedes our single-slot lock. A skip and
-    # an analyst opportunity can never both win their last admission.
-    with reservation, file_lock(folder.with_suffix('.lock'), blocking=False):
-        if folder.exists() or folder.is_symlink():
-            return None
-        if slot['ordinal'] >= 0:
-            training_execution_protocol.require_not_skipped(execution, experiment)
-        training_cycles.validate_analysis_authority(state, project_id, authority, prepared=prepared)
-        if stop_requested() or training_cycles.analysis_authority_remaining(authority) <= 0:
-            raise ValueError('Original analysis parent stopped before durable reservation')
-        contracts.validate(authority['maximum_seconds'], {'type': 'integer', 'minimum': 1, 'maximum': 3600}, 'Analysis cap')
-        intent = {'schema_version': 1, 'kind': 'training-cycle-analysis-intent', 'project': project_id,
-                  'run_id': run_id, 'authority': authority, 'ancestors': chain}
-        boot, ticks = budget_clock.read_clock()
-        attempt = {'schema_version': 1, 'kind': 'training-cycle-analysis-attempt',
-                   'intent_sha256': agent_sources.sha(intent), 'owner': processes.identity(os.getpid()),
-                   'boot_id': boot, 'started_ns': ticks}
-        _publish_session_packet(folder, {'intent.json': agent_sources.encode(intent), 'attempt.json': agent_sources.encode(attempt)})
-        return intent, attempt
-
-
-def run_cycle_analysis(state: State, project_id: str, prepared_input: Path, authority: dict, *, stop_requested) -> dict:
-    """One trusted controller opportunity, using its existing operation and clock."""
-    import ergora.experiments.consent as training_cycles
-
-    slot = authority['slot']
-    folder = cycle_analysis_path(state.root, slot['authorization_sha256'], slot['ordinal'], slot['phase'])
-    if folder.exists() or folder.is_symlink():
-        return inspect_cycle_analysis(state, project_id, authority['fixed_run_id'], authority=authority)
-    prepared = workflow_definitions.inspect_input(prepared_input, material=True)
-    authority = training_cycles.validate_analysis_authority(state, project_id, authority, prepared=prepared)
-    run_id, leaf, chain = _analysis_identity(prepared, authority)
-    slot = authority['slot']
-    folder = cycle_analysis_path(state.root, slot['authorization_sha256'], slot['ordinal'], slot['phase'])
-    storage = state.root / 'runs'
-    storage.mkdir(parents=True, exist_ok=True)
-    if folder.exists() or folder.is_symlink():
-        return inspect_cycle_analysis(state, project_id, run_id, authority=authority)
-    try:
-        reserved = _reserve_analysis(state, project_id, prepared, authority, run_id, chain, folder, stop_requested)
-    except BlockingIOError:
-        reserved = None
-    if reserved is None:
-        return inspect_cycle_analysis(state, project_id, run_id, authority=authority)
-    intent, attempt = reserved
-    stopped = False
-
-    def remaining():
-        actual_boot, actual_ticks = budget_clock.read_clock()
-        if actual_boot != attempt['boot_id'] or actual_ticks < attempt['started_ns']:
-            raise ValueError('Analysis original attempt clock changed')
-        return min(training_cycles.analysis_authority_remaining(authority),
-                   authority['maximum_seconds'] - (actual_ticks - attempt['started_ns']) / 1_000_000_000)
-
-    def should_stop():
-        nonlocal stopped
-        if not stopped:
-            try:
-                stopped = bool(stop_requested() or remaining() <= 0)
-                if not stopped:
-                    training_cycles.validate_analysis_authority(state, project_id, authority, prepared=prepared)
-            except (OSError, ValueError, KeyError, TypeError):
-                stopped = True
-        return stopped
-
-    receipt = {'schema_version': 1, 'kind': 'training-cycle-analysis-receipt', 'slot': slot,
-               'run_id': run_id, 'intent_sha256': agent_sources.sha(intent), 'attempt_sha256': agent_sources.sha(attempt),
-               'outcome': 'needs_reconciliation', 'result_sha256': None,
-               'cleanup': {'model': {'state': 'unknown'}, 'MCP': {'state': 'unknown'}}}
-    try:
-        if should_stop():
-            raise ValueError('Original parent stopped after analysis reservation')
-        document = _admission(state, project_id, prepared, backend=None, model=None,
-            reason='frozen controller analyst', mode=authority['mode'], codex_config=None, binding_override=slot['binding'])
-        document.update(id=run_id, cycle_analysis=authority, formal_execution_authorized=False)
-        run = _run_prepared(state, prepared, document, authority['maximum_seconds'], mode=authority['mode'],
-            codex_config=None, result_schema=None, env=None, codex_bin='codex', supervised=True,
-            stop_requested=should_stop, remaining=remaining, record_lifecycle=True)
-        if run['status'] != 'succeeded':
-            receipt['error'] = run.get('error', run['status'])
-            if run.get('invocation_entered'):
-                receipt.update(cleanup=_analysis_cleanup(state, intent, attempt, durable=True), outcome='failed')
-            elif authority['mode'] == 'text-only' and run['status'] != 'unknown':
-                receipt.update(outcome='failed', cleanup={
-                    'model': _analysis_preparation_cleanup(state, run_id, attempt), 'MCP': {'state': 'not_requested'}})
-        else:
-            cleanup = _analysis_cleanup(state, intent, attempt, durable=True)
-            raw = agent_sources.artifact(storage / run_id, 'result.json', 8_388_608, confirm_durable=True)
-            if hashlib.sha256(raw).hexdigest() != run['result_sha256'] or should_stop():
-                raise ValueError('Analysis result lost its original identity or parent allowance')
-            receipt.update(outcome='provisional', result_sha256=run['result_sha256'], cleanup=cleanup)
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        receipt['error'] = str(error)
-    final = {'receipt': receipt, 'receipt_sha256': agent_sources.sha(receipt), 'role': leaf['role']}
-    _publish_session_packet(folder / 'final', {'record.json': agent_sources.encode(final)})
-    if receipt['outcome'] == 'provisional':
-        try:
-            if should_stop():
-                raise ValueError('Original parent stopped during final receipt synchronization')
-            boot, ticks = budget_clock.read_clock()
-            allowance = remaining()
-            confirmation = {'schema_version': 1, 'kind': 'training-cycle-analysis-confirmation',
-                'run_id': run_id, 'receipt_sha256': final['receipt_sha256'],
-                'intent_sha256': agent_sources.sha(intent), 'attempt_sha256': agent_sources.sha(attempt),
-                'operation_sha256': agent_sources.sha(authority['operation']), 'owner': attempt['owner'],
-                'boot_id': boot, 'confirmed_ns': ticks, 'remaining_seconds': allowance}
-            _publish_session_packet(folder / 'confirmation', {'record.json': agent_sources.encode(confirmation)})
-            if should_stop():
-                raise ValueError('Original parent stopped during confirmation synchronization')
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            _publish_session_packet(folder / 'interrupted', {'record.json': agent_sources.encode({
-                'run_id': run_id, 'receipt_sha256': final['receipt_sha256'], 'reason': str(error)})})
-    return inspect_cycle_analysis(state, project_id, run_id, authority=authority)
-
-
-
-
 
 
 def _process_start_binding(run, request):
@@ -1135,7 +853,7 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
         prepared = workflow_definitions.inspect_input(storage / (run_id + ".input"), material=True,
                                                       expected_digest=document.get("input_digest"),
                                                       expected_owner=document.get("inventory_root"))
-        if (prepared.get("inventory_root") != document.get("inventory_root")
+        if (("inventory_root" in prepared) != (document.get("inventory_root") is not None)
                 or prepared["digest"] != document.get("input_digest")
                 or agent_sources.encode(prepared["request"]) != agent_sources.encode(request)
                 or prepared["request"]["prompt_sha256"] != document.get("prompt_sha256")):
@@ -2129,12 +1847,8 @@ def _reserve_session_turn(state, project, root, parent, ident, ordinal, prompt, 
     except ValueError as error:
         raise SessionRejected(str(error), submitted['intent_id']) from error
     folder = agent_sources.turn_folder(state, ident)
-    admission = (gate.training_pending_admission(state, native_clock=clock, native_timeout=timeout)
-                 if gate is not None else nullcontext(True))
-    with admission as training_pending:
+    with gate.admission(native_clock=clock, native_timeout=timeout) if gate is not None else nullcontext():
         admit()
-        if not training_pending:
-            raise RecipientBlocked(TRAINING_PENDING_UNAVAILABLE)
         _publish_session_packet(folder, {'request.json': encoded_request})
         document = {'id': ident, 'project': project, 'kind': 'native-agent-run', 'role': context['role'],
                     'binding': context['binding'], 'project_revision': selected['revision'],

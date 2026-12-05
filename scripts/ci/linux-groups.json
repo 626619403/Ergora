@@ -8,11 +8,9 @@
       "tests/test_document_corrections.py",
       "tests/test_memory.py",
       "tests/test_projects_tools.py",
-      "tests/test_training_installation.py",
       "tests/test_review_associations.py",
       "tests/test_shared_cases.py",
-      "tests/test_state_migrations.py",
-      "tests/test_training_release.py"
+      "tests/test_state_migrations.py"
     ],
     [
       "tests/test_architecture_boundaries.py",
@@ -34,9 +32,6 @@
       "tests/test_review_dags.py",
       "tests/test_services.py",
       "tests/test_task_acceptance.py",
-      "tests/test_training_preparation.py",
-      "tests/test_training_runner.py",
-      "tests/test_training_runtime.py",
       "tests/test_ui_cli_tui.py",
       "tests/test_web.py",
       "tests/test_windows.py"
@@ -49,7 +44,6 @@
       "tests/test_issue_writebacks.py",
       "tests/test_template_model_switching.py",
       "tests/test_unified_graph_loop.py",
-      "tests/test_experiment_selection.py",
       "tests/test_workflow_definitions.py",
       "tests/test_workflow_packages.py",
       "tests/test_workflow_tool_lifecycle.py"
@@ -68,8 +62,7 @@
       "tests/test_project_configuration.py",
       "tests/test_review_hotspots.py",
       "tests/test_review_packets.py",
-      "tests/test_task_mcp.py",
-      "tests/test_training_cancellation.py"
+      "tests/test_task_mcp.py"
     ],
     [
       "tests/test_readiness.py",
@@ -84,39 +77,7 @@
       "tests/test_handoff.py",
       "tests/test_project_issues.py",
       "tests/test_presets.py",
-      "tests/test_state_backups.py",
-      "tests/test_training.py",
-      "tests/test_training_baseline.py",
-      "tests/test_training_search.py",
-      "tests/test_training_evidence.py"
-    ],
-    [
-      {
-        "file": "tests/test_training_submission.py",
-        "shard": 0,
-        "shards": 4
-      }
-    ],
-    [
-      {
-        "file": "tests/test_training_submission.py",
-        "shard": 1,
-        "shards": 4
-      }
-    ],
-    [
-      {
-        "file": "tests/test_training_submission.py",
-        "shard": 2,
-        "shards": 4
-      }
-    ],
-    [
-      {
-        "file": "tests/test_training_submission.py",
-        "shard": 3,
-        "shards": 4
-      }
+      "tests/test_state_backups.py"
     ]
   ]
 }

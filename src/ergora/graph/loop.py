@@ -49,17 +49,6 @@ class LoopNode:
             return "complete"
         return "max_rounds" if round_number == self.max_rounds else "continue"
 
-    async def run_rounds(self, body, *, stopped):
-        """Run one admitted DAG body at a time. A durable body may await original activity receipts."""
-        for round_number in range(1, self.max_rounds + 1):
-            if stopped():
-                return "stopped"
-            repeat, metrics = await body(round_number)
-            decision = self.decide(round_number, stopped=stopped(), repeat=repeat, metrics=metrics)
-            if decision != "continue":
-                return decision
-        raise AssertionError("A bounded loop must stop on its final round")
-
     async def wait(self, checkpoint, *, stopped, hook, wake_at, continue_as_new=False):
         """Delegate a committed boundary to the selected durable workflow clock."""
         if stopped():

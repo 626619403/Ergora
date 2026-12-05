@@ -19,7 +19,7 @@ Multi-agent development on Ergora surfaced four recurring failure modes:
    - **Human 30s Decision Layer**: Active status/handoff documents lead with concise conclusions, structured tables, and diagrams; active `AGENTS.md` (`<=150` lines), `PLAN.md` (`<=16 KB`), and `HANDOFF*.md` (`<=6 KB`) stay compact.
    - **Machine Audit Layer**: Raw SHAs, byte sizes, timings, and full verification logs live in evidence directories (`.ergora/` or delivery records) and are referenced by link only.
 2. **Declarative Agent Tooling & Ubiquitous Language**:
-   - Maintain `.agents/manifest.json`, `.mcp.json.example`, `.contextive/definitions.glossary.yml` + `docs/GLOSSARY.md` (pure implementation-free domain definitions), and `.vale.ini`.
+   - Maintain `.agents/manifest.json`, `.mcp.json.example`, `.contextive/definitions.glossary.yml` + [domain glossary](../../GLOSSARY.md) (pure implementation-free domain definitions), and `.vale.ini`.
 3. **Deterministic Zero-Regression Gates**:
    - Configure `[tool.ruff]` (deeper `E/F/B/I/UP/SIM/RUF/S*/PLR*` rules, `max-statements = 100`), `[tool.pyright]` (`basic` default + dual-env `PYRIGHT_STANDARD_TARGETS` under `standard` mode), and strict `[tool.pytest.ini_options]` in `pyproject.toml`, keeping tool version pins synchronized with `.github/workflows/quality-gates.yml`.
    - Enforce whole-repo zero Ruff violations (`ruff check src/ergora tests == []`), zero cross-test `from test_* import` edges, monotonic `CLEAN_COMPLEXITY_TARGETS` (`C901`, `PLR0911–0915`), monotonic `PYRIGHT_STANDARD_TARGETS`, and CI shard registration parity in `tests/test_repo_governance.py`.

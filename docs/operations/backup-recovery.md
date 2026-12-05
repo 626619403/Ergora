@@ -8,7 +8,7 @@ Complete task recovery requires the control home, execution configuration/state,
 
 Set `CONTROL` below to the original data home's actual absolute path. Run `ergora --home "$CONTROL" project show PROJECT` and record the project revision, repository, and `registration.definition.execution` fields `installation`, `config_directory` and `state_directory`. Include every project sharing that stack. Separately record the Ergora source/version, Python/dependency versions, tool versions and available authentication methods. Manage credentials privately; keep them out of Git and public reports.
 
-Check original graph receipts and experiment execution records before stopping writers. Keep a record of any unknown operation.
+Check original graph and Job receipts before stopping writers. Record unresolved operations. If older installations kept external training state, include those operator-owned directories in the same offline backup.
 
 Replace these variables with the actual registered absolute paths. This example assumes disjoint directories; enumerate every directory for multiple projects/stacks and remove overlaps. Keep the backup outside those directories and outside temporary storage subject to cleanup.
 

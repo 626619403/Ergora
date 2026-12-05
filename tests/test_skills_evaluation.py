@@ -1,3 +1,4 @@
+import itertools
 import json
 import math
 import os
@@ -1671,12 +1672,17 @@ def observer_run(tmp_path, monkeypatch, request):
         nodes = [producer, *([optional] if with_optional else []), consume, review]
         consumers, ports = ["consume"], {"consume": "task"}
     doc = ws.definition("summarize", nodes)
+    selected_benchmark = getattr(request, "param", None) == "specialist"
     has_job = getattr(request, "param", None) == "job"
     if has_job:
         doc["inputs"].append("request")
         doc["permissions"]["shell"] = True
-        doc["nodes"].append({"id": "measure", "operation": "tool", "capability": "job.local",
-                             "depends_on": [], "inputs": {"request": {"input": "request"}}})
+        tool = {"id": "benchmark", "operation": "tool", "capability": "job.local",
+                "depends_on": [], "inputs": {"request": {"input": "request"}}}
+        join = {"id": "measured", "join": "all", "depends_on": ["benchmark"]}
+        probe = {**producer, "id": "probe", "depends_on": ["measured"]}
+        producer.update(depends_on=["probe"], inputs={"task": {"node": "probe", "output": "result"}})
+        doc["nodes"] = [tool, join, probe, producer, review]
     doc["outputs"]["answer"] = {"node": "produce", "output": "result"}
     installed = workflows.import_bundle(state, ws.write_bundle(tmp_path / "bundle", doc, "Keep answer.\nRedundant rule.\n"))
     result = {"summary": "verified", "artifacts": {"response": "valid"}, "decision": "approve"}
@@ -1689,6 +1695,11 @@ def observer_run(tmp_path, monkeypatch, request):
         body = result.copy()
         if role != "reviewer":
             body.pop("decision")
+        if selected_benchmark:
+            response: dict = {"candidate": "c" * 64}
+            if role == "reviewer":
+                response["metrics"] = {"rate": 42}
+            body["artifacts"] = {"response": json.dumps(response)}
         raw = json.dumps(body).encode()
         (output / "result.json").write_bytes(raw)
         event = {"type": "turn.completed", "usage": {"input_tokens": 9000, "output_tokens": 1000}}
@@ -1696,13 +1707,30 @@ def observer_run(tmp_path, monkeypatch, request):
         return {"status": "succeeded", "result_sha256": hashlib.sha256(raw).hexdigest()}
 
     monkeypatch.setattr(invocation, "invoke", native)
-    # Simulate a long completed production task, independently of the replay clock.
+    # Simulate a long completed production task with a deterministic advancing clock,
+    # independent of host OS timer resolution or replay speed.
     monkeypatch.setattr(agent_runs, "preflight_graph_leaf", lambda *a, **k: None)
     config = {"project": "demo", "workflow": doc["id"], "goal": "Return JSON", "auto_accept": True}
-    options = engine.StartOptions(clock=lambda: time.time() * 1000)
+    options = engine.StartOptions(clock=itertools.count(1_000_000.0, 20.0).__next__)
     if has_job:
         config["inputs"] = {"extra": {"request": {"command": [sys.executable, "-c", "print(42)"], "timeout_seconds": 10}}}
-        options = engine.StartOptions(allowed_tools=("job.local",))
+        options = engine.StartOptions(allowed_tools=("job.local",), clock=itertools.count(1_000_000.0, 20.0).__next__)
+    if selected_benchmark:
+        driver = repo / "measure.py"
+        driver.write_text('import json, sys\nprint(json.dumps({"parameters": json.loads(sys.argv[-1]), '
+                          '"disposition": "measured", "quality_passed": True, "paired_samples": [[41,42]], '
+                          '"window_sha256": "a"*64}))\n')
+        job_request = {"command": [sys.executable, str(driver)], "timeout_seconds": 10}
+        grant = {"capability": "job.local", "request": job_request, "driver_arg": 1,
+                 "driver_sha256": hashlib.sha256(driver.read_bytes()).hexdigest(), "seed": "c" * 64,
+                 "candidates": ["c" * 64], "baseline": "b" * 64, "workload": "a" * 64, "oracle": "d" * 64,
+                 "unit": "samples", "constraints": {"devices": "one"}}
+        config.update(workflow="training-optimization-specialists", specialist_groups=["parallel-memory"],
+                      routing={"backend": "codex", "model": "gpt-6.2-sol", "effort": "max",
+                               "allow_provider_switch": True, "backend_reason": "Offline replay fixture"},
+                      loop={"benchmark": grant, "metric": "rate", "comparison": "at_least", "target": 42,
+                            "feedback_node": "root/measurement/review"})
+        options = engine.StartOptions(allowed_tools=("job.local",), clock=itertools.count(1_000_000.0, 20.0).__next__)
     run = engine.start_run(state, raw_config=config, options=options)
     if run["status"] == "awaiting_acceptance":
         run = engine.decide_run(state, run["run_id"], "approve",
@@ -1712,12 +1740,23 @@ def observer_run(tmp_path, monkeypatch, request):
     spec = {"format": "workflow-replay", "workflow": doc["id"], "editable_text": ["instructions.md"],
             "optional_nodes": {"explain": {"node": optional, "consumers": consumers, "ports": ports}},
             "evaluator_sha256": hashlib.sha256(Path(evaluation.__file__).read_bytes()).hexdigest(),
-            "replay_endpoint": "https://replay.invalid/model", "max_leaf_tokens": 100, "score_tolerance": 0, "latency_tolerance_seconds": 3,
+            "replay_endpoint": "https://replay.invalid/model", "max_leaf_tokens": 100, "score_tolerance": 0, "latency_tolerance_seconds": 30,
             "cases": [{"id": s, "lineage": s, "split": s, "input": {"repo": s, "task": s},
                        "required": {"result": result}, "quality": {"result": result}}
                       for s in ("train", "validation", "holdout")]}
+    digest = installed["digest"]
+    if selected_benchmark:
+        manifest = state.root / "autopilot" / "runs" / run["run_id"] / "manifest"
+        root = workflows.inspect_manifest(manifest)["manifest"]["root"]
+        assert workflows.library(state.root).lookup(root["id"], root["version"]) is None
+        digest, spec["workflow"] = root["digest"], root["id"]
+    if has_job or selected_benchmark:
+        port = {"benchmark-request": config["loop"]["benchmark"]["request"]} if selected_benchmark else config["inputs"]["extra"]
+        for case in spec["cases"]:
+            case["input"]["ports"] = {"task": case["id"], **port}
+            case["tool_receipts"] = {"root/benchmark": run["node_states"]["root/benchmark"]["last_run_id"]}
     suite.write_bytes(json.dumps(spec).encode())
-    return state, run, installed["digest"], suite, cli
+    return state, run, digest, suite, cli
 
 
 @pytest.mark.parametrize(("observer_run", "change", "verdict"), [
@@ -1859,7 +1898,7 @@ def test_observer_cli_full_workflow_ratchet(observer_run, change, verdict, monke
 
         next_run = engine.start_run(state, raw_config={"project": "demo", "workflow": decided["workflow"],
             "workflow_version": decided["version"], "goal": "Use selected revision", "auto_accept": True},
-            options=engine.StartOptions(clock=lambda: time.time() * 1000))
+            options=engine.StartOptions(clock=itertools.count(1_000_000.0, 20.0).__next__))
         assert next_run["status"] == "completed"
         def keep(request):
             assert request["snapshot"] == decided["selected_digest"] and request["history"] == [decided]
@@ -1953,9 +1992,110 @@ def test_observer_reopens_original_job_without_provider_access(observer_run):
 
     state, run, digest, _, _ = observer_run
     telemetry = observer_input.read(state, "demo", run["run_id"], digest)
-    job_id = run["node_states"]["root/measure"]["last_run_id"]
+    job_id = run["node_states"]["root/benchmark"]["last_run_id"]
     assert telemetry["attempts"][job_id]["resources"]["terminal"]["status"] == "succeeded"
     assert telemetry["tokens"] is None  # The job has no independently metered cost receipt.
     (state.root / "graph-jobs" / job_id / "handle.json").unlink()
     with pytest.raises((ValueError, OSError), match="handle"):
         observer_input.read(state, "demo", run["run_id"], digest)
+
+
+@pytest.mark.parametrize(("observer_run", "change"), [
+    ("job", "simplify"), ("specialist", "selected"), ("job", "tool"), ("job", "grant"),
+    ("job", "missing"), ("job", "foreign"), ("job", "command"),
+], indirect=["observer_run"])
+def test_benchmark_observer_replays_only_pinned_tool_output(observer_run, change, monkeypatch, capsys):
+    from ergora.agents import graphs, job_tool
+
+    state, run, digest, suite, cli = observer_run
+    spec = json.loads(suite.read_bytes())
+    if change == "missing":
+        del spec["cases"][-1]["tool_receipts"]
+    elif change == "foreign":
+        spec["cases"][0]["tool_receipts"]["root/benchmark"] = run["node_states"]["root/review"]["last_run_id"]
+    elif change == "command":
+        spec["cases"][0]["input"]["ports"]["request"]["command"] = ["different"]
+    elif change == "tool":
+        # Even an explicitly listed tool cannot become an editable optional node.
+        spec["optional_nodes"]["benchmark"] = {"node": {"id": "benchmark", "operation": "tool",
+                                                       "capability": "job.local"}, "consumers": ["probe"]}
+    suite.write_text(json.dumps(spec))
+    attempt = run["node_states"]["root/benchmark"]["last_run_id"]
+    output = json.loads((state.root / "graph-jobs" / attempt / "output.json").read_bytes())
+    if change != "selected":
+        assert output["artifacts"]["stdout.txt"]["text"].replace("\r\n", "\n") == "42\n"
+    calls = []
+    def send(endpoint, data):
+        if data["operation"] == "observe":
+            assert "tool_receipts" not in data and "cases" not in data
+            patch = {"path": "instructions.md", "before": "Redundant rule.", "after": ""}
+            if change == "selected":
+                patch["before"] = "The final all-join returns all four stage results."
+            elif change == "tool":
+                patch = {"operation": "remove", "optional_node": "benchmark"}
+            elif change == "grant":
+                patch = {"path": "workflow.json", "before": '"shell": true', "after": '"shell": false'}
+            response = {"run": run["run_id"], "snapshot": digest, "patch": patch}
+        else:
+            path, prompt = data["instance"], data["prompt"]
+            calls.append(path)
+            if change == "selected":
+                if path in {"root/probe/inventory", "root/design/synthesize", "root/measurement/review"}:
+                    assert output["handle"]["uid"] in prompt and "paired_samples" in prompt
+                response = {"summary": "verified", "artifacts": {"response": "valid"}}
+                if path == "root/measurement/review":
+                    response["decision"] = "approve"
+            elif path == "root/probe":
+                assert output["handle"]["uid"] in prompt and "42" in prompt
+                response = {"summary": "Measured", "artifacts": {"response": "probe read 42"}}
+            elif path == "root/produce":
+                assert "probe read 42" in prompt
+                response = {"summary": "Designed", "artifacts": {"response": "design retained 42"}}
+            else:
+                assert path == "root/review" and "design retained 42" in prompt
+                response = {"summary": "verified", "artifacts": {"response": "valid"}, "decision": "approve"}
+        return {"response": response, "tokens": 10}
+
+    def no_job(*args, **kwargs):
+        pytest.fail("Observer or replay attempted live job dispatch")
+    monkeypatch.setattr(graphs._GraphRun, "dispatch_tool", no_job)
+    monkeypatch.setattr(job_tool, "_runner", no_job)
+    monkeypatch.setattr(cli, "_observer_request", send)
+    args = ["--home", str(state.root), "run", "retrospective"]
+    assert cli.main([*args, "observe", "demo", "--run", run["run_id"], "--snapshot", digest, "--suite", str(suite),
+                     "--endpoint", "https://observer.invalid/model", "--wall-share", "1", "--cost-share", "0.5"]) == 0
+    observed = json.loads(capsys.readouterr().out)
+    if change in {"tool", "grant"}:
+        assert observed["verdict"] == "no-change" and observed["selected_digest"] == digest
+        assert observed["proposal"] is None and not calls
+        return
+    assert observed.get("proposal"), observed
+    assert cli.main([*args, "verify", "demo", "--proposal", observed["proposal"], "--suite", str(suite),
+                     "--expected-best", digest]) == 0
+    decided = json.loads(capsys.readouterr().out)
+    if change in {"simplify", "selected"}:
+        assert decided["verdict"] == "promote", decided
+        assert decided["deltas"]["prompt_bytes"] < 0 and decided["deltas"]["cost"] == decided["deltas"]["score"] == 0
+        agents = [leaf["path"] for leaf in run["leaves"] if "capability" not in leaf]
+        assert sorted(calls) == sorted(agents * 6)
+        ledger, = state.root.rglob("observer-results.jsonl")
+        if change == "selected":
+            from ergora.autopilot import observer_input
+            from ergora.definitions import workflows
+
+            selected = workflows.inspect_manifest(ledger.parent / decided["replay_selection"]["path"])
+            assert selected["digest"] == decided["replay_selection"]["sha256"]
+            assert selected["manifest"]["root"]["digest"] == decided["selected_digest"]
+            assert workflows.library(state.root).lookup(decided["workflow"], decided["version"]) is None
+            (state.root / "autopilot" / "runs" / run["run_id"] / "benchmark" / "round-1.json").unlink()
+            with pytest.raises((ValueError, OSError), match="round"):
+                observer_input.read(state, "demo", run["run_id"], digest)
+            Path(selected["path"]).rename(ledger.parent / "removed-selection")
+            assert cli.main([*args, "verify", "demo", "--proposal", observed["proposal"], "--suite", str(suite),
+                             "--expected-best", digest]) != 0
+        for key in ("baseline_replay", "candidate_replay"):
+            result = json.loads((ledger.parent / decided[key]["path"]).read_bytes())
+            assert all(row["nodes"] == len(agents) + 1 and row["score"] == 1 and row["cost"] == 10 * len(agents) for row in result["cases"])
+    else:
+        assert decided["verdict"] == "no-change" and decided["selected_digest"] == digest
+        assert "tool" in decided["reason"] and not calls

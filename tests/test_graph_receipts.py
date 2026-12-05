@@ -14,14 +14,11 @@ from ergora.evidence import agent_sources
 from ergora.graph.frozen_plan import check_intent as receipt_check_intent
 from ergora.graph.frozen_plan import check_receipt as receipt_check_receipt
 from ergora.graph.frozen_plan import validate_tasks as receipt_validate_tasks
-from ergora.graph.receipt_fields import TRAINING_RESULT_DIGESTS as receipt_TRAINING_RESULT_DIGESTS
-from ergora.graph.receipt_fields import TRAINING_SCREEN_DIGESTS as receipt_TRAINING_SCREEN_DIGESTS
 from ergora.graph.receipt_fields import update_attempt as receipt_update_attempt
 from ergora.graph.wake_evidence import readback_grant as receipt_readback_grant
 from ergora.graph.wake_evidence import readback_id as receipt_readback_id
 from ergora.graph.wake_evidence import receipt_recovery_activity as receipt_receipt_recovery_activity
 from ergora.graph.wake_evidence import receipt_recovery_id as receipt_receipt_recovery_id
-from ergora.graph.wake_evidence import reobservation_id as receipt_reobservation_id
 from ergora.storage.assets import canonical_sha256 as receipt_identity
 from ergora.storage.state import State
 
@@ -801,38 +798,6 @@ def test_screen_followup_requires_an_explicit_screen_recipient(option):
     validate_tasks([{**task, 'recipient': recipient}])
 
 
-@pytest.mark.parametrize('fault', (None, 'changed-attempt', 'unrelated-reap', 'invalid-reap'))
-def test_screen_owner_reap_hint_requires_the_selected_native_attempt(tmp_path, fault):
-    from ergora.experiments.execution_records import PROTOCOL
-    from ergora.experiments.record_store import screen_owner_reap_digest
-    from ergora.storage.assets import canonical_sha256 as identity
-
-    folder = tmp_path / 'training/jobs/alpha/managed-execution'
-    folder.mkdir(parents=True)
-    attempt = {'kind': 'training-execution-attempt', 'protocol': PROTOCOL, 'generation': 'selected'}
-    attempt_raw = json.dumps(attempt).encode()
-    locator = {'experiment_id': 'alpha', 'attempt_sha256': hashlib.sha256(attempt_raw).hexdigest()}
-    task = {'source': {'locator': locator}}
-    registration = {'registration': {'definition': {'execution': {'state_directory': str(tmp_path)}}}}
-    (folder / 'attempt.json').write_bytes(attempt_raw)
-    with pytest.raises(FileNotFoundError):
-        screen_owner_reap_digest(registration, task)
-    reap = {'kind': 'training-execution-stopped', 'protocol': PROTOCOL, 'attempt_sha256': identity(attempt)}
-    if fault == 'changed-attempt':
-        (folder / 'attempt.json').write_bytes(attempt_raw + b'\n')
-    elif fault == 'unrelated-reap':
-        reap['attempt_sha256'] = 'a' * 64
-    elif fault == 'invalid-reap':
-        reap['kind'] = 'unchecked'
-    raw = json.dumps(reap).encode()
-    (folder / 'stopped.json').write_bytes(raw)
-    if fault is None:
-        assert screen_owner_reap_digest(registration, task) == hashlib.sha256(raw).hexdigest()
-    else:
-        with pytest.raises(ValueError, match='reap from its original native attempt'):
-            screen_owner_reap_digest(registration, task)
-
-
 def test_training_gpu_release_requires_an_exact_accepted_original_lease():
     from ergora.graph.frozen_plan import validate_tasks
     from ergora.graph.receipt_fields import TRAINING_GPU_RELEASE_ACTIVITY, readback_activity
@@ -890,19 +855,13 @@ def test_training_gpu_release_requires_an_exact_accepted_original_lease():
             checked_readback(opening, run_id, None, {**readback, 'local_gpu_lease': bad})
 
 
-@pytest.mark.parametrize(('case', 'source_kind'), (
-    *((case, 'release') for case in ('exact', 'stop', 'expired', 'missing', 'foreign_guard', 'foreign_attempt',
-                                     'unknown_lease', 'unreaped_child', 'original_worker_live')),
-    *((case, 'full-result') for case in ('exact', 'original_worker_live', 'original_worker_extra',
-                                          'original_worker_exited', 'original_worker_unknown',
-                                          'original_reader_exited_unreaped', 'original_worker_padded_ticks',
-                                          'original_worker_unicode_ticks', 'original_worker_zero_ticks')),
-    *((case, 'fixed-check') for case in ('exact', 'stop', 'expired', 'foreign_guard', 'original_worker_live',
-                                          'missing_wait', 'pending')),
-    *((case, 'screen') for case in ('exact', 'exact_completed', 'stop', 'expired', 'stale_screen_attempt',
-                                      'screen_cannot_authorize_full')),
+@pytest.mark.parametrize('case', (
+    'exact', 'stop', 'expired', 'missing', 'foreign_guard', 'foreign_attempt', 'unreaped_child',
+    'missing_wait', 'pending', 'original_worker_live', 'original_worker_extra', 'original_worker_exited',
+    'original_worker_unknown', 'original_reader_exited_unreaped', 'original_worker_padded_ticks',
+    'original_worker_unicode_ticks', 'original_worker_zero_ticks',
 ))
-def test_receipt_recovery_only_accepts_original_receipt_and_reaped_processes(tmp_path, monkeypatch, case, source_kind):
+def test_receipt_recovery_only_accepts_original_receipt_and_reaped_processes(tmp_path, monkeypatch, case):
     from dataclasses import replace
     pytest.importorskip('temporalio')
 
@@ -910,70 +869,34 @@ def test_receipt_recovery_only_accepts_original_receipt_and_reaped_processes(tmp
 
     from ergora.agents import job_readback as readback
 
-    locator = {'experiment_id': 'alpha', 'workflow_id': 'perf-experiment/alpha',
-               'run_id': 'training-run', 'job_id': 'local-perf-alpha',
-               'native_request_sha256': 'a'*64, 'attempt_sha256': 'b'*64}
     task = {'task_id': 'result', 'depends_on': [], 'readback': {'due_at': 20, 'deadline_at': 40},
             'recipient': {'session_id': 'session', 'parent_run_id': 'parent', 'intent_id': 'notice',
-                          'prompt': 'Read the original training observation.', 'timeout_seconds': 20}}
-    fixed = source_kind == 'fixed-check'
-    full_result = source_kind == 'full-result'
-    screen = source_kind == 'screen'
-    if fixed:
-        task.update(source={'pending': True, 'project_revision': 1, 'operation_id': 'original',
-            'job_id': 'check-' + 'a' * 40 + '-' + 'b' * 24, 'authorization_sha256': 'a' * 64,
-            'verification_sha256': 'b' * 64, 'request_file_sha256': 'c' * 64, 'job_sha256': 'd' * 64,
-            'candidate_sha': 'a' * 40}, wake_on_observe=True, recover_fixed_check_receipt=True)
-    elif full_result:
-        task.update(source={'kind': 'training_full_result', 'locator': locator}, recover_full_result_receipt=True)
-    elif screen:
-        task.update(source={'kind': 'training_screen_result', 'locator': locator}, recover_screen_receipt=True)
-    else:
-        locator.update(session_id='c'*32, lease_id='d'*64)
-        task.update(source={'kind': 'training_gpu_release', 'locator': locator}, recover_release_receipt=True)
+                          'prompt': 'Read the original check result.', 'timeout_seconds': 20}}
+    task.update(source={'pending': True, 'project_revision': 1, 'operation_id': 'original',
+        'job_id': 'check-' + 'a' * 40 + '-' + 'b' * 24, 'authorization_sha256': 'a' * 64,
+        'verification_sha256': 'b' * 64, 'request_file_sha256': 'c' * 64, 'job_sha256': 'd' * 64,
+        'candidate_sha': 'a' * 40}, wake_on_observe=True, recover_fixed_check_receipt=True)
     receipt_validate_tasks([task])
     opening = {'project': 'demo', 'project_revision': 1, 'workflow_id': 'original-campaign',
                'registration': {'sha256': 'e'*64}, 'plan': {'tasks': [task]}}
     run = 'original-run'
     start = {'attempt': 'original'}
-    waiting = None
-    if fixed:
-        intent = receipt_check_intent(opening, receipt_identity(start), run, task['task_id'], 'f' * 64,
-                                      job={'status': 'queued'})
-        waiting = {'intent': intent, 'attempt': receipt_update_attempt(intent,
-                    'ergora-campaign-check:00112233-4455-4677-8899-001122334455')}
-    grant = receipt_readback_grant(opening, run, task, receipt_check_receipt(waiting) if waiting else None)
+    intent = receipt_check_intent(opening, receipt_identity(start), run, task['task_id'], 'f' * 64,
+                                  job={'status': 'queued'})
+    waiting = {'intent': intent, 'attempt': receipt_update_attempt(intent,
+                'ergora-campaign-check:00112233-4455-4677-8899-001122334455')}
+    grant = receipt_readback_grant(opening, run, task, receipt_check_receipt(waiting))
     activity_id = receipt_readback_id(grant)
     worker, guard, model = [{'pid': process, 'boot_id': 'current-boot', 'start_ticks': '42'}
                             for process in (10001, 10002, 10003)]
     cleanup = {'activity_id': activity_id, 'reaped_at_monotonic': 22,
                'receipt': {'kind': 'supervised-process-cleanup', 'schema_version': 1, 'owner': guard,
                            'model': model, 'model_waited': True, 'remaining_children': [], 'returncode': 0}}
-    observation = {'status': 'verified', 'project': 'demo', 'project_revision': 1,
-                   'registration_sha256': 'e'*64, 'locator': locator, 'local_gpu_lease': None}
-    if fixed:
-        observation = {key: value for key, value in task['source'].items() if key != 'pending'}
-        observation.update(project='demo', status='succeeded', stop_requested=False, cleanup_confirmed=True,
-                           receipt_sha256='e' * 64, fixed_results_sha256='f' * 64)
-        if case == 'pending':
-            observation.update(status='attempted', cleanup_confirmed=None, receipt_sha256=None, fixed_results_sha256=None)
-    elif full_result:
-        observation.update(native_result_state='SUCCEEDED', **{field: 'f'*64 for field in receipt_TRAINING_RESULT_DIGESTS})
-    elif screen:
-        completed = case == 'exact_completed'
-        observation.update(native_result_state='SCREEN_COMPLETED' if completed else 'SCREEN_REJECTED',
-            decision='promising' if completed else 'rejected', performance_state='promising' if completed else 'unavailable',
-            verification_experiment_id='alpha-full', full_execution_authorized=case == 'screen_cannot_authorize_full',
-            diagnostics={'checks': [], 'checks_not_run': [], 'first_failure_ref': None, 'profile_receipt_ref': None},
-            **dict.fromkeys(receipt_TRAINING_SCREEN_DIGESTS, 'f' * 64))
-        if case == 'stale_screen_attempt':
-            observation['locator'] = {**locator, 'attempt_sha256': 'f' * 64}
-    else:
-        observation['local_gpu_lease'] = {
-            'status': 'released', 'read_only': True, 'request_id': '1'*64, 'request_sha256': '2'*64,
-            **{key: locator[key] for key in ('session_id', 'lease_id', 'attempt_sha256')},
-            'release_ref': {'sequence': 5, 'proof_ref': {'relative_path': f'proofs/{locator["lease_id"]}/stopped.json',
-                                                        'raw_sha256': 'f'*64}}}
+    observation = {key: value for key, value in task['source'].items() if key != 'pending'}
+    observation.update(project='demo', status='succeeded', stop_requested=False, cleanup_confirmed=True,
+                       receipt_sha256='e' * 64, fixed_results_sha256='f' * 64)
+    if case == 'pending':
+        observation.update(status='attempted', cleanup_confirmed=None, receipt_sha256=None, fixed_results_sha256=None)
     result = {'activity_id': activity_id, 'reader_cleanup_sha256': receipt_identity(cleanup),
               'observation': observation}
     documents = {'readback-attempt': {'activity_id': activity_id, 'worker': worker, 'grant': grant},
@@ -995,8 +918,6 @@ def test_receipt_recovery_only_accepts_original_receipt_and_reaped_processes(tmp
         documents['readback-guard']['guard'] = worker
     elif case == 'foreign_attempt':
         documents['readback-attempt']['activity_id'] = 'foreign-activity'
-    elif case == 'unknown_lease':
-        observation['local_gpu_lease'].update(status='unknown', release_ref=None)
     elif case == 'unreaped_child':
         cleanup['receipt']['model_waited'] = False
         result['reader_cleanup_sha256'] = receipt_identity(cleanup)
@@ -1038,11 +959,9 @@ def test_receipt_recovery_only_accepts_original_receipt_and_reaped_processes(tmp
     handler = readback.CampaignReadback(files, opening, start, run)
 
     async def call():
-        activity = handler.recovery_activity_for(task)
-        assert activity is not None
-        return await env.run(activity, grant)
+        return await env.run(handler.recover_fixed_check, grant)
 
-    if case in ('exact', 'exact_completed', 'original_worker_exited', 'original_worker_zero_ticks'):
+    if case in ('exact', 'original_worker_exited', 'original_worker_zero_ticks'):
         assert asyncio.run(call()) == {'recovery_activity_id': recovery, 'original_result': result,
                                        'recovery_receipt_sha256': receipt_identity(documents)}
     elif case == 'original_worker_unknown':
@@ -1053,119 +972,19 @@ def test_receipt_recovery_only_accepts_original_receipt_and_reaped_processes(tmp
             asyncio.run(call())
 
 
-@pytest.mark.parametrize('case', ('exact', 'success-without-result', 'published', 'live', 'foreign',
-                                 'unknown', 'boot', 'unreaped', 'stop', 'cancel', 'cutoff', 'duplicate',
-                                 'lock-release', 'lock-stop', 'lock-wall-cutoff', 'lock-monotonic-cutoff',
-                                 'lock-cancel', 'lock-changed-proof'))
-def test_full_result_reobservation_requires_a_closed_unpublished_reader(tmp_path, monkeypatch, case):
+def test_fixed_check_guard_refuses_a_saved_screen_notice(tmp_path):
     pytest.importorskip('temporalio')
-    from ergora.agents import job_readback as readback
-    from ergora.storage.state import file_lock
+    from ergora.agents import job_readback
 
-    original = {'run_id': 'original-run', 'due_at': 20, 'deadline_at': 40}
-    opening, start = {'identity': 'original-opening'}, {'identity': 'original-start'}
-    activity = receipt_readback_id(original)
-    worker, guard, model = [{'pid': pid, 'boot_id': 'current-boot', 'start_ticks': '42'}
-                            for pid in (10001, 10002, 10003)]
-    documents = {
-        'readback-attempt': {'grant': original, 'activity_id': activity, 'worker': worker},
-        'readback-guard': {'activity_id': activity, 'worker': worker, 'guard': guard,
-                           'deadline_monotonic': 40, 'work_cutoff_monotonic': 39},
-        'readback-cleanup': {'activity_id': activity, 'reaped_at_monotonic': 22, 'receipt': {
-            'kind': 'supervised-process-cleanup', 'schema_version': 1, 'owner': guard,
-            'model': model, 'model_waited': True, 'remaining_children': [], 'returncode': -signal.SIGKILL}},
-    }
-    if case == 'success-without-result':
-        documents['readback-cleanup']['receipt']['returncode'] = 0
-    elif case == 'published':
-        documents['readback-result'] = {'already': 'published'}
-    elif case == 'boot':
-        worker['boot_id'] = 'original-other-boot'
-    elif case == 'unreaped':
-        documents['readback-cleanup']['receipt']['model_waited'] = False
-    elif case == 'cancel':
-        documents['readback-cancel'] = {'activity_id': activity}
-    elif case == 'duplicate':
-        documents['reobservation-attempt'] = {'original': 'admission'}
-
-    def write(name, packet, *, before_publish):
-        before_publish()
-        if name in documents:
-            raise FileExistsError
-        documents[name] = packet
-
-    files = SimpleNamespace(lock=tmp_path / '.start.lock', _read=documents.get, write=write,
-                            load=lambda: (opening, start, {'run_id': original['run_id']}),
-                            load_stop=lambda *_: ({} if case == 'stop' else None, None, None))
-    clock = {'wall': 30, 'monotonic': 39 if case == 'cutoff' else 30}
-    monkeypatch.setattr(readback, 'time', SimpleNamespace(time=lambda: clock['wall'], monotonic=lambda: clock['monotonic']))
-
-    def observe_worker(pid):
-        assert pid == worker['pid']
-        if case == 'live':
-            return 'S', worker
-        if case == 'foreign':
-            return 'S', {**worker, 'start_ticks': '43'}
-        if case == 'unknown':
-            raise PermissionError('Original Worker state is unknown')
-        raise FileNotFoundError
-
-    def observe_other(pid):
-        if pid == os.getpid():
-            return {'pid': pid, 'boot_id': 'current-boot', 'start_ticks': '100'}
-        raise FileNotFoundError
-
-    monkeypatch.setattr(readback.processes, 'observe_process', observe_worker)
-    monkeypatch.setattr(readback.processes, 'identity', observe_other)
-    activity_runner = readback.CampaignReadback(files, opening, start, original['run_id'])
-    packet = {'grant': original, 'activity_id': receipt_reobservation_id(original)}
-    async def exercise():
-        if not case.startswith('lock-'):
-            return await activity_runner._admit_reobservation(original, packet)
-        heartbeat = asyncio.Event()
-
-        def observe_heartbeat(activity_id):
-            assert activity_id == packet['activity_id']
-            heartbeat.set()
-
-        monkeypatch.setattr(readback.activity, 'heartbeat', observe_heartbeat)
-        with file_lock(files.lock):
-            admission = asyncio.create_task(activity_runner._admit_reobservation(original, packet))
-            try:
-                await asyncio.wait_for(heartbeat.wait(), 2)
-                assert 'reobservation-attempt' not in documents and not admission.done()
-                if case == 'lock-stop':
-                    documents['stop-intent'] = {'original': 'stop'}
-                elif case == 'lock-wall-cutoff':
-                    clock['wall'] = 40
-                elif case == 'lock-monotonic-cutoff':
-                    clock['monotonic'] = 39
-                elif case == 'lock-cancel':
-                    admission.cancel()
-                elif case == 'lock-changed-proof':
-                    documents['readback-guard']['work_cutoff_monotonic'] = 38
-                if case in ('lock-stop', 'lock-wall-cutoff', 'lock-monotonic-cutoff', 'lock-cancel'):
-                    return await asyncio.wait_for(admission, 2)
-            except BaseException:
-                if not admission.done():
-                    admission.cancel()
-                    await asyncio.gather(admission, return_exceptions=True)
-                raise
-        return await asyncio.wait_for(admission, 2)
-
-    if case in ('exact', 'lock-release'):
-        before = receipt_identity(documents)
-        assert asyncio.run(exercise()) == before
-        assert documents['reobservation-attempt'] == {**packet, 'interruption_sha256': before}
-    else:
-        expected = asyncio.CancelledError if case == 'lock-cancel' else (ValueError, OSError)
-        message = {'lock-stop': 'no longer admits',
-                   'lock-wall-cutoff': 'original work cutoff',
-                   'lock-monotonic-cutoff': 'original work cutoff',
-                   'lock-changed-proof': 'proof changed while waiting'}.get(case)
-        with pytest.raises(expected, match=message):
-            asyncio.run(exercise())
-        assert documents.get('reobservation-attempt') == ({'original': 'admission'} if case == 'duplicate' else None)
+    state = State(tmp_path)
+    saved = job_readback.CampaignFiles(state.root, 'demo', 'original')
+    saved.ensure_directory()
+    saved.write('readback-attempt', {'grant': {'run_id': 'original', 'deadline_at': time.time() + 30},
+                                      'worker': job_readback.processes.identity(os.getppid()),
+                                      'activity_id': 'original-read', 'owner_notice': {'reap_record_sha256': 'f' * 64}})
+    with pytest.raises(ValueError, match='fixed-check readback cannot use a screen notice'):
+        job_readback._guard(state.root, saved.project, saved.campaign)
+    assert saved._read('readback-guard') is None and saved._read('readback-result') is None
 
 
 @pytest.mark.parametrize('phase', ('release', 'cutoff', 'stop_waiting', 'stop_acquired', 'stop_before_link', 'write_error'))
@@ -1229,32 +1048,16 @@ def test_guarded_result_publication_waits_only_for_its_original_lock_and_window(
         assert not published
 
 
-@pytest.mark.parametrize('history', ('absent', 'different', 'exact'))
 @pytest.mark.parametrize('kind', ('training_full_result', 'training_screen_result', 'training_gpu_release'))
-def test_training_recipient_binds_original_wake_history_before_reservation(monkeypatch, history, kind):
+def test_training_recipient_refuses_before_history_or_claim(kind):
     pytest.importorskip('temporalio')
     from ergora.agents.recipient import CodexRecipient
 
-    task = {'source': {'kind': kind}, 'readback': {}, 'recipient': {}}
-    opening = {'plan': {'tasks': [task]}}
-    intent = {'source': {'native_result_sha256': 'a'*64}, 'wake_id': 'original-wake'}
-    delivered = []
-
-    async def history_read(commands):
-        assert commands == ()
-        if history == 'absent':
-            return None
-        return {'intent': intent if history == 'exact' else {**intent, 'wake_id': 'different-wake'}}
-
-    worker = CodexRecipient(None, opening, 'attempt', 'run', read_wake_history=history_read)
-    monkeypatch.setattr(worker, '_deliver', delivered.append)
-    if history == 'exact':
-        asyncio.run(worker._deliver_verified(intent))
-        assert delivered == [intent]
-    else:
-        with pytest.raises(ValueError, match='lacks its verified original result and schedule'):
-            asyncio.run(worker._deliver_verified(intent))
-        assert not delivered
+    task = {'task_id': 'original', 'source': {'kind': kind}, 'readback': {}, 'recipient': {}}
+    opening = {'plan': {'tasks': [task], 'assignment': {'next_task': {'task_id': 'next', 'successor': {}}}}}
+    worker = CodexRecipient(None, opening, 'attempt', 'run', read_wake_history=pytest.fail, claim_assignment=pytest.fail)
+    with pytest.raises(ValueError, match='Training recipient execution is unavailable'):
+        asyncio.run(worker._deliver_verified({'source': {}, 'task_id': 'next'}))
 
 
 @pytest.mark.parametrize('waiting_events', ({}, {'waiting_accepted_event_id': 9, 'waiting_completed_event_id': 35},

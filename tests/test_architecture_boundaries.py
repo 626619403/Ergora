@@ -86,9 +86,6 @@ def test_control_plane_import_graph_is_acyclic(local_dependencies):
     ("ergora.runtime.github_actions_notice", set()),
     ("ergora.storage.assets", {"ergora.identity"}),
     ("ergora.improvement.case_markdown", {"ergora.storage.assets"}),
-    ("ergora.experiments.materials", {"ergora.experiments.contracts", "ergora.experiments.cprofile", "ergora.storage.assets"}),
-    ("ergora.experiments.contracts", {"ergora.storage.assets"}),
-    ("ergora.experiments.cprofile", {"ergora.experiments.contracts", "ergora.storage.assets"}),
     ("ergora.definitions.graph_contracts", set()),
     ("ergora.development.dags", {"ergora.definitions.graph_contracts"}), ("ergora.issues.identity", {"ergora.storage.urls"}),
     ("ergora.runtime.action_observations", set()),
@@ -107,12 +104,12 @@ def test_control_plane_import_graph_is_acyclic(local_dependencies):
 def test_foundations_do_not_depend_on_application_modules(local_dependencies, module_imports, module, allowed):
     assert local_dependencies[module] <= allowed, (module, local_dependencies[module] - allowed)
     if module in {
-        "ergora.runtime.github_actions_notice", "ergora.experiments.contracts", "ergora.experiments.cprofile",
+        "ergora.runtime.github_actions_notice",
         "ergora._paths", "ergora.configuration.catalog", "ergora.definitions.graph_contracts", "ergora.development.dags",
         "ergora.issues.identity",
         "ergora.runtime.action_observations", "ergora.runtime.budget_clock",
         "ergora.storage.git",
-        "ergora.execution.verification", "ergora.improvement.case_markdown", "ergora.experiments.materials", "ergora.storage.assets",
+        "ergora.execution.verification", "ergora.improvement.case_markdown", "ergora.storage.assets",
     }:
         external_roots = {name.split(".")[0] for name in module_imports[module]
                           if name.split(".")[0] != "ergora"}
@@ -162,28 +159,6 @@ _AUTHORITATIVE_WRITE_GATES: tuple[tuple[str, frozenset[str], frozenset[str]], ..
         "ergora.agents.check_operations",
         frozenset({"authorize_candidate_check", "stop_candidate_check"}),
         frozenset({"ergora.interfaces.cli"}),
-    ),
-    (
-        "ergora.experiments.registered_process",
-        frozenset({
-            "training_setup",
-            "training_preparation",
-            "training_submission",
-            "training_execution",
-            "training_release",
-            "training_cancellation",
-        }),
-        frozenset({"ergora.experiments.registered_process", "ergora.experiments.service"}),
-    ),
-    (
-        "ergora.experiments.execution_records",
-        frozenset({"admit_cycle_capacity"}),
-        frozenset({"ergora.experiments.execution_records", "ergora.experiments.consent"}),
-    ),
-    (
-        "ergora.experiments.execution_records",
-        frozenset({"record_stopped"}),
-        frozenset({"ergora.experiments.execution_records", "ergora.experiments.budget"}),
     ),
     (
         "ergora.issues.backends",
@@ -320,47 +295,47 @@ def test_authoritative_write_entrypoints_allow_only_authorized_callers(module_pa
 @pytest.mark.parametrize(
     "module,source,expected_blocked",
     [
-        # Positive controls: adapter calling authorized application entrypoints or read-only workflow helpers.
+        # Positive controls: adapter calling the application entry or reading a backup.
         (
-            "ergora.experiments.service",
-            "from ergora.experiments.service import initialize_baseline, register_runner\n"
-            "initialize_baseline()\nregister_runner()\n",
+            "ergora.operations.services",
+            "from ergora.operations.services import status\n"
+            "status()\n",
             False,
         ),
         (
-            "ergora.interfaces.experiment_http",
-            "from ergora.experiments import registered_process\nregistered_process.training_files()\n",
+            "ergora.interfaces.web",
+            "from ergora.operations import backups\nbackups.info(root)\n",
             False,
         ),
         # Negative controls: direct, relative, aliased, dynamic, getattr, and wildcard bypasses.
         (
-            "ergora.experiments.service",
-            "from ergora.experiments.registered_process import training_setup\ntraining_setup()\n",
+            "ergora.operations.services",
+            "from ergora.operations.backups import create\ncreate()\n",
             True,
         ),
         (
-            "ergora.interfaces.experiment_http",
-            "from ..experiments.registered_process import training_release as sneaky\nsneaky()\n",
+            "ergora.interfaces.web",
+            "from ..operations.backups import restore as sneaky\nsneaky()\n",
             True,
         ),
         (
             "ergora.interfaces.cli",
-            "import ergora.experiments.registered_process as wf\nwf.training_setup()\n",
+            "import ergora.operations.backups as wf\nwf.create()\n",
             True,
         ),
         (
-            "ergora.experiments.service",
-            "from . import registered_process as local_wf\ngetattr(local_wf, 'training_release')()\n",
+            "ergora.operations.services",
+            "from . import backups as local_wf\ngetattr(local_wf, 'restore')()\n",
             True,
         ),
         (
             "ergora.graph.task_acceptance",
-            "import importlib\nwf = importlib.import_module('ergora.experiments.registered_process')\nwf.training_setup()\n",
+            "import importlib\nwf = importlib.import_module('ergora.operations.backups')\nwf.create()\n",
             True,
         ),
         (
-            "ergora.experiments.service",
-            "from .registered_process import *\n",
+            "ergora.operations.services",
+            "from .backups import *\n",
             True,
         ),
     ],
@@ -374,8 +349,8 @@ def test_authoritative_write_gate_blocks_direct_relative_alias_getattr_and_wildc
     hits = _find_guarded_symbol_uses(
         ast.parse(source, filename=f"{module}.py"),
         package=package,
-        target_module="ergora.experiments.registered_process",
-        guarded_symbols=frozenset({"training_setup", "training_release"}),
+        target_module="ergora.operations.backups",
+        guarded_symbols=frozenset({"create", "restore"}),
     )
     assert bool(hits) is expected_blocked, (module, hits)
 

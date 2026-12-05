@@ -15,10 +15,10 @@ from pathlib import Path
 from typing import Any
 
 import ergora.agents.backends as agent_backends
-import ergora.agents.graphs as agent_graphs
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
 import ergora.evidence.agent_sources as agent_sources
+from ergora.agents import flow_map
 from ergora.autopilot import (
     _agent_receipts,
     _checkpoints,
@@ -148,7 +148,7 @@ def extract_flow_map_identities(initial_context: dict[str, Any]) -> tuple[dict[s
     return {"baseline": dict(baseline), "source": dict(source)}, None
 
 
-class FlowMapBlockError(agent_graphs.FlowMapBlocked):
+class FlowMapBlockError(flow_map.FlowMapBlocked):
     """Autopilot pre-dispatch FlowMap block preserving canonical reason and producer metadata."""
 
     def __init__(self, message: str, *, reason: str, producer: dict[str, Any] | None = None) -> None:
@@ -174,14 +174,14 @@ def _validate_required_flow_map_response(
     initial_context = run.get("initial_context")
     original: Any = initial_context.get("extra") if isinstance(initial_context, dict) else None
     try:
-        agent_graphs.validate_flow_map_payload(
+        flow_map.validate_flow_map_payload(
             original,
             document,
             expected_task_sha256=expected_task_sha256,
             producer_task_sha256=producer_task_sha256,
             producer=producer,
         )
-    except agent_graphs.FlowMapBlocked as error:
+    except flow_map.FlowMapBlocked as error:
         reason = str(error)
         run_label = producer["run_id"] or "custom-runner"
         raise FlowMapBlockError(
@@ -1373,7 +1373,7 @@ def _book_prepared_tickets(
 def _verify_frozen_flow_map_bindings(composition: dict[str, Any], leaves: list[dict[str, Any]]) -> None:
     """Match saved FlowMap declarations to the verified manifest before dispatch."""
     nodes = {node["path"]: node for node in composition["instances"]}
-    producers = agent_graphs.flow_map_producers(nodes)
+    producers = flow_map.flow_map_producers(nodes)
     for leaf in leaves:
         path = leaf["path"]
         frozen_leaf = nodes.get(path)

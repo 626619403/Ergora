@@ -6,7 +6,7 @@ English · [简体中文](../zh-CN/projects/registration.md) · [Documentation](
 
 ## Unified registration
 
-Install the [current reference prerequisites](../install/linux.md#prepare-a-training-installation) first, then complete model authentication, platform settings and trusted execution boundaries. Registration checks the definition and installation identity; it does not install services, invoke models or run checks. The repository must already contain a commit. All three execution directories must be absolute paths outside the business repository. They may use persistent user directories. Windows supports registration and check configuration; formal six-stage execution still requires Linux/WSL2.
+Install the [control plane](../install/linux.md), configure model authentication and select trusted checks. Register a committed Git repository and supply three absolute execution directories outside it. Registration validates the definition and records the project revision.
 
 Save the following as `project.json`, replacing the paths with actual absolute paths. Checks use argv arrays and run in trusted check processes; `{repo}` expands to the task checkout. These example checks suit only a small Python project. Configure the project's own behavior, architecture and knowledge checks for actual use.
 
@@ -45,7 +45,7 @@ ergora project registration my-project
 
 Use revision0 for a new project. When registering an existing lightweight project, use its current revision from `project show`. An existing project must retain the same Git root; omitted tool bindings remain unchanged. Optional `bindings` use the same format as `project bind`; missing formal role capabilities or the `stage-json` protocol are rejected. Optional `base_sha` pins an existing commit; omission selects HEAD. Unknown fields/versions are rejected, and project definitions do not store API keys.
 
-`large-change` also requires `integration`, `compatibility` and `migration-rollback` checks; the executor provides `scope` and `baseline-regression`. Multiple templates may be registered together, and checks must satisfy every development template. `training-optimization` registers three training roles and execution locations; configure the runner, workload, baseline and experiments through the [reference training flow](../agents/backends.md). Registration does not initialize or accept training.
+For `large-change`, include `integration`, `compatibility` and `migration-rollback`. The executor provides `scope` and `baseline-regression`. If several templates are selected, configure the checks required by each development template.
 
 The configuration directory receives:
 
@@ -87,7 +87,7 @@ Recovery uses only the saved original intent. Identical files may be retried ide
 
 ## Read the registered configuration
 
-Use `ergora project show PROJECT` for the current registration and `ergora project config PROJECT` for effective bindings. An experiment or candidate check must use its recorded project revision and original operation identity. [Candidate checks](../development/run-and-recover.md)
+Use `ergora project show PROJECT` for registration and `ergora project config PROJECT` for effective bindings. A [candidate check](../development/run-and-recover.md) uses its recorded project revision and original operation identity.
 
 ## Explicit import of an existing registration
 

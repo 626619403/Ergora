@@ -10,7 +10,7 @@ Every project uses three distinct storage locations.
 
 1. **Business Git repository**: Your code repository (such as `$WORK_DIR/demo-repo` for `demo-opt`). Ergora reads pinned commits and exports candidate branches without editing your active checkout.
 2. **Control home (`ERGORA_HOME`)**: Local SQLite state, project registrations, Agent and Workflow definitions, frozen manifests, and saved `runs/` receipts.
-3. **External execution state (`STATE`)**: Runtime task directories, execution ledgers, isolated worktrees, process logs, and the Temporal database when formal or training runners operate.
+3. **External execution state (`STATE`)** holds execution ledgers, worktrees, process logs and the Temporal database for the registered installation.
 
 ```mermaid
 flowchart LR

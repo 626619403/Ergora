@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 from collections import Counter, deque
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,7 @@ from threading import Event
 
 from ergora.agents import backends, check_operations, runs, workflow_tools
 from ergora.agents import packaging_consultation as packaging
+from ergora.agents.flow_map import FlowMapBlocked, flow_map_producers, validate_flow_map_payload
 from ergora.configuration import catalog as components
 from ergora.configuration import routing as model_routing
 from ergora.configuration import validation as contracts
@@ -480,83 +481,10 @@ def _join_executor(executor, futures):
             interrupted = True
 
 
-_FLOW_MAP_SCHEMA = {
-    'type': 'object',
-    'additionalProperties': False,
-    'required': ['schema_version', 'kind', 'baseline_sha256', 'source_sha256', 'map'],
-    'properties': {
-        'schema_version': {'type': 'integer', 'const': 1},
-        'kind': {'const': 'training-flow-map'},
-        'baseline_sha256': {'type': 'string', 'minLength': 64, 'maxLength': 64, 'pattern': '^[a-f0-9]{64}$'},
-        'source_sha256': {'type': 'string', 'minLength': 64, 'maxLength': 64, 'pattern': '^[a-f0-9]{64}$'},
-        'map': {'type': 'string', 'pattern': r'\S'},
-    },
-}
 _FLOW_MAP_BLOCKS = {
     'unverified-producer', 'original-task-mismatch', 'missing-flow-map', 'invalid-flow-map',
     'missing-original-identities', 'baseline-mismatch', 'source-mismatch', 'oversize-flow-map',
 }
-
-
-class FlowMapBlocked(ValueError):
-    """An original FlowMap cannot satisfy its consumer's declared input."""
-
-    def __init__(self, reason: str, producer: dict | None = None):
-        super().__init__(reason)
-        self.producer = producer
-
-
-def flow_map_producers(nodes: dict[str, dict]) -> dict[str, str]:
-    """Resolve the original Agent behind each required named FlowMap port."""
-    producers = {}
-    for path, leaf in nodes.items():
-        if 'required_flow_map' not in leaf:
-            continue
-        scope = nodes[leaf['parent']]
-        binding, parent = scope['inputs'][leaf['required_flow_map']], scope['parent']
-        while 'input' in binding and parent is not None:
-            scope = nodes[parent]
-            binding, parent = scope['inputs'][binding['input']], scope['parent']
-        if 'node' not in binding or parent is None:
-            continue
-        flow = nodes[f"{parent}/{binding['node']}"]
-        if flow['kind'] != 'workflow' or flow['ref']['id'] != 'ergora-training-flow-map':
-            continue
-        result = flow['outputs'][binding['output']]
-        if 'node' not in result or result['output'] != 'result':
-            continue
-        join = nodes[f"{flow['path']}/{result['node']}"]
-        if join['kind'] != 'join' or len(join['depends_on']) != 1:
-            continue
-        producer, = join['depends_on']
-        actor = nodes[producer]
-        if actor['kind'] == 'agent' and actor['ref']['id'] == 'ergora-training-flow-analyst':
-            producers[path] = producer
-    return producers
-
-
-def validate_flow_map_payload(original: object, result: dict, *, expected_task_sha256: str,
-                              producer_task_sha256: str | None, producer: dict) -> dict:
-    """Validate the payload against a verified producer attempt and the frozen task."""
-    if not expected_task_sha256 or producer_task_sha256 != expected_task_sha256:
-        raise FlowMapBlocked('original-task-mismatch', producer)
-    try:
-        flow = bundles.parse_json(result['artifacts']['response'], 'Training FlowMap', finite=True, bounded=True)
-    except (KeyError, TypeError, ValueError, RecursionError) as error:
-        raise FlowMapBlocked('missing-flow-map', producer) from error
-    try:
-        contracts.validate(flow, _FLOW_MAP_SCHEMA, 'Training FlowMap')
-    except (ValueError, RecursionError) as error:
-        raise FlowMapBlocked('invalid-flow-map', producer) from error
-    baseline = original.get('baseline') if isinstance(original, dict) else None
-    source = original.get('source') if isinstance(original, dict) else None
-    if not isinstance(baseline, dict) or not isinstance(source, dict):
-        raise FlowMapBlocked('missing-original-identities', producer)
-    if baseline.get('raw_sha256') != flow['baseline_sha256']:
-        raise FlowMapBlocked('baseline-mismatch', producer)
-    if source.get('source_sha256') != flow['source_sha256']:
-        raise FlowMapBlocked('source-mismatch', producer)
-    return flow
 
 
 def _flow_map_blocks(receipt, nodes):
@@ -1495,12 +1423,6 @@ class _GraphRun:
         if packaging.REPLY in names and self.recovered_packaging_reply is None:
             raise ValueError('Saved packaging reply has no verified original recipient attempt')
 
-    def wait_for_work(self):
-        futures = list(self.running)
-        if self.candidate_read is not None:
-            futures.append(self.candidate_read[0])
-        wait(futures, timeout=min(.05, max(0, self.deadline - time.monotonic())), return_when=FIRST_COMPLETED)
-
     def dispatch_tool(self, executor, node):
         path = node['path']
         binding = self.receipt['tool_bindings'][path]
@@ -1818,50 +1740,6 @@ def graph_options(max_prompt_bytes, timeout, *, recoverable, codex_config):
         raise ValueError('Recoverable graphs do not support an explicit Codex configuration')
 
 
-def root_input_port(node, nodes, port):
-    binding, parent = node['inputs'][port], node['parent']
-    while 'input' in binding:
-        if parent == 'root':
-            return binding['input']
-        scope = nodes[parent]
-        binding = scope['inputs'][binding['input']]
-        parent = scope['parent']
-    return None
-
-
-def admit_tools(state, project, composition, inputs, allowed_tools):
-    """Bind each capability to its operator-selected source before dispatch."""
-    nodes = {item['path']: item for item in composition['instances']}
-    bindings, selections = {}, set()
-    for path, node in nodes.items():
-        if node['kind'] != 'tool':
-            continue
-        capability = node['capability']
-        try:
-            tool = workflow_tools.resolve(capability)
-        except ValueError as error:
-            raise RouteBlocked(path, str(error)) from error
-        if tool.requires_shell and node["permissions"].get("shell") is not True:
-            raise RouteBlocked(path, "A command Job requires the frozen shell permission")
-        if capability not in allowed_tools:
-            raise RouteBlocked(path, f'Confirm tool execution with --allow-tool {capability}')
-        port = root_input_port(node, nodes, 'request')
-        if port is None:
-            raise RouteBlocked(path, 'Tool request must come from a selected root input')
-        if port not in inputs:
-            raise RouteBlocked(path, f"Missing tool request at root input {port}")
-        try:
-            intent = tool.prepare(state, project['id'], project['revision'], inputs[port])
-        except (OSError, ValueError) as error:
-            raise RouteBlocked(path, str(error)) from error
-        identity = (capability, agent_sources.sha(intent))
-        if identity in selections:
-            raise RouteBlocked(path, 'An original tool selection can supply only one instance per workflow')
-        selections.add(identity)
-        bindings[path] = {'capability': capability, 'intent': intent, 'input_sha256': agent_sources.sha(inputs[port])}
-    return bindings
-
-
 def _preflight_leaves(leaf_inputs, inputs, codex_config, context=None, *, mode='text-only'):
     selected_packaging, leaf_bindings = context if isinstance(context, tuple) else (context, None)
     nodes = {node['path']: node for node in leaf_inputs.composition['instances']}
@@ -1871,7 +1749,7 @@ def _preflight_leaves(leaf_inputs, inputs, codex_config, context=None, *, mode='
             continue
         try:
             spec = leaf_bindings.get(path) if leaf_bindings else None
-            port = root_input_port(leaf, nodes, 'task')
+            port = workflow_tools.root_input_port(leaf, nodes, 'task')
             prompt_bytes = None
             if port is not None:
                 task = inputs[port]
@@ -2095,7 +1973,7 @@ def _run_graph(state, project_id, manifest, manifest_digest, inputs, directory, 
     if pause_before_route is not None:
         receipt['pause_before_route'] = pause_before_route
     receipt.update(options)
-    tool_bindings = admit_tools(state, project, composition, inputs, allowed_tools)
+    tool_bindings = workflow_tools.admit_tools(state, project, composition, inputs, allowed_tools)
     if tool_bindings:
         receipt['tool_bindings'] = tool_bindings
     if follow_up_parent is not None:
@@ -2752,6 +2630,7 @@ def _tool_observations(state, project, receipt, nodes):
     if not isinstance(bindings, dict) or not isinstance(attempts, list):
         raise ValueError('Invalid saved workflow tool receipts')
     by_path = {node['path']: node for node in nodes}
+    tools = {path: workflow_tools.resolve(node['capability']) for path, node in by_path.items() if node['kind'] == 'tool'}
     attempt_fields = {'instance', 'capability', 'intent', 'input_sha256', 'operation_id', 'status'}
     attempt_with_result = attempt_fields | {'result_sha256'}
     observed, seen = [], set()
@@ -2760,19 +2639,19 @@ def _tool_observations(state, project, receipt, nodes):
                 or not isinstance(attempt['instance'], str) or not isinstance(attempt['status'], str)):
             raise ValueError('Invalid saved workflow tool attempt')
         path = attempt['instance']
-        if path in seen or path not in bindings or path not in by_path or by_path[path]['kind'] != 'tool':
+        if path in seen or path not in bindings or path not in tools:
             raise ValueError('Saved tool attempt differs from the frozen graph')
         seen.add(path)
         node = by_path[path]
         capability = node['capability']
-        tool = workflow_tools.resolve(capability)
+        tool = tools[path]
         status, digest = attempt['status'], attempt.get('result_sha256')
         if status != 'attempted' and status not in tool.terminal_statuses:
             raise ValueError('Invalid saved workflow tool attempt status')
         if 'result_sha256' in attempt and (status != tool.result_status or not isinstance(digest, str)
                                            or re.fullmatch(r'[a-f0-9]{64}', digest) is None):
             raise ValueError('Invalid saved workflow tool attempt result identity')
-        port = root_input_port(node, by_path, 'request')
+        port = workflow_tools.root_input_port(node, by_path, 'request')
         intent, operation_id = attempt.get('intent'), attempt.get('operation_id')
         if (port is None or not isinstance(intent, dict) or not isinstance(operation_id, str)
                 or re.fullmatch(r'[a-f0-9]{32}', operation_id) is None or attempt.get('capability') != capability
@@ -2788,7 +2667,7 @@ def _tool_observations(state, project, receipt, nodes):
         if receipt['status'] == 'succeeded' and (not digest or original['native_status'] != status):
             raise ValueError('Successful workflow differs from the original terminal tool receipt')
         observed.append({**attempt, **original})
-    if receipt['status'] == 'succeeded' and seen != {path for path, node in by_path.items() if node['kind'] == 'tool'}:
+    if receipt['status'] == 'succeeded' and seen != tools.keys():
         raise ValueError('Successful workflow lacks an original tool attempt')
     return observed
 
@@ -2957,7 +2836,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
             if observed is None or producer != {name: observed[name]
                     for name in ('instance', 'run_id', 'input_digest', 'result_sha256')}:
                 raise ValueError('Saved FlowMap block differs from the original producer attempt')
-            port = root_input_port(agent_nodes[path], nodes_by_path, 'task')
+            port = workflow_tools.root_input_port(agent_nodes[path], nodes_by_path, 'task')
             if port is not None and original_path in flow_evidence:
                 reason_state = leaf_inputs.flow_map_block_reason(path, inputs[port], flow_evidence[original_path], block)
         observed_blocks.append({**block, 'reason_state': reason_state})

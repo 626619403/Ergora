@@ -2,6 +2,8 @@
 
 English · [简体中文](../zh-CN/delivery/job-runners.md) · [Current plan](../PLAN.md)
 
+This record describes the implementations and checks at the revisions cited below. For the current Job and graph interfaces, see the [module map](../architecture/module-map.md).
+
 The local runner uses the existing process supervisor and original GPU guard. Its terminal receipt records the exit status. Kubernetes submissions use the batch Job UID and collect individual Pod logs and metadata.
 
 Callers import `JobSpec` from `ergora.runtime.jobs.contract` and `get_job_runner` from `ergora.runtime.jobs.registry`. Keep the returned handle for observation, cancellation and artifact reads. Local run and job IDs reserve one submission in the selected directory. Kubernetes requires a container image, a working kubectl context and access to Jobs, Pods and Pod logs. Background cancellation reports the original Pods as draining until their disappearance is observed.

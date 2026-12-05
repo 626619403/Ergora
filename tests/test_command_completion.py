@@ -189,7 +189,7 @@ class TestResolveCommandArgv:
         res2 = resolve_command_argv(root, ["--hom", "/tmp/x", "d"])
         assert res2.argv == ("--hom", "/tmp/x", "doctor")
 
-        # Short cluster with inline = must NOT swallow following subcommand (P1-1)
+        # Short cluster with inline = must NOT swallow following subcommand
         res_cluster = resolve_command_argv(root, ["-vf=foo", "o", "g"])
         assert res_cluster.argv == ("-vf=foo", "ops", "gpu-pool")
         parsed_cluster = root.parse_args(list(res_cluster.argv))
@@ -200,7 +200,7 @@ class TestResolveCommandArgv:
             "gpu-pool",
         )
 
-        # Pre-subparser positional with -- and negative number works across Python 3.11 and 3.12+ (P0-1 / P2-3)
+        # Pre-subparser positional with -- and negative number works across Python 3.11 and 3.12+
         res_pos_dd = resolve_command_argv(root, ["to", "n", "--", "-mytool", "pl"])
         assert res_pos_dd.argv == ("tools", "native", "--", "-mytool", "plan")
         parsed_pos_dd = root.parse_args(list(res_pos_dd.argv))
@@ -210,13 +210,13 @@ class TestResolveCommandArgv:
         assert res_pos_neg.argv == ("tools", "native", "-1", "plan")
         assert root.parse_args(list(res_pos_neg.argv)).tool == "-1"
 
-        # Pre-subparser positional immediately followed by -- works across Python 3.11/3.12 (P2-1)
+        # Pre-subparser positional immediately followed by -- works across Python 3.11/3.12
         res_after_pos_dd = resolve_command_argv(root, ["to", "n", "mytool", "--", "pl"])
         assert res_after_pos_dd.argv == ("tools", "native", "mytool", "--", "plan")
         parsed_after_pos = root.parse_args(list(res_after_pos_dd.argv))
         assert (parsed_after_pos.tool, parsed_after_pos.operation) == ("mytool", "plan")
 
-        # Optional pre-subparser positional (nargs="?") works omitted, present, and with shared parent/child option (P1-2)
+        # Optional pre-subparser positional (nargs="?") works omitted, present, and with shared parent/child option
         res_opt_omitted = resolve_command_argv(root, ["to", "in", "pl"])
         assert res_opt_omitted.argv == ("tools", "inspect-opt", "plan")
         assert root.parse_args(list(res_opt_omitted.argv)).label is None
@@ -254,7 +254,7 @@ class TestResolveCommandArgv:
 
     def test_option_semantics_do_not_hijack_argparse_errors_and_honor_dash_and_negatives(self) -> None:
         root = _build_grouped_cli_parser()
-        # Missing option values, invalid inline =, ambiguous multi-long-opt must hand back to argparse (P1-2)
+        # Missing option values, invalid inline =, ambiguous multi-long-opt must hand back to argparse
         for passthrough_argv in (
             ["--home", "--he", "bogus"],
             ["--home", "--", "bogus"],
@@ -263,13 +263,13 @@ class TestResolveCommandArgv:
             ["--verbose=1", "bogus"],
             ["-m=a", "b", "o"],
             ["--items", "-v", "--", "bogus"],
-            ["--fo", "val", "bogus"],  # ambiguous between --foo and --foobar on the same action (P2-2)
+            ["--fo", "val", "bogus"],  # ambiguous between --foo and --foobar on the same action
         ):
             res = resolve_command_argv(root, passthrough_argv)
             assert res.argv == tuple(passthrough_argv)
             assert res.expansions == ()
 
-        # Space-containing dash value is treated as option value per CPython _parse_optional (P2-3)
+        # Space-containing dash value is treated as option value per CPython _parse_optional
         res_space_dash = resolve_command_argv(root, ["--home", "- my dir", "o", "g"])
         assert res_space_dash.argv == ("--home", "- my dir", "ops", "gpu-pool")
         assert root.parse_args(list(res_space_dash.argv)).home == "- my dir"
@@ -334,39 +334,24 @@ class TestResolveCommandArgv:
         assert empty_info.value.kind == "unknown"
         assert empty_info.value.available == ("only",)
 
-    def test_works_with_real_ergora_cli_parser_tree_across_layouts(self) -> None:
+    def test_works_with_real_ergora_cli_parser_tree(self) -> None:
         real_parser = cli.parser()
-        # Verify real parser does not hijack missing --home argument errors (P1-2)
+        # Verify real parser does not hijack missing --home argument errors
         for bad_opt_argv in (["--home", "--he", "bogus"], ["--home", "--", "bogus"], ["--home", "-x", "bogus"]):
             assert resolve_command_argv(real_parser, bad_opt_argv).argv == tuple(bad_opt_argv)
 
-        top_subparsers = next(a for a in real_parser._actions if isinstance(a, argparse._SubParsersAction))
-        top_choices = set(top_subparsers.choices)
-        if "run" in top_choices and "ops" in top_choices:
-            # 7-top-level-group CLI layout (41e1bdf+)
-            res_ev = resolve_command_argv(real_parser, ["r", "ev", "l", "demo"])
-            assert res_ev.argv == ("run", "evaluation", "list", "demo")
-            parsed_ev = real_parser.parse_args(list(res_ev.argv))
-            assert (parsed_ev.group, parsed_ev.command, parsed_ev.operation, parsed_ev.project) == (
-                "run",
-                "evaluation",
-                "list",
-                "demo",
-            )
-            with pytest.raises(CommandCompletionError) as amb:
-                resolve_command_argv(real_parser, ["r", "exp", "st"])
-            assert amb.value.kind == "ambiguous"
-            assert "status" in amb.value.candidates
-        else:
-            # Flat CLI layout (2198c01)
-            res = resolve_command_argv(real_parser, ["ev", "l", "demo"])
-            assert res.argv == ("evaluation", "list", "demo")
-            parsed = real_parser.parse_args(list(res.argv))
-            assert (parsed.command, parsed.operation, parsed.project) == ("evaluation", "list", "demo")
-            with pytest.raises(CommandCompletionError) as amb:
-                resolve_command_argv(real_parser, ["re"])
-            assert amb.value.kind == "ambiguous"
-            assert len(amb.value.candidates) >= 2
+        result = resolve_command_argv(real_parser, ["r", "ev", "l", "demo"])
+        assert result.argv == ("run", "evaluation", "list", "demo")
+        parsed = real_parser.parse_args(list(result.argv))
+        assert (parsed.group, parsed.command, parsed.operation, parsed.project) == ("run", "evaluation", "list", "demo")
+        with pytest.raises(CommandCompletionError) as ambiguous:
+            resolve_command_argv(real_parser, ["r", "re"])
+        assert ambiguous.value.kind == "ambiguous"
+        assert set(ambiguous.value.candidates) == {"retrospective", "review"}
+        with pytest.raises(CommandCompletionError) as retired:
+            resolve_command_argv(real_parser, ["run", "experiment"])
+        assert retired.value.kind == "unknown"
+
 
 
 class TestResolveCommandTokenEdgeCases:
@@ -400,7 +385,7 @@ class TestResolveCommandTokenEdgeCases:
         assert resolve_command_token("/sh", handlers, context="ergora tui") == "/keymap"
         assert resolve_command_token("/shortcuts", handlers, context="ergora tui") == "/shortcuts"
 
-        # External raw-target canonical_by_target overrides dictionary insertion order (P1-1)
+        # External raw-target canonical_by_target overrides dictionary insertion order
         reversed_handlers: dict[str, Any] = {
             "/shortcuts": session.cmd_keymap,
             "/keymap": session.cmd_keymap,
@@ -416,7 +401,7 @@ class TestResolveCommandTokenEdgeCases:
             == "/keymap"
         )
 
-        # StrEnum alias values deduplicate while plain str/bool/int stay distinct (P2-3)
+        # StrEnum alias values deduplicate while plain str/bool/int stay distinct
         class _Action(StrEnum):
             KEYMAP = "keymap"
             STATUS = "status"
@@ -424,12 +409,12 @@ class TestResolveCommandTokenEdgeCases:
         enum_choices = {"/keymap": _Action.KEYMAP, "/shortcuts": _Action.KEYMAP, "/status": _Action.STATUS}
         assert resolve_command_token("/sh", enum_choices, context="ergora tui") == "/keymap"
 
-        # Bare "/" must NEVER auto-expand even in a single-entry slash table (P2-1)
+        # Bare "/" must NEVER auto-expand even in a single-entry slash table
         with pytest.raises(CommandCompletionError) as bare_err:
             resolve_command_token("/", {"/exit": session.cmd_status}, context="ergora tui")
         assert bare_err.value.kind == "unknown"
 
-        # Primitive/None mapping values must stay distinct targets, never collapsing via True==1 or None==None (P2-2)
+        # Primitive/None mapping values must stay distinct targets, never collapsing via True==1 or None==None
         with pytest.raises(CommandCompletionError) as none_amb:
             resolve_command_token("st", dict.fromkeys(["status", "stop"]), context="ergora")
         assert none_amb.value.kind == "ambiguous"
@@ -440,12 +425,12 @@ class TestResolveCommandTokenEdgeCases:
         assert bool_amb.value.kind == "ambiguous"
         assert bool_amb.value.candidates == ("status", "stop")
 
-        # Empty available list omits trailing "Available commands: ." (P2-2)
+        # Empty available list omits trailing "Available commands: ."
         with pytest.raises(CommandCompletionError) as empty_avail:
             resolve_command_token("x", [], context="ergora")
         assert "Available commands:" not in str(empty_avail.value)
 
-        # Invalid str/non-str inputs raise TypeError cleanly (P2-2)
+        # Invalid str/non-str inputs raise TypeError cleanly
         with pytest.raises(TypeError):
             resolve_command_argv(_build_grouped_cli_parser(), "ops")
         with pytest.raises(TypeError):

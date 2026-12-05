@@ -32,11 +32,11 @@ from fixtures.workflow_support import (
     ref as workflow_ref,
 )
 
-import ergora.agents.graphs as agent_graphs
 import ergora.agents.runs as agent_runs
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
 from ergora.agents.backend_adapters import headless
+from ergora.agents.flow_map import FlowMapBlocked
 from ergora.autopilot import (
     _agent_receipts,
     _dispatch,
@@ -1270,7 +1270,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     state, repo = _make_project(tmp_path)
     install_training_dag(state, tmp_path / "workflows")
 
-    # P1-A: Allowlist rejects verify-evidence, choose-agent, and unknown instance kinds
+    # Allowlist rejects verify-evidence, choose-agent, and unknown instance kinds
     for bad_kind in ("verify-evidence", "choose-agent", "custom-future-op"):
         with pytest.raises(ValueError, match="does not support workflow graph constructs"):
             _scheduler.extract_leaves({
@@ -1280,7 +1280,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
                 ]
             })
 
-    # P1-B: human_gates vs checkpoints downgrade conflict rejected; CLI --human-gate overrides aliased profile checkpoint
+    # human_gates vs checkpoints downgrade conflict rejected; CLI --human-gate overrides aliased profile checkpoint
     with pytest.raises(ValueError, match="Conflicting policy"):
         profiles.normalize_config({
             "project": "demo-proj",
@@ -1305,7 +1305,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     )
     assert overridden["checkpoints"]["root/kernel/assess"] == {"mode": "human", "when": "before"}
 
-    # P2-A: Deeply nested YAML/TOML/JSON raise ValueError (never raw RecursionError) + unused YAML anchor rejected
+    # Deeply nested YAML/TOML/JSON raise ValueError (never raw RecursionError) + unused YAML anchor rejected
     deep_yaml = b"a: " + b"[" * 1000 + b"]" * 1000 + b"\n"
     deep_toml = b"a = " + b"[" * 1000 + b"]" * 1000 + b"\n"
     deep_json = b"[" * 20_000 + b"]" * 20_000
@@ -1315,7 +1315,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     with pytest.raises(ValueError, match="aliases and anchors"):
         profiles.parse_config_bytes(b"project: &p demo-proj\nworkflow: test-training-dag\n", ".yaml")
 
-    # P2-B: Acronym camelCase & plural compound credential keys rejected
+    # Acronym camelCase & plural compound credential keys rejected
     for secret_key in ("APIToken", "HFToken", "IDToken", "HTTPAuthorization", "apiKeys", "api_keys", "access_tokens", "refresh_tokens"):
         with pytest.raises(ValueError, match="secret or credential"):
             profiles.normalize_config({
@@ -1366,7 +1366,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     )
     assert all(item["name"] != "nosaved" for item in profiles.list_profiles(state))
 
-    # P1-4 / P2-E: set_checkpoint & stop_run expiry, unapproved final_accept release refusal, final_acceptance revise
+    # set_checkpoint & stop_run expiry, unapproved final_accept release refusal, final_acceptance revise
     wf = install_training_dag(state, tmp_path, require_flow_map=False)
     clock_val = [2_000_000_000.0]
 
@@ -1435,7 +1435,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     with pytest.raises(ValueError, match="Corrupted Autopilot run state"):
         engine.inspect_run(state, "aaaaaaaaaaaa")
 
-    # P2-C: TUI --yes rollback leaves zero dangling draft; /autopilot does not clobber profile project; corrupt hydration safe
+    # TUI --yes rollback leaves zero dangling draft; /autopilot does not clobber profile project; corrupt hydration safe
     ro_state = State(tmp_path / "ro-yes-home")
     ro_tui = tui.TuiSession(ro_state, tui.TuiLaunchConfig(resume_session="ro-yes"), color=False)
     with monkeypatch.context() as denied_write:
@@ -1990,7 +1990,7 @@ def test_r5_stop_exit_window_supervisor_live_start_tamper_promotion_and_after_ch
     state, _ = _make_project(tmp_path)
     install_training_dag(state, tmp_path / "workflows")
 
-    # 1) P1-1: stop_run on a parked status even while .advance.lock is still held must finalize "stopped" (never strand "stopping")
+    # 1) stop_run on a parked status even while .advance.lock is still held must finalize "stopped" (never strand "stopping")
     parked = engine.start_run(
         state,
         raw_config={
@@ -2007,7 +2007,7 @@ def test_r5_stop_exit_window_supervisor_live_start_tamper_promotion_and_after_ch
     assert stopped["status"] == "stopped"
     assert stopped["stop_reason"] == "Window stop"
 
-    # 2) P1-2: Supervisor "start" persists active_run_id BEFORE advancing so concurrent "stop" hits the NEW run
+    # 2) Supervisor "start" persists active_run_id BEFORE advancing so concurrent "stop" hits the NEW run
     prev_run = engine.start_run(
         state,
         raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "Previous run"},
@@ -2095,7 +2095,7 @@ def test_r5_stop_exit_window_supervisor_live_start_tamper_promotion_and_after_ch
     assert paused_after["pending_decision"]["node"] == "root/flow/map"
     assert paused_after["pending_decision"]["phase"] == "after"
     assert called_nodes == ["flow/map"]
-    # P2-2: Oversized summary is cleanly capped at MAX_SUMMARY_CHARS
+    # Oversized summary is cleanly capped at MAX_SUMMARY_CHARS
     assert len(paused_after["node_states"]["root/flow/map"]["summary"]) == engine.MAX_SUMMARY_CHARS
 
     promo_dir = _check_original_result_reconciliation(state, tmp_path, monkeypatch)
@@ -2168,7 +2168,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     assert promoted["node_states"]["root/flow/map"]["summary"] == "Original promoted summary"
     assert len(starts_log.read_text(encoding="utf-8").splitlines()) == 1
 
-    # P2-1: Direct stop_run after lost parent preserves unreconciled_agent_run_id observability
+    # Direct stop_run after lost parent preserves unreconciled_agent_run_id observability
     orphan_run = engine.start_run(
         state,
         raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "Orphan direct stop"},
@@ -3338,7 +3338,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     assert len(appended) == 1
 
 
-def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
+def test_legacy_resume_reconciliation_and_crash_recovery(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -3388,7 +3388,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     assert legacy_max_active[0] == 1
     assert legacy_order == ["flow/map", "analysis/design", "analysis/profile", "kernel/assess", "measurement/review"]
 
-    # P1-3: Sibling cancelled by batch_abort during needs_reconciliation resets to pending so DAG completes on recovery.
+    # Sibling cancelled by batch_abort during needs_reconciliation resets to pending so DAG completes on recovery.
     rec_run = engine.start_run(
         state,
         raw_config={
@@ -3415,10 +3415,10 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
         return {"status": "succeeded", "result_sha256": hashlib.sha256(raw).hexdigest()}
 
     monkeypatch.setattr(agent_runs.agents, "invoke", record_result)
-    _, w1 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
-    _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], w1)
-    _, w2 = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
-    design_t, profile_t = w2
+    _, first_batch = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
+    _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], first_batch)
+    _, next_batch = _scheduler.next_batch_under_state_lock(rec_ctx, rec_run["run_id"])
+    design_t, profile_t = next_batch
 
     original_run_input = agent_runs.run_input
 
@@ -3435,7 +3435,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
 
     with monkeypatch.context() as interrupted:
         interrupted.setattr(agent_runs, "run_input", mixed_batch_run)
-        keep_going, mid_doc = _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], w2)
+        keep_going, mid_doc = _scheduler._execute_batch_and_commit(rec_ctx, rec_run["run_id"], next_batch)
     assert keep_going is False
     assert mid_doc["status"] == "needs_reconciliation"
     assert mid_doc["node_states"]["root/analysis/profile"]["status"] == "pending"
@@ -3445,7 +3445,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     assert recovered["status"] == "completed"
     assert recovered["node_states"]["root/analysis/profile"]["status"] == "completed"
 
-    # C P1-1: Crash after one parallel leaf committed failed (inactivity) and before finalize_batch_locked must fail closed
+    # Crash after one parallel leaf committed failed (inactivity) and before finalize_batch_locked must fail closed
     # without dispatching downstream leaves.
     crash_run = engine.start_run(
         state,
@@ -3501,7 +3501,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     assert "inactivity timeout" in (crashed_final["stop_reason"] or "")
     assert unexpected_calls == []
 
-    # P2-1 & P2-2: wall_timeout vs leaf_timeout binding check + checkpoint_scope for completed unsettled sibling
+    # wall_timeout vs leaf_timeout binding check + checkpoint_scope for completed unsettled sibling
     assert _dispatch.leaf_cap_is_binding({"leaf_timeout_seconds": 30}, remaining=5.0) is False
     assert _dispatch.leaf_cap_is_binding({"leaf_timeout_seconds": 10}, remaining=30.0) is True
     out_wall = _dispatch.outcome_from_custom_runner(
@@ -3618,7 +3618,7 @@ def test_event_page_discards_unselected_records(tmp_path: Path, monkeypatch, aft
     assert peak <= limit + 2
 
 
-def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
+def test_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     state, _ = _make_project(tmp_path, "ap-proj")
     run = engine.start_run(
         state,
@@ -3627,7 +3627,7 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     )
     run_dir = state.root / "autopilot" / "runs" / run["run_id"]
 
-    # P1-5 & C P1-2: >70 KiB and >300 KiB event payloads stay bounded and never reset seq to 1
+    # >70 KiB and >300 KiB event payloads stay bounded and never reset seq to 1
     ev_large = _events.append_event(run_dir, "checkpoint_updated", {"note": "A" * 75_000})
     ev_huge = _events.append_event(run_dir, "checkpoint_updated", {"note": "B" * 350_000})
     ev_next = _events.append_event(run_dir, "leaf_heartbeat", {"node": "root/map", "elapsed_seconds": 1.5})
@@ -3650,7 +3650,7 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     next_legacy = _events.append_event(legacy_dir, "run_completed", {"round": 1})
     assert next_legacy["seq"] == 31
 
-    # P2-4: Oversized raw line injected externally into events.jsonl is skipped safely without OOM
+    # Oversized raw line injected externally into events.jsonl is skipped safely without OOM
     with (run_dir / "events.jsonl").open("ab") as handle:
         handle.write(b'{"seq":99,"event":"corrupt","details":{"x":"' + b"Z" * 320_000 + b'"}}\n')
     after_corrupt = _events.append_event(run_dir, "run_completed", {"round": 1})
@@ -3658,7 +3658,7 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     read_back = engine.read_run_events(state, run["run_id"], after_seq=0, limit=200)
     assert any(ev["event"] == "run_completed" and ev["seq"] == after_corrupt["seq"] for ev in read_back["events"])
 
-    # P1-6: format_event_line strips ANSI CSI/OSC escapes and collapses newlines/control characters
+    # format_event_line strips ANSI CSI/OSC escapes and collapses newlines/control characters
     dirty = {
         "seq": 7,
         "event": "run_stopped\x1b[31m\nINJECTED",
@@ -3671,7 +3671,7 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     formatted = engine.format_event_line(dirty)
     assert "\x1b" not in formatted and "\n" not in formatted and "\r" not in formatted
 
-    # P2-3: TUI heartbeat lookup keys by agent_run_id (round 2 never shows round 1's stale elapsed time)
+    # TUI heartbeat lookup keys by agent_run_id (round 2 never shows round 1's stale elapsed time)
     fake_run = {
         "in_flight_leaves": [
             {"node": "root/map", "short_node": "map", "role": "analyst", "agent_run_id": "run-r2", "dispatched_at": "2099-01-01T00:00:00Z"},
@@ -3688,7 +3688,7 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     ]
     assert tui._active_leaves_from_run(fake_run, fresh_events)[0]["elapsed_seconds"] == 4.2
 
-    # P1-4: _terminal_status_line reads cached snapshot cleanly without disk I/O
+    # _terminal_status_line reads cached snapshot cleanly without disk I/O
     tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="ap-proj"), color=False)
     tui_sess._cached_autopilot_progress = {
         "phase": "running",
@@ -3704,17 +3704,17 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     assert "active=1[analysis/design(3.5s)]" in status_text
 
 
-def test_w6_d23_admission_display_cli_and_tui(
+def test_admission_display_cli_and_tui(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
-    state, _ = _make_project(tmp_path, "d23-proj")
+    state, _ = _make_project(tmp_path, "admission-project")
     install_training_dag(state, tmp_path / "workflows")
     base_run = engine.start_run(
         state,
         raw_config={
-            "project": "d23-proj",
+            "project": "admission-project",
             "workflow": "test-training-dag",
             "goal": "Verify admission display",
             "human_gates": ["flow/map"],
@@ -3866,9 +3866,9 @@ def test_w6_d23_admission_display_cli_and_tui(
     assert "Admission:" not in legacy_rendered
 
     # 2. CLI `start` and `status`: JSON contract preserved 100%, `--format human` renders Admission, `--stream` ndjson stays pure
-    cfg_file = tmp_path / "d23.yaml"
+    cfg_file = tmp_path / "admission.yaml"
     cfg_file.write_text(
-        "project: d23-proj\nworkflow: test-training-dag\ngoal: CLI admission test\n",
+        "project: admission-project\nworkflow: test-training-dag\ngoal: CLI admission test\n",
         encoding="utf-8",
     )
     current_run_ref: dict[str, Any] = {"run": run_with_admission}
@@ -3964,9 +3964,9 @@ def _check_admission_panel(state, run_with_admission, legacy_run, current_run_re
     # Live TuiSession commands (`/autopilot panel`, `/autopilot status`, `/autopilot start`, `/status`)
     supervisor.open_session(
         state,
-        supervisor.OpenSessionOptions(session_id="tui-d23", run_id=run_id),
+        supervisor.OpenSessionOptions(session_id="tui-admission", run_id=run_id),
     )
-    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="d23-proj", resume_session="tui-d23"), color=False)
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="admission-project", resume_session="tui-admission"), color=False)
     current_run_ref["run"] = run_with_admission
 
     assert "codex/gpt-6.2-sol" in tui_sess.handle_line("/autopilot panel").output
@@ -3977,7 +3977,7 @@ def _check_admission_panel(state, run_with_admission, legacy_run, current_run_re
         supervisor,
         "handle_message",
         lambda _st, _sid, _msg: {
-            "session_id": "tui-d23",
+            "session_id": "tui-admission",
             "intent": "start",
             "reply": f"Started run {run_id}",
             "run_id": run_id,
@@ -3992,7 +3992,7 @@ def _check_admission_panel(state, run_with_admission, legacy_run, current_run_re
     assert "Admission:" not in tui_sess.handle_line("/autopilot start legacy").output
 
 
-def test_w6_d35_cli_failure_exit_codes_stream_error_and_codex_guidance(
+def test_cli_failure_exit_codes_stream_error_and_codex_guidance(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -4033,14 +4033,14 @@ def test_w6_d35_cli_failure_exit_codes_stream_error_and_codex_guidance(
 
     # 3. CLI start/advance return exit code 1 on `failed`/`expired` (both json & human) while preserving stdout JSON;
     #    status stays pure observation (exit code 0) even on `failed`/`expired`.
-    state, _ = _make_project(tmp_path, "d35-proj")
+    state, _ = _make_project(tmp_path, "exit-status-project")
     base_run = engine.start_run(
         state,
-        raw_config={"project": "d35-proj", "workflow": "training-flow-map", "goal": "D35 exit code check"},
+        raw_config={"project": "exit-status-project", "workflow": "training-flow-map", "goal": "Check exit status"},
         options=engine.StartOptions(auto_advance=False),
     )
-    cfg_file = tmp_path / "d35.yaml"
-    cfg_file.write_text("project: d35-proj\nworkflow: training-flow-map\ngoal: D35 exit code check\n", encoding="utf-8")
+    cfg_file = tmp_path / "exit-status.yaml"
+    cfg_file.write_text("project: exit-status-project\nworkflow: training-flow-map\ngoal: Check exit status\n", encoding="utf-8")
 
     active_run: dict[str, Any] = {"run": {**base_run, "status": "failed", "stop_reason": "Leaf map failed: bad routing"}}
 
@@ -4124,8 +4124,8 @@ def _live_scheduler_threads() -> list[str]:
     return [t.name for t in threading.enumerate() if t.is_alive() and t.name.startswith(("ergora-leaf", "ergora-hb"))]
 
 
-def test_w6_d28_asymmetric_dag_sliding_window_backfill_and_wall_clock(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "d28-proj")
+def test_asymmetric_dag_sliding_window_backfill_and_wall_clock(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
 
     slow_c_started = threading.Event()
@@ -4175,7 +4175,7 @@ def test_w6_d28_asymmetric_dag_sliding_window_backfill_and_wall_clock(tmp_path: 
     run = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Prove sliding-window backfill for asymmetric DAG without wall-clock double-counting",
             "auto_accept": True,
@@ -4221,16 +4221,16 @@ def test_w6_d28_asymmetric_dag_sliding_window_backfill_and_wall_clock(tmp_path: 
     assert _live_scheduler_threads() == []
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backend for real D30 verification and cancellation")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backend for process verification and cancellation")
 @pytest.mark.parametrize("fault", ["prompt-capacity", "response-capacity", "upstream-tampered"])
-def test_w6_d28_d30_backfill_pre_dispatch_rejection_reconciles_in_flight_leaf(
+def test_backfill_pre_dispatch_rejection_reconciles_in_flight_leaf(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fault: str,
 ):
-    state, _ = _make_project(tmp_path, "d28-proj")
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
-    bin_dir = tmp_path / "d28-d30-bin"
+    bin_dir = tmp_path / "backend-bin"
     bin_dir.mkdir()
     capacity = 64_000
     response_bytes = {"prompt-capacity": capacity - 512, "response-capacity": capacity + 1}.get(fault, 200)
@@ -4280,9 +4280,9 @@ raise SystemExit(99)
     run = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
-            "goal": "Reject backfilled leaf via D30 without leaking in-flight sibling",
+            "goal": "Reject backfilled leaf at admission without leaking in-flight sibling",
             "auto_accept": True,
             "budget": {
                 "wall_seconds": 60,
@@ -4325,7 +4325,7 @@ raise SystemExit(99)
     assert slow_c_state["status"] == "cancelled"
     assert slow_c_state["last_run_id"]
     assert slow_c_state["last_input_digest"]
-    inspected_slow = agent_runs.inspect_run(state, "d28-proj", slow_c_state["last_run_id"])
+    inspected_slow = agent_runs.inspect_run(state, "scheduler-project", slow_c_state["last_run_id"])
     assert inspected_slow["run"]["status"] == "cancelled"
 
     # Zero phantom input directories created for rejected fast-b or final-join
@@ -4382,8 +4382,8 @@ def _wait_until_stopped(stop_fn, timeout: float = 5.0) -> bool:
     return False
 
 
-def test_w6_d28_sliding_window_before_checkpoint_on_backfill(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "d28-proj")
+def test_sliding_window_before_checkpoint_on_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     slow_started = threading.Event()
     fast_a_committed = threading.Event()
@@ -4393,7 +4393,7 @@ def test_w6_d28_sliding_window_before_checkpoint_on_backfill(tmp_path: Path):
     paused = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Respect before checkpoint on backfilled successor",
             "auto_accept": True,
@@ -4430,8 +4430,8 @@ def test_w6_d28_sliding_window_before_checkpoint_on_backfill(tmp_path: Path):
     assert _live_scheduler_threads() == []
 
 
-def test_w6_d28_sliding_window_after_checkpoint_blocks_backfill(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "d28-proj")
+def test_sliding_window_after_checkpoint_blocks_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     slow_started = threading.Event()
     fast_a_committed = threading.Event()
@@ -4441,7 +4441,7 @@ def test_w6_d28_sliding_window_after_checkpoint_blocks_backfill(tmp_path: Path):
     paused = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Respect after checkpoint on fast branch before backfilling successor",
             "auto_accept": True,
@@ -4477,8 +4477,8 @@ def test_w6_d28_sliding_window_after_checkpoint_blocks_backfill(tmp_path: Path):
     assert _live_scheduler_threads() == []
 
 
-def test_w6_d28_sliding_window_live_stop_mid_backfill(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "d28-proj")
+def test_sliding_window_live_stop_mid_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     slow_started = threading.Event()
     backfill_active = threading.Event()
@@ -4502,7 +4502,7 @@ def test_w6_d28_sliding_window_live_stop_mid_backfill(tmp_path: Path):
     stop_init = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Live STOP while backfilled leaf and slow sibling are both active",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 2},
@@ -4534,8 +4534,8 @@ def test_w6_d28_sliding_window_live_stop_mid_backfill(tmp_path: Path):
     assert _live_scheduler_threads() == []
 
 
-def test_w6_d28_sliding_window_wall_budget_exhaustion_during_backfill(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "d28-proj")
+def test_sliding_window_wall_budget_exhaustion_during_backfill(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     tick = [1000.0]
     slow_started = threading.Event()
@@ -4556,7 +4556,7 @@ def test_w6_d28_sliding_window_wall_budget_exhaustion_during_backfill(tmp_path: 
     budget_run = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Exhaust wall_seconds during backfill",
             "budget": {"wall_seconds": 10, "max_concurrency": 2, "max_rounds": 2},
@@ -4577,8 +4577,8 @@ def test_w6_d28_sliding_window_wall_budget_exhaustion_during_backfill(tmp_path: 
     assert _live_scheduler_threads() == []
 
 
-def test_w6_d28_sliding_window_round_transition_request_changes(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "d28-proj")
+def test_sliding_window_round_transition_request_changes(tmp_path: Path):
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     round_events = {1: (threading.Event(), threading.Event()), 2: (threading.Event(), threading.Event())}
 
@@ -4604,7 +4604,7 @@ def test_w6_d28_sliding_window_round_transition_request_changes(tmp_path: Path):
     loop_run = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Clean round transition after sliding-window backfill",
             "auto_accept": True,
@@ -4633,11 +4633,11 @@ def test_w6_d28_sliding_window_round_transition_request_changes(tmp_path: Path):
     assert _live_scheduler_threads() == []
 
 
-def test_w6_d28_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
+def test_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    state, _ = _make_project(tmp_path, "d28-proj")
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     tick = [1000.0]
     slow_started = threading.Event()
@@ -4669,7 +4669,7 @@ def test_w6_d28_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
     result = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Reject backfill when input preparation crosses wall_seconds deadline",
             "budget": {"wall_seconds": 10, "max_concurrency": 2, "max_rounds": 1},
@@ -4697,13 +4697,13 @@ def test_w6_d28_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
     assert all("fast-b" not in name for name in input_names)
     assert _live_scheduler_threads() == []
 @pytest.mark.parametrize(("dispatch_at", "expected_timeout"), [(8, 2), (9, 1), (11, None)])
-def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
+def test_backfill_prepare_clamps_hard_timeout_to_live_remaining(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     dispatch_at: int,
     expected_timeout: int | None,
 ):
-    state, _ = _make_project(tmp_path, "d28-proj")
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     tick = [1000.0]
     slow_started = threading.Event()
@@ -4739,7 +4739,7 @@ def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
     result = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Clamp backfilled leaf hard_timeout_seconds to post-prepare live remaining wall time",
             "auto_accept": True,
@@ -4807,11 +4807,11 @@ def _make_dynamic_after_runner(
 
 
 @pytest.mark.parametrize("slow_first", [False, True])
-def test_w6_d28_dynamic_after_checkpoint_on_consumed_producer_applies_next_round(
+def test_dynamic_after_checkpoint_on_consumed_producer_applies_next_round(
     tmp_path: Path,
     slow_first: bool,
 ):
-    state, _ = _make_project(tmp_path, "d28-proj")
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(
         state,
         tmp_path,
@@ -4840,7 +4840,7 @@ def test_w6_d28_dynamic_after_checkpoint_on_consumed_producer_applies_next_round
     init_run = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Dynamic after checkpoint on consumed producer applies only to next round",
             "auto_accept": True,
@@ -4895,16 +4895,16 @@ def test_w6_d28_dynamic_after_checkpoint_on_consumed_producer_applies_next_round
     assert _live_scheduler_threads() == []
 
 
-def test_w6_d28_prepare_phase2_exception_cleans_up_staged_input_dirs(
+def test_prepare_phase2_exception_cleans_up_staged_input_dirs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    state, _ = _make_project(tmp_path, "d28-proj")
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     init_run = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
             "goal": "Clean up staged input directories if Phase-2 preparation fails midway",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -4934,11 +4934,11 @@ def test_w6_d28_prepare_phase2_exception_cleans_up_staged_input_dirs(
     assert all(run["node_states"][leaf["path"]]["status"] == "pending" for leaf in initial_leaves)
 
 
-def test_w6_d28_d30_backfill_rejection_preserves_in_flight_needs_reconciliation(
+def test_backfill_rejection_preserves_in_flight_needs_reconciliation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    state, _ = _make_project(tmp_path, "d28-proj")
+    state, _ = _make_project(tmp_path, "scheduler-project")
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     slow_started = threading.Event()
     captured: dict[str, dict[str, Any]] = {}
@@ -4989,9 +4989,9 @@ def test_w6_d28_d30_backfill_rejection_preserves_in_flight_needs_reconciliation(
     init_run = engine.start_run(
         state,
         raw_config={
-            "project": "d28-proj",
+            "project": "scheduler-project",
             "workflow": workflow_id,
-            "goal": "Preserve needs_reconciliation precedence over D30 backfill rejection",
+            "goal": "Preserve needs_reconciliation precedence over backfill rejection",
             "auto_accept": True,
             "budget": {"wall_seconds": 60, "max_prompt_bytes": capacity, "max_concurrency": 2, "max_rounds": 1},
         },
@@ -5014,7 +5014,7 @@ def test_w6_d28_d30_backfill_rejection_preserves_in_flight_needs_reconciliation(
     assert _live_scheduler_threads() == []
 
 
-def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_preset_coverage_and_specialist_subset_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state, _ = _make_project(tmp_path)
     presets = workflow_definitions.presets()
     specialist_id = "training-optimization-specialists"
@@ -5172,7 +5172,7 @@ def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, m
             )
 
 
-def test_w7_p1_source_excerpts_commit_blob_dirty_checkout_and_limits(tmp_path: Path):
+def test_source_excerpts_commit_blob_dirty_checkout_and_limits(tmp_path: Path):
     state, repo = _make_project(tmp_path)
     subprocess.run(["git", "config", "--local", "core.autocrlf", "false"], cwd=repo, check=True)
     wf = install_training_dag(state, tmp_path, require_flow_map=False)
@@ -5356,10 +5356,10 @@ def test_saved_flow_map_binding_must_match_verified_manifest(
 
     _dispatch._verify_frozen_flow_map_bindings(composition, [target])
     # Older saved leaf metadata did not carry the FlowMap binding.
-    with pytest.raises(agent_graphs.FlowMapBlocked, match="FlowMap binding differs from the frozen manifest"):
+    with pytest.raises(FlowMapBlocked, match="FlowMap binding differs from the frozen manifest"):
         _dispatch._verify_frozen_flow_map_bindings(composition, [{"path": target["path"]}])
     for unavailable_path in ("root/retired-leaf", "root"):
-        with pytest.raises(agent_graphs.FlowMapBlocked, match="is not an Agent leaf in the frozen manifest"):
+        with pytest.raises(FlowMapBlocked, match="is not an Agent leaf in the frozen manifest"):
             _dispatch._verify_frozen_flow_map_bindings(composition, [{"path": unavailable_path}])
 
     # Run a normal saved continuation with a refusal from the manifest binding check.
@@ -5381,7 +5381,7 @@ def test_saved_flow_map_binding_must_match_verified_manifest(
     assert failed["flow_map_block"]["reason"] == "unverified-producer"
 
 
-def test_w7_p4_dynamic_compiled_prompt_budgets_and_exact_shortfall(
+def test_dynamic_compiled_prompt_budgets_and_exact_shortfall(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ):
     state, _ = _make_project(tmp_path)
@@ -5478,7 +5478,7 @@ print(json.dumps({{"type": "turn.completed"}}))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for real FlowMap gate verification")
-def test_w7_p3_required_flow_map_full_contract_and_negative_cases(
+def test_required_flow_map_full_contract_and_negative_cases(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -5664,7 +5664,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     assert standalone_run["node_states"]["root/profile"]["flow_map_block"]["reason"] == "unverified-producer"
 
 
-def test_w7_p3_probe13_required_flow_map_missing_producer_dependency_blocked(tmp_path: Path):
+def test_probe13_required_flow_map_missing_producer_dependency_blocked(tmp_path: Path):
     state, _ = _make_project(tmp_path)
     producer_leaf = {"path": "root/flow/map", "short_path": "flow/map", "role": "mapper", "depends_on": []}
     other_leaf = {"path": "root/other/step", "short_path": "other/step", "role": "analyst", "depends_on": []}
@@ -5711,17 +5711,17 @@ def test_w7_p3_probe13_required_flow_map_missing_producer_dependency_blocked(tmp
             },
         }
         by_path = {item["path"]: item for item in probe_run["leaves"]}
-        with pytest.raises(agent_graphs.FlowMapBlocked) as check_exc:
+        with pytest.raises(FlowMapBlocked) as check_exc:
             _dispatch._check_required_flow_map_producer(probe_run, bad_consumer, by_path)
         assert isinstance(check_exc.value, _dispatch.FlowMapBlockError)
         assert check_exc.value.reason == "unverified-producer"
-        with pytest.raises(agent_graphs.FlowMapBlocked) as fmt_exc:
+        with pytest.raises(FlowMapBlocked) as fmt_exc:
             _dispatch.format_upstream_evidence(_types.ExecContext(state, tmp_path), probe_run, bad_consumer)
         assert isinstance(fmt_exc.value, _dispatch.FlowMapBlockError)
         assert fmt_exc.value.reason == "unverified-producer"
 
 
-def test_w7_p4_advisory_blocker_handoffs_and_cli_tui_rendering(
+def test_advisory_blocker_handoffs_and_cli_tui_rendering(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ):
@@ -5897,7 +5897,7 @@ def test_w7_p4_advisory_blocker_handoffs_and_cli_tui_rendering(
     assert "Coverage" in panel.output
 
 
-def test_w7_p4_advisory_blockers_extracted_from_standard_json_fence(tmp_path: Path):
+def test_advisory_blockers_extracted_from_standard_json_fence(tmp_path: Path):
     state, _ = _make_project(tmp_path)
     wf = install_training_dag(state, tmp_path, require_flow_map=False)
 
@@ -6099,7 +6099,7 @@ def test_autopilot_admission_text_only_skill_attachment_diagnostics(tmp_path: Pa
     assert "SKILL.md" in win_diag["remediation"]
 
 
-def test_w8_d11_advisory_blockers_bare_json_list_and_structured_evidence_ref(tmp_path: Path):
+def test_advisory_blockers_bare_json_list_and_structured_evidence_ref(tmp_path: Path):
     state, _ = _make_project(tmp_path)
     wf = install_training_dag(state, tmp_path, require_flow_map=False)
 
@@ -6364,7 +6364,7 @@ def test_w8_d11_advisory_blockers_bare_json_list_and_structured_evidence_ref(tmp
     assert all(item["authority_effect"] == "none" and item["producer_leaf"] == "root/flow/map" for item in bounded)
 
 
-def test_w8_d30_advisory_fence_requires_line_start_anchors():
+def test_advisory_fence_requires_line_start_anchors():
     # Inline opening fence inside prose MUST NOT open an advisory block.
     inline_open = (
         'Do not treat inline ```json\n'
@@ -6400,7 +6400,7 @@ def test_w8_d30_advisory_fence_requires_line_start_anchors():
     assert _dispatch._extract_advisory_candidates_from_text(embedded_crlf) == payload
 
 
-def test_w8_d30_advisory_fence_linear_time_and_boundary_cases(tmp_path: Path):
+def test_advisory_fence_linear_time_and_boundary_cases(tmp_path: Path):
     # Adversarial 80 KiB unclosed fence flood must finish in strict O(N) linear time (< 1.0 s) and yield [].
     state, _ = _make_project(tmp_path)
     flood = "```json\n" * 10_000

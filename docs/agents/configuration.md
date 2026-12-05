@@ -34,7 +34,7 @@ Complete [Claude authentication](https://code.claude.com/docs/en/authentication)
 
 ## Configure formal reference execution
 
-First satisfy the [current native provisioning/source-identity gate](../install/linux.md#prepare-a-training-installation). The commands below apply only to that separately provisioned current installation, with initialized native configuration. Replace `/PATH/TO/CURRENT_NATIVE` with its actual registered path. The frozen v2.2 HTML bootstrap has different authentication behavior and does not acquire this current path through a link. Select a model supported by the current Codex backend; this native-auth path requires no fixed API-key variable:
+For an external six-stage installation with an initialized native configuration, run its model configurator from the registered path. Replace `/PATH/TO/CURRENT_NATIVE` with that path and select a supported model. Standalone Agent invocations use their own backend configuration.
 
 ```bash
 python3 "/PATH/TO/CURRENT_NATIVE/bootstrap/configure-model.py" \

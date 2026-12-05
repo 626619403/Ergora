@@ -34,7 +34,6 @@ from ergora.configuration import role_contracts
 from ergora.evidence.agent_sources import RunNotFound
 from ergora.interfaces.autopilot_http import build_autopilot_router
 from ergora.interfaces.definitions_http import build_definitions_router
-from ergora.interfaces.experiment_http import build_training_router
 from ergora.interfaces.http_models import Payload, RevisionPayload
 from ergora.interfaces.improvement_http import build_improvement_router
 from ergora.interfaces.routing_http import build_routing_router, enriched_routing_profiles
@@ -375,7 +374,6 @@ def create_app(home: Path | None = None, *, auth_token: str | None = None,
         return projects.bind(state, project_id, layer, body.binding, body.revision)
 
     application.include_router(build_definitions_router(state))
-    application.include_router(build_training_router(state))
     application.include_router(build_sessions_router(state))
     application.include_router(build_improvement_router(state, allow_private_research=allow_private_research))
     application.include_router(build_routing_router(state))

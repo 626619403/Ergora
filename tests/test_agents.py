@@ -3223,7 +3223,7 @@ def _import_skill_attachment_workflow(
     return workflow_definitions.import_bundle(state, wf_dir)
 
 
-def test_w8_p3_uninlined_skill_attachments_and_remediation_matrix(tmp_path, monkeypatch):
+def test_uninlined_skill_attachments_and_remediation_matrix(tmp_path, monkeypatch):
     import ergora.agents.mcp as task_mcp
     import ergora.definitions.workflows as workflow_definitions
 
@@ -3322,7 +3322,7 @@ def test_w8_p3_uninlined_skill_attachments_and_remediation_matrix(tmp_path, monk
 
 
 @pytest.mark.usefixtures("supported_headless_preflight")
-def test_w8_p3_check_input_text_only_skill_attachment_diagnostic_is_non_blocking_and_portable(tmp_path, monkeypatch):
+def test_check_input_text_only_skill_attachment_diagnostic_is_non_blocking_and_portable(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     import ergora.agents.mcp as task_mcp
@@ -3401,7 +3401,7 @@ def test_w8_p3_check_input_text_only_skill_attachment_diagnostic_is_non_blocking
     assert preserved["diagnostics"][1]["code"] == "text_only_unreadable_skill_attachments"
 
 
-def test_w8_p6_readonly_evidence_chunks_never_split_crlf_or_stall(monkeypatch):
+def test_readonly_evidence_chunks_never_split_crlf_or_stall(monkeypatch):
     limit = agent_runs._READONLY_EVIDENCE_CHUNK_BYTES
 
     # Case 1: ASCII payload with \r at index limit-1 and \n at index limit.
@@ -3500,7 +3500,7 @@ def test_text_only_check_reports_both_uninlined_attachments_with_the_same_path(t
     assert "cannot read 2 uninlined Skill attachment(s)" in diagnostic["message"]
 
 
-def test_w8_d46_linux_task_mcp_remediation_reflects_optional_dependency(tmp_path, monkeypatch):
+def test_linux_task_mcp_remediation_reflects_optional_dependency(tmp_path, monkeypatch):
     import importlib.util
 
     import ergora.definitions.workflows as workflow_definitions

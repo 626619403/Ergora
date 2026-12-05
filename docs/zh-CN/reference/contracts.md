@@ -94,18 +94,9 @@ flowchart LR
 
 获准的 `JobRunner` 提交返回对应 `local` 或 `k8s` 提供方的 `JobHandle`。通过此句柄观测、取消或读取产物。叶节点回执中的 `resource_meter` 包含 `elapsed_wall_ms`、`prompt_bytes`、`prompt_headroom_bytes` 与 `round_index`。历史测量缺失时保留 null。新运行冻结 `RENDER_POLICY_V3`，将共享提示词字节置于叶节点专属后缀之前。
 
-## 5. 配对测量回执
+## 5. 配对基准测量
 
-发布实验归档时，`experiments.perfctl` 对证据包创建快照、执行门禁评估并随归档保存裁决。比较字段位于 `performance` 下。
-
-| 字段 | 示例值 | 边界说明 |
-|---|---|---|
-| `status` | `"ELIGIBLE_FOR_HUMAN_REVIEW"` | 仅表示确定性 AB/BA 阈值重算通过 |
-| `evidence_sha256` | `"30f4b98e..."` | 人工采用时必须显式绑定的精确摘要 |
-| `performance.quality_assessment` | `"NOT_EVALUATED"` | 合成 CPU 演示从不证明训练质量 |
-| `performance.promotion_approved` | `false` | 门禁重算绝不会自动采用变更 |
-
-生产环境证据审查与采用命令请参阅 [证据审查与采用](../training/evidence-and-approval.md)。
+读取选定候选的原始作业回执。专家基准流程先核对冻结参数、测量窗口、配对样本和质量结果，再计算得分。提案交接包记录 `execution_authorized: false`。是否采用实测改动由项目负责人决定。[基准作业](../operations/autopilot.md)
 
 ## 6. 自定义快捷键（`keybindings.json`）
 

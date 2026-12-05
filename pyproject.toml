@@ -43,7 +43,6 @@ ergora = [
     "data/drivers/**/*",
     "data/presets/**/*", "data/presets/**/.*",
     "data/schemas/**/*",
-    "data/training/**/*",
 ]
 
 [tool.setuptools.exclude-package-data]

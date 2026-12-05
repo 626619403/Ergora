@@ -1,4 +1,4 @@
-"""Shared registration, installation, and training experiment fixture factories."""
+"""Shared registration and installation fixture factories."""
 
 from __future__ import annotations
 
@@ -7,14 +7,12 @@ import json
 import os
 import subprocess
 import sys
-import venv
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
 import ergora.configuration.registrations as registrations
-from ergora.configuration import installation as native_resources
 from ergora.configuration import role_contracts
 from ergora.execution import verification
 from ergora.storage.assets import manifest_digest
@@ -23,18 +21,6 @@ from ergora.storage.state import State
 
 def make_reference_installation(tmp_path_factory) -> Path:
     return tmp_path_factory.mktemp("registered-installation")
-
-
-def make_training_observation_installation(tmp_path_factory) -> Path:
-    root = tmp_path_factory.mktemp("training-observation") / "installation"
-    native_resources.prepare_training(root)
-    return root
-
-
-def make_training_runtime_installation(tmp_path_factory) -> Path:
-    root = make_training_observation_installation(tmp_path_factory)
-    venv.EnvBuilder(with_pip=False).create(root / ".venv")
-    return root
 
 
 def make_registration(tmp_path: Path, installation: Path) -> tuple[State, dict]:
@@ -177,110 +163,3 @@ def design_policy() -> dict:
     }
     policy["sha256"] = registrations._sha(policy)
     return policy
-
-
-def make_experiments(registration: tuple[State, dict], request) -> tuple:
-    state, definition = registration
-    if getattr(request, "param", None) == "shared-directories":
-        definition["execution"]["state_directory"] = definition["execution"]["config_directory"]
-    registered = registrations.register(state, definition, 0)
-    runtime = Path(definition["execution"]["state_directory"])
-    config = Path(definition["execution"]["config_directory"])
-    prefix = runtime / "training/projects/demo/perf"
-
-    def write(path: Path, value: dict) -> str:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        raw = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
-        path.write_bytes(raw)
-        return hashlib.sha256(raw).hexdigest()
-
-    commit = registered["registration"]["definition"]["base_sha"]
-    baseline = {
-        "baseline_id": "baseline-one",
-        "commit": commit,
-        "config_sha256": "a" * 64,
-        "workload_fingerprint": "b" * 64,
-        "evidence_uri": "synthetic:test",
-        "quality_scope": "CPU contract only",
-    }
-    write(prefix / "baseline.json", baseline)
-    runner = {
-        "schema_version": 2,
-        "runner_template_id": "trusted",
-        "project": "demo",
-        "repo": definition["repo"],
-        "command": [sys.executable, "-c", "pass"],
-        "timeout_seconds": 30,
-        "configuration_readback": None,
-    }
-    write(config / "training-runners/trusted.json", runner)
-    template = json.loads((Path(__file__).with_name('training-experiment.json')).read_text())
-    for ident in ("alpha", "beta"):
-        manifest = {key: ("c" * 64 if value == "REPLACE_SHA256" else value) for key, value in template.items()}
-        manifest.update(
-            experiment_id=ident,
-            baseline_id=baseline["baseline_id"],
-            contract_approved=True,
-            baseline_commit=commit,
-            candidate_commit=commit,
-            baseline_sha=commit,
-            candidate_sha=commit,
-            base_config_sha256=baseline["config_sha256"],
-            workload_fingerprint=baseline["workload_fingerprint"],
-            local_project="demo",
-            runner_template_id="trusted",
-            max_run_seconds=120,
-        )
-        manifest_path = runtime / f"training/manifests/{ident}.json"
-        digest = write(manifest_path, manifest)
-        write(prefix / f"experiments/{ident}/manifest.json", manifest)
-        binding = {"experiment_id": ident, "manifest_sha": digest, "candidate_sha": commit, "baseline_sha": commit}
-        spec = {
-            "binding": binding,
-            "manifest_uri": manifest_path.as_uri(),
-            "poll_seconds": 30,
-            "max_run_seconds": 120,
-            "release_wait_seconds": 86400,
-            "cancel_wait_seconds": 60,
-        }
-        write(runtime / f"training/specs/{ident}.json", spec)
-        job_id = "local-perf-" + ident
-        job = runtime / f"training/jobs/{ident}"
-        write(job / "request.json", {"schema_version": 1, "experiment": spec, "runner": runner, "job_id": job_id})
-        write(job / "started.json", {"binding": binding, "job_id": job_id})
-        if ident == "alpha":
-            gate = {
-                "binding": binding,
-                "manifest_sha256": digest,
-                "passed": False,
-                "evidence_sha256": "d" * 64,
-                "summary": "Synthetic negative result",
-                "archive_report": None,
-            }
-            gate_sha = write(job / "gate-report.json", gate)
-            write(
-                job / "result.json",
-                {
-                    "binding": binding,
-                    "job_id": job_id,
-                    "state": "SUCCEEDED",
-                    "detail": gate["summary"],
-                    "gate": {
-                        "report": str(job / "gate-report.json"),
-                        "report_sha256": gate_sha,
-                        "mlflow_run_id": "recorded-synthetic-run",
-                    },
-                },
-            )
-            write(
-                runtime / "training/negative-results/alpha.json",
-                {
-                    "project": "demo",
-                    "experiment_id": ident,
-                    "binding": binding,
-                    "state": "SUCCEEDED",
-                    "detail": gate["summary"],
-                    "result": str(job / "result.json"),
-                },
-            )
-    return state, definition, runtime, prefix, write

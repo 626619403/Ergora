@@ -2,12 +2,12 @@
 
 English · [简体中文](../../zh-CN/architecture/decisions/0008-subpackage-topology-and-write-ownership-gates.md) · [Documentation](../../README.md)
 
-- **Status**: Accepted (Supersedes ADR 0002)
+- **Status**: Accepted (Supersedes [ADR 0002](https://github.com/inferiorMouse/Ergora/blob/c973f70a50f32ee579242a8a2d60895df9aad2e1/docs/architecture/decisions/0002-static-boundaries.md))
 - **Date**: 2026-12-01
 
 ## Context
 
-After Ergora evolved from 27 flat modules (ADR 0002) into 140 first-party modules across 13 responsibility subpackages (`agents`, `campaigns`, `configuration`, `definitions`, `development`, `improvement`, `interfaces`, `issues`, `native`, `operations`, `runtime`, `storage`, `training`), file-level acyclicity alone did not stop packages from entangling into a 10-package Strongly Connected Component (SCC) or stop adapters from bypassing single-owner mutating gateways.
+After Ergora evolved from 27 flat modules ([ADR 0002](https://github.com/inferiorMouse/Ergora/blob/c973f70a50f32ee579242a8a2d60895df9aad2e1/docs/architecture/decisions/0002-static-boundaries.md)) into 140 first-party modules across 13 responsibility subpackages (`agents`, `campaigns`, `configuration`, `definitions`, `development`, `improvement`, `interfaces`, `issues`, `native`, `operations`, `runtime`, `storage`, `training`), file-level acyclicity alone did not stop packages from entangling into a 10-package Strongly Connected Component (SCC) or stop adapters from bypassing single-owner mutating gateways.
 
 ## Decision
 
@@ -26,3 +26,5 @@ After Ergora evolved from 27 flat modules (ADR 0002) into 140 first-party module
 - Architectural drift fails fast in local and CI unit tests (~2s) without needing external graph linters.
 - Removing a legacy package cycle locks the improvement permanently by pruning the ratchet tuple.
 - Adding a new mutating external or workflow gateway requires declaring its single authorized caller in `_AUTHORITATIVE_WRITE_GATES`.
+
+The counts and write gateways above describe the topology at decision time. [Current module map](../module-map.md)

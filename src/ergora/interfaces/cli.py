@@ -23,7 +23,6 @@ import ergora.definitions.bundles as definition_bundles
 import ergora.definitions.packages as workflow_packages
 import ergora.definitions.skills as skill_assets
 import ergora.definitions.workflows as workflow_definitions
-import ergora.experiments.service as training
 import ergora.improvement.evaluation as evaluation
 import ergora.improvement.kernel as kernel
 import ergora.improvement.memory as memory
@@ -41,7 +40,6 @@ from ergora import __version__
 from ergora.agents import check_operations
 from ergora.configuration import role_contracts
 from ergora.configuration import validation as contracts
-from ergora.configuration.installation import prepare_training
 from ergora.interfaces.command_completion import CommandCompletionError, resolve_command_argv
 from ergora.storage.state import State, resolve_home
 
@@ -222,11 +220,14 @@ def _register_retrospective_parser(commands) -> None:
         "max_leaf_tokens, evaluator_sha256 (installed evaluation.py), score_tolerance, latency_tolerance_seconds "
         "and cases. Each train, validation and holdout case declares id, split, lineage, input {repo, task}, "
         "required outputs and quality outputs as exact JSON values keyed by workflow output port. "
+        "For job tools, case.tool_receipts maps every tool instance path to its original successful attempt ID. "
+        "Include the original job request at its declared input.ports entry. Replay reads the frozen output. "
+        "A winning run-local benchmark selection is recorded as replay_selection with its manifest path and digest. "
         "The service enforces max_total_tokens including input and output, and returns independently metered tokens."
     )
     observe.add_argument("project")
     observe.add_argument("--run", required=True)
-    observe.add_argument("--snapshot", required=True, help="Installed root workflow bundle digest")
+    observe.add_argument("--snapshot", required=True, help="Exact root workflow bundle digest from the frozen run")
     observe.add_argument("--suite", type=Path, required=True, help="Pinned workflow replay benchmark JSON")
     observe.add_argument("--endpoint", required=True, help="HTTPS service accepting JSON with max_total_tokens and timeout_seconds and returning {response,tokens}")
     observe.add_argument("--wall-share", type=float, required=True)
@@ -764,161 +765,6 @@ def _register_agent_parser(commands) -> None:
     preview.add_argument("--history-revision", help="Observation revision required after the first history page")
 
 
-def _register_training_setup_parsers(operations) -> None:
-    operation = operations.add_parser('execution', help='Read saved execution and stop records offline; never launch or restart')
-    operation.add_argument('project')
-    operation.add_argument('experiment_id')
-    operation = operations.add_parser('execute', help='Confirm one submitted job for its original capable budget owner')
-    operation.add_argument('project')
-    operation.add_argument('experiment_id')
-    operation.add_argument('--revision', type=int, required=True)
-    operation.add_argument('--intent-sha256', required=True)
-    operation.add_argument('--run-id', required=True)
-    operation.add_argument('--request-sha256', required=True, help='SHA256 of the complete original native request bytes')
-    operation.add_argument('--confirm', action='store_true', required=True)
-    operation.add_argument('--timeout', type=int, default=20)
-    for name in ("baseline-preview", "init-baseline", "runner-preview", "register-runner"):
-        operation = operations.add_parser(name, help="Preview or explicitly publish native baseline/runner configuration; never execute training")
-        operation.add_argument("project")
-        runner = name in ("runner-preview", "register-runner")
-        operation.add_argument("--runner" if runner else "--baseline", dest="document", type=Path, required=True)
-        if name in ("init-baseline", "register-runner"):
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--runner-sha256" if runner else "--baseline-sha256", dest="document_sha256", required=True,
-                                   help="Content SHA-256 returned by the corresponding preview")
-    for name in ("experiment-preview", "prepare"):
-        operation = operations.add_parser(name, help="Preview or explicitly prepare the original immutable experiment files; never start training")
-        operation.add_argument("project")
-        operation.add_argument("--experiment", type=Path, required=True)
-        operation.add_argument("--runner", required=True, help="Already registered project runner ID")
-        operation.add_argument("--max-run-seconds", type=int, help="Native queue-plus-run window; omitted uses the original default")
-        if name == "prepare":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--preview-sha256", required=True)
-    for name in ("preparation", "resume-prepare"):
-        operation = operations.add_parser(name, help="Read or explicitly recover the same original preparation intent")
-        operation.add_argument("project")
-        operation.add_argument("experiment_id")
-        if name == "resume-prepare":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--intent-sha256", required=True)
-
-
-def _register_training_evidence_parsers(operations) -> None:
-    for name in ("list", "show"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        if name == "show":
-            operation.add_argument("experiment_id")
-        else:
-            operation.add_argument("--limit", type=int, default=50)
-            operation.add_argument("--after", help="Directory cursor from the previous page")
-    evidence = operations.add_parser("evidence", help="Read original archived evidence and an optional fully hashed text window; never approve")
-    evidence.add_argument("project")
-    evidence.add_argument("experiment_id")
-    evidence.add_argument("--artifact", help="Relative path listed by the original evidence bundle")
-    evidence.add_argument("--evidence-sha256", help="Exact observed content address; required with --artifact")
-    evidence.add_argument("--screen-result-sha256", help="Exact observed screen result digest; use with a screen artifact")
-    evidence.add_argument("--retained-archive", action="store_true",
-                          help="Verify the local archive retained by an unsuccessful managed experiment")
-    evidence.add_argument("--profile-attempt-sha256", help="Exact raw original managed attempt SHA-256 for profile recovery")
-    evidence.add_argument("--profile-capture-sha256", help="Exact original raw CPU profile capture SHA-256")
-    evidence.add_argument("--offset", type=int, default=0, help="Unicode character offset in the selected text artifact")
-    evidence.add_argument("--limit", type=int, default=12_000, help="Text window size, at most 65,536 characters")
-    tracking = operations.add_parser("tracking-observe", help="Read selected effects on a previously observed local MLflow Run")
-    tracking.add_argument("project")
-    tracking.add_argument("experiment_id")
-    tracking.add_argument("--evidence-sha256", required=True, help="Exact retained evidence digest")
-    tracking.add_argument("--tracking-attempt-sha256", required=True, help="Exact original tracking checkpoint digest")
-    tracking.add_argument("--mlflow-run-id", required=True, help="Independently observed original provider Run ID")
-    tracking.add_argument("--metric", required=True, help="One metric key emitted from the retained archive")
-    tracking.add_argument("--artifact", required=True, help="One relative path in the original evidence index")
-    live = operations.add_parser("status", help="Query the original workflow; never start, cancel or approve an experiment")
-    live.add_argument("project")
-    live.add_argument("experiment_id")
-    live.add_argument("--run-id", help="Pin the query to an existing native run ID")
-    live.add_argument("--timeout", type=int, default=20)
-
-
-def _register_training_start_parsers(operations, recovery_operations: list):
-    for name in ("submission", "check-start", "start", "resume-start"):
-        operation = operations.add_parser(name)
-        if name in ("submission", "resume-start"):
-            recovery_operations.append(operation)
-        operation.add_argument("project")
-        operation.add_argument("experiment_id")
-        if name == "check-start":
-            operation.add_argument("--manifest-sha256", required=True)
-        elif name != "submission":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--manifest-sha256" if name == "start" else "--intent-sha256", required=True)
-            operation.add_argument("--timeout", type=int, default=20)
-    fence = operations.add_parser("fence-start", help="Confirm a local experiment fence: suppress future jobs/release and possibly runner/archive; never certify run ownership or stop")
-    fence.add_argument("project")
-    fence.add_argument("experiment_id")
-    fence.add_argument("--revision", type=int, required=True)
-    fence.add_argument("--manifest-sha256", required=True)
-    fence.add_argument("--confirm", action="store_true", required=True)
-    fence.add_argument("--timeout", type=int, default=20)
-    recovery_operations.append(fence)
-    return fence
-
-
-def _register_training_approval_and_cancel_parsers(operations, recovery_operations: list) -> None:
-    for name in ("approval", "approve", "resume-approve"):
-        operation = operations.add_parser(name, help="Read or explicitly confirm the original owner decision; delivery is not authorization")
-        operation.add_argument("project")
-        operation.add_argument("experiment_id")
-        if name != "approval":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--confirm", action="store_true", required=True)
-            operation.add_argument("--timeout", type=int, default=20)
-            if name == "approve":
-                operation.add_argument("--run-id", required=True)
-                operation.add_argument("--evidence-sha256", required=True)
-            else:
-                operation.add_argument("--intent-sha256", required=True)
-    for name in ("cancellation", "cancel", "resume-cancel", "stop-status"):
-        operation = operations.add_parser(name)
-        recovery_operations.append(operation)
-        operation.add_argument("project")
-        operation.add_argument("experiment_id")
-        if name != "stop-status":
-            operation.add_argument("request_id", help="Stable cancellation request ID; reuse it for recovery")
-        if name in ("cancel", "resume-cancel"):
-            operation.add_argument("--revision", type=int, required=True)
-            if name == "cancel":
-                operation.add_argument("--run-id", required=True)
-                operation.add_argument("--reason", required=True)
-            else:
-                operation.add_argument("--intent-sha256", required=True)
-        if name != "cancellation":
-            operation.add_argument("--timeout", type=int, default=20)
-
-
-def _register_training_lifecycle_parsers(operations) -> None:
-    recovery_operations = []
-    fence = _register_training_start_parsers(operations, recovery_operations)
-    _register_training_approval_and_cancel_parsers(operations, recovery_operations)
-    for operation in recovery_operations:
-        operation.add_argument("--original-registration", help="Original operation ID from this control home's registration journal")
-        operation.add_argument("--registration-intent-sha256", help="Exact canonical intent SHA from that operation's published result")
-        if operation is not fence:
-            operation.add_argument("--confirm", action="store_true", help="Confirm recovery in the selected original registration")
-
-
-def _register_training_parser(commands) -> None:
-    experiments = commands.add_parser("experiment", help="Manage registered experiments")
-    operations = experiments.add_subparsers(dest="operation", required=True)
-    worker = operations.add_parser("worker", help="Serve authorized finite experiment selections on their original Temporal queues")
-    worker.add_argument("installation", type=Path)
-    install = operations.add_parser("prepare-installation", help="Prepare a new training installation directory")
-    install.add_argument("directory", type=Path)
-    _register_training_setup_parsers(operations)
-    _register_training_evidence_parsers(operations)
-    _register_training_lifecycle_parsers(operations)
-
-
 def _register_tool_operations(commands) -> None:
     native = commands.add_parser("native", help="Manage native tool runs")
     native.set_defaults(command="native-tool")
@@ -1096,7 +942,7 @@ def parser() -> argparse.ArgumentParser:
     _register_project_parser(commands)
     _register_composition_parser(commands)
     _command_group(commands, "run", "Inspect and manage runs", (
-        _register_graph_history_parser, _register_candidate_check_parser, _register_training_parser,
+        _register_graph_history_parser, _register_candidate_check_parser,
         _register_agent_parser, _register_review_parser,
         _register_handoff_parser, _register_evaluation_parser, _register_retrospective_parser,
     ))
@@ -1332,27 +1178,59 @@ def _observer_request(endpoint: str, data: dict) -> dict:
         connection.close()
 
 
+def _check_replay_ports(nodes, inputs, fixtures):
+    from ergora.agents.workflow_tools import root_input_port
+    from ergora.storage.assets import canonical_sha256
+
+    by_path = {n["path"]: n for n in nodes}
+    if not isinstance(inputs, dict) or set(inputs) != set(by_path["root"]["inputs"]):
+        raise ValueError("Replay inputs differ from the complete workflow ports")
+    shell_scopes = set()
+    for path, fixture in fixtures.items():
+        node = by_path[path]
+        port = root_input_port(node, by_path, "request")
+        if port not in inputs or canonical_sha256(inputs[port]) != fixture["request_sha256"]:
+            raise ValueError(f"Replay inputs differ from the original tool request at {path}")
+        while node:
+            shell_scopes.add(node["path"])
+            node = by_path.get(node["parent"])
+    for node in nodes:
+        permissions = node["permissions"]
+        scope = node["parent"] if node["kind"] == "join" else node["path"]
+        if (node["kind"] not in {"agent", "workflow", "join", "tool"} or node.get("required_flow_map")
+                or permissions["write"] or permissions["network"] or (permissions["shell"] and scope not in shell_scopes)):
+            raise ValueError("This graph requires capabilities outside data-only replay")
+
+
 def _replay_workflow_case(manifest, case, directory, budget, limits):
     from ergora.agents import graphs
+    from ergora.autopilot import observer_input
     from ergora.storage.assets import canonical_sha256
 
     composition = manifest["composition"]
     limit = limits["max_prompt_bytes"]
     inputs = case.get("ports", {"task": case["task"]})
-    nodes = composition["instances"]
-    root = next(n for n in nodes if n["path"] == "root")
-    if not isinstance(inputs, dict) or set(inputs) != set(root["inputs"]):
-        raise ValueError("Replay inputs differ from the complete workflow ports")
-    if any(n["kind"] not in {"agent", "workflow", "join"} or n.get("required_flow_map")
-           or n.get("permissions", {}).get("write") or n.get("permissions", {}).get("shell")
-           or n.get("permissions", {}).get("network") for n in nodes):
-        raise ValueError("This graph requires capabilities outside data-only replay")
+    fixtures = limits["tool_results"]
+    _check_replay_ports(composition["instances"], inputs, fixtures)
+    tool_dependencies = observer_input.replay_tool_dependencies(composition) if fixtures else {}
     directory.mkdir()
     leaves = {}
+    tools = {}
 
     class Replay(graphs._GraphRun):
+        def dispatch_tool(self, executor, node):
+            path = node["path"]
+            fixture = fixtures[path]
+            result = fixture["result"]
+            self.result_bytes += len(graphs._bounded_json(result, self.result_limit - self.result_bytes))
+            self.completed[path] = {"result": result}
+            tools[path] = {"attempt": fixture["attempt"], "result_sha256": canonical_sha256(result)}
+
         def dispatch_leaf(self, executor, node, task):
             path = node["path"]
+            evidence = {dep: self.completed[dep]["result"] for dep in tool_dependencies.get(path, ())}
+            if evidence:
+                task = {"task": task, "tool_results": evidence}
             task_bytes = graphs._bounded_json(task, limit)
             request, prompt = workflow_definitions.compile_input(
                 composition, path, task_bytes, limit, input_origin="workflow-port",
@@ -1385,7 +1263,7 @@ def _replay_workflow_case(manifest, case, directory, budget, limits):
     outputs = graph.workflow(inputs, limits["max_concurrency"])
     if outputs is None:
         raise ValueError("Replay did not reach the complete workflow outputs")
-    return {"status": "completed", "outputs": outputs, "leaves": leaves}
+    return {"status": "completed", "outputs": outputs, "leaves": leaves, **({"tools": tools} if tools else {})}
 
 
 def _handle_retrospective(args) -> int:
@@ -1880,131 +1758,6 @@ def _handle_agent(args) -> int:
     return _emit(output, code)
 
 
-def _training_recovery(args):
-    original_operation = getattr(args, "original_registration", None)
-    registration_digest = getattr(args, "registration_intent_sha256", None)
-    if (original_operation is not None or registration_digest is not None
-            or (args.operation != "fence-start" and hasattr(args, "original_registration") and args.confirm)):
-        return {"operation_id": original_operation, "intent_sha256": registration_digest, "confirm": args.confirm}
-    return None
-
-
-def _training_setup_document_operation(args):
-    document_path = args.experiment if args.operation in ("experiment-preview", "prepare") else args.document
-    with document_path.open("rb") as stream:
-        raw = stream.read(1_048_577)
-    if len(raw) > 1_048_576:
-        raise ValueError("Training setup source file exceeds 1 MiB")
-    document = json.loads(raw)
-    if args.operation in ("experiment-preview", "prepare"):
-        operation = training.preview_experiment if args.operation == "experiment-preview" else training.prepare_experiment
-        confirmation = () if args.operation == "experiment-preview" else (args.revision, args.preview_sha256)
-        return operation(State(args.home), args.project, document, args.runner, *confirmation,
-                         max_run_seconds=args.max_run_seconds)
-    operation = {
-        "baseline-preview": training.preview_baseline,
-        "init-baseline": training.initialize_baseline,
-        "runner-preview": training.preview_runner,
-        "register-runner": training.register_runner,
-    }[args.operation]
-    confirmation = () if args.operation in ("baseline-preview", "runner-preview") else (args.revision, args.document_sha256)
-    return operation(State(args.home), args.project, document, *confirmation)
-
-
-_TRAINING_SETUP_OPS = frozenset((
-    "baseline-preview", "init-baseline", "runner-preview", "register-runner",
-    "experiment-preview", "prepare",
-))
-_TRAINING_EXIT_PREDICATES = {
-    "check-start": lambda out: bool(out["ready_for_new_start"]),
-    "start": lambda out: out["status"] == "submitted",
-    "resume-start": lambda out: out["status"] == "submitted",
-    "approve": lambda out: out["status"] == "requested",
-    "resume-approve": lambda out: out["status"] == "requested",
-    "cancel": lambda out: out["status"] in ("requested", "already_closed"),
-    "resume-cancel": lambda out: out["status"] in ("requested", "already_closed"),
-}
-
-
-def _training_evidence_operation(args):
-    read_only = (
-        args.retained_archive
-        or args.profile_attempt_sha256 is not None
-        or args.profile_capture_sha256 is not None
-    )
-    return training.evidence(
-        State(args.home, read_only=read_only), args.project, args.experiment_id,
-        artifact=args.artifact, evidence_sha256=args.evidence_sha256,
-        screen_result_sha256=args.screen_result_sha256, offset=args.offset,
-        limit=args.limit, retained_archive=args.retained_archive,
-        profile_attempt_sha256=args.profile_attempt_sha256,
-        profile_capture_sha256=args.profile_capture_sha256)
-
-
-def _handle_training(args) -> int:
-    if args.operation == "worker":
-        from ergora.experiments.temporal.selection_worker import cycle_main
-
-        cycle_main(str(args.installation))
-        return 0
-    if args.operation == "prepare-installation":
-        return _emit(prepare_training(args.directory))
-    recovery = _training_recovery(args)
-    if args.operation in _TRAINING_SETUP_OPS:
-        output = _training_setup_document_operation(args)
-    else:
-        operations = {
-            "preparation": lambda: training.preparation(State(args.home), args.project, args.experiment_id),
-            "resume-prepare": lambda: training.resume_prepare(
-                State(args.home), args.project, args.experiment_id, args.revision, args.intent_sha256),
-            "status": lambda: training.status(State(args.home), args.project, args.experiment_id,
-                                              run_id=args.run_id, timeout=args.timeout),
-            "evidence": lambda: _training_evidence_operation(args),
-            "tracking-observe": lambda: training.observe_tracking(
-                State(args.home, read_only=True), args.project, args.experiment_id,
-                evidence_sha256=args.evidence_sha256, tracking_attempt_sha256=args.tracking_attempt_sha256,
-                mlflow_run_id=args.mlflow_run_id, metric=args.metric, artifact=args.artifact),
-            "submission": lambda: training.submission(State(args.home), args.project, args.experiment_id,
-                                                      original_registration=recovery),
-            "check-start": lambda: training.check_start(State(args.home), args.project, args.experiment_id, args.manifest_sha256),
-            "fence-start": lambda: training.fence_start(
-                State(args.home), args.project, args.experiment_id, args.revision,
-                args.manifest_sha256, confirm=args.confirm, timeout=args.timeout, original_registration=recovery),
-            "start": lambda: training.start(State(args.home), args.project, args.experiment_id, args.revision,
-                                            args.manifest_sha256, timeout=args.timeout),
-            "execution": lambda: training.execution(State(args.home), args.project, args.experiment_id),
-            "execute": lambda: training.execute(
-                State(args.home), args.project, args.experiment_id, args.revision,
-                args.intent_sha256, args.run_id, args.request_sha256, confirm=args.confirm, timeout=args.timeout),
-            "resume-start": lambda: training.resume_start(
-                State(args.home), args.project, args.experiment_id, args.revision,
-                args.intent_sha256, timeout=args.timeout, original_registration=recovery),
-            "approval": lambda: training.approval(State(args.home), args.project, args.experiment_id),
-            "approve": lambda: training.approve(
-                State(args.home), args.project, args.experiment_id, args.revision,
-                run_id=args.run_id, evidence_sha256=args.evidence_sha256, confirm=args.confirm, timeout=args.timeout),
-            "resume-approve": lambda: training.resume_approve(
-                State(args.home), args.project, args.experiment_id, args.revision,
-                args.intent_sha256, confirm=args.confirm, timeout=args.timeout),
-            "cancellation": lambda: training.cancellation(
-                State(args.home), args.project, args.experiment_id, args.request_id, original_registration=recovery),
-            "cancel": lambda: training.cancel(
-                State(args.home), args.project, args.experiment_id, args.request_id, args.revision,
-                run_id=args.run_id, reason=args.reason, timeout=args.timeout, original_registration=recovery),
-            "resume-cancel": lambda: training.resume_cancel(
-                State(args.home), args.project, args.experiment_id, args.request_id,
-                args.revision, args.intent_sha256, timeout=args.timeout, original_registration=recovery),
-            "stop-status": lambda: training.stop_status(
-                State(args.home), args.project, args.experiment_id, timeout=args.timeout, original_registration=recovery),
-            "list": lambda: training.inspect(State(args.home), args.project, None, limit=args.limit, after=args.after),
-            "show": lambda: training.inspect(State(args.home), args.project, args.experiment_id),
-        }
-        output = operations[args.operation]()
-    predicate = _TRAINING_EXIT_PREDICATES.get(args.operation)
-    code = 0 if predicate is None or predicate(output) else 1
-    return _emit(output, code)
-
-
 def _handle_native_tool(args) -> int:
     if args.tool != "forgekernel":
         raise ValueError(f"Native run management is unavailable for {args.tool!r}")
@@ -2143,7 +1896,6 @@ _COMMAND_HANDLERS = {
     "graph": _handle_graph_history,
     "agent": _handle_agent,
     "agent-definitions": lambda args: _emit(_handle_agent_definition(args)),
-    "experiment": _handle_training,
     "native-tool": _handle_native_tool,
     "memory": _handle_memory,
     "skill": _handle_skill,

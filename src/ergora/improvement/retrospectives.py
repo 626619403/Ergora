@@ -603,10 +603,11 @@ def observer_candidate(state: State, manifest: Path, scratch: Path, patch: dict,
         node, consumers = slot["node"], slot["consumers"]
         nodes = {n["id"]: n for n in definition["nodes"]}
         name = node["id"]
-        if (name != patch["optional_node"] or node["ref"]["kind"] != "agent" or node["role"] == "reviewer"
+        if (name != patch["optional_node"] or node.get("ref", {}).get("kind") != "agent" or node["role"] == "reviewer"
                 or set(node) != {"id", "depends_on", "inputs", "permissions", "ref", "role"}
                 or node["permissions"]["write"] or node["permissions"]["shell"] or node["permissions"]["network"]
                 or not set(consumers) <= nodes.keys() or name in consumers
+                or any(nodes[c].get("operation") == "tool" for c in consumers)
                 or any(not set(node["depends_on"]) <= set(nodes[c]["depends_on"]) for c in consumers)
                 or any(v.get("node") == name for v in definition["outputs"].values())):
             raise ValueError("Optional node would change protected gates, outputs or authority")
@@ -652,8 +653,8 @@ def observer_source(state, project, run, snapshot, spec, read):
     if (telemetry["project"] != project or telemetry["run"] != run or root["digest"] != snapshot
             or root["id"] != spec["workflow"]):
         raise ValueError("Telemetry does not belong to the selected run and snapshot")
-    current = workflow_definitions.library(state.root).get(root["id"], root["version"])
-    if current["digest"] != snapshot:
+    current = workflow_definitions.library(state.root).lookup(root["id"], root["version"])
+    if (current["digest"] if current else telemetry.get("frozen_incumbent")) != snapshot:
         raise ValueError("Installed workflow differs from the selected snapshot")
     checked = workflow_definitions.inspect_manifest(Path(telemetry["manifest"]), include_inventory=True)
     if checked["manifest"]["root"] != root or checked["digest"] != telemetry["manifest_digest"]:

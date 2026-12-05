@@ -2,7 +2,7 @@
 
 [English](../../delivery/development-runtime-removal.md) · 简体中文 · [计划](../PLAN.md)
 
-通过 `ergora run review` 执行独立审查，通过 `ergora run candidate-check` 授权和检查固定候选。训练项目可以使用 `ergora run experiment prepare-installation` 准备新的安装目录。原始候选和调度回执继续标识对应的输入和运行。
+该候选保留独立审查与已登记的候选检查。在该修订中，训练准备流程还可初始化新的安装目录。原始候选与调度回执标识当时的输入及运行。
 
 六个审查文件保留原始 Git 树 `4bcc89b73723418029689fe9846b4f8efdbac27c`。审查、热点及工作流工具生命周期的 171 个用例全部通过。指定测试通过 2,111 个用例，另有 13 个平台或在线服务用例跳过。整个仓库成功收集 4,579 个测试用例。
 

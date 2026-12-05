@@ -30,7 +30,7 @@ Start here to learn Ergora's mental model before running real tasks.
 |Versioned specialist Agents, Skills, instructions, and model backend bindings|[Agents and resources](concepts/agents-and-resources.md)|
 |Nested workflow DAGs, inheritance, dependencies, named ports, and frozen manifests|[Compositions and manifests](concepts/compositions-and-manifests.md)|
 |`schema_version: 1` permission grants, narrowing ceilings, and static budget caps|[Permissions and grants](concepts/permissions-and-grants.md)|
-|Three-way separation of proposal, execution, and human adoption by `evidence_sha256`|[Proposals, execution, and gates](concepts/proposals-execution-and-gates.md)|
+|Proposal handoff, authorized Job execution and candidate acceptance|[Proposals, execution, and gates](concepts/proposals-execution-and-gates.md)|
 |Two-step lock contracts, honest Goal Mode scope, original-ID recovery, and offline backups|[Goal Mode and recovery](concepts/goal-mode-and-recovery.md)|
 
 ## Design principles
@@ -44,7 +44,7 @@ Read these six chapters from small to large to understand why Ergora's layers, c
 |Immutable Skills, Agents, nested workflows, grants and frozen manifests|[Modular composition](design/composition-and-definitions.md)|
 |Ready-node scheduling, job handles, measured prompt bytes and bounded rounds|[Execution and data plane](design/execution-and-data-plane.md)|
 |Authoritative Owner Receipts, independent review gates, evidence handoffs, and crash recovery|[Authority, evidence, and recovery](design/authority-evidence-and-handoff.md)|
-|15 acyclic packages and explicit adoption of improvements|[Code organization, governance, and RSI](design/interfaces-governance-and-rsi.md)|
+|14 acyclic packages and explicit adoption of improvements|[Code organization, governance, and RSI](design/interfaces-governance-and-rsi.md)|
 
 ## Review an existing candidate
 
@@ -72,9 +72,7 @@ Start with [exact local/PR/MR material](review/materials.md), then [invoke and a
 
 ## Train and measure
 
-Start with the [training overview and paired measurements](training/overview.md). Continue to [experiment preparation](training/prepare-experiments.md), [original execution and recovery](training/execution.md), [finite controller authorization](training/controllers.md), or [evidence/rounds/exact approval](training/evidence-and-approval.md). Verify an unsuccessful experiment’s saved local archive through the [retained archive reader](training/evidence-and-approval.md#read-a-retained-local-archive-after-unsuccessful-execution).
-
-[Expert proposals](training/proposals.md) map source flow and bottleneck analysis into experiment contracts; [optimization specialists](training/specialists.md) select a focused direction. Proposal leaves and synthetic CPU checks do not certify real GPU quality or performance.
+Use [optimization specialists](training/specialists.md) to investigate the workload and [prepare a proposal](training/proposals.md). For paired measurements, select a benchmark Job and authorize its request. Set a metric target and a round limit for [bounded Autopilot rounds](training/controllers.md).
 
 ## Improve the next task
 
@@ -89,7 +87,6 @@ Start with the [whole-framework implementation tour](architecture/framework-tour
 |Reference|Purpose|
 |---|---|
 |[Structured formats](architecture/contracts/formats.md) · [content identities](architecture/contracts/identities.md)|Versioned records and distinct encoding/digest contracts|
-|[training execution](architecture/execution/training.md)|Original state, budgets, recovery and process ownership|
 |[CLI/HTTP/console](architecture/interfaces.md)|Transport and asynchronous view ownership|
 |[Database migration](architecture/state-migrations.md) · [testing](architecture/testing.md)|Persistent data recovery and evidence-aware checks|
 |[Architecture decisions](architecture/decisions/)|Dated decisions, with current owners linked separately|

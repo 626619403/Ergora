@@ -487,7 +487,7 @@ def test_b3_security_regressions_symlink_escape_token_leak_and_localhost_origin(
     secret_file = secret_dir / "last_message.txt"
     secret_file.write_text("TOP_SECRET_HOST_BYTES", encoding="utf-8")
 
-    # P0 #1 / P0-1 / P0-2 / P1-1 / P1-2: symlink, scratch_dir swap, FIFO, chmod 000, 6x control escape, env dump
+    # symlink, scratch_dir swap, FIFO, chmod 000, 6x control escape, env dump
     attacker_codex = tmp_path / "attacker-codex"
     attacker_codex.write_text(
         f"#!{sys.executable}\n"
@@ -516,7 +516,7 @@ def test_b3_security_regressions_symlink_escape_token_leak_and_localhost_origin(
     )
     attacker_codex.chmod(attacker_codex.stat().st_mode | stat.S_IXUSR)
 
-    # P0 #2 + P1 #8: localhost origin + peer bearer token (exact & substring) stripped from child env
+    # localhost origin + peer bearer token (exact & substring) stripped from child env
     ready_file = tmp_path / "ready-sec.json"
     peer_cmd = [
         sys.executable,
@@ -567,23 +567,23 @@ def test_b3_security_regressions_symlink_escape_token_leak_and_localhost_origin(
         assert r_sym.artifacts == ()
         assert "TOP_SECRET_HOST_BYTES" not in json.dumps(r_sym.raw)
 
-        # Verify P0-1 scratch_dir symlink swap cannot escape pinned dir_fd
+        # Verify scratch_dir symlink swap cannot escape pinned dir_fd
         t_swap = client.send_message({"prompt": "DIR_SWAP_ESCAPE"})
         r_swap = client.poll_until_terminal(t_swap.id, inactivity_timeout=10.0, poll_interval=0.05)
         assert "TOP_SECRET_HOST_BYTES" not in json.dumps(r_swap.raw)
 
-        # Verify P0-2 FIFO does not deadlock _monitor_worker and fails closed
+        # Verify FIFO does not deadlock _monitor_worker and fails closed
         t_fifo = client.send_message({"prompt": "FIFO_DEADLOCK"})
         r_fifo = client.poll_until_terminal(t_fifo.id, inactivity_timeout=5.0, poll_interval=0.05)
         assert r_fifo.state == "TASK_STATE_FAILED"
         assert "non-regular" in r_fifo.message.lower()
 
-        # Verify P1-1 unreadable chmod 000 output fails closed cleanly (never stuck WORKING)
+        # Verify unreadable chmod 000 output fails closed cleanly (never stuck WORKING)
         t_perm = client.send_message({"prompt": "CHMOD_ZERO"})
         r_perm = client.poll_until_terminal(t_perm.id, inactivity_timeout=5.0, poll_interval=0.05)
         assert r_perm.state == "TASK_STATE_FAILED"
 
-        # Verify P1-2 6x JSON control-char expansion stays safely within MAX_RESPONSE_BYTES
+        # Verify 6x JSON control-char expansion stays safely within MAX_RESPONSE_BYTES
         t_ctrl = client.send_message({"prompt": "CTRL_EXPANSION"})
         r_ctrl = client.poll_until_terminal(t_ctrl.id, inactivity_timeout=10.0, poll_interval=0.05)
         assert r_ctrl.state == "TASK_STATE_COMPLETED"
@@ -620,7 +620,7 @@ def test_b3_security_regressions_symlink_escape_token_leak_and_localhost_origin(
 
 @_REQUIRES_POSIX_PEER
 def test_b3_watchdog_eof_hang_sigterm_ignoring_grandchild(tmp_path):
-    # P1 #4: EOF-then-hang must still trigger inactivity timeout promptly
+    # EOF-then-hang must still trigger inactivity timeout promptly
     eof_hang = "import os, time; os.close(1); os.close(2); time.sleep(30)"
     with _running_peer(tmp_path, worker_cmd=(sys.executable, "-c", eof_hang), inactivity_timeout=0.35) as (_, client):
         t0 = time.monotonic()
@@ -631,7 +631,7 @@ def test_b3_watchdog_eof_hang_sigterm_ignoring_grandchild(tmp_path):
         assert res.metadata["stop_confirmed"] is True
         assert time.monotonic() - t0 < 4.0
 
-    # P1 #5: SIGTERM-ignoring noisy grandchild must be SIGKILLed cleanly by CancelTask
+    # SIGTERM-ignoring noisy grandchild must be SIGKILLed cleanly by CancelTask
     grandchild_pid_file = tmp_path / "grandchild.pid"
     noisy_grandchild = (
         "import signal, subprocess, sys, time\n"
@@ -660,7 +660,7 @@ def test_b3_watchdog_eof_hang_sigterm_ignoring_grandchild(tmp_path):
         with pytest.raises(ProcessLookupError):
             os.kill(gc_pid, 0)
 
-    # P0 #1 bounded file read truncation via pinned dir_fd + P1 #6 pre-spawn cancel short-circuit
+    # bounded file read truncation via pinned dir_fd + pre-spawn cancel short-circuit
     big_file = tmp_path / "big.txt"
     big_file.write_text("B" * 2048, encoding="utf-8")
     dir_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)

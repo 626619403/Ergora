@@ -1639,6 +1639,42 @@ def claim_scope(base):
     return owner, path, scope
 
 
+def test_native_inventory_locator_rejects_escape_and_reads_absolute_receipts(claim_scope, tmp_path):
+    import shutil
+
+    owner, path, _ = claim_scope
+    scope = json.loads(path.read_bytes())
+    snapshot = path.with_name(scope["run_id"] + ".input")
+    storage = tmp_path / "runs"
+    storage.mkdir()
+    native = storage / snapshot.name
+    prepared = workflows.inspect_input(snapshot)
+    shutil.copytree(snapshot, native)
+    workflows.bind_input_inventory(native, prepared)
+    locator = native.with_suffix(".inventory.json")
+    location = json.loads(locator.read_bytes())
+    assert location["root"] == "control:" + owner.relative_to(tmp_path).as_posix()
+    original = {"root": str(owner), "input_digest": prepared["digest"]}
+
+    def replace_location(record):
+        locator.chmod(0o600)
+        locator.write_text(json.dumps(record))
+        locator.chmod(0o400)
+
+    replace_location(original)
+    view = task_mcp.ResourceView({**scope, "inventory_root": str(owner)}, scope=storage / path.name)
+    assert view.read(view.list("operator-evidence")["files"][0]["uri"])["content"] == "the first"
+    for relative in ("../" + owner.name, str(owner), "dir/../" + owner.name, r"C:\outside"):
+        replace_location({**original, "root": "control:" + relative})
+        with pytest.raises(ValueError, match="relative path"):
+            workflows.inspect_input(native)
+    if os.name != "nt":
+        (tmp_path / "alias").symlink_to(owner, target_is_directory=True)
+        replace_location({**original, "root": "control:alias"})
+        with pytest.raises(ValueError, match="symlink"):
+            workflows.inspect_input(native)
+
+
 def test_reopened_scope_checks_original_leaf_and_verifies_replaced_pages(claim_scope):
     owner, path, scope = claim_scope
     view = task_mcp.ResourceView.load(path, scope["sha256"])

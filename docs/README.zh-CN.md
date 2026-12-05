@@ -30,7 +30,7 @@
 |版本化专家 Agent、Skill、说明继承与模型后端绑定|[Agent 与共享资源](zh-CN/concepts/agents-and-resources.md)|
 |嵌套工作流 DAG、结构继承、控制依赖、命名端口与冻结清单|[工作流组合与冻结清单](zh-CN/concepts/compositions-and-manifests.md)|
 |`schema_version: 1` 权限授予、只窄化不放宽上限与静态预算|[权限边界与授予文件](zh-CN/concepts/permissions-and-grants.md)|
-|提案、执行与按 `evidence_sha256` 人工采用的三权分离|[提案、执行与证据门禁](zh-CN/concepts/proposals-execution-and-gates.md)|
+|提案交接、作业授权与候选验收|[提案、执行与证据门禁](zh-CN/concepts/proposals-execution-and-gates.md)|
 |两步锁定契约、Goal Mode 诚实边界、原身份恢复与离线备份|[目标模式与故障恢复](zh-CN/concepts/goal-mode-and-recovery.md)|
 
 ## 设计原理
@@ -44,7 +44,7 @@
 |不可变 Skill、Agent、嵌套工作流、授权与冻结清单|[模块化组合：从原语到冻结清单](zh-CN/design/composition-and-definitions.md)|
 |就绪节点调度、作业句柄、提示词字节测量与有界轮次|[执行层、只读协议与持久长循环](zh-CN/design/execution-and-data-plane.md)|
 |权威 Owner Receipts、独立审查门禁、证据交接包与崩溃恢复机制|[权威性、证据链与崩溃恢复](zh-CN/design/authority-evidence-and-handoff.md)|
-|15 个子包、无环依赖与改进的显式采纳|[代码组织、自动治理与递归自我改进](zh-CN/design/interfaces-governance-and-rsi.md)|
+|14 个子包、无环依赖与改进的显式采纳|[代码组织、自动治理与递归自我改进](zh-CN/design/interfaces-governance-and-rsi.md)|
 
 ## 审查已有候选
 
@@ -72,9 +72,7 @@
 
 ## 训练与测量
 
-从[训练概览与配对测量](zh-CN/training/overview.md)开始，继续阅读[实验准备](zh-CN/training/prepare-experiments.md)、[原执行与恢复](zh-CN/training/execution.md)、[有限控制器授权](zh-CN/training/controllers.md)或[证据/轮次/精确批准](zh-CN/training/evidence-and-approval.md)。执行未成功时，可在[证据、轮次与精确批准](zh-CN/training/evidence-and-approval.md)中核对原实验保存的本地归档读取方式。
-
-[专家提案](zh-CN/training/proposals.md)将源码流程与瓶颈分析映射到实验合同；[优化专家](zh-CN/training/specialists.md)选择聚焦方向。提案叶和合成 CPU 检查不能认证真实 GPU 质量或性能。
+使用[优化专家](zh-CN/training/specialists.md)分析负载并[准备提案](zh-CN/training/proposals.md)。进行配对测量时，选择基准作业并授权其请求。为[有界自动驾驶轮次](zh-CN/training/controllers.md)设置指标目标与轮数上限。
 
 ## 改进后续任务
 
@@ -89,7 +87,6 @@
 |参考|用途|
 |---|---|
 |[结构化格式](zh-CN/architecture/contracts/formats.md) · [内容身份](zh-CN/architecture/contracts/identities.md)|版本化记录及各自独立的编码/摘要合同|
-|[训练执行](zh-CN/architecture/execution/training.md)|原状态、预算、恢复和进程所有权|
 |[CLI/HTTP/控制台](zh-CN/architecture/interfaces.md)|传输与异步视图所有权|
 |[数据库迁移](zh-CN/architecture/state-migrations.md) · [测试](zh-CN/architecture/testing.md)|持久数据恢复与尊重证据边界的检查|
 |[架构决策](zh-CN/architecture/decisions/)|带日期的决策，当前所有者另行链接|

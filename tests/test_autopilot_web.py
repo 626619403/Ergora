@@ -1613,7 +1613,7 @@ const minimalHasEvidence = minimalCard?.querySelector('[data-autopilot-admission
 
 // 2. Full mounted view: renders admission for runWithAdmission, omits for legacyRun
 app.project = 'demo';
-app.bootstrap = {{ state_directory: '/tmp/home-d23', projects: [{{ id: 'demo' }}] }};
+app.bootstrap = {{ state_directory: '/tmp/admission-home', projects: [{{ id: 'demo' }}] }};
 const mainEl = new FakeNode('main');
 body.append(mainEl);
 mainEl.replaceChildren(...ap.autopilotView());
@@ -1724,7 +1724,7 @@ console.log(JSON.stringify({{
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="Node.js is required to exercise console admission and blocker rendering")
-def test_w7_console_renders_coverage_excerpts_flowmap_trust_and_advisory_blockers():
+def test_console_renders_coverage_excerpts_flowmap_trust_and_advisory_blockers():
     """Verify read-only rendering of coverage, source_excerpts, flow_map_requirements, evidence_trust, and advisory blockers."""
     assert NODE_BIN is not None
     console_uri = CONSOLE_DIR.resolve().as_uri()
@@ -1887,7 +1887,7 @@ console.log(JSON.stringify({{
         timeout=30,
         check=False,
     )
-    assert proc.returncode == 0, f"Node W7 test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert proc.returncode == 0, f"Console rendering test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     res = json.loads([line for line in proc.stdout.splitlines() if line.strip()][-1])
     assert res["hasCoverage"] is True
     assert res["hasExcerpts"] is True

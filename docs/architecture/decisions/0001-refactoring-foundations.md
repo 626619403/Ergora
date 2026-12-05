@@ -4,7 +4,7 @@ English · [简体中文](../../zh-CN/architecture/decisions/0001-refactoring-fo
 
 Date: 2026-11-01. This ADR records the foundational refactoring constraints; see the [architecture](../current.md), [migration contract](../state-migrations.md), and [current architecture](../current.md) for the current implementation.
 
-Implementation check (2026-11-02): The foundational refactoring stages were completed according to this decision. See the [current architecture](../current.md) for current owners, retained/removed items, and compatibility exit conditions. The following text preserves the motivations and constraints at decision time; see [ADR 0002](0002-static-boundaries.md) for static boundary choices and dependency protection. Actual acceptance is governed by the respective delivery records.
+The foundation stages were completed on 2026-11-02. The [current architecture](../current.md) and [ADR 0008](0008-subpackage-topology-and-write-ownership-gates.md) describe current ownership and dependency checks. The decisions below retain their original scope.
 
 ## Component descriptions and execution
 

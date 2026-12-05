@@ -15,7 +15,6 @@ import tempfile
 import tomllib
 import zipfile
 from collections import defaultdict
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -50,6 +49,7 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/agents/backends.py",
     "src/ergora/agents/mcp.py",
     "src/ergora/agents/workflow_tools.py",
+    "src/ergora/agents/flow_map.py",
     "src/ergora/autopilot/__init__.py",
     "src/ergora/autopilot/_checkpoints.py",
     "src/ergora/autopilot/_dispatch.py",
@@ -77,11 +77,7 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/development/review/hotspot_tool.py",
     "src/ergora/development/review/hotspots.py",
     "src/ergora/evidence/agent_sources.py",
-    "src/ergora/experiments/cancellation.py",
-    "src/ergora/experiments/evidence.py",
-    "src/ergora/experiments/execution_records.py",
-    "src/ergora/experiments/runner_binding.py",
-    "src/ergora/experiments/setup.py",
+    "src/ergora/execution/process_monitor.py",
     "src/ergora/graph/kernel.py",
     "src/ergora/graph/loop.py",
     "src/ergora/graph/receipt_fields.py",
@@ -110,7 +106,7 @@ CLEAN_COMPLEXITY_TARGETS = (
 # Core & domain first-party modules verified at 0 errors under Pyright `standard` mode
 # (zero-optional-dependency; safe in both lightweight CI and developer venvs).
 # Optional-extra modules (`interfaces/autopilot_http.py` -> fastapi/pydantic;
-# `experiments/temporal/*.py` -> temporalio)
+# `graph/durable_temporal.py` -> temporalio)
 # stay outside zero-optional-dependency Pyright targets.
 PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/__init__.py",
@@ -137,6 +133,7 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/agents/review_requests.py",
     "src/ergora/agents/runs.py",
     "src/ergora/agents/workflow_tools.py",
+    "src/ergora/agents/flow_map.py",
     "src/ergora/autopilot/__init__.py",
     "src/ergora/autopilot/_checkpoints.py",
     "src/ergora/autopilot/_dispatch.py",
@@ -174,31 +171,7 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/development/review/sources.py",
     "src/ergora/evidence/agent_sources.py",
     "src/ergora/evidence/mcp_cleanup.py",
-    "src/ergora/experiments/baseline_evidence.py",
-    "src/ergora/experiments/budget.py",
-    "src/ergora/experiments/comparison.py",
-    "src/ergora/experiments/configuration.py",
-    "src/ergora/experiments/consent.py",
-    "src/ergora/experiments/evidence.py",
-    "src/ergora/experiments/execution.py",
-    "src/ergora/experiments/execution_context.py",
-    "src/ergora/experiments/execution_records.py",
-    "src/ergora/experiments/inventory.py",
-    "src/ergora/experiments/materials.py",
-    "src/ergora/experiments/mlflow.py",
-    "src/ergora/experiments/preparation.py",
-    "src/ergora/experiments/profile_evidence.py",
-    "src/ergora/experiments/record_fields.py",
-    "src/ergora/experiments/record_store.py",
-    "src/ergora/experiments/registered_process.py",
-    "src/ergora/experiments/round_index.py",
-    "src/ergora/experiments/runner_binding.py",
-    "src/ergora/experiments/screen_evidence.py",
-    "src/ergora/experiments/search_space.py",
-    "src/ergora/experiments/service.py",
-    "src/ergora/experiments/setup.py",
-    "src/ergora/experiments/trial_records.py",
-    "src/ergora/experiments/trials.py",
+    "src/ergora/execution/process_monitor.py",
     "src/ergora/graph/acceptance_projection.py",
     "src/ergora/graph/decision_receipts.py",
     "src/ergora/graph/frozen_plan.py",
@@ -236,7 +209,6 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/runtime/__init__.py",
     "src/ergora/runtime/action_observations.py",
     "src/ergora/runtime/budget_clock.py",
-    "src/ergora/runtime/dispatch_journal.py",
     "src/ergora/runtime/fixed_checks.py",
     "src/ergora/runtime/gpu_pool.py",
     "src/ergora/runtime/processes.py",
@@ -261,8 +233,6 @@ PYRIGHT_CLEAN_TARGETS = (
     "tests/fixtures/presets_support.py",
     "tests/fixtures/registrations_support.py",
     "tests/fixtures/review_support.py",
-    "tests/fixtures/training_search_support.py",
-    "tests/fixtures/training_support.py",
     "tests/fixtures/workflow_support.py",
     "tests/test_repo_governance.py",
 )
@@ -342,7 +312,8 @@ def test_contextive_glossary_yaml_is_valid_and_disambiguates_core_terms():
         "Task Queue",
         "Agent Run",
         "Campaign",
-        "Training Cycle",
+        "Round",
+        "Execution Job",
         "Agent Session",
         "GPU Session",
         "GPU Lease",
@@ -818,13 +789,13 @@ def test_hygiene_personal_home_rules(name, forbidden):
             assert bool(_PUBLIC_HYGIENE_RULES["unix-personal-home"].search(path)) == forbidden
 
 
-@pytest.mark.parametrize(("prefix", "suffix", "forbidden"), [
-    ("W6", "D1", True), ("W9", "P20", True), ("W10", "C2", True), ("W123", "E99", True),
-    ("W5", "D1", False), ("W06", "D1", False), ("W12", "G20", False), ("W11", "D20a", False),
-    ("AW12", "E3", False),
+@pytest.mark.parametrize(("prefix", "number", "suffix", "forbidden"), [
+    ("W", "6", "D1", True), ("W", "9", "P20", True), ("W", "10", "C2", True), ("W", "123", "E99", True),
+    ("W", "5", "D1", False), ("W", "06", "D1", False), ("W", "12", "G20", False), ("W", "11", "D20a", False),
+    ("AW", "12", "E3", False),
 ])
-def test_hygiene_tracking_id_rule(prefix, suffix, forbidden):
-    value = "-".join((prefix, suffix))
+def test_hygiene_tracking_id_rule(prefix, number, suffix, forbidden):
+    value = f"{prefix}{number}-{suffix}"
     assert bool(_PUBLIC_HYGIENE_RULES["internal-tracking-id"].search(value)) == forbidden
 
 
@@ -1145,7 +1116,6 @@ def test_console_html_declares_obsidian_studio_shell_and_preserves_contract_hook
         "overview",
         "tools",
         "issues",
-        "training",
         "memory",
         "skills",
         "retrospectives",
@@ -1284,166 +1254,6 @@ def test_docs_concepts_and_mkdocs_navigation_integrity():
     mkdocs_path = ROOT / "mkdocs.yml"
     if mkdocs_path.is_file():
         _validate_mkdocs_config(mkdocs_path, docs_dir)
-
-
-# Historical direct `ergora.*` imports referenced by modules inside `GATE_SOURCES` that
-# intentionally live outside the sealed training-execution gate manifest.
-# Companion implementation subpackages (`*_impl`, `*_adapters`) are NEVER allowed here.
-_GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS = frozenset(
-    {
-        "agents/active_fixed_check.py",
-        "agents/recipient_gate.py",
-        "configuration/routing.py",
-        "configuration/verification.py",
-        "data/drivers/deepseek.py",
-        "runtime/action_observations.py",
-        "runtime/gpu_guard.py",
-        "runtime/gpu_pool.py",
-        "runtime/landlock.py",
-    }
-)
-
-
-def _parse_gate_sources_literal() -> tuple[str, ...]:
-    proto_path = SRC_DIR / "experiments" / "record_fields.py"
-    tree = ast.parse(proto_path.read_text(encoding="utf-8"), filename=str(proto_path))
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "GATE_SOURCES":
-                    value = ast.literal_eval(node.value)
-                    assert isinstance(value, tuple) and all(isinstance(item, str) for item in value), (
-                        "GATE_SOURCES must remain a top-level ast.literal_eval-parseable tuple of strings"
-                    )
-                    return value
-    raise AssertionError("Top-level GATE_SOURCES literal tuple not found in experiments/record_fields.py")
-
-
-def _resolve_ergora_module_files(parts: list[str]) -> list[str]:
-    if not parts:
-        return ["__init__.py"]
-    resolved: list[str] = []
-    candidate_file = SRC_DIR.joinpath(*parts).with_suffix(".py")
-    candidate_pkg = SRC_DIR.joinpath(*parts, "__init__.py")
-    if candidate_file.is_file():
-        resolved.append(candidate_file.relative_to(SRC_DIR).as_posix())
-    if candidate_pkg.is_file():
-        resolved.append(candidate_pkg.relative_to(SRC_DIR).as_posix())
-    return resolved
-
-
-def _collect_direct_ergora_imports(py_rel: str) -> set[str]:
-    path = SRC_DIR / py_rel
-    cur_pkg_parts = list(Path(py_rel).parts[:-1])
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                parts = alias.name.split(".")
-                if parts[0] == "ergora":
-                    imported.update(_resolve_ergora_module_files(parts[1:]))
-        elif isinstance(node, ast.ImportFrom):
-            if node.level > 0:
-                up = node.level - 1
-                if up > len(cur_pkg_parts):
-                    continue
-                base = cur_pkg_parts[: len(cur_pkg_parts) - up]
-                mod_parts = [*base, *(node.module.split(".") if node.module else [])]
-            elif node.module and (node.module == "ergora" or node.module.startswith("ergora.")):
-                mod_parts = node.module.split(".")[1:]
-            else:
-                continue
-            imported.update(_resolve_ergora_module_files(mod_parts))
-            for alias in node.names:
-                if alias.name != "*":
-                    imported.update(_resolve_ergora_module_files([*mod_parts, alias.name]))
-    return imported
-
-
-def _companion_subpackage_dirs(rel_paths: set[str]) -> set[str]:
-    companions: set[str] = set()
-    for rel in rel_paths:
-        parts = Path(rel).parts
-        for idx, segment in enumerate(parts[:-1]):
-            if segment.endswith(("_impl", "_adapters")):
-                companions.add("/".join(parts[: idx + 1]))
-    return companions
-
-
-def _missing_companion_gate_sources(
-    gate_sources: Sequence[str],
-    imports_by_module: dict[str, set[str]],
-) -> list[str]:
-    gate_set = set(gate_sources)
-    referenced_companions: set[str] = set()
-    for entry in gate_sources:
-        if entry.endswith(".py"):
-            referenced_companions.update(_companion_subpackage_dirs(imports_by_module[entry]))
-    missing: set[str] = set()
-    for comp_dir in sorted(referenced_companions):
-        for py_file in (SRC_DIR / comp_dir).rglob("*.py"):
-            rel = py_file.relative_to(SRC_DIR).as_posix()
-            if rel not in gate_set:
-                missing.add(rel)
-    return sorted(missing)
-
-
-def test_gate_sources_tiered_ast_seal_completeness():
-    gate_sources = _parse_gate_sources_literal()
-    gate_set = set(gate_sources)
-    assert len(gate_sources) == len(gate_set), "GATE_SOURCES contains duplicate entries"
-    assert list(gate_sources) == sorted(gate_sources), "GATE_SOURCES must remain sorted"
-    missing_on_disk = [entry for entry in gate_sources if not (SRC_DIR / entry).is_file()]
-    assert not missing_on_disk, f"GATE_SOURCES references missing file(s): {missing_on_disk}"
-
-    imports_by_module = {
-        entry: _collect_direct_ergora_imports(entry)
-        for entry in gate_sources
-        if entry.endswith(".py")
-    }
-
-    # Tier 1 (unconditional, zero exceptions): every companion `*_impl` or `*_adapters`
-    # subpackage imported by any sealed module must have ALL of its `.py` files in GATE_SOURCES.
-    missing_companions = _missing_companion_gate_sources(gate_sources, imports_by_module)
-    assert not missing_companions, (
-        f"Tier-1 seal violation — companion subpackage file(s) missing from GATE_SOURCES: {missing_companions}"
-    )
-
-    # Tier 1 negative self-check: removing any single companion module must fail Tier 1.
-    companion_members = sorted(
-        entry
-        for entry in gate_sources
-        if entry.endswith(".py") and any(part.endswith(("_impl", "_adapters")) for part in Path(entry).parts[:-1])
-    )
-    assert companion_members, "Expected sealed companion subpackage modules in GATE_SOURCES"
-    for member in companion_members:
-        reduced = [entry for entry in gate_sources if entry != member]
-        detected = _missing_companion_gate_sources(reduced, imports_by_module)
-        assert member in detected, f"Tier-1 seal check failed to detect removal of {member}"
-
-    # Tier 2 (explicitly audited external-import ledger): every direct `ergora.*` import from
-    # a sealed module must be either in GATE_SOURCES or explicitly audited — zero surprises, zero staleness.
-    assert not _companion_subpackage_dirs(set(_GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS)), (
-        "Companion *_impl/*_adapters subpackages may never appear in _GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS"
-    )
-    already_sealed = sorted(_GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS & gate_set)
-    assert not already_sealed, f"Audited external-import ledger contains already-sealed entries: {already_sealed}"
-
-    direct_external = {
-        dep
-        for deps in imports_by_module.values()
-        for dep in deps
-        if dep not in gate_set
-    }
-    unsealed_unexpected = sorted(direct_external - _GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS)
-    stale_audited = sorted(_GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS - direct_external)
-    assert not unsealed_unexpected, (
-        f"Tier-2 seal violation — un-audited direct ergora.* import(s) from GATE_SOURCES: {unsealed_unexpected}"
-    )
-    assert not stale_audited, (
-        f"Tier-2 ledger contains stale external import(s) no longer referenced by GATE_SOURCES: {stale_audited}"
-    )
 
 
 def _is_private_symbol(name: str) -> bool:

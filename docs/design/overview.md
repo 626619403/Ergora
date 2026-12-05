@@ -4,7 +4,7 @@ English · [简体中文](../zh-CN/design/overview.md) · [Documentation](../REA
 
 ## From a definition to a decision
 
-A versioned definition names its instructions, Skills, inputs and permissions. Preview expands a workflow under a grant. Freezing records the complete manifest and digest that later admission must verify. A leaf can propose an experiment, but launching it requires a registered runner and an explicit request. Adopting a result binds a separate decision to its evidence digest.
+Preview expands an immutable workflow under a grant. Freeze the accepted manifest and digest before admitting its leaves. A proposal identifies the change to measure. The operator grants the benchmark Job separately and reviews candidate-bound evidence before adoption.
 
 ## Where to follow the implementation
 

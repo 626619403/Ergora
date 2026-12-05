@@ -171,3 +171,5 @@ Check `finding_validation.status` and `verdict` separately. A completed inconclu
 Linux supports atomic directory publication; the native Windows implementation ships in the same CLI, with platform boundaries in the [Windows guide](../install/windows.md). This independent entry point does not change Linux / WSL2 constraints on complete formal development execution. Materials include complete project source and check information; share them only through storage and review channels authorized for that project.
 
 Continue: [Prepare and verify exact review material](materials.md) · [Write reports from original evidence](evidence-reports.md).
+
+For a file-grouped view of structured findings, pass the finding rows to `ergora.interfaces.autopilot_cli.group_review_findings(findings)`. It returns one group per file, ordered by severity within each group, with unlocated findings in `(general)` last. It retains independent leaf and Agent Run IDs even when reviewers flag the same line.

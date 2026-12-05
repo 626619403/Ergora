@@ -2,6 +2,8 @@
 
 [English](../../delivery/graph-execution.md) · 简体中文 · [当前计划](../PLAN.md)
 
+本记录描述下列修订中的实现和检查。当前作业与图执行接口见[模块地图](../architecture/module-map.md)。
+
 独立工作流和自动驾驶共用滑动窗口。窗口先确认原有操作的结果，再为就绪节点预留容量。每次运行保留叶节点的模型绑定、原始提示词、评审要求和操作标识。本地与 Kubernetes 作业均需根输入、命令执行授权和显式工具许可。提交回执丢失后只能核对原操作。
 
 `LoopNode` 限制轮数、比较指定指标、通过实验卡片合同验证反馈，并检查停止条件。Temporal 工作流可以在保留原始标识和截止时间的前提下等待或延续运行。有限实验选集仍需核对已完成轮次的测量记录、无执行副作用的跳过条件、原始运行与执行器回收证据。通过 `ergora run graph` 可核对历史回执及签名的固定检查提示。[操作指南](../training/controllers.md)
@@ -11,6 +13,8 @@
 集中集成验证共通过 335 项。真实本地 Temporal 服务验证了工作进程替换和运行延续。SDK 激活测试回放了顺序测量、停止及已证明无副作用的跳过。Kubernetes 使用受控命令行替身，覆盖作业标识改变和容器组尚未删除。独立集成评审核对了原时钟、发送边界、历史身份、取消未确认和原始执行器回收。托管 CI、真实 Kubernetes 集群及物理 GPU 仍需独立验证。
 
 源码树 `c7e6982fcc52e38e18525f4990ec2e4dd57057c5` 的最终逐模块验证共通过 3,827 项，跳过 21 项，失败 0 项。完整并行运行报告 1 项失败，随后完整重跑 `tests/test_agents.py` 并通过。汇总结果对每个原始用例仅计数一次。仓库治理 41 项和架构边界 38 项全部通过。Ruff 无违规，Pyright 对 232 个生产 Python 文件和治理目标集均报告零错误。隔离读取的 wheel 保留了基线的 65 个预设文件，五项完整组合均与基线相符。
+
+[原有限控制器决策](https://github.com/inferiorMouse/Ergora/blob/c973f70a50f32ee579242a8a2d60895df9aad2e1/docs/zh-CN/architecture/decisions/0011-finite-training-cycle-controller-and-flock-veto.md)
 
 ## 子包依赖与观察器回放
 

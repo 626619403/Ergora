@@ -1861,10 +1861,43 @@ def _attachment_files(manifest: dict, request: dict, evidence: tuple[OperatorEvi
     return files
 
 
-def bind_input_inventory(snapshot: Path, prepared: dict) -> None:
+def inventory_locator(snapshot: Path, root: str) -> str:
+    """Encode a shared inventory relative to the native control directory when possible."""
+    snapshot = snapshot.absolute()
+    storage, owner = snapshot.parent, Path(root)
+    locator = root
+    if storage.name == "runs" and owner.is_relative_to(storage.parent):
+        locator = "control:" + owner.relative_to(storage.parent).as_posix()
+    elif owner == storage:
+        locator = "snapshot:."
+    _resolve_inventory(snapshot, locator)
+    return locator
+
+
+def _resolve_inventory(source: Path, locator: str) -> Path:
+    if not isinstance(locator, str):
+        raise ValueError("Invalid attachment inventory locator")
+    if locator == "snapshot:.":
+        return source.parent
+    if locator.startswith("control:"):
+        if source.parent.name != "runs":
+            raise ValueError("Control-relative inventory requires a native run snapshot")
+        base = source.parent.parent
+        relative = locator.removeprefix("control:")
+        if relative == ".":
+            return base
+        return check_input_path(base / definition_bundles.relative_path(relative, "Attachment inventory"), base)
+    owner = Path(locator)
+    if not owner.is_absolute() or ".." in owner.parts:
+        raise ValueError("Invalid absolute attachment inventory locator")
+    return owner
+
+
+def bind_input_inventory(snapshot: Path, prepared: dict) -> str:
     """Bind a native snapshot in run storage to its original graph-owned inventory."""
     locator = check_input_path(snapshot.with_suffix(".inventory.json"), snapshot.parent)
-    raw = canonical_json_bytes({"root": prepared["inventory_root"], "input_digest": prepared["digest"]})
+    root = inventory_locator(snapshot, prepared["inventory_root"])
+    raw = canonical_json_bytes({"root": root, "input_digest": prepared["digest"]})
     try:
         _publish_frozen_bytes(locator, raw)
     except FileExistsError:
@@ -1872,6 +1905,7 @@ def bind_input_inventory(snapshot: Path, prepared: dict) -> None:
         if stored != raw or details.st_mode & 0o222:
             raise ValueError("Existing locator differs from the original attachment inventory") from None
         fsync_directory(locator.parent, nofollow_ancestors=True)
+    return root
 
 
 def _inventory_owner(source: Path, digest: str) -> Path:
@@ -1885,7 +1919,7 @@ def _inventory_owner(source: Path, digest: str) -> Path:
             if (not isinstance(location, dict) or location.keys() != {"root", "input_digest"}
                     or location["input_digest"] != digest or not isinstance(location["root"], str)):
                 raise ValueError("Native attachment inventory differs from its original input")
-            return Path(location["root"])
+            return _resolve_inventory(source, location["root"])
     parent = source.parent
     return parent.parent if parent.name == "inputs" and not os.path.lexists(parent / ".attachment-manifest") else parent
 
@@ -1990,7 +2024,7 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool,
         if expected_digest is not None and digest != expected_digest:
             raise InputDigestMismatch("Composition input differs from the explicitly selected digest")
         inventory_root = inventory_root or _inventory_owner(source, digest)
-        if expected_owner is not None and str(inventory_root) != expected_owner:
+        if expected_owner is not None and inventory_root != _resolve_inventory(source, expected_owner):
             raise ValueError("Attachment inventory owner differs from the original run")
         manifest = _bound_manifest(inventory_root, inventory)
         composition = manifest["composition"]

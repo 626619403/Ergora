@@ -41,8 +41,8 @@ The default profile is `control`. From the source directory, run `bash scripts/i
 |Profile|Installed SDKs|Additional setup|
 |---|---|---|
 |`control`|Web console|The selected Agent CLI and authentication; local projects can start with SQLite and manual operations|
-|`development`|Web, Temporal|Install the SDK for experiment and graph workers|
-|`research`|Web, Temporal, GEPA|Evaluators, proposers and selected source/experiment services; install GPU tools for the task as needed|
+|`development`|Web, Temporal|SDK for workflows using Temporal|
+|`research`|Web, Temporal, GEPA|Evaluators and proposers. Provision GPU tools for the selected workload.|
 
 After installation, run `ergora tools profiles` to view recipes from the same source; the local API is `GET /api/installation-profiles`. These descriptions are installation recipes. Check `ergora tools check PROJECT` and task acceptance separately for actual status. Installation profiles do not start services, log into models or run training. An installed SDK does not establish service connectivity, tool authentication or validated results.
 
@@ -61,11 +61,3 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$HOME/.local/share/ergora-tools/wheels" \
 ```
 
 The installer still uses pip to read the local source and cache. If a compatible wheel or build dependency is missing, pip fails visibly; complete the cache and retry. The offline cache does not include external Agents, reference-service binaries, system packages or models; prepare them separately according to their instructions. Windows also uses pip's `PIP_NO_INDEX`/`PIP_FIND_LINKS` environment variables and wheels built for Windows.
-
-## Prepare a training installation
-
-```bash
-ergora run experiment prepare-installation ./training-runtime
-```
-
-Register the returned directory as the training installation. The command publishes the comparator and its descriptor together. The runner uses a separately provisioned `.venv` in that directory. Provision its selected services and dependencies before execution. [Prepare experiments](../training/prepare-experiments.md) · [Register a project](../projects/registration.md)

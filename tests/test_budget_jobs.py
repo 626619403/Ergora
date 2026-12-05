@@ -44,7 +44,7 @@ def _run_original_monitor(runtime, folder, *, snapshot_delay=0, admission_delay=
 import json,sys,time
 from pathlib import Path
 sys.path.insert(0, NATIVE)
-from ergora.experiments import process_monitor as process_job
+from ergora.execution import process_monitor as process_job
 folder = Path(sys.argv[1])
 calls = []
 def snapshot(path):
@@ -121,6 +121,18 @@ def test_original_process_monitor_preserves_fractional_tail_and_stops_at_origina
     refused = _run_original_monitor(runtime, successor)
     assert refused['returncode'] == 125 and not (successor / 'admission.json').exists()
     assert marker.read_bytes() == child_raw
+
+
+def test_original_process_monitor_refuses_retired_experiment_before_launch(tmp_path):
+    runtime, folder, request, marker, _ = _monitor_frame(tmp_path)
+    retired = folder.with_name('af-perf-original-run')
+    folder.rename(retired)
+    request['name'] = retired.name
+    del request['binding'], request['deadline']
+    (retired / 'request.json').write_text(json.dumps(request))
+    terminal = _run_original_monitor(runtime, retired)
+    assert terminal['returncode'] == 125 and 'fixed-check' in terminal['detail']
+    assert not marker.exists() and not (retired / 'started.json').exists() and not (retired / 'pid.json').exists()
 
 
 def test_original_process_monitor_rejects_deadline_from_another_boot(tmp_path):
@@ -237,7 +249,7 @@ def test_original_process_monitor_preserves_started_without_terminal_as_unknown(
     (folder / 'started.json').write_bytes(started_raw)
     code = ('import sys;from pathlib import Path;sys.path.insert(0,'
             + repr(str(IMPORT_ROOT)) + ');'
-            'from ergora.experiments.process_monitor import run;run(Path(sys.argv[1]))')
+            'from ergora.execution.process_monitor import run;run(Path(sys.argv[1]))')
     environment = dict(os.environ, AGENTFLOW_STATE_DIR=str(runtime), AGENTFLOW_CONFIG_DIR=str(tmp_path / 'config'))
     for _ in range(2):
         result = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code, str(folder)],
@@ -272,7 +284,7 @@ import time
 from unittest.mock import patch
 
 from ergora.execution import fixed_check_jobs as original
-from ergora.experiments import process_monitor as process_job
+from ergora.execution import process_monitor as process_job
 from ergora.execution.registered import CONFIG, STATE
 from ergora.storage.file_exchange import publish
 from ergora.storage.assets import canonical_sha256 as canonical_sha

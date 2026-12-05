@@ -10,7 +10,7 @@ English · [简体中文](../zh-CN/operations/services.md) · [Documentation](..
 
 ## Read records after services stop
 
-Local handoff verification and inspection of saved experiment execution records can run offline. Live Temporal history needs the original service. A missing acknowledgement requires observation under the original ID before any further decision.
+Verify a saved handoff offline. Live Temporal history requires the original service. After a lost acknowledgement, observe the original operation ID before sending another request.
 
 ## Manage services explicitly
 
@@ -24,13 +24,9 @@ ergora ops services stop my-project candidate-check-worker temporal --revision 1
 ergora ops services shutdown my-project --revision 1 --confirm --timeout 30
 ```
 
-Available service names are `temporal`, `mlflow`, `candidate-check-worker`, `training-worker`, `training-budget-worker` and `training-cycle-worker`. Each explicitly started service uses the registered execution directories.
+Start `temporal`, `mlflow` or `candidate-check-worker` by name. Each service uses the registered execution directories.
 
 The first start creates `ergora-services/` under execution state, recording control-directory ownership, a separate socket and configuration. It copies the original Supervisor program definitions with all autostart disabled; the original ini remains unchanged. An existing original Supervisor socket prevents takeover. First stop and check the original stack with `agentflow services stop`, then use the new entry point. Stale sockets/PIDs also require reconciliation. Registration-projection drift and conflicting control-directory ownership cause explicit failures. If a new Supervisor daemon's temporary Unix socket path leaves too little room for its PID suffix, choose a shorter persistent execution-state directory. Before upgrading software, shutdown the managed stack; explicitly restart it with original arguments after upgrading.
-
-The normal and stop queues of `training-cycle-worker` have separate activity slots. Its PID is separate from the budget service, providing four activity consumers. See [the integrated cycle-service entry](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/training/controllers.md#integration-entry-point-for-the-independent-cycle-service) for integration scope, explicit start and 70-second stop observation. The same worker hosts the finite selected-candidate controller; use the [explicit controller authorization and submission commands](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/training/controllers.md#start-a-local-training-budget-and-recover-original-authorization). Starting services does not authorize execution.
-
-Use the separate Campaign service command for one original Campaign queue. It uses the same Supervisor control path and reports that queue's polling independently of process state. [Manage one Campaign Worker](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/improvement/campaigns.md#manage-one-campaign-worker)
 
 The default native log-byte window is 8192; select 4–65536 bytes, enough for at least one UTF-8 character. Use returned `next_offset` as the next `--offset`. `overflow` means intervening content exceeded the window. `rotated` means the current file is shorter than the cursor and the window reset; check original logs as well. After querying the actual log path from Supervisor, read only a bounded window of an ordinary file, without loading a large file completely. `limit` constrains raw read bytes; text/JSON output may grow through replacement characters or escaping. Valid UTF-8 boundaries are retained. An incomplete suffix's `pending_bytes` is not yet included in `next_offset`; continue with the original cursor after more bytes arrive. Invalid bytes use replacement characters.
 
@@ -50,7 +46,6 @@ ergora run agent run my-project reviewer --prompt review-request.md --timeout 30
 ergora run agent runs my-project
 ergora run agent output my-project RUN_ID
 ```
-
 
 ### Project native sessions
 To keep an ordinary native development conversation, open “Project Sessions / Run Agent” on the project overview. Select a historical session and enter the next prompt. The view shows the original role, repository, backend, sandbox, model and continuation availability. A new session chooses its role, optional template artifacts, Skills, memory query and trusted native configuration once. Subsequent turns use the frozen settings and materials. This path retains the role's native workspace permissions and does not create a Development Task or candidate approval. The persistent interface selects Codex on Linux/WSL2; unsupported configurations fail visibly. Actual native execution and resume must be validated with the selected CLI and provider.

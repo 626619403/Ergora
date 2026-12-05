@@ -5,7 +5,7 @@
     "experiment-planner": {
       "capabilities": ["experiment-design"],
       "artifacts": ["hypothesis", "experiment-proposal"],
-      "acceptance": "A proposal references the workload, baseline, candidate and fixed correctness/quality contract; an operator freezes the actual experiment."
+      "acceptance": "A proposal references the workload, baseline, candidate and fixed correctness/quality contract; an operator selects the benchmark Job inputs and resource limits."
     },
     "performance-analyst": {
       "capabilities": ["performance-analysis"],
@@ -18,6 +18,6 @@
       "acceptance": "Generated kernels remain candidates until independent correctness and performance checks pass. Native candidate generation is selected through the project kernel layer."
     }
   },
-  "trusted_operations": ["runner execution", "correctness and quality checks", "paired performance comparison", "evidence archive", "human evidence approval"],
-  "acceptance": "Agent output and native generator reports do not constitute perfctl evidence or experiment approval."
+  "trusted_operations": ["benchmark Job execution", "correctness and quality checks", "paired performance comparison"],
+  "acceptance": "Benchmark measurements must be verified against the original Job receipts."
 }

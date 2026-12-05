@@ -2,10 +2,11 @@
 
 import hashlib
 import math
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from ergora.agents import mcp, runs
-from ergora.autopilot import _agent_receipts, _events, _owner_receipts, _receipts, _scheduler, _store
+from ergora.autopilot import _agent_receipts, _checkpoints, _events, _owner_receipts, _receipts, _scheduler, _store
+from ergora.autopilot.specialist_selection import verify_frozen_selection
 from ergora.definitions import workflows
 from ergora.evidence import agent_sources
 from ergora.storage.assets import canonical_sha256, decode_record, parse_json, read_regular_bytes
@@ -91,7 +92,13 @@ def _resources(state, observed, leaf, attempt, mode):
         mcp.ResourceView(scope, scope=scope_file)
         audit_file = directory / (attempt + ".mcp-native.jsonl")
         audit = read_regular_bytes(audit_file, max_bytes=mcp.MAX_AUDIT_BYTES, reject_symlink_ancestors=True)
-        if (mcp.verify_native(audit_file, digest) != native["native"]
+        verified = mcp.verify_native(audit_file, digest)
+        # Compare the recorded path in its original namespace after verifying the local bytes.
+        recorded_scope = native["scope"]["path"]
+        if PureWindowsPath(recorded_scope).parts[-2:] != ("runs", scope_file.name):
+            raise ValueError("Recorded resource scope path differs from the original attempt")
+        verified["receipt"] = recorded_scope.removesuffix(".scope.json") + ".mcp-native.jsonl"
+        if (verified != native["native"]
                 or hashlib.sha256(audit).hexdigest() != native["native"]["receipt_sha256"]):
             raise ValueError("Changed resource delivery receipt")
         mcp.verify_reads(scope, audit)
@@ -115,13 +122,13 @@ def _usage(state, observed, attempt):
     return usage, None
 
 
-def _job_receipt(state, attempt, node, document):
+def _job_receipt(state, attempt, node):
     directory = state.root / "graph-jobs" / attempt
     def raw(name):
         return read_regular_bytes(directory / name, max_bytes=_MAX_BYTES, reject_symlink_ancestors=True)
     handle = decode_record(raw("handle.json"))
     terminal = decode_record(raw("terminal.json"))
-    result = parse_json(document["artifacts"]["response"], "Original job result", finite=True)
+    result = decode_record(raw("output.json"))
     original = Path(node["tool_attempt"]["input_dir"])
     if (raw("submit-attempt.json") != attempt.encode() or handle["run_id"] != attempt or not handle["uid"]
             or handle != result["handle"] or result["observation"]["state"] != "succeeded"
@@ -137,6 +144,14 @@ def _job_receipt(state, attempt, node, document):
     return {"handle": handle, "terminal": terminal}
 
 
+def replay_tool_dependencies(composition: dict) -> dict[str, list[str]]:
+    """Resolve the tool receipts supplied to each Agent by the frozen Autopilot graph."""
+    leaves = _scheduler.extract_leaves(composition)
+    tools = {leaf["path"] for leaf in leaves if "capability" in leaf}
+    return {leaf["path"]: [path for path in leaf["depends_on"] if path in tools]
+            for leaf in leaves if "capability" not in leaf}
+
+
 def read(state: State, project: str, run_id: str, snapshot: str) -> dict:
     state = State(state.root, read_only=True)
     directory, run = _store.load_run_state(state, run_id)
@@ -145,7 +160,11 @@ def read(state: State, project: str, run_id: str, snapshot: str) -> dict:
         raise ValueError("Observation requires a settled completed run of the selected project")
     _owner_receipts.confirm_acceptance(directory, run)
     leaves = _store.bind_frozen_review_requirements(directory, run, complete=True)
-    checked = workflows.inspect_manifest(directory / "manifest")
+    selected_benchmark = "benchmark" in run["config"].get("loop", {})
+    checked = workflows.inspect_manifest(directory / "manifest", material=selected_benchmark, include_inventory=selected_benchmark)
+    if selected_benchmark:
+        verify_frozen_selection(checked, run, _scheduler.extract_leaves)
+        _checkpoints.verify_benchmark_history(state, directory, run)
     root = checked["manifest"]["root"]
     if root["digest"] != snapshot or checked.get("owner_run_id") != (run_id if "owner_clock" in run else None):
         raise ValueError("Snapshot or manifest owner differs from the selected run")
@@ -156,7 +175,8 @@ def read(state: State, project: str, run_id: str, snapshot: str) -> dict:
     events = _events_for(directory, run)
     attempts = {}
     tokens = 0
-    complete_cost = True
+    metered_agents = True
+    has_jobs = False
     for history in (*run.get("round_history", []), run):
         view = {**run, **history}
         for leaf in leaves:
@@ -177,7 +197,9 @@ def read(state: State, project: str, run_id: str, snapshot: str) -> dict:
             usage, count = None, None
             inventory = {}
             if "capability" in leaf:
-                inventory = _job_receipt(state, attempt, node, verified.document)
+                has_jobs = True
+                inventory = _job_receipt(state, attempt, node)
+                inventory["request_sha256"] = view["admission"]["tool_bindings"][path]["input_sha256"]
             else:
                 observed = runs.inspect_run(state, project, attempt)
                 prompt = observed["input"]["prompt"]
@@ -190,8 +212,8 @@ def read(state: State, project: str, run_id: str, snapshot: str) -> dict:
                 raise ValueError("Original effective prompt size differs from the receipt")
             if type(count) is int and count > 0:
                 tokens += count
-            else:
-                complete_cost = False
+            elif "capability" not in leaf:
+                metered_agents = False
             attempts[attempt] = {"node": path, "round": verified.dispatch_round, "input_digest": node["last_input_digest"],
                                  "output_sha256": node["output_sha256"], "receipt": verified.receipt,
                                  "result": verified.document, "prompt": prompt, "prompt_bytes": size,
@@ -218,8 +240,10 @@ def read(state: State, project: str, run_id: str, snapshot: str) -> dict:
         raise ValueError("Original run changed during observation")
     return {"project": project, "run": run_id, "state_sha256": run["state_sha256"], "root": root,
             "manifest": str(directory / "manifest"), "manifest_digest": checked["digest"],
+            **({"frozen_incumbent": root["digest"]} if selected_benchmark else {}),
             "events": events, "attempts": attempts, "context": run["initial_context"],
-            "wall_seconds": _seconds(run["execution_elapsed_seconds"]), "tokens": tokens if complete_cost else None,
+            "wall_seconds": _seconds(run["execution_elapsed_seconds"]), "tokens": tokens if metered_agents and not has_jobs else None,
+            **({"agent_tokens": tokens if metered_agents else None} if has_jobs else {}),
             "max_concurrency": _scheduler._effective_max_concurrency(run),
             "max_prompt_bytes": run["config"]["budget"]["max_prompt_bytes"],
             "config_sha256": canonical_sha256(run["config"])}

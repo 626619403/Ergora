@@ -49,7 +49,7 @@ ergora run review verify-input ./reviews/candidate-01 \
 
 `verify-input` 会使用独立来源摘要重新读取完整材料，再与固定输入中的任务和 `input_digest` 核对。`manifest_digest` 保留任务中的原始选择声明；该命令不重新读取原始 manifest，也不独立认证其来源。首次 prepare 会直接检查原始 manifest 和编译后的图；共享时请提供可信的输入摘要。如果仅剩输入目录，可使用 `ergora workflow verify-input` 校验其自身完整性，而无需复核原始来源材料包。
 
-实际调用前，请先按[单叶调用](../definitions/workflows/leaf-calls.md)登记项目并配置可用后端，再运行原 `ergora workflow check-input` / `run-input`。例如，已登记项目 `demo` 可以显式选择 Codex：
+实际调用前，请先按[单叶调用](../definitions/workflows/leaf-calls.md#调用准备好的叶)登记项目并配置可用后端，再运行原 `ergora workflow check-input` / `run-input`。例如，已登记项目 `demo` 可以显式选择 Codex：
 
 ```bash
 ergora workflow check-input demo ./reviews/correctness-input \
@@ -62,7 +62,7 @@ ergora workflow run-input demo ./reviews/correctness-input \
 
 后端认证、受支持模式与实际能力仍遵循原有的准入检查。运行回执中的 `input_digest` 应与所选输入回执一致。执行者与审查者优先使用不同后端；回退至同一后端时须记录实际原因，不得将同后端调用称为异构审查。结果与完整冻结输入保留在原运行记录中；发生失败或未知结果时应先读取该原运行，不要自动重复调用。此入口仅处理单叶审查输入，不授予任何正式候选或平台批准。
 
-调用完成后，使用 `ergora run graph leaf demo RUN_ID > ./original-run.json` [按精确 ID 读取](../definitions/workflows/leaf-calls.md)完整的原始输入与结果，核对 `run.input_digest` 与所选回执以及各项 `available` / 原始状态。它不会补跑缺失分支，也不会自动再次调用模型。
+调用完成后，使用 `ergora run graph leaf demo RUN_ID > ./original-run.json` [按精确 ID 读取](../definitions/workflows/leaf-calls.md#按精确-id-读取原组合运行)完整的原始输入与结果，核对 `run.input_digest` 与所选回执以及各项 `available` / 原始状态。它不会补跑缺失分支，也不会自动再次调用模型。
 
 ## 汇总完整的多分支审查
 
@@ -171,3 +171,5 @@ ergora workflow run-input demo ./reviews/finding-input --mode text-only --input-
 Linux 支持原子目录发布；原生 Windows 实现随同一 CLI 提供，平台边界详见 [Windows 指南](../install/windows.md)。此独立入口不改变完整正式开发执行对 Linux / WSL2 的约束。材料包含完整的项目源码与检查信息；仅应通过该项目授权的存储与审查渠道共享。
 
 继续阅读：[准备并校验精确的审查材料](materials.md) · [从原证据生成报告](evidence-reports.md)。
+
+需要按文件查看结构化发现时，将各行传给 `ergora.interfaces.autopilot_cli.group_review_findings(findings)`。返回值按文件分组，组内按严重程度排序，没有文件位置的发现列入末尾的 `(general)` 组。多名审查者指出同一行时，仍保留独立叶节点与 Agent 运行标识。

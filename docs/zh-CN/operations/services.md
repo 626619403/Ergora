@@ -10,7 +10,7 @@
 
 ## 服务停止后读取记录
 
-本地交接包校验和已保存实验执行记录可离线读取。读取在线 Temporal 历史需要原服务。缺失确认时先按原 ID 观测，再作后续决策。
+可离线核验已保存的交接包。读取在线 Temporal 历史需要原服务。确认应答丢失后，先按原操作标识核对记录。
 
 ## 显式服务管理
 
@@ -24,13 +24,9 @@ ergora ops services stop my-project candidate-check-worker temporal --revision 1
 ergora ops services shutdown my-project --revision 1 --confirm --timeout 30
 ```
 
-可选服务为 `temporal`、`mlflow`、`candidate-check-worker`、`training-worker`、`training-budget-worker` 和 `training-cycle-worker`。每个显式启动的服务使用项目登记指定的目录。
+可按名称启动 `temporal`、`mlflow` 或 `candidate-check-worker`。各服务使用已登记的执行目录。
 
 首次启动会在执行状态目录下创建 `ergora-services/`，记录控制目录归属、独立 socket 与配置，复制原 Supervisor 程序定义并关闭全部 autostart，原 ini 保持不变。若原 Supervisor socket 已存在则拒绝接管：先用原 `agentflow services stop` 停止并核查原栈后再切入新入口；陈旧 socket/PID 同样须先对账。登记投影漂移或控制目录归属冲突会显式失败；若新 Supervisor 守护进程的临时 Unix socket 路径余量不足以容纳 PID 后缀，请选用更短的持久执行状态目录。软件升级前先 shutdown 受管栈，升级后再以原参数显式重启。
-
-`training-cycle-worker` 的普通队列与停止队列拥有独立 Activity 槽位，其 PID 独立于预算服务，提供四个 Activity 消费者。集成范围、显式启动与 70 秒停止观察见[有限训练控制器](../training/controllers.md)；同一 Worker 也承载有限所选候选控制器，使用[显式控制器授权与提交命令](../training/controllers.md)。启动服务本身不授权执行。
-
-单个 Campaign 队列使用专用 Campaign 服务命令，沿用同一 Supervisor 控制路径并独立于进程状态报告队列轮询，见[Campaign 操作指南](../improvement/campaigns.md)。
 
 原生日志默认字节窗口为 8,192，可选 4–65,536 字节（至少容纳一个 UTF-8 字符），使用返回的 `next_offset` 作为下次 `--offset`。`overflow` 表示中间内容超出窗口；`rotated` 表示当前文件短于游标且窗口已重置，须结合原日志核对。通过 Supervisor 查询实际日志路径后仅对普通文件执行有界读取，不会整体载入大文件。`limit` 约束原始读取字节，文本/JSON 输出可能因替换字符或转义略增；保留合法 UTF-8 边界，不完整后缀的 `pending_bytes` 暂不计入 `next_offset`（后续字节到达后沿原游标续读），非法字节显示替换字符。
 

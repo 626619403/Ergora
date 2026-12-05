@@ -2,12 +2,12 @@
 
 [English](../../../architecture/decisions/0008-subpackage-topology-and-write-ownership-gates.md) · 简体中文 · [文档索引](../../../README.zh-CN.md)
 
-- **状态**：已采纳（取代 [ADR 0002](0002-static-boundaries.md)）
+- **状态**：已采纳（取代 [ADR 0002](https://github.com/inferiorMouse/Ergora/blob/c973f70a50f32ee579242a8a2d60895df9aad2e1/docs/zh-CN/architecture/decisions/0002-static-boundaries.md)）
 - **日期**：2026-12-01
 
 ## 背景
 
-当 Ergora 从最初的 27 个扁平模块（[ADR 0002](0002-static-boundaries.md)）演进为分布在 13 个职责子包（`agents`、`campaigns`、`configuration`、`definitions`、`development`、`improvement`、`interfaces`、`issues`、`native`、`operations`、`runtime`、`storage`、`training`）中的 140 个第一方模块后，仅保证文件级无环已不足以阻止子包纠缠成包含 10 个子包的强连通分量（SCC），也无法防止适配器绕过单一所有者的写操作网关。
+当 Ergora 从最初的 27 个扁平模块（[ADR 0002](https://github.com/inferiorMouse/Ergora/blob/c973f70a50f32ee579242a8a2d60895df9aad2e1/docs/zh-CN/architecture/decisions/0002-static-boundaries.md)）演进为分布在 13 个职责子包（`agents`、`campaigns`、`configuration`、`definitions`、`development`、`improvement`、`interfaces`、`issues`、`native`、`operations`、`runtime`、`storage`、`training`）中的 140 个第一方模块后，仅保证文件级无环已不足以阻止子包纠缠成包含 10 个子包的强连通分量（SCC），也无法防止适配器绕过单一所有者的写操作网关。
 
 ## 决策
 
@@ -26,3 +26,5 @@
 - 架构漂移会在本地与 CI 单元测试中快速失败（约 2 秒），无需引入外部依赖图分析器。
 - 每消除一条历史包级环路，即可缩减棘轮元组以永久锁定治理成果。
 - 每当新增产生外部副作用或变更工作流状态的写网关时，都必须在 `_AUTHORITATIVE_WRITE_GATES` 中声明其唯一受权调用方。
+
+本决策中的数量与写入入口反映当时的拓扑。[当前模块地图](../module-map.md)

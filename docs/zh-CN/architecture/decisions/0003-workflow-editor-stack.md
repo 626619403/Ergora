@@ -2,7 +2,7 @@
 
 [English](../../../architecture/decisions/0003-workflow-editor-stack.md) · 简体中文 · [文档索引](../../../README.zh-CN.md)
 
-日期：2026-11-05。本 ADR 记录前端选型背景；当前页面与正式交接契约见[CLI、HTTP 与控制台传输层](../interfaces.md)与[工作流修订指南](../../definitions/workflows/revisions.md)。
+日期：2026-11-05。本 ADR 记录前端选型背景；当前页面与正式交接契约见[CLI、HTTP 与控制台传输层](../interfaces.md#图形页面与低代码)与[工作流修订指南](../../definitions/workflows/revisions.md#查看已发布的嵌套关系图)。
 
 ## 决策
 

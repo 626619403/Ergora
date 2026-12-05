@@ -4,11 +4,11 @@
 
 English · [简体中文](README.zh-CN.md)
 
-**Multi-agent workflows, candidate checks, and evidence for repository review and training experiments.**
+**Multi-agent workflows for repository review, training proposals and candidate checks.**
 
 Ergora connects project goals, roles, permitted changes, trusted checks and independent review to original execution evidence. Each project keeps its Git repository and issue namespace.
 
-The CLI and local console manage Agent and Workflow definitions, training experiments, and their evidence. [Documentation](docs/README.md) · [Current implementation](docs/PLAN.md)
+The CLI and local console manage definitions, workflow runs and their receipts. [Documentation](docs/README.md) · [Current implementation](docs/PLAN.md)
 
 Five bundled presets use the Shared Skill Library in `src/ergora/data/presets/skills/`. Standalone graphs and checkpointed Autopilot runs share the `graph/` kernel. A bounded `LoopNode` governs repeated rounds. Granted jobs use the `local` or `k8s` runner. Registered experiments preserve their baseline, runner and original evidence. `RENDER_POLICY_V3` puts common prompt bytes first for KV prefix caching. Each measured attempt records elapsed time, prompt bytes, headroom and round in its `resource_meter`. [Framework tour](docs/architecture/framework-tour.md)
 
@@ -39,7 +39,7 @@ The default `control` profile installs the web control plane. `development` adds
 |---|---|
 |Define specialists or a nested workflow|[Agent definitions](docs/definitions/agents.md) and [workflow composition](docs/definitions/workflows/compose.md)|
 |Collect and review exact PR/MR material|[Review material](docs/review/materials.md), then [explicit reviewers and aggregation](docs/review/invoke-and-aggregate.md)|
-|Prepare and execute training experiments|[Training overview](docs/training/overview.md)|
+|Design and measure a training optimization|[Specialist proposals](docs/training/proposals.md) · [Benchmark Jobs](docs/operations/autopilot.md)|
 |Run bounded rounds or inspect a durable graph boundary|[Graph decisions and durable waits](docs/improvement/campaigns.md)|
 |Write a report from original evidence|[Evidence reports](docs/review/evidence-reports.md)|
 |Use a retrospective in a later task|[Improvement workflow](docs/improvement/workflow.md)|
@@ -57,7 +57,7 @@ Definitions accumulate ancestor Skills and context while narrowing permissions d
 
 Use Ergora `0.2.0` for small trials on one machine with trusted projects. Linux and native Windows support the control plane; the [Windows guide](docs/install/windows.md) identifies execution boundaries. The fixed-check worker uses the current trusted container and Unix user, without per-Agent operating-system isolation.
 
-Training proposals, kernel suggestions and evidence indexes do not establish actual training quality or performance. Explicitly authorized [finite controllers](docs/training/controllers.md) use frozen candidates under one original budget. Adaptive candidate generation, automatic per-round profiling, general Repeat and unsupported mixed graphs retain their separate implementation and acceptance requirements.
+In [bounded rounds](docs/training/controllers.md), the operator grants each benchmark tool and fixes the round limit and deadline. Evaluate performance against paired observations from the original Jobs and check workload quality before adopting a change.
 
 Backend availability, supported modes, authentication, actual execution and business quality are separate facts. Unsupported operations fail visibly. Source checks, wheel installation, real services, model behavior, GPU results and a candidate's [GitHub Actions](https://github.com/inferiorMouse/Ergora/actions) (`portability.yml`, `quality-gates.yml`, and independent `graph-temporal.yml`) retain their own evidence.
 

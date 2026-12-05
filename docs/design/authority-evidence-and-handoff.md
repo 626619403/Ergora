@@ -67,7 +67,7 @@ Instead, Ergora gates owner receipts via **structural capability predicates** ev
 - Frozen deterministic read-only DAG;
 - Native runner and verified Linux clock domain;
 - Explicit `final_accept = {mode: "human", when: "after"}` gate;
-- Decoupled handoff export kind (`training-experiment`, `development-work`, or `review-only`) resolved from the workflow's contract rather than hardcoded to training.
+- A handoff kind of `training-experiment` or `development-work`, selected on export. Both record `execution_authorized: false`.
 
 Storage preflight diagnostics (`admission_clock`) report stable error codes and fixed logical labels (`home`, `autopilot`, `autopilot/runs`, `ancestor`, `clock`) with actionable remediation (`chmod 700`), deliberately withholding raw host paths, UIDs, and procfs identifiers.
 

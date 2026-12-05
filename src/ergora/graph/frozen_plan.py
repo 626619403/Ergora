@@ -32,7 +32,6 @@ from ergora.graph.receipt_fields import (
     tasks_by_id,
     training_assignment_task,
     training_gpu_release_task,
-    training_readback_action,
     training_readback_task,
     training_screen_task,
     update_attempt,
@@ -93,6 +92,23 @@ def validate_plan(plan):
     identity(plan)
 
 
+def _validate_training_locator(task):
+    locator = task['source']['locator']
+    fields = {'experiment_id', 'workflow_id', 'run_id', 'job_id', 'native_request_sha256', 'attempt_sha256'}
+    release = training_gpu_release_task(task)
+    if locator.keys() != (fields | {'session_id', 'lease_id'} if release else fields):
+        raise ValueError('Campaign training result requires the complete original locator')
+    experiment = locator['experiment_id']
+    if (not isinstance(experiment, str) or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', experiment) is None
+            or locator['workflow_id'] != 'perf-experiment/' + experiment or locator['job_id'] != 'local-perf-' + experiment
+            or not isinstance(locator['run_id'], str) or not 1 <= len(locator['run_id']) <= 128
+            or not sha256(locator['native_request_sha256']) or not sha256(locator['attempt_sha256'])):
+        raise ValueError('Invalid original training result locator')
+    if release and (not isinstance(locator['session_id'], str) or re.fullmatch('[a-f0-9]{32}', locator['session_id']) is None
+                    or not sha256(locator['lease_id'])):
+        raise ValueError('Training GPU release requires the exact original pool session and lease')
+
+
 def validate_tasks(tasks):
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= MAX_FIXED_TASKS:
         raise ValueError(f'Campaign plan requires 1–{MAX_FIXED_TASKS} original tasks when configured')
@@ -120,10 +136,7 @@ def validate_tasks(tasks):
             if (parents or 'readback' not in task or 'wake_on_observe' in task
                     or source.keys() != source_keys or not isinstance(source['locator'], dict)):
                 raise ValueError('Campaign training result requires one root task with a guarded readback and exact locator')
-            try:
-                training_readback_action(task)
-            except TypeError as error:
-                raise ValueError('Campaign training result requires the complete original locator') from error
+            _validate_training_locator(task)
             pending = True
         else:
             pending = isinstance(source, dict) and source.get('pending') is True

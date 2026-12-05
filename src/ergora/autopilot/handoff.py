@@ -1072,11 +1072,9 @@ def _build_training_experiment_payload(
             "notes": trace_note,
         },
         "required_operator_gates": [
-            "Register verified baseline via `ergora run experiment baseline-preview` / `init-baseline`.",
-            "Register trusted runner via `ergora run experiment runner-preview` / `register-runner`.",
-            "Populate real Git commits, digests, checks, and human `contract_approved: true` in experiment.json.",
-            "Preview and freeze exact experiment via `ergora run experiment experiment-preview` / `prepare`.",
-            "Confirm explicit execution via `ergora run experiment start` / `execute` before running any GPU job.",
+            "Freeze the baseline and candidate commits, workload, quality checks and resource limits.",
+            "Freeze the Job request in loop.benchmark and start the workflow with --allow-tool job.local or --allow-tool job.k8s.",
+            "Verify the paired measurements against their original Job receipts before deciding on adoption.",
         ],
     }
 

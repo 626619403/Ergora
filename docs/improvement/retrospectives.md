@@ -11,9 +11,9 @@ ergora run retrospective observe PROJECT --run RUN_ID --snapshot ROOT_DIGEST --s
 ergora run retrospective verify PROJECT --proposal PROPOSAL_DIGEST --suite suite.json --expected-best ROOT_DIGEST
 ```
 
-Pass the returned `proposal` digest to `verify` if observation produces a patch. The verifier executes the complete baseline and candidate graphs against the same train, validation and holdout cases. Each graph receipt binds its own inspected manifest. Replay supports data-only Agent, workflow and join nodes and requires an independent reviewer. The suite pins the evaluator digest, expected output ports, quality checks, replay endpoint and tolerances.
+Pass the returned `proposal` digest to `verify`. The verifier runs the baseline and candidate graphs on the same training, validation and holdout cases and checks each manifest. For a benchmark Job, bind the compiled tool path to its original attempt ID in each case’s `tool_receipts`. Preserve the request port and value. Both graphs consume the same verified output without launching a Job. Missing or foreign receipts and changes to the protected tool request block replay.
 
-Promotion requires all required outputs and approvals, per-case quality within tolerance, and bounded cost and latency. At equivalent quality, a deletion can win by reducing prompt bytes or executed nodes under the suite's simplicity rule. The append-only `observer-results.jsonl` records the verdict, replay references, deltas and selected digest. A stale incumbent or incomplete evidence yields `no-change`. A promotion publishes the next immutable workflow version for future runs. [Autopilot](../operations/autopilot.md)
+Promotion requires all required outputs and approvals, per-case quality within tolerance, and bounded cost and latency. At equivalent quality, a deletion can win by reducing prompt bytes or executed nodes under the suite's simplicity rule. The append-only `observer-results.jsonl` records the verdict, replay references, deltas and selected digest. A stale incumbent or incomplete evidence yields `no-change`. An ordinary workflow promotion publishes an immutable version. For a run-local specialist benchmark, the winning manifest is archived for replay. Live execution needs fresh authorization. [Autopilot](../operations/autopilot.md)
 
 ## Propose a correction to one project document
 

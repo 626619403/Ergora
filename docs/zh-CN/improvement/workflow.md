@@ -4,7 +4,7 @@
 
 Ergora 将复盘产出分为三类相互独立的候选：项目记忆、标准 Skill 以及工作流版本。你可以只采用其中任意一类。候选生成、模型审查与导出都不会自动采用任何内容；每份产出都保留各自的原始记录，正式任务仍需重新显式选择并冻结它们。
 
-开始前，请先按[安装与配置](../install/linux.md)准备好环境、登记项目并配置实际使用的后端。命令中的 `my-project` 为项目 ID；相对文件路径相对于运行 CLI 的当前目录。网页端填写的路径则指控制台所在机器可读的目录。
+开始前，请先按[安装与配置](../install/linux.md#选择安装-profile)准备好环境、登记项目并配置实际使用的后端。命令中的 `my-project` 为项目 ID；相对文件路径相对于运行 CLI 的当前目录。网页端填写的路径则指控制台所在机器可读的目录。
 
 ```mermaid
 flowchart TD
@@ -23,15 +23,15 @@ flowchart TD
 
 ## 准备并检查候选
 
-首先[采集并读取完整离线证据](retrospectives.md)，保留原任务、运行、回执、文件摘要、失败记录和未知成本。作者与审查者可以使用不同后端；带依赖边的静态图仍需按照模板的[单叶调用步骤](retrospectives.md)完成完整的前驱交接。图定义本身不代表这些叶节点已经执行。
+首先[采集并读取完整离线证据](retrospectives.md#完整选择离线证据用于复盘)，保留原任务、运行、回执、文件摘要、失败记录和未知成本。作者与审查者可以使用不同后端；带依赖边的静态图仍需按照模板的[单叶调用步骤](retrospectives.md#生成来源绑定的-skill-复盘候选)完成完整的前驱交接。图定义本身不代表这些叶节点已经执行。
 
 在控制台的“复盘改进”中选择项目与候选方向，准备完整输入，显式调用所选叶节点，然后检查原始结果并导出。CLI 使用 `retrospective prepare` / `prepare-memory` / `prepare-workflow`，以及对应方向的检查与导出命令。下表链接了完整字段与示例。每次操作后请保存返回的输入摘要、原始结果 SHA256、候选摘要和导出目录；这些信息仅标识本次选择，不代表质量认证。
 
 | 候选类型 | 操作指南 | 显式采用的原接口 |
 |---|---|---|
-| Skill | [完整 Skill 候选](retrospectives.md) | 导入目录；固定同一可信套件；分别评价两侧并比较；`skill adopt` |
-| 项目记忆 | [记忆候选](retrospectives.md) | 使用完整 `memory.txt`、原始来源与原始修订号执行 `memory save` |
-| 工作流 | [完整根工作流候选](retrospectives.md) | 使用 `ergora workflow import` 导入新版本；预览原始权限；显式 freeze-manifest |
+| Skill | [完整 Skill 候选](retrospectives.md#生成来源绑定的-skill-复盘候选) | 导入目录；固定同一可信套件；分别评价两侧并比较；`skill adopt` |
+| 项目记忆 | [记忆候选](retrospectives.md#生成来源绑定的记忆复盘候选) | 使用完整 `memory.txt`、原始来源与原始修订号执行 `memory save` |
+| 工作流 | [完整根工作流候选](retrospectives.md#生成来源绑定的工作流复盘候选) | 使用 `ergora workflow import` 导入新版本；预览原始权限；显式 freeze-manifest |
 
 ## 分别采用各类产出
 

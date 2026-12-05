@@ -169,7 +169,7 @@ python -m ergora.agents.a2a_codex_peer --workspace "$PWD" --ready-file ./peer.js
 
 Claude Code 的独立组合叶支持 `text-only` 和 `task-mcp`。任务 MCP 只读取所选叶及其祖先的固定资源，使用 Claude 的 bare 模式认证。这两种模式通过 CLI 和服务限制工具。Antigravity 的工作区 `readonly-tools` 模式见上文。[通过任务 MCP 读取固定附件](../definitions/workflows/leaf-calls.md#通过任务-mcp-读取固定附件)
 
-独立组合调用前可用 `workflow check-input` 检查[能力与权限链](../definitions/workflows/leaf-calls.md)。报告结合当前后端合同与原准入规则生成。实际调用会重复准入检查并保存相同结构的 policy。新增受限后端必须为对应模式实现 `composition_policy`。
+独立组合调用前可用 `workflow check-input` 检查[能力与权限链](../definitions/workflows/leaf-calls.md#调用前查看能力与权限)。报告结合当前后端合同与原准入规则生成。实际调用会重复准入检查并保存相同结构的 policy。新增受限后端必须为对应模式实现 `composition_policy`。
 
 ## 专长工作实例的可写调用
 

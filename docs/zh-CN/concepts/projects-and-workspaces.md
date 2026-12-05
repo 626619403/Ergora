@@ -10,7 +10,7 @@ Ergora 将你的业务代码仓库与控制平面状态、运行时工作区清�
 
 1. **业务 Git 仓库**：你的代码仓库（例如 `demo-opt` 对应的 `$WORK_DIR/demo-repo`）。Ergora 读取固定提交并导出独立候选分支，不会直接改写你当前检出的工作区。
 2. **控制主目录（`ERGORA_HOME`）**：本地 SQLite 状态、项目登记、Agent 与工作流定义、冻结清单以及保存的 `runs/` 运行回执。
-3. **外部执行状态（`STATE`）**：运行正式开发或训练执行器时使用的任务目录、执行账本、隔离 worktree、进程日志与 Temporal 数据库。
+3. **外部执行状态（`STATE`）**保存已登记安装的执行账本、工作树、进程日志和 Temporal 数据库。
 
 ```mermaid
 flowchart LR

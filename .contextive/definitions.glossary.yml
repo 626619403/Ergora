@@ -25,20 +25,10 @@ contexts:
           A durable multi-round optimization orchestration supporting Record-Only Mode
           and Recipient Mode while tracking plans, worker notices, observations,
           acceptance decisions, successor claims, rollovers, and stop receipts.
-      - name: Training Cycle
-        aliases: [cycle]
-        definition: >
-          One budgeted training admission and execution cycle coordinating a finite
-          set of experiments under a non-renewable budget.
       - name: Round
         definition: >
-          One bounded iteration within a Campaign or Training Cycle that produces
-          candidate proposals, profiles, or evaluation screens.
-      - name: Trial
-        aliases: [experiment]
-        definition: >
-          An individual training or evaluation execution run against a pinned
-          Experiment Manifest and hardware budget.
+          One iteration of a frozen Autopilot workflow within its original deadline
+          and round limit, retaining the Job and Agent receipts for that iteration.
       - name: Agent Session
         aliases: [session]
         definition: >
@@ -107,7 +97,7 @@ contexts:
       - name: Manifest
         definition: >
           An immutable content-addressed descriptor file; always qualify its domain
-          prefix (Experiment, Composition, Evaluation, or Registration Manifest).
+          prefix (Composition, Evaluation, or Registration Manifest).
       - name: Intent
         definition: >
           An immutable pre-execution commitment recorded before a side-effecting
@@ -119,10 +109,6 @@ contexts:
         definition: >
           An acknowledgement or stop decision proving an Attempt was accepted,
           observed, or rejected.
-      - name: Screen
-        definition: >
-          A bounded fast evaluation check used to filter candidates before committing
-          full training budget.
       - name: Rollover
         definition: >
           A verified handoff from one active Campaign worker instance to a successor

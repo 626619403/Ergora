@@ -41,8 +41,8 @@ python3 -m venv .venv
 |Profile|已安装的 SDK|额外准备|
 |---|---|---|
 |`control`|Web 控制台|所选 Agent CLI 与认证；本地项目可先使用 SQLite 与手动操作|
-|`development`|Web、Temporal|为实验及图工作进程安装 SDK|
-|`research`|Web、Temporal、GEPA|评价器、提案器与所选资料/实验服务；按任务需要另装 GPU 工具|
+|`development`|Web、Temporal|供使用 Temporal 的工作流调用的 SDK|
+|`research`|Web、Temporal、GEPA|评价器与提案器。按选定负载配置 GPU 工具。|
 
 安装后运行 `ergora tools profiles` 查看同源配方（本地 API：`GET /api/installation-profiles`）。该描述仅是安装配方，实际状态需另行通过 `ergora tools check PROJECT` 与任务验收核查。安装 profile 不会启动服务、登录模型或运行训练；SDK 已安装不证明服务连通、工具已认证或结果已验证。
 
@@ -61,11 +61,3 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$HOME/.local/share/ergora-tools/wheels" \
 ```
 
 安装器继续通过 pip 读取本地源码与缓存。若缺少兼容 wheel 或构建依赖，pip 会显式报错，补齐缓存后重试即可。离线缓存不包含外部 Agent、参考服务二进制、系统包或模型，须按各自指南另行准备。Windows 同样使用 pip 的 `PIP_NO_INDEX`/`PIP_FIND_LINKS` 环境变量及对应的 Windows wheel。
-
-## 准备训练安装目录
-
-```bash
-ergora run experiment prepare-installation ./training-runtime
-```
-
-将返回的目录登记为训练安装目录。比较器及其描述文件随目录原子发布，训练运行器使用该目录中的 `.venv`。服务和运行器依赖由操作人员按所选配置提供。[实验准备](../training/prepare-experiments.md) · [项目登记](../projects/registration.md)

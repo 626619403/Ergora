@@ -94,18 +94,9 @@ A bounded `LoopNode` has a positive `max_rounds` and can bind a named metric, co
 
 A granted `JobRunner` submission returns a `JobHandle` for the `local` or `k8s` provider. Observe, cancel and fetch artifacts using this handle. In a leaf receipt, `resource_meter` includes `elapsed_wall_ms`, `prompt_bytes`, `prompt_headroom_bytes` and `round_index`. A missing historical measurement remains null. New runs freeze `RENDER_POLICY_V3` to preserve shared prompt bytes before the leaf-specific suffix.
 
-## 5. Paired-measurement receipt
+## 5. Paired benchmark measurements
 
-When publishing an experiment archive, `experiments.perfctl` snapshots the bundle, evaluates the gate, and stores the verdict with the archived evidence. Comparison fields live under `performance`.
-
-| Field | Example Value | Boundary |
-|---|---|---|
-| `status` | `"ELIGIBLE_FOR_HUMAN_REVIEW"` | Signals deterministic AB/BA threshold pass only |
-| `evidence_sha256` | `"30f4b98e..."` | Exact digest required for human adoption |
-| `performance.quality_assessment` | `"NOT_EVALUATED"` | Synthetic CPU demo never proves training quality |
-| `performance.promotion_approved` | `false` | Gate recomputation never auto-promotes changes |
-
-Read [Read training evidence and approve exact results](../training/evidence-and-approval.md) for production approval commands.
+Read the original Job receipt for the selected candidate. The specialist benchmark checks the frozen parameters, measurement window, paired samples and quality result before computing the score. A proposal handoff records `execution_authorized: false`. The project owner decides whether to adopt the measured change. [Benchmark Jobs](../operations/autopilot.md)
 
 ## 6. Custom Keybindings (`keybindings.json`)
 

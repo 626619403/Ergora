@@ -23,7 +23,6 @@ Shared structures use JSON Schema Draft 2020-12, validated in core by `ergora.co
 |Offline control-plane backup|`data/schemas/state-backup.json`, strictly integer version 1|`operations.backups` verifies database/file/Skill/source identities and same-platform original-home restore; CLI state entries do not first create or migrate State|
 |Complete project registration and old-registration import|`data/schemas/project-registration.json`; import specs and old project formats reuse structures from its properties, all versions strictly integer 1|`configuration.registrations` owns Git roots, role capabilities, checks, revisions and intent/resume; `native.registration` owns projection paths, original scope/path validation and no-overwrite publication. Each projection is at most 1MiB; old sources require UTF8 readable by original runtime|
 |CLI JSON files / Web bodies|CLI retains `utf-8-sig` (accepts UTF-8 BOM); Web retains original Pydantic transport DTOs|Business binding/evaluation use the same functions; transport errors remain interpreted by each entry. Agent/evaluator stdout retains strict UTF-8 JSON without automatic BOM stripping|
-|Training preparation recovery intents|`experiments.preparation` domain v1; immutable JSON in original state, at most 16MiB aggregate|Fixes project/home/execution/registration/revision, complete request, original source content/byte SHA and three exact publication byte sequences. Preview and saved-intent canonical SHA identify the same object; original manifest binding still hashes original file bytes, without experiment DB, automatic retries or approval|
 |Skill metadata / assets, memory, research and persistent documents|Retain each domain's existing formats and schema_version|Original modules own catalogs/revisions/sources and domain state on the consolidated SQLite schema 1 baseline with explicit schema-version checks|
 
 Structural errors use `CONTEXT at /field/0: REASON`; paths use JSON Pointer, encoding `/` and `~` as `~1` and `~0`. Missing-field or extra-field structural errors point to the containing object and list fields in the reason. Business errors still give specific reasons rather than presenting URL, file availability or scoring judgments as schema rules.
@@ -37,7 +36,6 @@ Evaluation manifests enforce strict integer `schema_version: 1`, rejecting `1.0`
 Change existing driver configuration structures in component configuration; forms, catalog and core structural validation take effect together with the package. Cross-field role capabilities, credentials, trusted files and approval rules remain in responsible modules; adding descriptions creates no SDK adapters. Tests should verify actual inputs/failure paths, CLI/API consistency and necessary old identities, rather than simply copying the same description into another assertion.
 
 New format versions or digest-encoding changes require designed migration, old-client access and rollback; schema defaults, DTO coercion or dumping data again cannot replace them. The base package adds only the schema stack; Web / GEPA / Temporal and others remain optional dependencies.
-
 
 ## Resource limits and original evidence
 

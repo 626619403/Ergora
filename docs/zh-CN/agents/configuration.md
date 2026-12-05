@@ -34,7 +34,7 @@ claude
 
 ## 配置正式参考执行
 
-请先满足[准备正式参考运行时](../install/linux.md)中的当前原生部署与源码身份门禁。以下命令仅适用于该独立部署且已初始化原生配置的当前安装环境。将 `/PATH/TO/CURRENT_NATIVE` 替换为实际注册路径。冻结的旧版 v2.2 引导方式具有不同的认证行为，不会通过链接获得当前路径。选择当前 Codex 后端支持的模型；该原生认证路径无需固定 API-key 变量：
+若外部六阶段安装已初始化原生配置，请从登记路径运行其模型配置器。将 `/PATH/TO/CURRENT_NATIVE` 替换为该路径，并选择受支持的模型。独立 Agent 调用使用后端自身的配置。
 
 ```bash
 python3 "/PATH/TO/CURRENT_NATIVE/bootstrap/configure-model.py" \

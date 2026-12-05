@@ -5,6 +5,8 @@ English · [简体中文](../../zh-CN/architecture/decisions/0010-durable-campai
 - **Status**: Accepted
 - **Date**: 2026-12-01
 
+The package paths and write gateways below describe the implementation on the decision date. For current STOP, successor, acceptance and release ownership, see the [graph guide](../../improvement/campaigns.md).
+
 ## Context
 
 Multi-round optimization Campaigns span long-running external Jobs, worker restarts, and concurrent specialist follow-ups. Early record-only tracking lacked durable concurrency control for accepting work units, claiming named successors, and verifying owner-issued resource releases without head-of-line blocking or duplicate launches.

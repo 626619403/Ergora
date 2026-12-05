@@ -570,7 +570,7 @@ def test_export_training_and_development_handoffs_from_accepted_runs(
     assert payload["execution_authorized"] is False
     assert payload["experiment_draft_scaffold"]["contract_approved"] is False
     assert payload["experiment_draft_scaffold"]["execution"] == {"operation": "full-verify"}
-    assert any("ergora run experiment" in gate for gate in payload["required_operator_gates"])
+    assert any("original Job receipts" in gate for gate in payload["required_operator_gates"])
 
     stored_path = Path(ho_train["path"])
     exported_path = Path(ho_train["exported_path"])
@@ -671,7 +671,7 @@ def test_export_rejects_ineligible_statuses_and_forged_acceptance_provenance(
         ("not eligible", lambda d: d.update(status="needs_reconciliation", reconciliation={"node": "root/flow/map"})),
         ("unresolved", lambda d: d.update(in_flight_leaves=[{"node": "root/flow/map"}])),
         ("verdict is 'rejected'", lambda d: d["acceptance_report"].update(verdict="rejected")),
-        # P0-1: Forged verdict="accepted" MUST NOT bypass missing human/auto provenance
+        # Forged verdict="accepted" MUST NOT bypass missing human/auto provenance
         (
             "lacks verified final acceptance",
             lambda d: (
@@ -681,7 +681,7 @@ def test_export_rejects_ineligible_statuses_and_forged_acceptance_provenance(
                 d.update(decision_history=[]),
             ),
         ),
-        # P0-1: Stale config.auto_accept=True MUST NOT override runtime checkpoints.final_accept.mode="human" or absent final_accept
+        # Stale config.auto_accept=True MUST NOT override runtime checkpoints.final_accept.mode="human" or absent final_accept
         (
             "lacks verified final acceptance",
             lambda d: (
@@ -698,12 +698,12 @@ def test_export_rejects_ineligible_statuses_and_forged_acceptance_provenance(
                 d.update(decision_history=[]),
             ),
         ),
-        # P0-1: Wrong decision phase ("before") rejected
+        # Wrong decision phase ("before") rejected
         (
             "lacks verified final acceptance",
             lambda d: d["decision_history"][-1].update(phase="before"),
         ),
-        # P0-1 / P1-1: bool-as-int in decision_history round, run round, or schema_version rejected
+        # bool-as-int in decision_history round, run round, or schema_version rejected
         (
             "lacks verified final acceptance",
             lambda d: d["decision_history"][-1].update(round=True),
@@ -775,7 +775,7 @@ def test_export_rejects_manifest_tamper_leaf_substitution_and_verdict_forgery(
         handoff.export_execution_handoff(state, rid, kind="training-experiment")
     manifest_json.write_bytes(orig_manifest)
 
-    # P0-3: Leaf receipt substitution (copy leaf 0's real receipt into leaf 1) fails closed on instance mismatch!
+    # Leaf receipt substitution (copy leaf 0's real receipt into leaf 1) fails closed on instance mismatch!
     leaf0 = run["leaves"][0]["path"]
     leaf1 = run["leaves"][1]["path"]
 
@@ -793,7 +793,7 @@ def test_export_rejects_manifest_tamper_leaf_substitution_and_verdict_forgery(
     with pytest.raises(ValueError, match="inspect_run verification"):
         handoff.export_execution_handoff(state, rid, kind="training-experiment")
 
-    # P0-3: Duplicate or dropped leaves vs compiled manifest fail closed
+    # Duplicate or dropped leaves vs compiled manifest fail closed
     state_path.write_bytes(orig_state)
     _resign_run_state(state, rid, lambda d: d["leaves"].append(copy.deepcopy(d["leaves"][0])))
     with pytest.raises(ValueError, match="duplicate leaf paths"):
@@ -809,7 +809,7 @@ def test_export_rejects_manifest_tamper_leaf_substitution_and_verdict_forgery(
     with pytest.raises(ValueError, match="do not match frozen manifest"):
         handoff.export_execution_handoff(state, rid, kind="training-experiment")
 
-    # P0-3: Forged verdict in state.json contradicting on-disk reviewer result.json fails closed
+    # Forged verdict in state.json contradicting on-disk reviewer result.json fails closed
     state_path.write_bytes(orig_state)
     rev_path = "root/measurement/review"
     _resign_run_state(
@@ -827,7 +827,7 @@ def test_export_rejects_manifest_tamper_leaf_substitution_and_verdict_forgery(
     with pytest.raises(ValueError, match="differs from on-disk result verdict"):
         handoff.export_execution_handoff(state, rid, kind="training-experiment")
 
-    # P0-3 / P2-2: Path traversal in allowed_paths (development) and context_files.source (training) fail closed
+    # Path traversal in allowed_paths (development) and context_files.source (training) fail closed
     state_path.write_bytes(orig_state)
     _resign_run_state(state, rid, lambda d: d["initial_context"]["extra"].update(allowed_paths=["../outside"]))
     with pytest.raises(ValueError, match="relative paths"):
@@ -885,7 +885,7 @@ def test_list_and_inspect_handoff_path_traversal_nested_gates_and_run_binding(
     with pytest.raises(ValueError, match="digest mismatch"):
         handoff.list_handoffs(state, run_id)
 
-    # P1-1: Re-signed forged top-level/nested auth gates and bool-as-int fail closed!
+    # Re-signed forged top-level/nested auth gates and bool-as-int fail closed!
     resigned_cases: list[tuple[str, Any]] = [
         ("execution_authorized=false", lambda d: d.update(execution_authorized=True)),
         ("payload violates execution_authorized=false", lambda d: d["payload"].update(execution_authorized=True)),
@@ -915,7 +915,7 @@ def test_list_and_inspect_handoff_path_traversal_nested_gates_and_run_binding(
     ho1_path.unlink()
     ho1_path.write_bytes(ho1_orig)
 
-    # P1-1: Run-state binding mismatch detected on inspect_handoff and list_handoffs
+    # Run-state binding mismatch detected on inspect_handoff and list_handoffs
     _resign_run_state(state, run_id, lambda d: d.update(acceptance_note="mutated after export"))
     with pytest.raises(ValueError, match="does not match live completed run"):
         handoff.inspect_handoff(state, run_id, ho1["handoff_id"])
@@ -1132,7 +1132,7 @@ def test_evidence_packet_verification_and_fail_closed_security_guards(
         with pytest.raises(ValueError):
             handoff.verify_evidence_packet(bad_pkt)
 
-    # P1-1 / P1-2 / P2-1: Re-signed packet tampering (context_files injection, /./ & // dupes, schema) fails closed
+    # Re-signed packet tampering (context_files injection, /./ & // dupes, schema) fails closed
     ev_path_str = str(ev_file.resolve())
     dot_alias = f"{ev_file.parent}/./{ev_file.name}"
     slash_alias = f"{ev_file.parent}//{ev_file.name}"
@@ -1153,18 +1153,18 @@ def test_evidence_packet_verification_and_fail_closed_security_guards(
     resigned_pkt_cases: list[tuple[str, Any]] = [
         ("binding mismatch", lambda d: d["next_round_inputs"]["extra"].update(summary="altered")),
         ("binding mismatch", lambda d: d["next_round_inputs"]["extra"].update(correctness_passed=1)),
-        # P1-1: Unhashed repo file injected into next_round_inputs.context_files fails even when packet_sha256 re-signed
+        # Unhashed repo file injected into next_round_inputs.context_files fails even when packet_sha256 re-signed
         ("context_files mismatch", lambda d: d["next_round_inputs"].update(context_files=["secret_config.txt"])),
         ("ordinary relative paths", lambda d: d["next_round_inputs"].update(context_files=["../escape.txt"])),
         ("invalid context_files", lambda d: d["next_round_inputs"].update(context_files=[" notes.md"])),
         ("invalid context_files", lambda d: d["next_round_inputs"].update(context_files=["a\nb.md"])),
         ("duplicate evidence_files", lambda d: d["evidence_files"].append(copy.deepcopy(d["evidence_files"][0]))),
-        # P1-2: Unnormalized raw path_str aliases (/./, //, leading //) rejected BEFORE Path() normalization
+        # Unnormalized raw path_str aliases (/./, //, leading //) rejected BEFORE Path() normalization
         ("absolute normalized path", lambda d: _append_alias(d, dot_alias)),
         ("absolute normalized path", lambda d: _append_alias(d, slash_alias)),
         ("absolute normalized path", lambda d: d["evidence_files"][0].update(path=leading_double_slash)),
         ("absolute normalized path", lambda d: d["evidence_files"][0].update(path="relative/path.txt")),
-        # P2-1: Strict top-level key allowlist, missing summary, non-dict metrics, non-str run_id, bool schema_version
+        # Strict top-level key allowlist, missing summary, non-dict metrics, non-str run_id, bool schema_version
         ("Corrupted evidence packet", lambda d: d.update(api_key="smuggled")),
         ("Corrupted evidence packet", lambda d: d.pop("summary", None)),
         ("metrics must be a mapping", lambda d: d.update(metrics=None)),
@@ -1351,7 +1351,7 @@ def test_historical_specialist_handoff_uses_exact_coverage(tmp_path: Path, monke
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Trust and subset handoffs use POSIX executable stub backends")
-def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
+def test_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1495,7 +1495,7 @@ def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for handoff security probes")
-def test_w7_handoff_security_probes_4a_4b_4c_and_non_vacuous_reviewer(
+def test_handoff_rejects_unverified_receipts_and_requires_a_reviewer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -2360,8 +2360,8 @@ def test_owner_run_binds_retained_revision_and_acceptance_after_projection_failu
     def inspect_first_launch(state, project, input_dir, **kwargs):
         if not launches:
             run_dir = input_dir.parent.parent
-            # First probe is the only runnable leaf. Its model call runs outside the coordinator lock.
-            with file_lock(run_dir / ".state.lock", blocking=False):
+            # The coordinator may briefly inspect state while the first leaf is outside its lock.
+            with file_lock(run_dir / ".state.lock", timeout=2):
                 _, receipts = _owner_receipts.history(run_dir / "owner-receipts")
                 original = next(item for item in receipts if item["change"] == "reservation")["original"]["attempts"]
                 assert [(item["agent_run_id"], item["input_digest"]) for item in original] == [
@@ -2593,7 +2593,7 @@ def test_owner_run_retries_only_the_unchanged_unsent_reservation(tmp_path, monke
 
     def inspect_launch(state, project, directory, **kwargs):
         if not launches:
-            with file_lock(run_dir / ".state.lock", blocking=False):
+            with file_lock(run_dir / ".state.lock", timeout=2):
                 assert _owner_receipts.current(control)[:2] == (opening_seq + 1, step_sha)
             assert directory == Path(attempt["input_dir"])
             assert (kwargs["run_id"], kwargs["input_digest"], kwargs["deadline"]) == (
@@ -3182,13 +3182,15 @@ def source_task_mcp(monkeypatch):
 @pytest.mark.skipif(sys.platform != "linux", reason="Task MCP requires Linux or WSL2")
 def test_autopilot_leaves_share_frozen_attachments_after_reopen(tmp_path, monkeypatch, source_task_mcp):
     import asyncio
+    from functools import partial
 
     pytest.importorskip("mcp")
     from fixtures import workflow_support as ws
     from fixtures.full_stage_resources import read_all
+    from mcp.client import stdio
 
     from ergora.agents import mcp
-    from ergora.autopilot import observer_input
+    from ergora.autopilot import _receipts, observer_input
     from ergora.definitions import agents
 
     state, _ = _make_project(tmp_path)
@@ -3223,10 +3225,23 @@ def test_autopilot_leaves_share_frozen_attachments_after_reopen(tmp_path, monkey
         return backend(*args, task_mcp=task_mcp, **kwargs)
 
     monkeypatch.setattr(invocation, "invoke", model)
-    run = engine.advance_run(State(state.root), run_id)
+    # The SDK's default stderr may have been captured during import by another test.
+    with (tmp_path / "resource-reader.stderr").open("w") as errors, monkeypatch.context() as reader:
+        reader.setattr(stdio, "stdio_client", partial(stdio.stdio_client, errlog=errors))
+        run = engine.advance_run(State(state.root), run_id)
     assert run["status"] == "completed", run["stop_reason"]
-    owner = _store.run_dir(state, run_id)
-    observed = observer_input.read(State(state.root, read_only=True), "demo-proj", run_id, installed["digest"])
+    exported_handoff = handoff.export_execution_handoff(state, run_id, kind="development-work")
+    relocated = tmp_path / "relocated"
+    shutil.copytree(state.root, relocated)
+    shutil.rmtree(state.root)
+    state = State(relocated, read_only=True)
+    owner, run = _store.load_run_state(state, run_id)
+    for leaf in run["leaves"]:
+        verified = _receipts.verify_leaf(state, run, leaf)
+        assert Path(verified.supplied_input["inventory_root"]) == owner
+    reopened = handoff.inspect_handoff(state, run_id, exported_handoff["handoff_id"])
+    assert reopened["handoff_sha256"] == exported_handoff["handoff_sha256"]
+    observed = observer_input.read(state, "demo-proj", run_id, installed["digest"])
     assert {row["node"] for row in observed["attempts"].values()} == {"root/implementer", "root/reviewer"}
     bodies = {hashlib.sha256(body).hexdigest(): body for body in (reference, metrics)}
     for attempt, row in observed["attempts"].items():
@@ -3240,7 +3255,10 @@ def test_autopilot_leaves_share_frozen_attachments_after_reopen(tmp_path, monkey
         coverage = mcp.verify_reads(scope, native.with_suffix(".mcp-native.jsonl").read_bytes())["attachments"]
         assert {item["sha256"] for item in coverage.values()} == bodies.keys()
         for uri, item in coverage.items():
-            assert item["covered_bytes"] == row["resources"][uri]["size"] == len(bodies[item["sha256"]])
+            body = bodies[item["sha256"]]
+            assert item["covered_bytes"] == row["resources"][uri]["size"] == len(body)
+            if body == metrics:
+                assert view.read(uri, max_bytes=128)["content"].encode() == metrics[:128]
         assert not (native.with_suffix(".input") / "assets").exists()
     assert len(list((owner / "inputs").iterdir())) == 2
     assert not list((owner / "inputs").glob("*/assets"))

@@ -19,11 +19,10 @@
 | 完整静态清单、叶输入与 MCP 作用域 | `composition-manifest.json` / `composition-input.json` / `task-mcp-scope.json` | 固定完整包目录树与已接受预览，包含精确材料与来源；`definitions.workflows` 拥有冻结与核验，`agents.runs` 拥有调用准入，`agents.mcp` 仅投递本次调用的固定资源；导出包不会改变静态 `execution_authorized: false` |
 | 离线任务交接包 | `task-handoff` ZIP、清单与去重 blob；`evidence.handoff` 校验完整原始契约 | 组合交接包包含完整 `contract.original_input` 及其规范 SHA。清单容量遵循经校验的原始契约：组合正式准入允许 4 MiB，直接原生交接包允许 1 MiB；blob、总载荷、成员数与包体上限各自独立。核验仅证明内部字节与声明关系一致，不证明来源认证或执行成功，也不能替代执行/控制/Git 备份 |
 | 评测输入 | `data/schemas/evaluation-manifest.json`，严格整数版本 `1` | `improvement.evaluation.register` 拥有严格整数版本 `1`、安全/唯一用例 ID、三划分、可信文件解析与指纹；禁止顶层与用例中出现多余字段 |
-| 评测器响应 | `data/schemas/evaluation-result.json` 校验计分与无分两种信封 | 计分结果提供有限数值的 `score` 与 `cost`、布尔值 `passed` 与字符串 `feedback`。不可评测结果提供 `outcome: "unevaluable"`、`cost`（有限非负数或 `null`）与字符串 `feedback`。若套件固定了 `execution_identity`，两种响应均会识别该字段，接受分数前先核验并在冻结单位下汇总成本。[评测器协议](../../improvement/skills-and-evaluation.md) |
+| 评测器响应 | `data/schemas/evaluation-result.json` 校验计分与无分两种信封 | 计分结果提供有限数值的 `score` 与 `cost`、布尔值 `passed` 与字符串 `feedback`。不可评测结果提供 `outcome: "unevaluable"`、`cost`（有限非负数或 `null`）与字符串 `feedback`。若套件固定了 `execution_identity`，两种响应均会识别该字段，接受分数前先核验并在冻结单位下汇总成本。[评测器协议](../../improvement/skills-and-evaluation.md#skill-候选评价与采用) |
 | 离线控制平面备份 | `data/schemas/state-backup.json`，严格整数版本 `1` | `operations.backups` 校验数据库、文件、Skill 与来源身份以及同平台原主目录恢复；CLI 状态命令不会先创建或迁移 `State` |
 | 完整项目登记与旧登记导入 | `data/schemas/project-registration.json`；导入规范与旧项目格式复用其属性结构，版本均严格为整数 `1` | `configuration.registrations` 拥有 Git 根目录、角色能力、检查项、修订号以及意图/恢复；`native.registration` 拥有投影路径、原始范围/路径校验与不覆盖发布。每份投影上限 1 MiB；旧来源需为原始运行时可读的 UTF-8 |
 | CLI JSON 文件 / Web 请求体 | CLI 保留 `utf-8-sig`（接受 UTF-8 BOM）；Web 保留原有 Pydantic 传输 DTO | 业务绑定与评测复用同一组函数；传输层错误仍由各自入口解释。Agent 与评测器的 stdout 保持严格 UTF-8 JSON，不自动剥离 BOM |
-| 训练准备恢复意图 | `experiments.preparation` 领域 v1；原始状态目录中的不可变 JSON，总计不超过 16 MiB | 固定项目、主目录、执行安装、登记与修订号、完整请求、原始源码内容/字节 SHA 以及三份精确发布字节序列。预览与已保存意图的规范 SHA 标识同一对象；原始清单绑定仍对原始文件字节做哈希，不引入实验数据库、自动重试或自动批准 |
 | Skill 元数据与资产、记忆、调研与持久化文档 | 沿用各领域既有格式与 `schema_version` | 原模块在统一 SQLite schema 1 基线上拥有目录、修订号、来源与领域状态，并执行显式 schema 版本校验 |
 
 结构错误统一采用 `CONTEXT at /field/0: REASON` 格式；路径使用 JSON Pointer，将 `/` 与 `~` 分别转义为 `~1` 与 `~0`。缺失字段或多余字段的结构错误指向所属容器对象并在原因中列出字段名。业务错误仍返回具体业务原因，而不把 URL 可达性、文件可用性或评分判断伪装为 schema 规则。

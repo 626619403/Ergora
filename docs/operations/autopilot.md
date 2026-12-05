@@ -80,7 +80,7 @@ By default:
 - Independent ready DAG branches can execute in parallel up to `budget.max_concurrency` (bounded by the frozen workflow graph's dependency edges and per-ancestor concurrency limits).
 - Execution mode supports `text-only` (default), `task-mcp`, and `readonly-tools`. Use `readonly-tools` only when each leaf has the whole `workspace` read grant and a backend with native read-only inspection tools.
 - Leaf execution separates **inactivity tolerance** from **hard wall caps**:
-  - `budget.inactivity_timeout_seconds` defaults to `600` seconds and cancels a leaf only when the backend produces no output activity for that window, matching standalone leaf invocation semantics.
+  - The default inactivity timeout is 600 seconds for proposal presets and 1,200 seconds for review presets. Output activity resets this timer.
   - `budget.leaf_timeout_seconds` is an optional explicit hard upper bound per leaf when you want to cap total single-leaf runtime regardless of ongoing output.
   - Both are always bounded by the remaining run-level `budget.wall_seconds` budget.
 - Reviewer leaves default to `review_requirement: required`. Only a required reviewer’s `request-changes` verdict triggers automatic revision. Autopilot carries the feedback into the next round if `budget.max_rounds` allows it.
@@ -182,7 +182,7 @@ All mutating `/api/autopilot/*` requests retain the Web Console's same-origin ch
 
 ## 6. Proposal-to-Execution Handoff and Evidence Return
 
-Export a handoff for an accepted proposal, then prepare and authorize the training or development work through its formal entry point. Use the `HANDOFF_ID` returned by export. After the work finishes, attach its evidence and use the returned packet path as `PACKET_PATH`.
+Export an accepted proposal and give the receiving project its handoff ID. After authorized work finishes, attach its evidence and verify the returned packet path.
 
 ```bash
 ergora workflow autopilot handoff export RUN_ID --kind training-experiment
@@ -201,7 +201,7 @@ The CLI uses the `ergora.autopilot.handoff` APIs below.
    - Accepts only runs in a verified terminal accepted state (`status == "completed"` with a matching accepted `acceptance_report`). Any `awaiting_acceptance`, `aborted`, `stopped`, `running`, or `needs_reconciliation` run is rejected fail-closed.
    - Re-verifies the frozen workflow manifest and every recorded leaf receipt's SHA-256 against its on-disk `result.json` via `agent_runs.inspect_run`, failing closed if any receipt is missing, symlinked, or tampered.
    - Supports two explicit target kinds, both hard-pinned to **`execution_authorized: false`**:
-     - A `training-experiment` handoff binds the run ID, manifest SHA-256, verified predecessor receipts for the active frozen leaves, proposed candidate summary, workload and budget, and a non-authorizing `experiment.json` scaffold (`contract_approved: false`). The run's specialist coverage records any intentionally skipped groups. The operator prepares and authorizes execution with `ergora run experiment ...`. [Prepare an exact training experiment](../training/prepare-experiments.md)
+     - A `training-experiment` handoff binds the accepted run, frozen manifest, verified leaf receipts, proposed workload and budget. Its `experiment.json` scaffold records `contract_approved: false`. Authorize the benchmark Job separately. [Bounded rounds](../training/controllers.md)
      - A `development-work` handoff binds the run ID, verified planning, contract and review receipts, repository-relative `allowed_paths`, acceptance criteria and constraints. Prepare and authorize the draft in the project’s development workflow. Ergora can collect standalone review materials and run registered candidate checks. [Review materials](../review/materials.md) · [Candidate checks](../development/run-and-recover.md#run-registered-fixed-checks-on-an-exported-candidate)
    - Writes an immutable canonical JSON bundle with `handoff_sha256` atomically under `$ERGORA_HOME/autopilot/runs/<run_id>/handoffs/<handoff_id>.json` (and an optional validated `output_dir/handoff.json`). Use `list_handoffs` and `inspect_handoff` to verify stored bundles on read.
 
@@ -216,8 +216,16 @@ The CLI uses the `ergora.autopilot.handoff` APIs below.
 - **Zero secrets in configs and metrics**: Autopilot rejects credential-named keys (such as `api_key`, `token`, `secret`, `password`, `authorization`) anywhere in configs, saved profiles, or attached evidence metrics, rejects YAML anchors/aliases, rejects non-JSON native types and non-finite `NaN`/`Infinity` numbers, and refuses symlinked paths.
 - **Repository-contained inputs**: `inputs.task_file` and `inputs.context_files` must be ordinary repository-relative paths with no `..` traversal or intermediate symlinks, bounded by per-file (`64 KiB`) and combined (`256 KiB`) limits.
 - **No silent privilege escalation**: Agent calls execute within read-only leaf admission (`text-only`, `task-mcp`, or `readonly-tools`). If a workflow reaches a leaf requesting workspace `write`, `shell`, or `network` permissions, Autopilot fails closed with `workspace_handoff_required` and offers the abort action. Obtain workspace authorization in the project’s development workflow. A granted job tool can execute its frozen request. Graphs containing `choose-agent`, `verify-evidence`, or `verify-fixed-check` nodes fail closed at start and should run via `ergora workflow run`.
-- **Explicit execution handoff gate**: Handoff bundles always record `execution_authorized: false` and reject any tampered or forged `execution_authorized: true` record on read. The operator authorizes execution separately through `ergora run experiment` or the project’s development workflow.
+- **Handoff authority**. Exports record `execution_authorized: false`. The receiving project authorizes a benchmark Job or candidate check under its own grant.
 - **Budget and TTL enforcement**: Neither Autopilot nor the Supervisor can exceed frozen `budget.wall_seconds`, `budget.inactivity_timeout_seconds`, `budget.leaf_timeout_seconds`, `budget.max_concurrency`, `budget.max_rounds`, or `budget.checkpoint_ttl_seconds`.
 - **Non-blocking live control and lost-parent recovery**: `stop` and `checkpoint` update run control state without waiting on in-flight leaf processes; `stop` signals active leaves through `stop_requested` (`stopping` → `stopped`) and permanently blocks further `advance`. Before spawning any leaf backend, Autopilot persists the exact `agent_run_id` and `input_digest` (`status: dispatched`); if the driver process exits unexpectedly, a later `advance` inspects only that original attempt and holds `needs_reconciliation` rather than blindly dispatching a duplicate backend process.
 
-For operator-authorized tool jobs, finite experiment selections and metric feedback, see [bounded experiment rounds](../training/controllers.md).
+[Bounded rounds, Job grants and metric feedback](../training/controllers.md)
+
+## Route and recover review leaves
+
+Set `routing.node_overrides` by compiled leaf path. An entry such as `root/review: {backend: codex, model: YOUR_MODEL_ID}` selects that leaf’s backend and model. Use a path from the expanded workflow and a model supported by the selected backend.
+
+For a preset with runtime `review-leaves`, defaults are 3,600 seconds for the run, 1,200 seconds of inactivity and one round. Use `ergora workflow autopilot start CONFIG --review-packet DIR` with the directory containing `packet.json`. This is the output of `ergora run review prepare`, or the `material/` subdirectory from `ergora run review collect`. Autopilot verifies the packet digest and freezes the requirements, evidence and diff within the context limits (64 KiB per file, 256 KiB total). It lists unchanged context paths by name.
+
+After a failed read-only Agent leaf, use `ergora workflow autopilot advance RUN_ID --retry-failed` to retry eligible leaves under the original budget and reuse verified completed siblings. A partial review remains incomplete.

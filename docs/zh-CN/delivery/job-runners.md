@@ -2,6 +2,8 @@
 
 [English](../../delivery/job-runners.md) · 简体中文 · [当前计划](../PLAN.md)
 
+本记录描述下列修订中的实现和检查。当前作业与图执行接口见[模块地图](../architecture/module-map.md)。
+
 本地运行器使用已有的进程监管机制和 GPU 租约守护进程，终态回执记录退出状态。Kubernetes 运行器按批处理作业 UID 操作，并读取每个 Pod 的日志及元数据。
 
 调用方从 `ergora.runtime.jobs.contract` 导入 `JobSpec`，从 `ergora.runtime.jobs.registry` 导入 `get_job_runner`。请保存返回的句柄，后续观察、取消和读取产物都使用该句柄。本地运行器在所选目录按运行和作业标识保留一次提交。Kubernetes 需要容器镜像、可用的 kubectl 上下文以及作业、Pod 和 Pod 日志的访问权限。后台取消时，运行器持续报告清理中，直到观察到原 Pod 消失。

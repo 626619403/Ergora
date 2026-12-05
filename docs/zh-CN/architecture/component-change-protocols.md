@@ -12,7 +12,7 @@
 | 工单平台与原始 PR/MR 关联 | `issues.backends`、`issues.identity`；消费方 `issues.application`、`issues.writebacks`、`development.review.sources` | [Agent 与外部来源](#agent-与外部来源) |
 | 角色、专长、嵌套模板、Skill/MCP/上下文 | `definitions.agents`、`definitions.workflows`、`definitions.bundles`、`agents.mcp` | [定义与完整资源](#定义与完整资源) |
 | 项目配置、持久化格式或数据库迁移 | `configuration.projects`、`configuration.registrations`、`configuration.validation`、`storage.state` 及对应领域消费方 | [配置与持久化格式](#配置与持久化格式) |
-|图与实验的执行、取消及恢复|`graph.kernel`、`experiments.service`、`execution` 与 `runtime.jobs`|[执行与证据](#执行与证据)|
+|图执行、取消与恢复|`graph.kernel`、`agents.workflow_tools`、`execution` 与 `runtime.jobs`|[执行与证据](#执行与证据)|
 | 项目记忆、Skill、评测、调研或复盘 | `improvement` 领域所有者、`definitions.skills` 与 `definitions.workflows` | [改进与可选工具](#改进与可选工具) |
 | CLI、HTTP 或页面交互 | `interfaces.cli`、`interfaces.web`、`data/console`，均调用同一套领域用例 | [交互入口](#交互入口) |
 | 安装、升级、平台脚本或校验门禁 | `scripts`、`tests` 以及显式 CI 分组 | [脚本与检查](#脚本与检查) |
@@ -41,7 +41,7 @@
 
 子实例读取全部祖先 Skill 与上下文，同时权限逐层收紧；追加材料不会赋予任何工具或网络权限。当新增资源需要更高权限时，应在同一配置修订中联合调整所需父节点与子节点并重新预览，而不是绕过父模板。既有编译与资源所有者会校验重复 Skill 名称、路径、附件与容量上限。仓库根目录的 `AGENTS.md` 仅指导源码协作，不会自动转化为模板运行授权、MCP 配置或上下文资源。
 
-新增 preset 需通过[既有的冻结与安装回归测试](../../../tests/test_presets.py)保护旧定义与新发布包的完整性；编译变更需通过[组合测试](../../../tests/test_workflow_definitions.py)验证实际的继承、引用与图消费方。单个叶节点的 `prepare/run-input` 不会自动运行前置节点或收集上游端口。[独立工作流图路径](../definitions/workflows/compose.md)仅准入受支持的只读图；正式执行则遵循原有选定路由与候选要求。普通提案不会自动成为正式候选审批。
+新增 preset 需通过[既有的冻结与安装回归测试](../../../tests/test_presets.py)保护旧定义与新发布包的完整性；编译变更需通过[组合测试](../../../tests/test_workflow_definitions.py)验证实际的继承、引用与图消费方。单个叶节点的 `prepare/run-input` 不会自动运行前置节点或收集上游端口。[独立工作流图路径](../definitions/workflows/compose.md#运行独立工作流图)仅准入受支持的只读图；正式执行则遵循原有选定路由与候选要求。普通提案不会自动成为正式候选审批。
 
 ## 配置与持久化格式
 
@@ -53,15 +53,9 @@ SQLite 仅通过 [State](../../../src/ergora/storage/state.py) 与所属领域�
 
 ## 执行与证据
 
-就绪节点调度见 `graph.kernel`，本地与 Kubernetes 句柄见 `runtime.jobs`，实验操作见 `experiments.service`，登记检查见 `execution.fixed_check_jobs`。恢复时保留原时钟、尝试、操作 ID 和清理证据。
+就绪节点调度见 `graph.kernel`，工具准入见 `agents.workflow_tools`，后端句柄见 `runtime.jobs`。登记检查使用 `execution.fixed_check_jobs` 和 `execution.process_monitor`。
 
-新增外部操作必须保留先记尝试后发送（attempt-before-send）以及原始 ID、完整意图与回执身份。应答丢失即意味着状态未知，必须先经原始运行与历史完成对账；重启、当前配置变更或缺失成功回执都不能成为重发理由。预算变更必须检查跨阶段行为、恢复、子孙进程停止与取消逻辑，而不仅是约束单次模型调用；请从对应 `test_task_*`、`test_budget_*` 或 `test_training_*` 中选取覆盖这些状态转移的既有接缝。托管训练的显式请求与单次启动归属 `experiments.execution`；跨解释器完整记录、血缘证明与离线观测归属 `experiments.execution_records`。必须保留原始锁内的最终准入、原始时钟与唯一 reaper。停止帧发出后不得再派生子进程；缺失所选原生安装也不得阻塞历史记录读取。持久化确认必须同步并重读同一条既有记录链，不能伪造停止证明或重新授予执行权。
-
-训练清单、基线、运行器、比较门禁、质量约束、归档与精确批准仍归原始所有者；[多轮索引](../../../src/ergora/experiments/round_index.py)仅关联原始观测，既不执行优化，也不推进基线或授予批准。流程图、内核设计与测量建议都不等于真实执行。内核评估仍在整体提案路径内，不允许直接改写内核代码。任何新的性能宣称都必须绑定原始基线与候选、固定工作负载与质量基准、运行环境、配对原始数据与测量窗口以及收益不确定性；CPU 契约测试不能验收真实 GPU 行为或训练质量。
-
-当前控制器授权采用 `schema5`，显式选择完整验收执行（strong full-accepted）或有界筛查/剖析/无效果跳过（bounded screen/profile/no-effect-skip）；手动 `schema1` 保持独立，当前搜索与周期输入采用 `schema2`。保持单一的当前工作流与 Worker 接口，保留原有父级许可、先记尝试后发送、不可逆停止、分离的持久确认/排空/执行器清理事实以及唯一 reaper。已保存的旧记录保留纯数据范围，不套用默认值、不重放、不续期时钟。
-
-原始材料、配置与准备所有者负责产出源码/输入一致性 `C` 与精确预览验收 `A`；无论是准备阶段还是完整角色记录，都不会授予 `D1` 全量执行权限。必须保留同所有者的持久 CPU 参考记录、完整上下文/源码/主体检查、严格容量上限、原子无效果跳过以及源码所属的诊断与只读分析上限。缺少必需证据或清理状态未知时会阻断推进；不支持的硬件分配匹配必须显式可见。当前关联规则与适用范围见[训练所有权与恢复契约](execution/training.md)与[有界 CPU 任务契约](../training/controllers.md)。源码、安装包、受控端口、真实服务/模型以及 GPU/业务验收各自独立。
+发送作业前持久化尝试记录和原操作标识。应答丢失后，通过原句柄与产物核对状态。取消或恢复时保留原截止时间，确认后代进程已清理。提出性能结论前应核验确切的候选、基线、负载、配对测量与质量结果。[有界轮次](../training/controllers.md)
 
 本仓库不拥有目标训练框架的优化器、模型、数据集、损失函数或前向计算实现。在目标项目中开发或重构时，应先查明该项目的原生组件构造与训练/检查点调用，再在**实际组件目录**中编写局部协议：可扩展接口与配置、张量/样本/掩码/归一化/状态义务、不可隐式改变的算法或数据语义、调用/资源/恢复要求、最小数值/梯度/并行校验以及既有示例与基类位置。协议应写入目标项目自身的文档与目录；Ergora 模板不会自动生成这些协议，也不会直接修改未授权的业务仓库。
 
@@ -85,4 +79,4 @@ GEPA 文本搜索、调研来源、镜像记忆与原生内核工具分别在 `o
 
 根据变更行为从[既有测试](../../../tests)与 [scripts/ci/run.py](../../../scripts/ci/run.py) 中选择对应的显式分组。仅当新测试文件对应独立接缝时，才将其登记到 [Linux 分组清单](../../../scripts/ci/linux-groups.json)；不要为单一功能增设重复的 CI 作业。仅针对潜在的静默身份错绑、结果丢失、错误重发或恢复/资源/并发故障补充最小回归测试；普通运行即能明显暴露的错误、提示词措辞以及简单镜像实现的断言不应扩张测试矩阵。删除测试前，先确认是否已有真实接缝覆盖其独特风险。
 
-需要确认安装行为时，请构建并安装新的非 editable wheel，核实实际从 `site-packages` 导入后再运行对应的原始测试；源码通过与安装态通过应分别记录。纯文档或机械性改动只需检查相关链接、格式与完整 diff，无需重复运行未受影响的模型、训练或全量回归套件。最后按根目录规则更新计划与交付记录，采用项目自身模板以及[审查指南](../review/invoke-and-aggregate.md)所述的综合集成/合并审查，并保留精确的源码/配置/产物身份与未测范围；只有新候选自身触发并完成的适用 CI 才能认证该候选。
+需要确认安装行为时，请构建并安装新的非 editable wheel，核实实际从 `site-packages` 导入后再运行对应的原始测试；源码通过与安装态通过应分别记录。纯文档或机械性改动只需检查相关链接、格式与完整 diff，无需重复运行未受影响的模型、训练或全量回归套件。最后按根目录规则更新计划与交付记录，采用项目自身模板以及[审查指南](../review/invoke-and-aggregate.md#选择审查范围与粒度)所述的综合集成/合并审查，并保留精确的源码/配置/产物身份与未测范围；只有新候选自身触发并完成的适用 CI 才能认证该候选。

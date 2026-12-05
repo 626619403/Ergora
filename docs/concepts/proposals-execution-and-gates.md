@@ -9,35 +9,27 @@ Ergora divides multi-agent work into three separate authorities: proposing chang
 | Stage | Who acts | Authority ceiling | Output produced |
 |---|---|---|---|
 | 1. Proposal | Read-only specialist Agents | `write: []`, `shell: false`, `formal_execution_authorized: false` | Advisory maps, designs, and review reports (`training-flow-map`) |
-| 2. Execution | Registered trusted runner or six-stage executor | Runs only one explicitly approved manifest within fixed budgets | Candidate branches, paired AB/BA runs, and content-addressed evidence bundles |
-| 3. Gate and adoption | Independent check + human operator | Reviews archived evidence by exact SHA-256 (`evidence_sha256`) | `ELIGIBLE_FOR_HUMAN_REVIEW` receipt, then explicit human adopt or reject |
-
-```mermaid
-flowchart LR
-  Prop["1. Proposal (Read-Only Agents)"] -->|"Explicit contract approval"| Exec["2. Execution (Trusted Runner)"]
-  Exec -->|"Content-addressed bundle"| Gate["3. Independent Gate (perfctl / trusted checks)"]
-  Gate -->|"ELIGIBLE_FOR_HUMAN_REVIEW"| Human["4. Human Decision by exact SHA-256"]
-  Human -->|"Reject / negative result"| Neg["Retained Archive + negative-results.jsonl"]
-```
+| 2. Execution | Operator-authorized Job | Frozen request, tool grant and deadline | Original handle, observations and artifacts |
+| 3. Acceptance | Project owner and independent reviewer | Exact candidate, trusted checks and required review | Recorded decision for that candidate |
 
 ![Ergora separation of duties and trusted gate terminal demo](../assets/demos/gates-and-contracts.svg)
 
 ## Five distinct evidence tiers
 
-Never mix outputs from different evidence tiers. The `demo-opt` journey illustrates all five tiers:
+The `demo-opt` walkthrough reaches the advisory model receipt. The fifth tier requires a separately authorized measurement and a project decision.
 
 1. **Input specification** records the intended workload, resources and acceptance requirements.
-2. **Frozen proposal contract**: Immutable manifest digest (`175e48df...`, `execution_authorized: false`).
+2. **Frozen proposal contract**: Immutable manifest digest (`72e5ba0c...`, `execution_authorized: false`).
 3. **Static admission receipt**: `check-input` checks prompt size and permission ceilings without running a model.
 4. **Advisory model receipt**: `run-input` plus `run graph leaf` returning a checked `training-flow-map` bound to `source_sha256` and `baseline_sha256` with zero repository edits.
-5. **Measured evidence and human adoption**. The archive gate checks paired evidence. Its performance verdict can be eligible for human review. Real adoption requires independent quality checks and approval of the exact evidence digest.
+5. **Measured evidence and adoption**. Inspect paired observations and quality checks from the original Jobs. The project owner decides whether the candidate meets the acceptance criteria.
 
 ## Preserving negative results
 
-Failed runs and rejected optimization candidates stay in retained local archives and `negative-results.jsonl`. Recording why a change failed prevents later rounds and new specialist sessions from repeating dead ends.
+Keep the original Job receipt, candidate identity, failed checks and missing evidence with the run. Later rounds can read those results before spending more budget.
 
 ## Next reading
 
-- [Turn expert proposals into experiment contracts](../training/proposals.md)
-- [Read training evidence and approve exact results](../training/evidence-and-approval.md)
+- [Hand off a specialist proposal](../training/proposals.md)
+- [Measure bounded rounds](../training/controllers.md)
 - [Read original evidence and export the exact candidate](../development/evidence-and-export.md)

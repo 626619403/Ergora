@@ -8,7 +8,7 @@
 
 CLI 可在固定原包的基础上写入完整文件、显式删除文件或新增空目录。先准备新的标准正文与操作目录；未编辑的文件保持原始字节。以下示例在 [`architecture-reviewer 1.0.0` 定义示例](agents.md#创建与修改定义)的基础上添加一个上下文资源。
 
-下列输出文件必须使用 UTF-8 编码。在 Windows PowerShell 5.1 中将 `> 文件.json` 替换为 `| Set-Content -Encoding UTF8 文件.json`；输入编码说明见[Windows 安装指南](../install/windows.md)。
+下列输出文件必须使用 UTF-8 编码。在 Windows PowerShell 5.1 中将 `> 文件.json` 替换为 `| Set-Content -Encoding UTF8 文件.json`；输入编码说明见[Windows 安装指南](../install/windows.md#安装与认证-agent)。
 
 ```bash
 ergora workflow agents show architecture-reviewer 1.0.0 > base-agent.json
@@ -98,6 +98,8 @@ HTTP 入口为 `POST /api/agent-definitions/{id}/{version}/files/read`，请求�
 
 定义库保存在持久 State 下的 `agent-definitions/`：`index.json` 将精确 ID/版本映射到包摘要，`objects/<摘要>/` 保存完整包。目录遵循 `ERGORA_HOME`、`--home` 与平台默认值，见[Linux 安装指南](../install/linux.md)。导入先校验并暂存完整树，再通过现有文件锁串行发布；首个对象与索引作为一个完整库同时可见，增量对象先落盘再原子更新索引。中断的导入可安全重试。已发布库缺失索引或已登记对象缺失/被改时拒绝自动覆盖，不会将损坏内容当作可修复缓存。
 
-现有的[升级与持久数据备份恢复](../install/upgrades.md)命令会完整保存整个定义库。备份校验会重新核对索引引用、定义身份和每份资源摘要。恢复仍要求原平台、原 State 路径及已停止所有写入者。备份保留资源身份，但既不认证定义包作者，也不证明材料可信。
+现有的[升级与持久数据备份恢复](../install/upgrades.md#升级与持久数据)命令会完整保存整个定义库。备份校验会重新核对索引引用、定义身份和每份资源摘要。恢复仍要求原平台、原 State 路径及已停止所有写入者。备份保留资源身份，但既不认证定义包作者，也不证明材料可信。
 
 继续阅读：[创建与修订专长 Agent 定义](agents.md) · [修订与分享精确工作流版本](workflows/revisions.md)。
+
+开发与重构可使用共享 Skill `ergora-dev-refactor`。它要求实施者追踪实际调用者，评估删除或复用现有实现，从真实入口完成变更，并保留与候选绑定的验证回执。[Skill 原文](../../../src/ergora/data/presets/skills/ergora-dev-refactor/SKILL.md)

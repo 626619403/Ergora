@@ -1,4 +1,4 @@
-# 有界实验轮次
+# 限制自动驾驶轮次与基准作业
 
 [English](../../training/controllers.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
 
@@ -19,7 +19,3 @@ budget:
 工具节点声明 `job.local` 或 `job.k8s`，将 `request` 端口绑定到操作人提供的根输入，并在所属工作流授予命令执行权限。自动驾驶从 `inputs.extra` 获取根输入。本地作业请求包含参数数组 `command` 与时限 `timeout_seconds`。集群作业还需提供镜像、命名空间与上下文。通过 `ergora workflow autopilot start CONFIG --allow-tool job.local` 显式授权。运行记录可核对原操作标识与结果。
 
 工具授权冻结作业图的墙钟截止时间。检查点等待计入该时限。协调进程中断后，通过原运行的推进或停止操作核对作业句柄。集群作业删除后，状态会保持为停止中，直至原有容器组退出。
-
-对于已注册的有限实验选集，调用 `experiments.consent.create` 冻结测量计划，再通过 `authorize_controller` 确认预算与执行许可。使用 `ergora run experiment worker INSTALLATION` 处理原 Temporal 队列。在工作流根输入绑定 `selection_id` 和 `authorization_sha256`，并显式授权 `experiment.selection`。工作进程核对原始测量记录后才推进。筛选与合规跳过分别保留判定和计数，原工作流标识、尝试、运行、截止时间及清理责任均与选集绑定。
-
-[原有限控制器协议](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/zh-CN/training/controllers.md) · [实验证据](evidence-and-approval.md)

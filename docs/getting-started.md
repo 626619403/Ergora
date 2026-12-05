@@ -44,7 +44,6 @@ mkdir -p "$WORK_DIR/demo-repo"
 cat > "$WORK_DIR/demo-repo/train.py" <<'EOF'
 """Synthetic training loop placeholder."""
 
-
 def run_step(batch_size: int = 8) -> float:
     return 1.0 / max(batch_size, 1)
 EOF
@@ -159,7 +158,7 @@ ergora run graph leaf demo-opt "$RUN_ID" > "$WORK_DIR/original-run.json"
 
 Open the original run. Check that `run.status` is `succeeded`, `input.available` and `result.available` are true, and `prompt.input_compared` is true. In `result.document.artifacts.response`, compare the `training-flow-map` result's `source_sha256` and `baseline_sha256` with the task input, then read the map and its evidence gaps. If the call fails and returns a run ID, inspect that original run.
 
-For the next step, use the [experiment guide](training/overview.md) or [review a candidate](development/run-and-recover.md).
+Use the saved map to [prepare a specialist proposal](training/proposals.md) or [review a candidate](development/run-and-recover.md).
 
 ## 3. Core Capabilities: Task Input, Roles, Status, and Evidence
 
@@ -169,11 +168,11 @@ The first leaf demonstrates task inputs, read-only grants, frozen manifests and 
 
 `$WORK_DIR/task.json` holds the source body, commit SHA and baseline hashes. `$WORK_DIR/grant.json` sets workspace and definition read permissions and caps depth, instances, concurrency and material bytes. In `text-only` mode, the frozen material enters the prompt and the project file, shell and network tools are disabled. The backend still contacts its model provider, and the host process retains its operating system permissions.
 
-Read [Prepare an exact training experiment](training/prepare-experiments.md) and [Inherited resources, permissions and static budgets](definitions/workflows/permissions.md) before preparing the native training contracts for real hardware.
+Check the expanded permissions before dispatch. [Inherited resources, permissions and static budgets](definitions/workflows/permissions.md)
 
 ### 3.2 Execution roles and authority boundaries
 
-`ergora-training-flow-analyst@1.1.2` fills the performance-analyst role for the flow-map leaf. For broader analysis, `training-optimization-specialists` supplies a runtime probe, four parallel domains, synthesis and independent measurement review. See [optimization specialists and proposals](training/specialists.md). Actual training runs through its registered runner and exact evidence approval.
+The flow-map leaf analyzes the supplied source. For a runtime probe, four parallel domain specialists, synthesis and independent measurement review, use [optimization specialists](training/specialists.md).
 
 ### 3.3 Status states and verifiable evidence receipts
 
@@ -188,8 +187,6 @@ preview_sha256
 ```
 
 If the run succeeds, read the original result and compare its source and baseline hashes with the prepared task.
-
-Read [Read training evidence and approve exact results](training/evidence-and-approval.md) for real multi-round archives and approval commands.
 
 ## 4. Key Features That Protect Real Runs
 
@@ -221,10 +218,8 @@ The console uses first-party assets with no Node build and no external CDN. Open
 Ergora keeps three decisions separate so an agent message never grants approval.
 
 1. **Proposal**: `ergora-training-specialist-proposal@1.0.4` recommends changes under readonly permissions (`training-flow-map`, plans, and reviews).
-2. **Execution**: A registered trusted runner executes one approved experiment manifest.
-3. **Promotion**: An operator inspects the archived evidence bundle and adopts or rejects the exact `evidence_sha256`.
-
-Failed trials stay in `negative-results.jsonl` and retained archives so later rounds do not repeat rejected changes.
+2. **Execution** requires an explicit grant for the selected Job request.
+3. **Adoption** requires the project owner to review the measured results and correctness checks for the exact candidate.
 
 ## 5. System Structure: Composition, Training, and Recovery
 
@@ -238,25 +233,16 @@ The `demo-opt` workflow shows how Ergora organizes static definitions, execution
 
 Read [Compose and freeze a workflow](definitions/workflows/compose.md) and [Workflow data and execution contracts](definitions/workflows/contracts.md) for custom graphs.
 
-### 5.2 Experiment submission and bounded rounds
+### 5.2 Measure a proposal in bounded rounds
 
-To move `demo-opt` from an advisory `training-flow-map` to real hardware, follow four explicit stages.
-
-1. Preview and initialize a versioned baseline (`baseline.json` -> `baseline_sha256`).
-2. Preview and register a trusted runner (`runner-template.example.json` -> `runner_sha256`).
-3. Prepare an exact experiment manifest against those digests.
-4. Submit the prepared experiment (`ergora run experiment start`), then run explicit managed execution (`ergora run experiment execute`) or authorize a finite controller with fixed budget bounds and stop observation.
-
-Read the [paired measurement guide](training/overview.md) before comparing the baseline and candidate. Actual adoption binds the exact evidence digest.
-
-Follow the [experiment execution guide](training/execution.md) for confirmation and [bounded rounds](training/controllers.md) for finite selection.
+Select a benchmark command, candidate and baseline for the same workload. Set the round limit and deadline, grant the tool and inspect the original Job receipts before comparing paired samples. [Bounded rounds](training/controllers.md) · [Benchmark Jobs](operations/autopilot.md)
 
 ### 5.3 Original-identity recovery and offline backup
 
-Real runs can fail, time out, or lose network connectivity. `$ERGORA_HOME` stores control metadata, definitions, run slots (`runs/`), and recorded original task, run, intent, and experiment IDs. External execution `STATE` stores execution ledgers, workspaces, and the Temporal database.
+The control home retains definitions, original run IDs and receipts. Back up external execution state and the business repository alongside it.
 
 - **Interrupted operations**: Recover with the original recorded ID or `intent_sha256` instead of creating a duplicate run.
-- **Unsuccessful runs and experiments**: Inspect saved leaf runs with `ergora run graph leaf` and inspect unsuccessful training archives through the readonly archive reader before you change code or budget.
+- **Failed leaves** retain their input and available results. Read the original run with `ergora run graph leaf PROJECT RUN_ID`.
 - **Offline backups**: Stop writers first. Run `ergora ops state backup "$BACKUP/control" --offline` and `ergora ops state verify-backup "$BACKUP/control"` to back up `$ERGORA_HOME`. For full task recovery, also archive external execution `STATE`, the Temporal database, and business Git repositories from the same offline window.
 
 ```mermaid
@@ -273,7 +259,7 @@ flowchart LR
 
   State -->|"Explicit confirmation + digest"| Run
   Repo -->|"Pinned commit + workload"| Run
-  Run -->|"Evidence bundle + retained archive"| Audit["Read-Only Gate + Archive Reader"]
+  Run -->|"Job handle and observations"| Audit["Check paired samples and correctness"]
   Audit -->|"Original ID reconciliation / backup"| State
 ```
 
@@ -288,7 +274,7 @@ Choose the next guide based on your target workflow.
 | Install offline wheels or run on native Windows | [Linux/WSL2 install](install/linux.md) · [Windows install](install/windows.md) |
 | Authenticate Codex, Claude Code, or DeepSeek Harness backends | [Configure and authenticate Agents](agents/configuration.md) · [Single-leaf calls](definitions/workflows/leaf-calls.md) |
 | Register a real repository with trusted checks | [Register a project](projects/registration.md) |
-| Prepare or execute a registered experiment | [Training overview](training/overview.md) · [Prepare experiments](training/prepare-experiments.md) |
+| Measure a specialist proposal | [Specialist selection](training/specialists.md) · [Bounded rounds](training/controllers.md) |
 | Collect PR/MR review evidence or run retrospectives | [Review materials](review/materials.md) · [Improvement workflow](improvement/workflow.md) |
 
 <details>

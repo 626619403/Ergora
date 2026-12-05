@@ -1,7 +1,6 @@
 """Bind a local native continuation to its original Campaign readback and STOP fence."""
 
 import hashlib
-import math
 import os
 import signal
 import sys
@@ -10,7 +9,6 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from ergora.evidence import agent_sources
-from ergora.experiments import registered_process as training_native
 from ergora.graph.acceptance_projection import require_claim_receipt
 from ergora.graph.frozen_plan import check_receipt
 from ergora.graph.receipt_fields import (
@@ -21,10 +19,8 @@ from ergora.graph.receipt_fields import (
     acceptance_contracts_by_id,
     assignment_task,
     recipient_task,
-    reobservation_task,
     require_check_project,
     sha256,
-    training_assignment_task,
     training_readback_task,
 )
 from ergora.graph.receipts import CampaignFiles
@@ -39,11 +35,9 @@ from ergora.graph.wake_evidence import (
     receipt_recovery_activity,
     receipt_recovery_id,
     receipt_recovery_proof,
-    reobservation_id,
-    require_training_assignment_wait,
     wake_intent,
 )
-from ergora.runtime import action_observations, budget_clock, processes
+from ergora.runtime import budget_clock, processes
 from ergora.storage.assets import canonical_sha256 as identity
 from ergora.storage.state import State, file_lock
 
@@ -59,41 +53,41 @@ class RecipientBlocked(ValueError):
     """The original Campaign has a verified veto before native admission."""
 
 
+def require_supported_recipient(opening):
+    if training_readback_task(recipient_task(opening)) or 'training_wait' in opening:
+        raise RecipientBlocked('Training recipient execution is unavailable')
+
+
 def require_payload_support():
     if sys.platform != 'linux' or os.execve not in os.supports_fd:
         raise ValueError('Campaign recipient requires Linux executable descriptor and read lease support')
 
 
-def verified_source(files, opening, start, run_id, task, *, reobservation=False):
-    training = training_readback_task(task)
-    waiting = None if training else files.load_check(opening, start, run_id, task, waiting=True)
-    if waiting is None and not training:
+def verified_source(files, opening, start, run_id, task):
+    waiting = files.load_check(opening, start, run_id, task, waiting=True)
+    if waiting is None:
         raise ValueError('Campaign recipient is missing its original waiting attempt')
-    grant = readback_grant(opening, run_id, task, check_receipt(waiting) if waiting else None)
-    activity = reobservation_id(grant) if reobservation else readback_id(grant)
-    prefix = 'reobservation' if reobservation else 'readback'
-    readback = files._read(f'{prefix}-result')
-    cleanup = files._read(f'{prefix}-cleanup')
-    attempt = files._read(f'{prefix}-attempt')
+    grant = readback_grant(opening, run_id, task, check_receipt(waiting))
+    activity = readback_id(grant)
+    readback = files._read('readback-result')
+    cleanup = files._read('readback-cleanup')
+    attempt = files._read('readback-attempt')
     if (readback is None or cleanup is None or attempt is None or attempt.get('grant') != grant
             or attempt.get('activity_id') != activity or cleanup.get('activity_id') != activity
             or readback.get('reader_cleanup_sha256') != identity(cleanup)
             or cleanup.get('receipt', {}).get('model_waited') is not True
             or cleanup['receipt'].get('remaining_children') != []):
         raise ValueError('Campaign recipient requires its exact original reader result and cleanup')
-    if training or receipt_recovery_activity(task) == FIXED_CHECK_RECOVERY_ACTIVITY:
-        guard = files._read(f'{prefix}-guard')
+    if receipt_recovery_activity(task) == FIXED_CHECK_RECOVERY_ACTIVITY:
+        guard = files._read('readback-guard')
         if (guard is None or guard.get('activity_id') != activity or guard.get('worker') != attempt.get('worker')
                 or not isinstance(guard.get('guard'), dict) or cleanup['receipt'].get('owner') != guard['guard']):
             raise ValueError('Campaign recipient requires cleanup by the original readback guard')
     evidence, job = readback_result(opening, task, activity, readback)
     if job is None:
         raise ValueError('Campaign recipient requires a verified original readback result')
-    notice = attempt.get('owner_notice')
-    if notice is not None:
-        files.require_screen_owner_notice(opening, run_id, task, notice)
-        if job['reap_record_sha256'] != notice['reap_record_sha256']:
-            raise ValueError('Campaign recipient screen decision differs from its notified original reap')
+    if 'owner_notice' in attempt:
+        raise ValueError('A fixed-check readback cannot use a screen notice')
     if job['status'] != 'succeeded':
         raise ValueError('Campaign recipient requires a passing original fixed check')
     return {'status': 'available', 'activity_id': activity,
@@ -127,43 +121,6 @@ def verified_receipt_recovery(files, opening, start, run_id, task):
     return {**source, **receipt_recovery_proof(grant, reply)}, reply, guard, finished['model']
 
 
-def verified_interrupted_read(files, grant):
-    """Bind one original unsuccessful read and its completed child reap."""
-    names = ('readback-attempt', 'readback-guard', 'readback-cleanup')
-    documents = {name: files._read(name) for name in names}
-    attempt, guard, cleanup = documents.values()
-    activity = readback_id(grant)
-    if (attempt is None or guard is None or cleanup is None or files._read('readback-result') is not None
-            or attempt.keys() != {'grant', 'activity_id', 'worker'} or attempt['grant'] != grant
-            or any(row.get('activity_id') != activity for row in documents.values())
-            or guard.get('worker') != attempt['worker'] or not isinstance(guard.get('guard'), dict)):
-        raise ValueError('Campaign re-observation requires its original unpublished read and guard')
-    receipt = cleanup.get('receipt')
-    clocks = (cleanup.get('reaped_at_monotonic'), guard.get('work_cutoff_monotonic'), guard.get('deadline_monotonic'))
-    if (not isinstance(receipt, dict) or receipt.get('kind') != 'supervised-process-cleanup'
-            or receipt.get('schema_version') != 1 or receipt.get('owner') != guard['guard']
-            or receipt.get('model_waited') is not True or receipt.get('remaining_children') != []
-            or receipt.get('returncode') != -signal.SIGKILL or not isinstance(receipt.get('model'), dict)
-            or not all(type(clock) in (int, float) and math.isfinite(clock) for clock in clocks)
-            or not 0 <= clocks[0] < clocks[1] < clocks[2]
-            or any(files._read(name) != value for name, value in documents.items())):
-        raise ValueError('Campaign re-observation requires its original interrupted reader and confirmed reap')
-    return identity(documents), guard, receipt['model']
-
-
-def verified_reobservation_source(files, opening, start, run_id, task):
-    if not reobservation_task(task):
-        raise ValueError('Campaign re-observation was not selected')
-    grant = readback_grant(opening, run_id, task, None)
-    interruption, _, _ = verified_interrupted_read(files, grant)
-    attempt = files._read('reobservation-attempt')
-    if attempt is None or attempt.get('interruption_sha256') != interruption:
-        raise ValueError('Campaign re-observation differs from the original interrupted read')
-    source = verified_source(files, opening, start, run_id, task, reobservation=True)
-    return {**source, 'activity_id': readback_id(grant), 'reobservation_activity_id': source['activity_id'],
-            'reobservation_interruption_sha256': interruption}
-
-
 def assignment_wait(files, opening, start, run_id):
     task = recipient_task(opening)
     waiting = files.load_check(opening, start, run_id, task, waiting=True)
@@ -176,8 +133,7 @@ def verify_wake_intent(files, opening, start, run_id, task, intent):
     if task is None:
         raise ValueError('Campaign recipient attempt lacks its declared task')
     if task == assignment_task(opening):
-        waiting = None if training_assignment_task(opening) is not None else check_receipt(
-            assignment_wait(files, opening, start, run_id))
+        waiting = check_receipt(assignment_wait(files, opening, start, run_id))
         expected = assignment_intent(opening, run_id, waiting)
         if intent != expected:
             raise ValueError('Independent task Activity differs from its original waiting receipt')
@@ -190,8 +146,6 @@ def verify_wake_intent(files, opening, start, run_id, task, intent):
         source = check_wake_source(task, check_receipt(waiting[0]) if waiting else None, check_receipt(terminal))
     elif 'recovery_activity_id' in claimed:
         source, _, _, _ = verified_receipt_recovery(files, opening, start, run_id, task)
-    elif 'reobservation_activity_id' in claimed:
-        source = verified_reobservation_source(files, opening, start, run_id, task)
     else:
         source = verified_source(files, opening, start, run_id, task)
     expected = wake_intent(opening, run_id, task, source)
@@ -255,6 +209,7 @@ def save_assignment_rejection(files, update_id, row):
 class RecipientGate:
     def __init__(self, files, opening, start, result, attempt, *, sealing=False):
         self.files, self.opening, self.start, self.result, self.attempt = files, opening, start, result, attempt
+        require_supported_recipient(opening)
         task = recipient_task(opening)
         if (task is None or start is None or not isinstance(attempt, dict)
                 or attempt.keys() - {'slot_release', 'claim_receipt', 'acceptance_sha256', 'native_clock'}
@@ -365,58 +320,18 @@ class RecipientGate:
             raise RecipientBlocked('native_turn_expired')
 
     @contextmanager
-    def admission(self, *, native_clock=None, native_timeout=None, wait=True):
+    def admission(self, *, native_clock=None, native_timeout=None):
         with ExitStack() as stack:
             while True:
                 self.require_open(native_clock=native_clock, native_timeout=native_timeout)
                 try:
                     stack.enter_context(file_lock(self.files.lock, blocking=False))
                 except BlockingIOError:
-                    if not wait:
-                        raise
                     time.sleep(min(.025, max(0.0, self.remaining())))
                 else:
                     break
             self.require_open(native_clock=native_clock, native_timeout=native_timeout)
             yield
-
-    def _observe_training_wait(self, state, task, *, native_clock, native_timeout):
-        self.require_open(native_clock=native_clock, native_timeout=native_timeout)
-
-        def native_remaining():
-            return budget_clock.remaining(native_clock, native_timeout) if native_clock is not None else math.inf
-
-        try:
-            selected = require_check_project(state, self.opening)
-            training_native.register_action_observers()
-            action = action_observations.TrainingPendingExecution(**task['source']['locator'])
-            receipt = action_observations.observe(action, selected, state.root,
-                deadline=time.monotonic() + min(self.remaining(), native_remaining()),
-                stop_requested=lambda: self.blocker() is not None or native_remaining() <= 0,
-                supervised_cleanup=lambda _: None)
-            return require_training_assignment_wait(self.opening, receipt)
-        except (OSError, ValueError):
-            return None
-
-    @contextmanager
-    def training_pending_admission(self, state, *, native_clock=None, native_timeout=None):
-        """Observe the original training owner before a typed A2 effect and fence its commit."""
-        task = training_assignment_task(self.opening) if 'training_wait' in self.opening and self.independent else None
-        if task is None:
-            with self.admission(native_clock=native_clock, native_timeout=native_timeout):
-                yield True
-            return
-        while True:
-            receipt = self._observe_training_wait(state, task, native_clock=native_clock, native_timeout=native_timeout)
-            with ExitStack() as held:
-                try:
-                    held.enter_context(self.admission(native_clock=native_clock, native_timeout=native_timeout, wait=False))
-                except BlockingIOError:
-                    # Wait for the STOP lock without taking an owner sample under it.
-                    with self.admission(native_clock=native_clock, native_timeout=native_timeout):
-                        continue
-                yield receipt == self.opening['training_wait'] and self.files._read('readback-result') is None
-                return
 
     def submission(self):
         selected = self.declaration
@@ -532,7 +447,7 @@ def _exec(home, project, ident, lock_fd, argv):
     with gate.leased_payload(request['clock'], request['timeout']) as payload:
         if fcntl.fcntl(payload, _GET_LEASE) != fcntl.F_RDLCK:
             raise ValueError('Campaign recipient executable lease was broken before launch')
-        with gate.training_pending_admission(state, **native_budget) as training_pending:
+        with gate.admission(**native_budget):
             # Both the local Campaign STOP and a direct native STOP use this lock.
             if assignment_task(gate.opening) is not None:
                 gate.require_authority(state)
@@ -543,8 +458,6 @@ def _exec(home, project, ident, lock_fd, argv):
                     or fcntl.fcntl(payload, _GET_LEASE) != fcntl.F_RDLCK):
                 raise ValueError('Campaign recipient executable path or lease changed before launch')
             gate.require_open(**native_budget)
-            if not training_pending:
-                raise RecipientBlocked(TRAINING_PENDING_UNAVAILABLE)
             os.execve(payload, [gate.binding['payload_executable'], *argv[1:]], os.environ)
 
 

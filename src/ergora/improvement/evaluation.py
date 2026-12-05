@@ -456,7 +456,22 @@ def _output_matches(outputs: dict, expected: dict) -> list[bool]:
             for key, value in expected.items()]
 
 
-def workflow_replay(manifest: Path, spec: dict, scratch: Path, replay, budget, limits: dict) -> dict:
+def _frozen_tool_results(tools: dict, bindings: dict, attempts: dict) -> dict:
+    results = {}
+    for path, attempt in bindings.items():
+        original = attempts.get(attempt)
+        if (not original or original["node"] != path or tools[path]["capability"] not in {"job.local", "job.k8s"}
+                or original["receipt"].get("capability") != tools[path]["capability"]
+                or original["output_sha256"] != agent_sources.sha(original["result"])):
+            raise ValueError(f"Replay receipt differs from the original tool at {path}")
+        result = parse_json(original["result"]["artifacts"]["response"], "Frozen tool output", finite=True)
+        results[path] = {"attempt": attempt, "request_sha256": original["resources"]["request_sha256"],
+                         "result": result}
+    return results
+
+
+def workflow_replay(manifest: Path, spec: dict, scratch: Path, replay, budget, limits: dict,
+                    *, tool_attempts: dict | None = None) -> dict:
     """Measure final graph outputs; a model reply can neither score itself nor approve adoption."""
     from ergora.definitions import workflows
 
@@ -468,8 +483,12 @@ def workflow_replay(manifest: Path, spec: dict, scratch: Path, replay, budget, l
     producers = {path for path, n in leaves.items() if n["role"] != "reviewer"}
     if {leaves[p]["ref"]["digest"] for p in producers} & {leaves[p]["ref"]["digest"] for p in reviews}:
         raise ValueError("A producer cannot supply its own required approval")
-    if not reviews or not producers or any(n["kind"] not in {"workflow", "agent", "join"} for n in nodes):
+    tools = {n["path"]: n for n in nodes if n["kind"] == "tool"}
+    if not reviews or not producers or any(n["kind"] not in {"workflow", "agent", "join", "tool"} for n in nodes):
         raise ValueError("Full replay needs producing agents and an independent required reviewer")
+    bindings = [case.get("tool_receipts", {}) for case in spec["cases"]]
+    if any(not isinstance(b, dict) or b.keys() != tools.keys() for b in bindings):
+        raise ValueError("Every case requires a pinned replay receipt for every tool")
     rows: list[dict] = []
     failure = None
     for index, case in enumerate(spec["cases"]):
@@ -478,12 +497,17 @@ def workflow_replay(manifest: Path, spec: dict, scratch: Path, replay, budget, l
             before = budget.tokens
             case_dir = scratch / str(index)
             started = time.monotonic()
-            observation = replay(checked, case["input"], case_dir, budget, limits)
+            fixtures = _frozen_tool_results(tools, bindings[index], tool_attempts or {})
+            expected_tools = {path: {"attempt": fixture["attempt"], "result_sha256": agent_sources.sha(fixture["result"])}
+                              for path, fixture in fixtures.items()}
+            observation = replay(checked, case["input"], case_dir, budget, {**limits, "tool_results": fixtures})
             latency = time.monotonic() - started
             budget.remaining()
             attempts = observation["leaves"]
             if observation["status"] != "completed" or attempts.keys() != leaves.keys():
                 raise ValueError("Incomplete graph execution")
+            if observation.get("tools", {}) != expected_tools:
+                raise ValueError("Incomplete frozen tool replay")
             write_immutable_record(case_dir / "observed.json", observation)
             outputs = observation["outputs"]
             reason = None
@@ -499,7 +523,7 @@ def workflow_replay(manifest: Path, spec: dict, scratch: Path, replay, budget, l
                 raise ValueError("Incomplete graph cost, prompt or timing records")
             quality = _output_matches(outputs, case["quality"])
             rows.append(dict(id=case["id"], split=case["split"], score=sum(quality)/len(quality), latency=latency,
-                             cost=sum(costs), prompt_bytes=sum(sizes), nodes=len(sizes), reason=reason,
+                             cost=sum(costs), prompt_bytes=sum(sizes), nodes=len(sizes) + len(tools), reason=reason,
                              observation=manifest_sha256(observation)))
             if reason and not failure:
                 failure = f"Case {case['id']}: {reason}"

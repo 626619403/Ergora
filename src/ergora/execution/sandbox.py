@@ -144,7 +144,7 @@ class Sandbox:
         def launch():
             with (folder / 'runner.log').open('ab') as log:
                 return subprocess.Popen(
-                    [str(PYTHON), '-m', 'ergora.experiments.process_monitor', str(folder)],
+                    [str(PYTHON), '-m', 'ergora.execution.process_monitor', str(folder)],
                     env=self.env,
                     stdin=subprocess.DEVNULL,
                     stdout=log,

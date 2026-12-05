@@ -113,7 +113,7 @@ Autopilot 的 `start`、`advance`、`status` 与 `decide` 默认输出 JSON。�
 
 详见 [新手入门指南](../getting-started.md) 与 [单叶调用与回查](../definitions/workflows/leaf-calls.md)。
 
-## 6. 图、作业与登记实验
+## 6. 图、作业与固定检查
 
 使用 `ergora workflow run` 或 `ergora workflow autopilot start` 分派图，两者共用有界执行内核。作业节点通过工作流请求选择获准的 `local` 或 `k8s` 运行器。查看 `ergora run graph receipts --help` 了解原始回执。Autopilot 状态提供资源测量。[回执字段](contracts.md)
 
@@ -121,11 +121,10 @@ Autopilot 的 `start`、`advance`、`status` 与 `decide` 默认输出 JSON。�
 |---|---|---|
 | `ergora run candidate-check` | `authorize`, `status`, `stop`, `worker` | 授权已导出候选的固定检查、读取原始回执或停止原始作业。 |
 | `ergora run agent` | `run`、`sessions`、`session`、`continuation-receipt`、`continue`、`stop`、`runs`、`output` | 按项目绑定调用后端（`--prompt FILE`），查看 Agent 运行与会话 |
-| `ergora run experiment` | `baseline-preview`、`init-baseline`、`runner-preview`、`register-runner`、`prepare`、`start`、`execute`、`cancel`、`stop-status` | 管理版本化基线、可信运行器、配对实验与有限控制器 |
 | `ergora tools native forgekernel --help` | `plan`、`prepare`、`list`、`run`、`status` | 运行有界本地内核优化活动（`ForgeKernel`） |
 | `ergora ops gpu-pool` | `inspect`、`request`、`cancel`、`release`、`reconcile`、`close` | 管理带子进程收割保护的显式本地 GPU 租约 |
 
-参阅[实验指南](../training/overview.md)、[登记候选检查](../development/run-and-recover.md)及[图决策](../improvement/campaigns.md)。
+[登记候选检查](../development/run-and-recover.md) · [图决策](../improvement/campaigns.md)
 
 ## 7. 审查、交接、记忆、Skill 与研究
 

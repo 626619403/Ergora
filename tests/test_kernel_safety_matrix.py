@@ -13,7 +13,7 @@ import pytest
 from fixtures.review_support import make_restricted_composition_prepared
 from fixtures.workflow_support import EXAMPLES, child, definition, grant, imported, leaf, ref
 
-from ergora.agents import graphs, runs
+from ergora.agents import graphs, runs, workflow_tools
 from ergora.autopilot import _events, engine, handoff
 from ergora.configuration import projects
 from ergora.definitions import agents, workflows
@@ -202,12 +202,22 @@ def test_tool_route_blocks_unapproved_and_agent_origin_calls(base: tuple[State, 
     composition = workflows.preview(state.root, "tool-review", "1.0.0", grant())
     project = {"id": "demo", "revision": 1}
     with pytest.raises(RouteBlocked, match="Confirm tool execution with --allow-tool") as unapproved:
-        graphs.admit_tools(state, project, composition, {"task": "Review."}, set())
+        workflow_tools.admit_tools(state, project, composition, {"task": "Review."}, set())
     assert unapproved.value.instance == "root/tool"
     assert unapproved.value.reason.endswith(f"--allow-tool {capability}")
     with pytest.raises(RouteBlocked, match="Tool request must come from a selected root input") as agent_origin:
-        graphs.admit_tools(state, project, composition, {"task": "Review."}, {capability})
+        workflow_tools.admit_tools(state, project, composition, {"task": "Review."}, {capability})
     assert agent_origin.value.instance == "root/tool"
+
+
+def test_saved_experiment_selection_has_no_tool_owner():
+    node = {"path": "root/select", "kind": "tool", "capability": "experiment.selection"}
+    with pytest.raises(RouteBlocked, match="Unknown workflow tool capability") as blocked:
+        workflow_tools.admit_tools(None, {}, {"instances": [node]}, {}, {"experiment.selection"})
+    assert blocked.value.instance == node["path"]
+    receipt = {"status": "incomplete", "tool_bindings": {"root/select": {"capability": "experiment.selection"}}}
+    with pytest.raises(ValueError, match="Unknown workflow tool capability"):
+        graphs._tool_observations(None, "demo", receipt, [node])
 
 
 def _install_workflow(base: tuple[State, dict, Path], nodes: list[dict]) -> None:

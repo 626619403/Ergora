@@ -5,8 +5,9 @@ from copy import deepcopy
 
 from ergora.agents import job_tool
 from ergora.configuration import catalog
+from ergora.definitions.graph_contracts import RouteBlocked
 from ergora.development.review import hotspot_tool
-from ergora.experiments import selection_tool
+from ergora.evidence import agent_sources
 from ergora.graph.kernel import WorkflowTool
 from ergora.improvement import kernel
 
@@ -27,7 +28,6 @@ def _build_tool_registry(tools: Iterable[WorkflowTool]) -> dict[str, WorkflowToo
 
 _TOOLS = _build_tool_registry(
     (
-        selection_tool.TOOL,
         job_tool.registration("local"),
         job_tool.registration("k8s"),
         WorkflowTool("forgekernel", catalog.COMPONENTS["forgekernel"]["workflow_nodes"][0],
@@ -54,3 +54,47 @@ def catalog_nodes() -> dict[str, list[dict]]:
     for tool in _TOOLS.values():
         nodes.setdefault(tool.provider, []).append(deepcopy(tool.node))
     return nodes
+
+
+def root_input_port(node, nodes, port):
+    binding, parent = node['inputs'][port], node['parent']
+    while 'input' in binding:
+        if parent == 'root':
+            return binding['input']
+        scope = nodes[parent]
+        binding = scope['inputs'][binding['input']]
+        parent = scope['parent']
+    return None
+
+
+def admit_tools(state, project, composition, inputs, allowed_tools):
+    """Bind each capability to its operator-selected source before dispatch."""
+    nodes = {item['path']: item for item in composition['instances']}
+    bindings, selections = {}, set()
+    for path, node in nodes.items():
+        if node['kind'] != 'tool':
+            continue
+        capability = node['capability']
+        try:
+            tool = resolve(capability)
+        except ValueError as error:
+            raise RouteBlocked(path, str(error)) from error
+        if tool.requires_shell and node["permissions"].get("shell") is not True:
+            raise RouteBlocked(path, "A command Job requires the frozen shell permission")
+        if capability not in allowed_tools:
+            raise RouteBlocked(path, f'Confirm tool execution with --allow-tool {capability}')
+        port = root_input_port(node, nodes, 'request')
+        if port is None:
+            raise RouteBlocked(path, 'Tool request must come from a selected root input')
+        if port not in inputs:
+            raise RouteBlocked(path, f"Missing tool request at root input {port}")
+        try:
+            intent = tool.prepare(state, project['id'], project['revision'], inputs[port])
+        except (OSError, ValueError) as error:
+            raise RouteBlocked(path, str(error)) from error
+        identity = (capability, agent_sources.sha(intent))
+        if identity in selections:
+            raise RouteBlocked(path, 'An original tool selection can supply only one instance per workflow')
+        selections.add(identity)
+        bindings[path] = {'capability': capability, 'intent': intent, 'input_sha256': agent_sources.sha(inputs[port])}
+    return bindings

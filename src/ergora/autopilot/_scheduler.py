@@ -8,7 +8,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
-import ergora.agents.graphs as agent_graphs
+from ergora.agents import flow_map
 from ergora.autopilot import (
     _checkpoints,
     _dispatch,
@@ -127,7 +127,7 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
         raise ValueError("Resolved workflow contains no executable agent leaves")
     _store.require_unique_leaf_paths(agent_items, "Autopilot composition")
     by_path = {str(item["path"]): item for item in instances}
-    canonical_producers = agent_graphs.flow_map_producers(by_path)
+    canonical_producers = flow_map.flow_map_producers(by_path)
     agent_order = {str(item["path"]): idx for idx, item in enumerate(agent_items)}
     resolved_deps = _resolve_leaf_dependencies(instances, agent_order)
     leaves: list[dict[str, Any]] = []
@@ -625,7 +625,7 @@ class _BackfillRejection:
 
 
 def _flow_map_block_record(error: BaseException) -> dict[str, Any] | None:
-    if not isinstance(error, agent_graphs.FlowMapBlocked):
+    if not isinstance(error, flow_map.FlowMapBlocked):
         return None
     raw_reason = getattr(error, "reason", None)
     reason = str(raw_reason) if isinstance(raw_reason, str) and raw_reason else str(error)

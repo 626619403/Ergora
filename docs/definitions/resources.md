@@ -101,3 +101,5 @@ The library lives under persistent State's `agent-definitions/`: `index.json` ma
 The existing [offline backup and recovery](../install/upgrades.md#upgrades-and-persistent-data) commands save the entire library. Backup verification rechecks index references, definition identities and every resource digest. Recovery still requires the original platform, original State path and stopped writers. A backup preserves resource identities without authenticating bundle authors or establishing trustworthy material.
 
 Continue: [Create and revise specialist Agent definitions](agents.md) · [Revise and share exact workflow versions](workflows/revisions.md).
+
+Use the shared `ergora-dev-refactor` Skill for development and refactoring. It asks the implementer to trace a live caller, consider removal or reuse, work through the real entry point, and retain candidate-bound verification receipts. [Skill](../../src/ergora/data/presets/skills/ergora-dev-refactor/SKILL.md)

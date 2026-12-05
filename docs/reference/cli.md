@@ -113,7 +113,7 @@ Autopilot `start`, `advance`, `status`, and `decide` default to JSON. Use `--com
 
 Read [Getting Started](../getting-started.md) and [Single-leaf calls](../definitions/workflows/leaf-calls.md).
 
-## 6. Graphs, jobs and registered experiments
+## 6. Graphs, Jobs and fixed checks
 
 Use `ergora workflow run` or `ergora workflow autopilot start` to dispatch a graph. Both share the bounded execution kernel. Job nodes select a granted `local` or `k8s` runner through the workflow request. Use `ergora run graph receipts --help` for original receipts. Autopilot status exposes resource measurements. [Receipt fields](contracts.md)
 
@@ -121,11 +121,10 @@ Use `ergora workflow run` or `ergora workflow autopilot start` to dispatch a gra
 |---|---|---|
 | `ergora run candidate-check` | `authorize`, `status`, `stop`, `worker` | Authorize a fixed check for an exported candidate, read its original receipt, or stop the job. |
 | `ergora run agent` | `run`, `sessions`, `session`, `continuation-receipt`, `continue`, `stop`, `runs`, `output` | Invoke registered backends (`--prompt FILE`) and inspect Agent runs and sessions |
-| `ergora run experiment` | `baseline-preview`, `init-baseline`, `runner-preview`, `register-runner`, `prepare`, `start`, `execute`, `cancel`, `stop-status` | Manage versioned baselines, trusted runners, paired experiments, and finite controllers |
 | `ergora tools native forgekernel --help` | `plan`, `prepare`, `list`, `run`, `status` | Run bounded native kernel campaigns (`ForgeKernel`) |
 | `ergora ops gpu-pool` | `inspect`, `request`, `cancel`, `release`, `reconcile`, `close` | Manage explicit local GPU leases with subreaper protection |
 
-Read the [experiment guide](../training/overview.md), [registered candidate checks](../development/run-and-recover.md) and [graph decisions](../improvement/campaigns.md).
+[Registered candidate checks](../development/run-and-recover.md) · [Graph decisions](../improvement/campaigns.md)
 
 ## 7. Review, Handoff, Memory, Skills, and Research
 

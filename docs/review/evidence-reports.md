@@ -19,7 +19,7 @@ Then use the grant and explicit invocation flow below, replacing the `prepare-ma
 
 ## Prepare original material
 
-Read machine-checkable evidence through its original owner first. Examples include complete input/prompt/result from [`ergora run graph leaf`](../definitions/workflows/leaf-calls.md#read-an-original-composition-run-by-exact-id), the complete coverage observations from `review report --format json`, fully selected handoff-packet materials, or [original training experiments and archives](../training/overview.md). Preserve original JSON/Markdown/logs; the report does not replace them. Lists, summaries and bounded windows establish only the coverage actually read.
+Read the original evidence before writing the report. Keep the full input, prompt and result from the [leaf receipt](../definitions/workflows/leaf-calls.md), the review coverage, selected handoff material and original benchmark Job receipts. Document gaps where only excerpts are available.
 
 In a UTF-8 `report-task.md`, state the audience, question, report scope, source identities/times, and full text or explicitly selected excerpts. For each source, provide its path/URL/original run ID, verified SHA256/Git OID and who checked the original bytes. When only an identity string is supplied, the author must mark it as operator-provided; the string cannot prove its own match. Include missing attachments, failed attempts, minority objections, incomplete members and unrun checks. Performance/quality claims also require the real baseline/candidate, fixed workload/configuration/environment, original data, units, samples/windows and independent correctness/quality coverage.
 
@@ -109,4 +109,4 @@ HTML navigation, tables, inline SVG and native disclosure elements are reading a
 
 The bundled [report Skill](../../src/ergora/data/presets/skills/ergora-evidence-report/SKILL.md) defines the author's method and output obligations.
 
-Continue: [Read original evidence and export a candidate](../development/evidence-and-export.md) · [Read training evidence and approve exact results](../training/evidence-and-approval.md).
+[Candidate handoff evidence](../development/evidence-and-export.md) · [Benchmark Jobs](../operations/autopilot.md)

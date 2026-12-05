@@ -2,7 +2,7 @@
 
 [English](../../architecture/module-map.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
 
-`src/ergora/` 下有 15 个顶层 Python 子包。两个 CLI 启动入口均调用 `ergora.interfaces.cli:main`。
+`src/ergora/` 下有 14 个顶层 Python 子包。两个 CLI 启动入口均调用 `ergora.interfaces.cli:main`。
 
 |子包|职责|
 |---|---|
@@ -13,7 +13,6 @@
 |[development](../../../src/ergora/development/)|审查材料、审查 DAG 与源码包|
 |[evidence](../../../src/ergora/evidence/)|可移交证据校验、原始 Agent 与作业证据与 MCP 清理|
 |[execution](../../../src/ergora/execution/)|已登记候选固定检查及其执行器|
-|[experiments](../../../src/ergora/experiments/)|冻结基线与运行器、提交、有界选择、配对证据、归档与批准|
 |[graph](../../../src/ergora/graph/)|就绪节点窗口、工具生命周期、有界 LoopNode、STOP、原始决策与回执|
 |[improvement](../../../src/ergora/improvement/)|记忆、评估、复盘候选及研究|
 |[interfaces](../../../src/ergora/interfaces/)|CLI 解析、HTTP 路由、TUI 与传输层展示|
@@ -28,4 +27,6 @@
 
 从 `ergora.runtime.jobs` 导入 `JobSpec`、`JobHandle`、`JobObservation`、`JobArtifacts`、`JobState`、`JobRunner` 和 `get_job_runner`。选择 `local` 或 `k8s` 时才加载对应实现。
 
-`agents.review_requests` 将源码材料包绑定到 Agent 运行。`evidence.agent_sources` 读取 Agent 原始产物，`definitions.agents` 定义 `result_schema` 和 `validate_result`。自动驾驶通过 `autopilot._agent_receipts` 校验 Agent 回执，通过 `autopilot.benchmark` 对作业证据评分。实验模块通过 `experiments.mlflow` 读取跟踪数据。
+`agents.review_requests` 将源码材料包绑定到 Agent 运行。由 `evidence.agent_sources` 读取产物，`definitions.agents` 校验结果。自动驾驶通过 `autopilot._agent_receipts` 核对 Agent 回执，通过 `autopilot.benchmark` 对作业证据评分。
+
+[agents/flow_map.py](../../../src/ergora/agents/flow_map.py) 解析原始流图生产者，核验源码与基线摘要。[agents/workflow_tools.py](../../../src/ergora/agents/workflow_tools.py) 在调度前将已安装工具绑定到显式授予的能力和唯一选定的根请求。[execution/process_monitor.py](../../../src/ergora/execution/process_monitor.py) 监控固定检查进程及其后代。

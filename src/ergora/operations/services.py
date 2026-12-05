@@ -5,7 +5,6 @@ import configparser
 import errno
 import glob
 import http.client
-import importlib.util
 import io
 import json
 import os
@@ -22,12 +21,11 @@ from xml.parsers.expat import ExpatError
 
 import ergora.configuration.installation as native_resources
 import ergora.configuration.registrations as registrations
-import ergora.runtime.commands as native_commands
 from ergora._paths import IMPORT_ROOT
 from ergora.storage.assets import decode_record, read_regular_bytes, write_atomic_text
 from ergora.storage.state import State, file_lock
 
-NAMES = ("temporal", "mlflow", "candidate-check-worker", "training-worker", "training-budget-worker")
+NAMES = ("temporal", "mlflow", "candidate-check-worker")
 _COMMUNICATION_ERRORS = (OSError, http.client.HTTPException, xmlrpc.client.ProtocolError, xmlrpc.client.ResponseError, ExpatError)
 _STOPPED = {"STOPPED", "EXITED", "FATAL"}
 _UNIX_SOCKET_PATH_BYTES = 107
@@ -153,9 +151,8 @@ def _prepare(state: State, execution: dict, folder: Path, identity: dict, projec
     output["supervisorctl"]["serverurl"] = "unix://" + str(path)
     for name in NAMES:
         section = "program:" + name
-        source = "program:training-worker" if name == "training-budget-worker" and section not in parser else section
-        if source in parser:
-            output[section] = dict(parser[source])
+        if section in parser:
+            output[section] = dict(parser[section])
         elif name == "candidate-check-worker":
             output[section] = {"stdout_logfile": str(folder / "candidate-check.log"),
                                "stderr_logfile": str(folder / "candidate-check.err.log"),
@@ -175,12 +172,6 @@ def _prepare(state: State, execution: dict, folder: Path, identity: dict, projec
         elif name == "candidate-check-worker":
             command = [sys.executable, "-m", "ergora", "--home", str(state.root), "run", "candidate-check",
                        "worker", project_id]
-        elif name == "training-worker":
-            command = native_commands.worker_command(root, module="experiments.worker", entrypoint="experiment_main")
-        elif name == "training-budget-worker":
-            command = native_commands.training_budget_worker_command(Path(execution["installation"]))
-            output[section]["stdout_logfile"] = str(Path(execution["state_directory"]) / "logs/training-budget-worker.log")
-            output[section]["stderr_logfile"] = str(Path(execution["state_directory"]) / "logs/training-budget-worker.err.log")
         else:
             raise ValueError(f"Unsupported managed service: {name}")
         output[section]["command"] = shlex.join(command).replace("%", "%%")
@@ -192,8 +183,6 @@ def control(state: State, project_id: str, action: str, names: list[str], revisi
             *, confirm: bool = False, timeout: int = 30) -> dict:
     if action not in ("start", "stop", "shutdown"):
         raise ValueError("Service action must be start, stop or shutdown")
-    if action == "start" and "training-budget-worker" in names and importlib.util.find_spec("temporalio") is None:
-        raise ValueError("The selected training worker requires ergora[temporal] in this application environment")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 60:
         raise ValueError("Service timeout must be 1–60 seconds")
     if action in ("stop", "shutdown") and confirm is not True:

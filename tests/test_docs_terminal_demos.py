@@ -137,12 +137,15 @@ def test_committed_terminal_demo_svgs_are_safe_non_overlapping_and_accurate():
         title_right = 68.0 + mod.visual_width(title_el.text) * 7.45
         assert badge_x - title_right >= 20.0, f"Header title/badge overlap in {name}: {title_right:.1f} vs {badge_x:.1f}"
 
+    quickstart_svg = (DEMOS_DIR / "quickstart-flow.svg").read_text(encoding="utf-8")
+    assert "workflow install-preset training-flow-map" in quickstart_svg
+    assert "workflow preview ergora-training-flow-map" in quickstart_svg
+    assert "workflow verify-manifest" in quickstart_svg
+
     gates_svg = (DEMOS_DIR / "gates-and-contracts.svg").read_text(encoding="utf-8")
     assert "ADMIT_CANDIDATE" not in gates_svg
     assert "--baseline" not in gates_svg
-    assert "ergora.experiments.perfctl --root ./state archive exp-01 --bundle ./evidence.json" in gates_svg
-    assert "ELIGIBLE_FOR_HUMAN_REVIEW" in gates_svg
-    assert "promotion_approved:" in gates_svg and "false" in gates_svg
+    assert "ergora workflow presets" in gates_svg and "ergora project config" in gates_svg
     assert "workflow verify-manifest" in gates_svg and "execution_authorized: false" in gates_svg
 
     routing_svg = (DEMOS_DIR / "role-model-routing.svg").read_text(encoding="utf-8")

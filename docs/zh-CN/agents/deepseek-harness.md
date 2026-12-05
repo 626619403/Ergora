@@ -15,7 +15,7 @@ uv pip install --python "$ERGORA_DSH_ENV/bin/python" \
   'deepseek-harness-sdk==0.2.2rc2' 'deepseek-harness-runtime-bin==0.2.2rc2'
 ```
 
-在所选[Agent 定义的新版本](../definitions/agents.md)中设置完整 `backend`；将解释器替换为上一步的实际绝对路径，将模型与 URL 替换为自己服务的实际值：
+在所选[Agent 定义的新版本](../definitions/agents.md#从固定原包派生新版本)中设置完整 `backend`；将解释器替换为上一步的实际绝对路径，将模型与 URL 替换为自己服务的实际值：
 
 ```json
 {
@@ -41,7 +41,7 @@ ergora run agent runs my-project
 ergora run agent output my-project RUN_ID
 ```
 
-这里使用叶定义的完整后端配置。单独传入 `--backend deepseek-harness` 不会补充所需的解释器、服务地址和凭据变量名。只含内联材料时可显式选择 `text-only`；包含 Skill 附件时使用 `task-mcp`，并按[叶调用与完整读取核验](../definitions/workflows/leaf-calls.md)检查原回执。
+这里使用叶定义的完整后端配置。单独传入 `--backend deepseek-harness` 不会补充所需的解释器、服务地址和凭据变量名。只含内联材料时可显式选择 `text-only`；包含 Skill 附件时使用 `task-mcp`，并按[叶调用与完整读取核验](../definitions/workflows/leaf-calls.md#核验附件完整读取)检查原回执。
 
 默认调用使用全新原生 home/session、固定最小 profile 与生成补丁，不含原生 shell、文件、工作目录或额外 MCP 工具。task-mcp 仅暴露原 scope 的 list/read。适配器将原生身份、完整 prompt、事件和终值保存到本次调用的 `.protocol` 目录，整体时限与停止仍由原进程所有者负责。这不提供操作系统级隔离。
 
@@ -68,6 +68,6 @@ ergora run agent output my-project RUN_ID --native-history \
 
 发起新续接时，Ergora 会将创建会话时选定的精确记忆记录与项目当前本地记忆目录核对；新 prompt 仅携带仍匹配当前有效修订的记录，并在首次持久写入前再次校验该集合。若该边界处集合变更、目录不可用或本轮时限到期，新 intent 保持未登记状态。恢复后的原生历史仍可能包含早期副本；已保存请求和按精确 intent 读回的证据保留原始输入。
 
-当前 CLI/HTTP 输入参数、丢失回复后的精确 intent 观察和逐轮停止见[服务与项目会话操作](../operations/services.md)。持久接口目前在 Linux/WSL2 上选择 Codex，不会启用其他后端的持久能力。既有单次组合结果和原生归档仍通过原 run/output 记录观察。
+当前 CLI/HTTP 输入参数、丢失回复后的精确 intent 观察和逐轮停止见[服务与项目会话操作](../operations/services.md#项目原生会话)。持久接口目前在 Linux/WSL2 上选择 Codex，不会启用其他后端的持久能力。既有单次组合结果和原生归档仍通过原 run/output 记录观察。
 
 继续阅读：[配置与认证 Agent](configuration.md) · [调用与检查冻结的工作流叶](../definitions/workflows/leaf-calls.md)。

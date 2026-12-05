@@ -253,7 +253,7 @@ def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: b
                 "input_digest": prepared["digest"], "instance": leaf["path"], "tools": TOOLS,
                 "files": dict(sorted(entries.items()))}
     if inventory is not None:
-        document["inventory_root"] = prepared["inventory_root"]
+        document["inventory_root"] = workflows.inventory_locator(Path(prepared["path"]), prepared["inventory_root"])
     ResourceView(document, scope=destination)
     encoded = json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_SCOPE_BYTES:
@@ -363,8 +363,7 @@ def _claim_root(document: dict, scope: Path | None) -> Path:
     snapshot = _snapshot_assets(scope, document["run_id"]).parent
     prepared = workflows.inspect_input(snapshot, expected_digest=document["input_digest"], expected_owner=document["inventory_root"])
     inventory = prepared["request"].get("attachment_inventory")
-    if (inventory is None or prepared["inventory_root"] != document["inventory_root"]
-            or prepared["request"]["instance"] != document["instance"] or inventory["files"] != document["files"]):
+    if (inventory is None or prepared["request"]["instance"] != document["instance"] or inventory["files"] != document["files"]):
         raise ValueError("Task scope differs from the authorized leaf input")
     return Path(prepared["inventory_root"])
 

@@ -13,7 +13,7 @@ from typing import Any
 import ergora.agents.mcp as task_mcp
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.agents import graphs
+from ergora.agents import workflow_tools
 from ergora.autopilot import (
     _checkpoints,
     _dispatch,
@@ -606,10 +606,10 @@ def _admit_graph_operations(state, project, previewed, config, allowed_tools):
     root_inputs = config["inputs"]["extra"]
     if benchmark := config.get("loop", {}).get("benchmark"):
         root_inputs = {**root_inputs, "benchmark-request": benchmark["request"]}
-    tool_bindings = graphs.admit_tools(state, project, previewed, root_inputs, allowed_tools)
+    tool_bindings = workflow_tools.admit_tools(state, project, previewed, root_inputs, allowed_tools)
     nodes = {node["path"]: node for node in previewed["instances"]}
     for path, binding in tool_bindings.items():
-        binding["request"] = root_inputs[graphs.root_input_port(nodes[path], nodes, "request")]
+        binding["request"] = root_inputs[workflow_tools.root_input_port(nodes[path], nodes, "request")]
 
     return tool_bindings
 

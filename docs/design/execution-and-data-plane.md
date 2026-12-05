@@ -1,4 +1,4 @@
-# Graph execution and experiment data
+# Graph execution and Job data
 
 English · [简体中文](../zh-CN/design/execution-and-data-plane.md) · [Documentation](../README.md) · [Design philosophy](overview.md)
 
@@ -6,11 +6,11 @@ English · [简体中文](../zh-CN/design/execution-and-data-plane.md) · [Docum
 
 `graph.kernel.run_window` shares scheduling between standalone and checkpointed runs. At each poll the owner settles completions, reserves dependency-ready nodes under the remaining concurrency limits, then dispatches them. `LoopNode` surrounds an acyclic body with a positive round limit. STOP takes precedence. A named metric with an `at_least` or `at_most` target can finish early. Validated experiment cards and falsified constraints carry feedback forward. [Bounded rounds](../training/controllers.md)
 
-## Job and experiment owners
+## Job requests and handles
 
 A job tool consumes the selected root request with explicit shell and tool grants. The `JobRunner` protocol exposes `submit`, `observe`, `cancel` and `fetch_artifacts`. Save the handle returned on submission. The local runner supervises the original process tree, while Kubernetes binds observation to the batch Job UID and its Pods. An uncertain submission stays with that identity. Cancellation and confirmed release are separate observations. [Job runners](../delivery/job-runners.md)
 
-`experiments` binds registered inputs and runner configuration, manages submission, execution and cancellation, and reads paired evidence, archives, CPU profiles and selected MLflow records. Approval binds the exact evidence digest. [Experiment evidence](../training/evidence-and-approval.md)
+The specialist benchmark checks the selected candidate, effective parameters, paired samples and quality in the original Job receipt. [Benchmark workflow](../operations/autopilot.md)
 
 ## Leaf measurements
 

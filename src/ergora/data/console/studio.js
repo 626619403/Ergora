@@ -8,7 +8,7 @@ import { app } from "./state.js";
 const ZONE_TABS = {
   workspace: ["overview", "tools", "memory", "research"],
   delivery: ["issues", "autopilot"],
-  training: ["training", "skills", "retrospectives"],
+  training: ["skills", "retrospectives"],
   definitions: ["definitions"],
 };
 
@@ -19,7 +19,6 @@ const TAB_LABELS = {
   research: ["◎", "资料观察", "workspace"],
   issues: ["▧", "工单来源", "delivery"],
   autopilot: ["✦", "Autopilot 自动驾驶", "delivery"],
-  training: ["△", "训练实验", "training"],
   skills: ["◇", "Skill 演进", "training"],
   retrospectives: ["↻", "复盘改进", "training"],
   definitions: ["⋈", "Agent 与组合库", "definitions"],

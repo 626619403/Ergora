@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/delivery/development-runtime-removal.md) · [Plan](../PLAN.md)
 
-The application keeps standalone review under `ergora run review`. Operators authorize and inspect a fixed candidate check under `ergora run candidate-check`. Training preparation accepts a fresh directory through `ergora run experiment prepare-installation`. The original candidate and dispatch receipts continue to identify their recorded inputs and runs.
+The recorded candidate kept standalone review and registered candidate checks. At that revision, training preparation could initialize a fresh installation directory. Original candidate and dispatch receipts identify the recorded inputs and runs.
 
 The six review files retain Git tree `4bcc89b73723418029689fe9846b4f8efdbac27c`. Review, hotspot and workflow-tool lifecycle coverage passed all 171 cases. The requested suites passed 2,111 cases with 13 platform or live-service skips. Pytest collected 4,579 cases across the remaining repository suite.
 
