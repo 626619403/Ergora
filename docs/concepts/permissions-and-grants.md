@@ -24,7 +24,7 @@ flowchart TD
 
 ## Permission fields and static budgets
 
-In `demo-opt`, `$WORK_DIR/grant.json` restricts `ergora-training-proposal@4.2.19` to read-only ceilings and bounded static expansion:
+In `demo-opt`, `$WORK_DIR/grant.json` restricts `ergora-training-flow-map@1.1.3` to read-only ceilings and bounded static expansion:
 
 ```json
 {
@@ -64,4 +64,4 @@ Neither `text-only` nor `task-mcp` provides OS or network sandboxing. Inference 
 
 - [Inherited resources, permissions and static budgets](../definitions/workflows/permissions.md)
 - [Inspect capabilities and permissions before invocation](../definitions/workflows/leaf-calls.md#inspect-capabilities-and-permissions-before-invocation)
-- [Follow bundled development templates](../development/templates.md)
+- [getting started](../getting-started.md)

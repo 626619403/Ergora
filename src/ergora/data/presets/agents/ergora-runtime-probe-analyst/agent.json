@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-runtime-probe-analyst",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Inventory runtime traces, memory snapshots, sequence packing, source flow, and requested-versus-effective configuration.",
   "roles": [
     "performance-analyst",
@@ -23,13 +23,19 @@
       "id": "ergora-runtime-probe-analyst-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "836bb1c0a4c77d82b31ba88cdf196922adc22b2f9b52f30f68e0db1de1565c71"
+      "sha256": "af035c7db4e2300b95ca69a6a3faf77d9210d704aa3af8c94528ed21b0d2fc2c"
+    },
+    {
+      "id": "ergora-optimization-evidence-skill",
+      "kind": "skill",
+      "path": "skills/ergora-optimization-evidence",
+      "digest": "81e1155d252cf4c330339b538d8acc9722e18d90965b1c4b33ff572e7f7721f5"
     },
     {
       "id": "ergora-runtime-probe-analyst-skill",
       "kind": "skill",
       "path": "skills/ergora-runtime-probe-analyst",
-      "digest": "a52fc9fc4e7d78f8647aac9065d1a6c47b4e776c0d28ba26fff19c10ab8eb7fa"
+      "digest": "9c8b70baa8dc1aa3d51510811831c41d4d918612ed66dae64d8ac22af0bfd1de"
     }
   ],
   "invocation_minimum": {

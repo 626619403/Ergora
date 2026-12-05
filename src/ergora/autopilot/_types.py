@@ -29,7 +29,7 @@ RUN_ID_RE = re.compile(r"^[a-f0-9]{12,64}$")
 SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 TERMINAL_STATUSES = frozenset({"completed", "aborted", "stopped", "expired", "failed"})
 NON_EDITABLE_STATUSES = TERMINAL_STATUSES | frozenset({"stopping", "needs_reconciliation"})
-SUPPORTED_INSTANCE_KINDS = frozenset({"agent", "workflow", "join"})
+SUPPORTED_INSTANCE_KINDS = frozenset({"agent", "workflow", "join", "tool"})
 REQUEST_CHANGES_TOKENS = frozenset({
     "request-changes",
     "request_changes",
@@ -54,6 +54,10 @@ ClockFn = Callable[[], float]
 EventCallback = Callable[[dict[str, Any]], None]
 
 
+class AutopilotNotFoundError(ValueError):
+    """The requested Autopilot resource does not exist."""
+
+
 @dataclass(frozen=True)
 class StartOptions:
     """Optional inline overrides when launching an Autopilot run."""
@@ -73,6 +77,7 @@ class StartOptions:
     on_event: EventCallback | None = None
     heartbeat_interval_seconds: float | None = None
     evidence_files: tuple[Path, ...] = ()
+    allowed_tools: tuple[str, ...] = ()
     owner_receipts: bool = False
 
 

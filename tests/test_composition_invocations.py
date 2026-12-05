@@ -9,7 +9,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from fixtures.presets_support import _selected_engineering_review, install_fixed_check_reviewer
 from fixtures.review_support import make_restricted_composition_prepared
+from fixtures.workflow_support import child, ref, write_bundle
+from fixtures.workflow_support import definition as workflow_definition
 
 import ergora.agents.backends as agent_backends
 import ergora.agents.invocation as agents
@@ -57,29 +60,24 @@ def test_recoverable_graph_save_retries_the_run_directory_sync_once(tmp_path, mo
     assert first == second
 
 
-@pytest.mark.parametrize("name,effort", [("performance", "high"), ("resource-lifecycle", "medium"),
-                                       ("dependency", "medium"), ("security", "medium")])
-def test_selected_specialist_floor_rejects_lower_override_before_any_native_call(tmp_path, monkeypatch, name, effort):
-    from fixtures.presets_support import _selected_engineering_review
+@pytest.mark.parametrize("preset,instance,effort", [
+    ("training-optimization-specialists", "root/probe/inventory", "medium"),
+    ("training-optimization-specialists", "root/specialists/kernels-compile", "high"),
+    ("engineering-review-orthogonal", "root/architecture", "medium"),
+    ("engineering-review-orthogonal", "root/correctness", "medium"),
+])
+def test_selected_specialist_floor_rejects_lower_override_before_any_native_call(
+        tmp_path, monkeypatch, preset, instance, effort):
     state = State(tmp_path / "state")
     repository = tmp_path / "repository"
     repository.mkdir()
     subprocess.run(["git", "init", str(repository)], capture_output=True, check=True)
     projects.create(state, "demo", repository)
-    installed, selected = _selected_engineering_review(state)
-    root = selected["definition"]
-    if name in ("dependency", "security"):
-        root = json.loads(json.dumps(root))
-        root.update(id="selected-" + name, version="1.0.0")
-        reference = next(item for item in installed["agents"] if item["id"] == "ergora-" + name + "-reviewer")
-        root["nodes"].insert(-1, {"id": name, "ref": reference, "role": "reviewer", "depends_on": [],
-            "review_requirement": "required", "permissions": root["permissions"], "inputs": {"task": {"input": "task"}}})
-        root["nodes"][-1]["depends_on"].append(name)
-        workflows.revise(state, selected["definition"]["id"], selected["definition"]["version"],
-                         selected["digest"], root, publish=True)
+    selected = workflows.install_preset(state, preset)["root"]
+    root = workflows.get(state, selected["id"], selected["version"])["definition"]
     grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
     destination = tmp_path / "input"
-    workflows.prepare_input(state.root, root["id"], root["version"], "root/" + name, grant,
+    workflows.prepare_input(state.root, root["id"], root["version"], instance, grant,
                             b"Complete exact review source and original requirements.", destination, 1_000_000)
     monkeypatch.setattr(processes, "run", lambda *args, **kwargs: pytest.fail("Rejected review must not invoke a model"))
     with pytest.raises(ValueError, match="at least"):
@@ -149,7 +147,7 @@ def test_standalone_graph_executes_nested_ports_and_keeps_original_attempts(prep
     script, call_log = tmp_path / 'provider.py', tmp_path / 'calls.jsonl'
     script.write_text('''import json, sys
 from pathlib import Path
-value = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])
+value = json.JSONDecoder().raw_decode(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])[0]
 with Path(sys.argv[2]).open('a', encoding='utf-8') as stream:
     stream.write(json.dumps(value) + '\\n')
 if value.get('fail'):
@@ -229,7 +227,7 @@ def test_cli_observes_the_original_waited_graph_child(prepared, tmp_path, monkey
 from pathlib import Path
 
 result, witnesses, database = map(Path, sys.argv[1:])
-task = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])[0]
 run_id = result.parent.name.removesuffix('.protocol')
 with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as connection:
     row, = connection.execute('SELECT document FROM agent_runs WHERE id=?', (run_id,)).fetchone()
@@ -387,7 +385,7 @@ from itertools import count
 from pathlib import Path
 
 result, witnesses = map(Path, sys.argv[1:])
-task = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])[0]
 name = task.get('name', 'next')
 
 def stamp(event):
@@ -535,23 +533,22 @@ def test_standalone_graph_stops_dispatch_and_drains_owned_leaves(parallel_graph,
 
 
 @pytest.fixture
-def pilot_a_branch_completion(tmp_path):
-    from ergora._paths import DATA_ROOT
-
+def branch_completion(tmp_path):
     repository = tmp_path / 'repo'
     subprocess.run(['git', 'init', str(repository)], check=True, capture_output=True)
     state = State(tmp_path / 'state')
     projects.create(state, 'demo', repository)
-    preset = workflows.install_preset(state, 'large-change')
-    inventory, = (item for item in preset['workflows'] if item['id'] == 'ergora-development-inventory')
-    inventory_definition = workflows.get(state, inventory['id'], inventory['version'])['definition']
+    agent_definitions.import_bundle(state, EXAMPLES / 'composition/agents/development-preparer')
+    inventory_record = workflows.import_bundle(state, EXAMPLES / 'composition/preparation-inventory')
+    inventory = ref(inventory_record, 'workflow')
+    inventory_definition = inventory_record['definition']
     permissions = inventory_definition['permissions']
     leaves = []
-    for name in ('dependency', 'structure'):
-        agent = agent_definitions.import_bundle(state, DATA_ROOT / 'presets' / 'agents' / f'ergora-{name}-reviewer')
-        leaf = agent['definition']
-        leaves.append({'id': name, 'ref': {'kind': 'agent', 'id': leaf['id'], 'version': leaf['version'],
-                                          'digest': agent['digest']},
+    selected = workflows.install_preset(state, 'engineering-review-orthogonal')['root']
+    review = workflows.get(state, selected['id'], selected['version'])['definition']
+    reviewers = {node['id']: node['ref'] for node in review['nodes'] if 'ref' in node}
+    for name, reviewer in (('dependency', 'code-quality'), ('structure', 'architecture')):
+        leaves.append({'id': name, 'ref': reviewers[reviewer],
                        'role': 'reviewer', 'review_requirement': 'required', 'permissions': permissions,
                        'depends_on': ['inventory'], 'inputs': {'task': {'node': 'inventory', 'output': 'result'}}})
     source, witnesses = tmp_path / 'workflow', tmp_path / 'witnesses'
@@ -570,7 +567,7 @@ request = json.loads((result.parent.with_suffix('.input') / 'request.json').read
 instance = request['instance']
 witnesses = directory.with_name('witnesses')
 name = instance.replace('/', '-')
-task = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\n')[-1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().split('Workflow task port (JSON value):\n')[-1])[0]
 started = witnesses / (name + '.started')
 assert not started.exists(), f'Duplicate native start: {instance}'
 staged = started.with_suffix('.pending')
@@ -656,7 +653,7 @@ raise SystemExit(main(sys.argv[6:]))
 
     def commands(policy, fault, *, mode='serial', recoverable=False):
         limits = {**inventory_definition['limits'], 'concurrency': 2 if mode == 'parallel' else 1}
-        definition = {'schema_version': 1, 'id': 'pilot-a-completion', 'version': '1.0.0',
+        definition = {'schema_version': 1, 'id': 'branch-completion', 'version': '1.0.0',
                       'description': 'Read-only architecture feedback with an optional paired review.',
                       'resources': [], 'permissions': permissions, 'limits': limits, 'inputs': ['task'],
                       'outputs': {'structure': {'node': 'structure', 'output': 'result'},
@@ -696,8 +693,8 @@ raise SystemExit(main(sys.argv[6:]))
     ('default', 'exit', 'serial', 'failed'),
     ('optional', 'malformed', 'serial', 'failed'),
 ])
-def test_pilot_a_branch_completion_uses_the_frozen_required_output(pilot_a_branch_completion, policy, fault, mode, expected):
-    state, directory, witnesses, env, commands = pilot_a_branch_completion
+def test_branch_completion_uses_the_frozen_required_output(branch_completion, policy, fault, mode, expected):
+    state, directory, witnesses, env, commands = branch_completion
     start, _, inspect = commands(policy, fault, mode=mode)
     result = subprocess.run(start(), env=env, capture_output=True, text=True, timeout=35)
     assert result.returncode == (0 if expected == 'succeeded' else 1), (result.stderr, result.stdout)
@@ -750,8 +747,8 @@ def test_pilot_a_branch_completion_uses_the_frozen_required_output(pilot_a_branc
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Recoverable graph reservations require Linux/WSL2')
-def test_pilot_a_branch_completion_corroborates_its_own_reservation(pilot_a_branch_completion):
-    state, directory, witnesses, env, commands = pilot_a_branch_completion
+def test_branch_completion_corroborates_its_own_reservation(branch_completion):
+    state, directory, witnesses, env, commands = branch_completion
     start, _, inspect = commands('optional', 'exit', recoverable=True)
     other = directory.with_name('other') / 'run'
     other.with_name('witnesses').mkdir(parents=True)
@@ -838,10 +835,10 @@ def wait_for_graph_witness(path, coordinator):
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Recoverable graph signal handling requires Linux/WSL2')
 @pytest.mark.parametrize('policy,fault', [('optional', 'exit'), ('default', 'none')])
-def test_pilot_a_branch_completion_stop_fences_the_original_graph(pilot_a_branch_completion, policy, fault):
+def test_branch_completion_stop_fences_the_original_graph(branch_completion, policy, fault):
     import signal
 
-    state, directory, witnesses, env, commands = pilot_a_branch_completion
+    state, directory, witnesses, env, commands = branch_completion
     start, resume, _ = commands(policy, fault, mode='stop', recoverable=True)
     with subprocess.Popen(start(), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as coordinator:
         try:
@@ -874,10 +871,10 @@ def test_pilot_a_branch_completion_stop_fences_the_original_graph(pilot_a_branch
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Original recoverable graph process loss requires Linux/WSL2')
 @pytest.mark.parametrize('cut', ['before', 'after'])
-def test_pilot_a_branch_completion_recovers_the_original_failure(pilot_a_branch_completion, cut):
+def test_branch_completion_recovers_the_original_failure(branch_completion, cut):
     import signal
 
-    state, directory, witnesses, env, commands = pilot_a_branch_completion
+    state, directory, witnesses, env, commands = branch_completion
     start, resume, inspect = commands('optional', 'exit', recoverable=True)
     with subprocess.Popen(start(cut), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as coordinator:
         try:
@@ -999,9 +996,15 @@ def _assert_graph_port_bundle(directory, task, *, scoped):
     assert request.get('leaf_scope_note', False) is scoped
     leaf = next(node for node in prepared['composition']['instances'] if node['path'] == request['instance'])
     note = workflows.LEAF_SCOPE_NOTE if scoped else ''
-    assert (directory / 'prompt.txt').read_bytes() == (
-        leaf['prompt'] + '\n\n' + note + 'Workflow task port (JSON value):\n'
-    ).encode() + raw
+    prompt = (directory / 'prompt.txt').read_bytes()
+    label = (note + 'Workflow task port (JSON value):\n').encode()
+    if 'shared_task_bytes' in request:
+        assert request['shared_task_bytes'] == len(raw)
+        assert label + raw in prompt
+        for resource in leaf['resources']:
+            assert resource['text'].encode() in prompt
+    else:
+        assert prompt == leaf['prompt'].encode() + b'\n\n' + label + raw
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Recoverable standalone graphs require Linux/WSL2')
@@ -1056,7 +1059,7 @@ from pathlib import Path
 import sys
 
 target, calls, case = sys.argv[1:]
-task = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\n')[-1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().split('Workflow task port (JSON value):\n')[-1])[0]
 label = 'first' if 'request' in task or 'choice' in task else 'second'
 result = {'summary': label, 'decision': 'approve',
           'artifacts': {'response': 'x' * 700 if case == 'result-budget' else 'Review fixture'}}
@@ -1535,7 +1538,7 @@ def test_inspect_graph_joins_original_attempts_after_a_lost_reply(parallel_graph
 ])
 def test_standalone_graph_rejects_disallowed_leaf_before_reserving_any_effect(prepared, tmp_path, mode, permission, reason):
     from ergora.agents.graphs import run_graph
-    from ergora.development.route_errors import RouteBlocked
+    from ergora.definitions.graph_contracts import RouteBlocked
     from ergora.interfaces import composition_preview
 
     state, _, _ = prepared(binding={'tool': 'antigravity-cli'} if mode == 'readonly-tools' else None,
@@ -1677,7 +1680,7 @@ def test_leaf_route_preview_binds_the_same_prepared_input_and_policy(prepared):
 @pytest.mark.parametrize('failure', ['leaf-prompt-capacity', 'codex-config', 'codex-provider-table'])
 def test_graph_preview_and_dispatch_share_known_leaf_blockers(prepared, tmp_path, failure):
     from ergora.agents import graphs
-    from ergora.development.route_errors import RouteBlocked
+    from ergora.definitions.graph_contracts import RouteBlocked
     from ergora.interfaces import composition_preview
 
     state, _, _ = prepared()
@@ -1794,7 +1797,7 @@ from pathlib import Path
 import sys
 
 output, calls = map(Path, sys.argv[1:])
-task = json.loads(sys.stdin.read().rsplit('Workflow task port (JSON value):\n', 1)[1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().rsplit('Workflow task port (JSON value):\n', 1)[1])[0]
 artifacts = {'response': 'Original packaging evidence'}
 if 'recommendation' in task:
     artifacts['route'] = task['recommendation']
@@ -2036,42 +2039,37 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Recoverable standalone graphs require Linux/WSL2')
 @pytest.mark.parametrize('case', ['lost-reply', 'wrong-reply', 'wrong-evidence', 'other-structure', 'other-dependency',
-                                  'sync-request', 'sync-reply'])
+                                  'wider-read', 'historical-ceiling', 'recipient-writes', 'sync-request', 'sync-reply'])
 def test_supervised_packaging_consultation_requires_exact_original_reply(tmp_path, monkeypatch, case):
-    from ergora._paths import DATA_ROOT
     from ergora.agents import graphs, packaging_consultation
 
     state = State(tmp_path / 'state')
     repo = tmp_path / 'repository'
     subprocess.run(['git', 'init', str(repo)], capture_output=True, check=True)
     projects.create(state, 'demo', repo)
-    refs = []
-    for specialist in ('structure', 'dependency'):
-        definition = DATA_ROOT / 'presets' / 'agents' / f'ergora-{specialist}-reviewer'
-        if case == f'other-{specialist}':
-            alternative = tmp_path / case
-            shutil.copytree(definition, alternative)
-            document = alternative / 'agent.json'
-            changed = json.loads(document.read_bytes())
-            changed['version'] = '9.9.0'
-            document.write_text(json.dumps(changed), encoding='utf-8')
-            definition = alternative
-        stored = agent_definitions.import_bundle(state, definition)
-        refs.append({'kind': 'agent', 'digest': stored['digest'],
-                     **{field: stored['definition'][field] for field in ('id', 'version')}})
+    selected = workflows.install_preset(state, 'engineering-review-orthogonal')['root']
+    review = workflows.get(state, selected['id'], selected['version'])['definition']
+    reviewers = {node['id']: node['ref'] for node in review['nodes'] if 'ref' in node}
     source, directory, manifest, calls = (tmp_path / name for name in ('workflow', 'graph', 'manifest', 'calls'))
     source.mkdir()
-    policy = {'permissions': {'read': ['definitions'], 'network': [], 'shell': False, 'write': []},
+    permissions = {'read': ['definitions'], 'network': [], 'shell': False, 'write': []}
+    policy = {'permissions': {**permissions, 'read': ['definitions', 'workspace'],
+                              'write': ['workspace'] if case == 'recipient-writes' else []},
               'limits': {'concurrency': 1, 'depth': 3, 'instances': 8, 'material_bytes': 65_536}}
+    recipient_permissions = {
+        **permissions,
+        'read': policy['permissions']['read'] if case in ('wider-read', 'historical-ceiling') else permissions['read'],
+        'write': policy['permissions']['write'],
+    }
     workflow = {'schema_version': 1, 'id': 'packaging-request', 'version': '1.0.0', 'description': 'Packaging review.',
                 **policy, 'resources': [], 'inputs': ['task'], 'outputs': {'review': {'node': 'join', 'output': 'result'}},
                 'nodes': [
-                    {'id': 'analyze', 'ref': refs[0], 'role': 'reviewer', 'review_requirement': 'required',
-                     'permissions': policy['permissions'], 'depends_on': [], 'inputs': {'task': {'input': 'task'}}},
+                    {'id': 'analyze', 'ref': reviewers['architecture'], 'role': 'reviewer', 'review_requirement': 'required',
+                     'permissions': permissions, 'depends_on': [], 'inputs': {'task': {'input': 'task'}}},
                     {'id': 'choose', 'operation': 'choose-agent', 'depends_on': ['analyze'], 'branches': ['dependency'],
                      'inputs': {'source': {'node': 'analyze', 'output': 'result'}}},
-                    {'id': 'dependency', 'ref': refs[1], 'role': 'reviewer', 'review_requirement': 'required',
-                     'permissions': policy['permissions'], 'depends_on': ['choose', 'analyze'],
+                    {'id': 'dependency', 'ref': reviewers['code-quality'], 'role': 'reviewer', 'review_requirement': 'required',
+                     'permissions': recipient_permissions, 'depends_on': ['choose', 'analyze'],
                      'inputs': {'task': {'node': 'analyze', 'output': 'result'}}},
                     {'id': 'join', 'join': 'all', 'depends_on': ['analyze', 'dependency']},
                 ]}
@@ -2083,7 +2081,7 @@ import json, sys
 from pathlib import Path
 output, calls = map(Path, sys.argv[1:3])
 case = sys.argv[3]
-task = json.loads(sys.stdin.read().rsplit('Workflow task port (JSON value):\n', 1)[1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().rsplit('Workflow task port (JSON value):\n', 1)[1])[0]
 with calls.open('a', encoding='utf-8') as stream:
     stream.write(json.dumps(task) + '\n')
 if 'request_id' in task:
@@ -2117,11 +2115,29 @@ output.write_text(json.dumps({'summary': 'Private marker in the original review'
     args = (state, 'demo', manifest, frozen['digest'], inputs, directory, 50_000, 45)
     options = {'recoverable': True, 'pause_before_route': 'root/choose', 'packaging_consultation': True}
     if case.startswith('other-'):
-        with pytest.raises(ValueError, match='requires the exact packaged structure and dependency reviewer references'):
+        role = 'analyze' if case == 'other-structure' else 'dependency'
+        next(node for node in workflow['nodes'] if node['id'] == role)['ref'] = reviewers['test-quality']
+        workflow['version'] = '1.0.1'
+        workflows.import_bundle(state, write_bundle(source, workflow))
+        other = tmp_path / 'other-manifest'
+        workflows.prepare_manifest(state.root, workflow['id'], workflow['version'], {'schema_version': 1, **policy}, other)
+        with pytest.raises(ValueError, match='explicitly selected digest'):
+            graphs.run_graph(state, 'demo', other, frozen['digest'], inputs, directory, 50_000, 45, **options)
+        assert not directory.exists() and not calls.exists() and agent_runs.runs(state, 'demo') == []
+        return
+    if case in ('wider-read', 'recipient-writes'):
+        reason = ('Permission exceeds ancestor/project' if case == 'wider-read'
+                  else 'Standalone workflow requires a read-only leaf')
+        with pytest.raises(ValueError, match=reason):
             graphs.run_graph(*args, **options)
         assert not directory.exists() and not calls.exists() and agent_runs.runs(state, 'demo') == []
         return
-    paused = graphs.run_graph(*args, **options)
+    with monkeypatch.context() as patch:
+        if case == 'historical-ceiling':
+            original_binding = packaging_consultation.binding
+            patch.setattr(packaging_consultation, 'binding',
+                          lambda *parts: original_binding(*parts, admit=False))
+        paused = graphs.run_graph(*args, **options)
     assert paused['status'] == 'awaiting_route_decision'
     selector = {'route_checkpoint': native_sources.sha(paused['route_checkpoint']), 'route_action': 'follow-up'}
     scope = (state.root, 'demo', directory, frozen['digest'])
@@ -2146,7 +2162,7 @@ output.write_text(json.dumps({'summary': 'Private marker in the original review'
         assert len(calls.read_text(encoding='utf-8').splitlines()) == (1 if case == 'sync-request' else 2)
         assert all(attempt['status'] == 'succeeded' for attempt in aborted['leaves'])
         return
-    if case == 'lost-reply':
+    if case in ('lost-reply', 'historical-ceiling'):
         class LostCoordinator(BaseException):
             pass
 
@@ -2188,12 +2204,45 @@ output.write_text(json.dumps({'summary': 'Private marker in the original review'
         assert len(calls.read_text(encoding='utf-8').splitlines()) == 1
     else:
         reply = readback['packaging_consultation']['reply']
-        assert reply['status'] == ('accepted' if case == 'lost-reply' else 'rejected')
+        assert reply['status'] == ('accepted' if case in ('lost-reply', 'historical-ceiling') else 'rejected')
         specialist = recovered['leaves'][1]
         assert specialist['status'] == 'succeeded' and specialist['result_sha256'] == reply['result_sha256']
         with pytest.raises(ValueError, match='terminal or explicitly stopped graph'):
             graphs.resume_graph(*scope, **selector)
         assert len(calls.read_text(encoding='utf-8').splitlines()) == 2
+
+
+@pytest.mark.parametrize('with_siblings', [False, True], ids=['root-review', 'review-with-siblings'])
+def test_independent_candidate_check_uses_nominated_review_scope(tmp_path, with_siblings):
+    from ergora.definitions.graph_contracts import RouteBlocked, candidate_check_reviewer
+    from ergora.development.review import requests
+
+    state = State(tmp_path / 'state')
+    root = install_fixed_check_reviewer(state, tmp_path)
+    instance = 'root/review'
+    if with_siblings:
+        _, engineering = _selected_engineering_review(state)
+        architecture = next(node for node in engineering['definition']['nodes'] if node['id'] == 'architecture')
+        wrapper = workflow_definition('combined-candidate-review', [
+            architecture, child('correctness', ref(root, 'workflow')),
+            {'id': 'gather', 'join': 'all', 'depends_on': ['architecture', 'correctness']},
+        ])
+        root = workflows.import_bundle(state, write_bundle(tmp_path / wrapper['id'], wrapper))
+        instance = 'root/correctness/review'
+    definition = root['definition']
+    grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+    manifest = tmp_path / 'manifest'
+    frozen = workflows.prepare_manifest(state.root, definition['id'], definition['version'], grant, manifest)
+    checked = workflows.inspect_manifest(manifest, material=True)
+    assert checked['digest'] == frozen['digest']
+    graph = checked['composition']
+    leaf, gated = candidate_check_reviewer(graph, instance)
+    assert gated is False and leaf['path'] == instance
+    packet = {'source': {key: {'files': ['src/train.py']} for key in ('base', 'diff_base', 'head')}}
+    assert requests._review_leaf(graph, instance, packet, gated=gated) == leaf
+    if with_siblings:
+        with pytest.raises(RouteBlocked, match='requires one review leaf and its all-join'):
+            candidate_check_reviewer(graph, 'root/architecture')
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Recoverable standalone graphs require Linux/WSL2')
@@ -2203,14 +2252,14 @@ output.write_text(json.dumps({'summary': 'Private marker in the original review'
 def test_pinned_fixed_review_recovers_only_the_original_child(prepared, tmp_path, monkeypatch, cut):
     import time
 
+    from ergora.agents import check_operations as application
     from ergora.agents import graphs
-    from ergora.development import application, dags
     from ergora.interfaces import composition_preview
     from ergora.runtime import action_observations
 
     state, _, _ = prepared()
-    workflows.install_preset(state, 'engineering-review')
-    selected = workflows.get(state, dags.FIXED_CHECK_REVIEW['id'], dags.FIXED_CHECK_REVIEW['version'])['definition']
+    current_reviewer = install_fixed_check_reviewer(state, tmp_path)
+    selected = current_reviewer['definition']
     review = {key: selected['nodes'][0][key] for key in ('ref', 'role', 'permissions', 'review_requirement')}
     policy = {key: selected[key] for key in ('permissions', 'limits')}
 
@@ -2222,14 +2271,15 @@ def test_pinned_fixed_review_recovers_only_the_original_child(prepared, tmp_path
         return workflows.prepare_manifest(state.root, definition['id'], '1.0.0',
             {'schema_version': 1, **policy}, tmp_path / (definition['id'] + '-manifest'))
 
-    child = freeze({'schema_version': 1, 'id': 'pinned-child', 'version': '1.0.0',
+    child_definition = {'schema_version': 1, 'id': 'pinned-child', 'version': '1.0.0',
         'description': 'Read one original fixed check before review.', 'resources': [], **policy,
         'inputs': ['task', 'check'],
         'nodes': [{'id': 'proof', 'operation': 'verify-fixed-check', 'depends_on': [],
                    'inputs': {'source': {'input': 'check'}}},
-                  {'id': 'review', 'ref': dags.FIXED_CHECK_REVIEW, 'depends_on': ['proof'],
+                  {'id': 'review', 'ref': ref(current_reviewer, 'workflow'), 'depends_on': ['proof'],
                    'inputs': {'task': {'input': 'task'}}}],
-        'outputs': {'proof': {'node': 'proof', 'output': 'result'}, 'result': {'node': 'review', 'output': 'result'}}})
+        'outputs': {'proof': {'node': 'proof', 'output': 'result'}, 'result': {'node': 'review', 'output': 'result'}}}
+    child = freeze(child_definition)
     definition = _conditional_draft({'version': '1.0.0', 'description': 'Choose one review.', 'resources': [],
         **policy, 'inputs': ['task'], 'nodes': [{**review, 'inputs': {'task': {'input': 'task'}}, 'depends_on': []}]})
     parent = freeze(definition)
@@ -2266,7 +2316,7 @@ def test_pinned_fixed_review_recovers_only_the_original_child(prepared, tmp_path
 import json, sys
 from pathlib import Path
 output, calls = map(Path, sys.argv[1:])
-task = json.loads(sys.stdin.read().rsplit('Workflow task port (JSON value):\n', 1)[1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().rsplit('Workflow task port (JSON value):\n', 1)[1])[0]
 artifacts = {'response': 'Original review'}
 if 'route' in task:
     artifacts['route'] = task['route']
@@ -2292,6 +2342,22 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
     monkeypatch.setattr(application, 'read_fixed_check_proof', proof)
     bound = graphs.PinnedFixedReview('root/dependency', Path(child['path']), child['digest'], inputs)
     if cut == 'completed':
+        _, engineering = _selected_engineering_review(state)
+        architecture = next(node['ref'] for node in engineering['definition']['nodes'] if node['id'] == 'architecture')
+        alternative = {**selected, 'id': 'other-reviewer',
+                       'nodes': [{**selected['nodes'][0], 'ref': architecture}, selected['nodes'][1]]}
+        swapped = workflows.import_bundle(state, write_bundle(tmp_path / alternative['id'], alternative))
+        other_child = freeze({**child_definition, 'id': 'other-child',
+                              'nodes': [child_definition['nodes'][0],
+                                        {**child_definition['nodes'][1], 'ref': ref(swapped, 'workflow')}]})
+        invalid_output = {**alternative, 'id': 'wrong-review-output',
+                          'outputs': {'result': {'node': 'review', 'output': 'result'}}}
+        wrong = workflows.import_bundle(state, write_bundle(tmp_path / invalid_output['id'], invalid_output))
+        with pytest.raises(ValueError, match='requires the all-join result of its one review leaf'):
+            freeze({**child_definition, 'id': 'wrong-child',
+                    'nodes': [child_definition['nodes'][0],
+                              {**child_definition['nodes'][1], 'ref': ref(wrong, 'workflow')}]})
+
         selected = {'branch': bound.branch, 'manifest': str(bound.manifest), 'manifest_digest': bound.manifest_digest,
                     'inputs': inputs}
         admission = {'route': 'standalone-graph', 'project': 'demo', 'manifest': parent['path'],
@@ -2307,15 +2373,16 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
         assert report['fixed_follow_up']['inputs_sha256'] == native_sources.sha(inputs)
         assert 'inputs' not in report['fixed_follow_up']
 
-        for wrong, instance in (({**selected, 'manifest_digest': '0' * 64}, 'root/choose'),
-                                ({**selected, 'inputs': {**inputs, 'check': {**locator, 'job_sha256': 'bad'}}},
-                                 'root/proof')):
+        for wrong, instance in (
+                ({**selected, 'manifest_digest': '0' * 64}, 'root/choose'),
+                ({**selected, 'manifest': other_child['path'], 'manifest_digest': other_child['digest']}, 'root/choose'),
+                ({**selected, 'inputs': {**inputs, 'check': {**locator, 'job_sha256': 'bad'}}}, 'root/proof')):
             refused = composition_preview.preview(state.root, definition['id'], definition['version'], grant,
                                                   {**admission, 'fixed_follow_up': wrong})
             with pytest.raises(graphs.RouteBlocked) as failure:
                 graphs.run_graph(state, 'demo', Path(parent['path']), parent['digest'], admission['inputs'], directory,
                     50_000, 45, recoverable=True, pause_before_route='root/choose',
-                    fixed_follow_up=graphs.PinnedFixedReview(bound.branch, bound.manifest, wrong['manifest_digest'],
+                    fixed_follow_up=graphs.PinnedFixedReview(bound.branch, Path(wrong['manifest']), wrong['manifest_digest'],
                                                            wrong['inputs']))
             assert failure.value.instance == instance
             assert refused['route_admission']['capability'] == {'route': 'standalone-graph', 'status': 'blocked',
@@ -2453,8 +2520,6 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
 @pytest.mark.parametrize('case', ['structure', 'dependency', 'none', 'missing', 'unknown', 'changed-result', 'stopped'])
 def test_standalone_graph_routes_only_the_typed_choice(conditional_definition, tmp_path, monkeypatch, capsys, case):
     from ergora.agents import graphs
-    from ergora.development import application
-    from ergora.development.route_errors import RouteBlocked
 
     state, base, draft, publish = conditional_definition
     imported = publish(draft)
@@ -2479,15 +2544,12 @@ def test_standalone_graph_routes_only_the_typed_choice(conditional_definition, t
     eligible = [f'{prefix}/structure', f'{prefix}/dependency']
     assert nodes[analyzer]['route_choices'] == ['structure', 'dependency', 'none']
     assert nodes[selector]['branches'] == eligible
-    with pytest.raises(RouteBlocked, match='Conditional Agent selection requires standalone graph execution') as error:
-        application._composition_selection(compiled, {})
-    assert error.value.instance == selector
 
     script, calls = tmp_path/'provider.py', tmp_path/'calls.jsonl'
     script.write_text('''import json, sys
 from pathlib import Path
 result, calls = map(Path, sys.argv[1:3])
-task = json.loads(sys.stdin.read().rsplit('Workflow task port (JSON value):\\n', 1)[1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().rsplit('Workflow task port (JSON value):\\n', 1)[1])[0]
 analyzer = sys.argv[3] == 'analyzer'
 with calls.open('a', encoding='utf-8') as stream:
     stream.write(json.dumps(task) + '\\n')
@@ -2837,8 +2899,7 @@ def test_workflow_tool_binds_one_original_campaign(prepared, tmp_path, monkeypat
 
 @pytest.mark.parametrize('case', ['validated', 'invalid-evidence', 'cancelled', 'invalid-source', 'agent-source'])
 def test_workflow_verification_read_binds_an_operator_source_before_analysis(prepared, tmp_path, monkeypatch, capsys, case):
-    from ergora.development import application
-    from ergora.development.route_errors import RouteBlocked
+    from ergora.agents import check_operations as application
 
     state, _, _ = prepared()
     base = workflows.get(state, 'structure-review', '1.0.0')
@@ -2865,9 +2926,6 @@ def test_workflow_verification_read_binds_an_operator_source_before_analysis(pre
     graph = workflows.inspect_manifest(manifest, material=True)['composition']
     operation = next(item for item in graph['instances'] if item['path'] == 'root/nested/verify')
     assert operation['kind'] == 'verify-evidence'
-    with pytest.raises(RouteBlocked, match='standalone graph execution') as error:
-        application._composition_selection(graph, {})
-    assert error.value.instance == 'root/nested/verify'
 
     source = {'task_id': 'demo-task', 'run_id': '00000000-0000-4000-8000-000000000001',
               'event_id': 12, 'candidate_sha': 'a' * 40, 'receipt_sha256': 'b' * 64}
@@ -2893,7 +2951,7 @@ def test_workflow_verification_read_binds_an_operator_source_before_analysis(pre
     script, received = tmp_path / 'analysis.py', tmp_path / 'received.json'
     script.write_text('''import json, sys
 from pathlib import Path
-evidence = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])
+evidence = json.JSONDecoder().raw_decode(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])[0]
 Path(sys.argv[2]).write_text(json.dumps(evidence), encoding='utf-8')
 Path(sys.argv[1]).write_text(json.dumps({'summary':'Review', 'artifacts':{'response':'Ready'},
                                        'decision':'approve'}), encoding='utf-8')
@@ -2971,8 +3029,8 @@ Path(sys.argv[1]).write_text(json.dumps({'summary':'Review', 'artifacts':{'respo
 @pytest.mark.skipif(sys.platform != 'linux', reason='Candidate verification uses registered native Linux readers')
 @pytest.mark.parametrize('end', ['complete', 'stop', 'deadline'])
 def test_pending_verification_allows_a_disjoint_branch_and_keeps_its_original_reader(prepared, tmp_path, monkeypatch, end):
+    from ergora.agents import check_operations as application
     from ergora.agents import graphs
-    from ergora.development import application
 
     state, _, _ = prepared()
     base = workflows.get(state, 'structure-review', '1.0.0')
@@ -3008,7 +3066,7 @@ from pathlib import Path
 pid, independent, end, evidence = sys.argv[1:]
 request = json.load(sys.stdin)
 assert request['source'] == {key: json.loads(evidence)[key] for key in request['source']}
-assert request['operation'] == 'read-candidate-verification'
+assert request['operation'] == 'verify-evidence'
 Path(pid).write_text(str(os.getpid()))
 while end != 'complete' or not Path(independent).exists():
     time.sleep(.02)
@@ -3017,7 +3075,7 @@ print(evidence)
     analysis = '''import json, os, sys, time
 from pathlib import Path
 pid, independent, dependent, output = map(Path, sys.argv[1:])
-task = json.loads(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])
+task = json.JSONDecoder().raw_decode(sys.stdin.read().split('Workflow task port (JSON value):\\n')[-1])[0]
 if task == 'independent work':
     while not pid.exists() or not pid.read_text():
         time.sleep(.02)
@@ -3031,7 +3089,7 @@ output.write_text(json.dumps({'summary': 'Review', 'artifacts': {'response': 'Re
     original_run = processes.run
 
     def run(argv, *args, **kwargs):
-        if argv[-1].endswith('from ergora.development.runtime.evidence import main;main()'):
+        if argv[-1].endswith('from ergora.evidence.original_jobs import main;main()'):
             reads.append(kwargs['deadline'])
             argv = [sys.executable, '-c', reader, str(reader_pid), str(independent), end, json.dumps(evidence)]
         else:
@@ -3102,7 +3160,7 @@ def test_standalone_graph_rechecks_selected_manifest_at_each_leaf(prepared, tmp_
 def cycle_analysis_case(prepared, tmp_path, monkeypatch):
     if sys.platform != 'linux':
         pytest.skip('Original cycle analysis requires Linux/WSL2 budget clocks, durable records and process identity')
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.runtime import budget_clock
     state, _, original = prepared(binding={'tool': 'codex', 'model': 'gpt-6.1-sol', 'reasoning_effort': 'max'})
     source = tmp_path / 'analysis-input'
@@ -3141,7 +3199,7 @@ def cycle_analysis_case(prepared, tmp_path, monkeypatch):
         calls.append('authority')
         return value
 
-    import ergora.training.execution_protocol as training_execution_protocol
+    import ergora.experiments.execution_records as training_execution_protocol
     monkeypatch.setattr(training_execution_protocol, 'resolve_cycle_snapshot', lambda operation: (
         {'definition': {'candidates': [{'experiment_id': 'screen-' + str(number)} for number in range(32)]}},
         {'execution': {'state_directory': str(native_state)}}))
@@ -3176,7 +3234,7 @@ def cycle_analysis_case(prepared, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('ordinal', [-1, 0, 31])
 def test_cycle_analysis_consumes_one_durable_fixed_run_and_lost_reply_only_inspects(cycle_analysis_case, monkeypatch, ordinal):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     state, source, authority, calls = cycle_analysis_case
     authority['slot'].update(ordinal=ordinal, phase='baseline' if ordinal == -1 else 'screen')
     prep_path = Path(authority['preparation']['path'])
@@ -3394,7 +3452,7 @@ def test_cycle_analysis_mcp_preparation_consumes_original_stop_and_never_spawns_
 
 @pytest.mark.parametrize('boundary', ['boot', 'ticks', 'operation'])
 def test_cycle_analysis_never_renews_original_parent_or_slot_allowance(cycle_analysis_case, monkeypatch, boundary):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.runtime import budget_clock
     state, source, authority, calls = cycle_analysis_case
     original_clock = budget_clock._clock
@@ -3427,7 +3485,7 @@ def test_cycle_analysis_never_renews_original_parent_or_slot_allowance(cycle_ana
 
 
 def test_cycle_analysis_skip_first_vetoes_durable_attempt_under_original_submission_lock(cycle_analysis_case):
-    import ergora.training.execution_protocol as training_execution_protocol
+    import ergora.experiments.execution_records as training_execution_protocol
     state, source, authority, calls = cycle_analysis_case
     _, authorization = training_execution_protocol.resolve_cycle_snapshot(authority['operation'])
     path = training_execution_protocol.skip_decision_path(authorization['execution'], 'screen-0')
@@ -3501,7 +3559,7 @@ def test_cycle_analysis_fixed_task_mcp_confirms_both_actual_source_lifecycles_on
     import importlib.util
 
     import ergora.agents.mcp as task_mcp
-    import ergora.training.execution_protocol as protocol
+    import ergora.experiments.execution_records as protocol
 
     if sys.platform != 'linux' or importlib.util.find_spec('mcp') is None:
         pytest.skip('Explicit Linux source stdio MCP fixture requires task-mcp extra')
@@ -3543,7 +3601,7 @@ def test_cycle_analysis_fixed_task_mcp_confirms_both_actual_source_lifecycles_on
 
 
 def test_provisional_analysis_cannot_satisfy_default_native_reader_without_original_s_completion(cycle_analysis_case):
-    import ergora.training.execution_protocol as protocol
+    import ergora.experiments.execution_records as protocol
     state, source, authority, calls = cycle_analysis_case
     observed = agent_runs.run_cycle_analysis(state, 'demo', source, authority, stop_requested=lambda: False)
     assert observed['outcome'] == 'provisional'
@@ -4008,8 +4066,8 @@ def test_prepared_original_evidence_pins_check_run_and_readback(prepared, tmp_pa
 
     cli = ["--home", str(state.root), "workflow"]
     assert "original_evidence" not in workflows.inspect_input(original)["request"]
-    installed = workflows.install_preset(state, "optimization-memory-tuning")
-    root = next(item for item in installed["workflows"] if item["id"] == "ergora-measurement-review")
+    installed = workflows.install_preset(state, "training-optimization-specialists")
+    root = next(item for item in installed["workflows"] if item["id"] == "ergora-specialist-measurement-review")
     definition = workflows.get(state, root["id"], root["version"])["definition"]
     grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
     if prepare_command == "prepare":
@@ -4079,7 +4137,7 @@ def test_prepared_original_evidence_pins_check_run_and_readback(prepared, tmp_pa
 
 
 def test_original_evidence_is_validated_offline_and_refused_by_cycle_analysis(prepared, tmp_path, monkeypatch):
-    from ergora.training import cycles
+    from ergora.experiments import consent as cycles
 
     state, _, source = prepared(permission=("read", ["definitions"]))
     original = workflows.inspect_input(source, material=True)
@@ -4473,6 +4531,44 @@ def test_unsuccessful_calls_are_visible_in_cli_and_durable_record(prepared, monk
         assert "Invalid structured agent result" in run["error"] and "recursion" in run["error"].lower()
 
 
+def _flow_map_proposal(state, directory):
+    flow = workflows.install_preset(state, 'training-flow-map')['root']
+    installed = workflows.install_preset(state, 'training-optimization-specialists')
+    references = {item['id']: item for item in installed['workflows']}
+
+    def selected_node(identity, node_id):
+        selected = references[identity]
+        stored = workflows.get(state, selected['id'], selected['version'])['definition']
+        return next(node for node in stored['nodes'] if node['id'] == node_id)
+
+    design = {**selected_node('ergora-specialist-design', 'synthesize'), 'id': 'design'}
+    profile = {**selected_node('ergora-specialist-probe', 'inventory'), 'id': 'profile', 'required_flow_map': 'flow'}
+    analysis = workflow_definition('flow-map-analysis', [
+        design, profile, {'id': 'gather', 'join': 'all', 'depends_on': ['design', 'profile']},
+    ])
+    analysis['inputs'].append('flow')
+    analyzed = workflows.import_bundle(state, write_bundle(directory / analysis['id'], analysis))
+
+    assess = {**selected_node('ergora-specialist-fanout', 'kernels-compile'), 'id': 'assess',
+              'inputs': {'task': {'input': 'task'}}}
+    kernel = workflow_definition('flow-map-kernel', [
+        assess, {'id': 'gather', 'join': 'all', 'depends_on': ['assess']},
+    ])
+    assessed = workflows.import_bundle(state, write_bundle(directory / kernel['id'], kernel))
+    result = {name: {'node': name, 'output': 'result'} for name in ('flow', 'analysis', 'kernel')}
+    proposal = workflow_definition('flow-map-proposal', [
+        child('flow', flow),
+        {**child('analysis', ref(analyzed, 'workflow')), 'depends_on': ['flow'],
+         'inputs': {'task': {'input': 'task'}, 'flow': result['flow']}},
+        {**child('kernel', ref(assessed, 'workflow')), 'depends_on': ['analysis'],
+         'inputs': {'task': {'fields': {'task': {'input': 'task'}, 'analysis': result['analysis']}}}},
+        {**child('measurement', references['ergora-specialist-measurement-review']), 'depends_on': list(result),
+         'inputs': {'task': {'fields': {'task': {'input': 'task'}, **result}}}},
+        {'id': 'gather', 'join': 'all', 'depends_on': [*result, 'measurement']},
+    ])
+    return workflows.import_bundle(state, write_bundle(directory / proposal['id'], proposal)), analyzed
+
+
 @pytest.mark.parametrize('case', ['success', 'missing', 'omitted', 'null-response', 'baseline', 'source',
                                   'lone-surrogate', 'identity-newline', 'source-newline',
                                   'oversize', 'oversize-prompt', 'oversize-measurement', 'backend-oversize-measurement',
@@ -4497,11 +4593,11 @@ def test_training_proposal_binds_original_stage_evidence_or_blocks_its_dependent
     # to finish before asserting the original result mismatch or recovery outcome.
     graph_timeout = 90
     state, _, _ = prepared()
-    selected = workflows.install_preset(state, 'training-optimization')['root']
-    definition = workflows.get(state, selected['id'], selected['version'])['definition']
+    selected, _ = _flow_map_proposal(state, tmp_path)
+    definition = selected['definition']
     grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
     manifest = tmp_path / 'proposal-manifest'
-    frozen = workflows.prepare_manifest(state.root, selected['id'], selected['version'], grant, manifest)
+    frozen = workflows.prepare_manifest(state.root, definition['id'], definition['version'], grant, manifest)
     compiled = workflows.inspect_manifest(manifest, material=True)['composition']
     profile = next(node for node in compiled['instances'] if node['path'] == 'root/analysis/profile')
     prompt_bytes = len(profile['prompt'].encode('utf-8'))
@@ -4526,7 +4622,7 @@ import json, sys, time
 proto, target, log, stage, case, started, resume, prompt_only_map_bytes = sys.argv[1:]
 raw_stdin = sys.stdin.read()
 prompt_text = json.loads(raw_stdin)['message']['content'] if proto == 'agy' else raw_stdin
-task = json.loads(prompt_text.split('Workflow task port (JSON value):\\n')[-1])
+task = json.JSONDecoder().raw_decode(prompt_text.split('Workflow task port (JSON value):\\n')[-1])[0]
 with Path(log).open('a') as file:
     file.write(json.dumps({'stage': stage, 'task': task}) + '\\n')
 value = {'summary': stage, 'artifacts': {'response': 'original '+stage+' result'}}
@@ -4806,7 +4902,7 @@ else:
         assert len(list(destination.glob('input-*'))) == len(leaves)
     elif reason is None:
         assert receipt['status']=='succeeded'
-        assert receipt['render_policy'] == workflows.RENDER_POLICY_V2
+        assert receipt['render_policy'] == workflows.RENDER_POLICY_V3
         _assert_graph_port_bundle(destination / 'input-1', task, scoped=True)
         _assert_profile_consumed_map(calls, task, case, original_flow)
 
@@ -4897,14 +4993,13 @@ def _assert_profile_consumed_map(calls, task, case, original_flow):
     assert profile['flow_map_producer']==original_flow
 
 
-def test_freeze_rejects_unknown_required_flow_map_port(prepared):
+def test_freeze_rejects_unknown_required_flow_map_port(prepared, tmp_path):
     from copy import deepcopy
 
     state, _, _ = prepared()
-    workflows.install_preset(state, 'training-optimization')
-    original = workflows.get(state, 'ergora-training-analysis', '2.2.5')
+    _, original = _flow_map_proposal(state, tmp_path)
     draft = deepcopy(original['definition'])
-    draft['version'] = '2.2.6'
+    draft['version'] = '1.0.1'
     next(node for node in draft['nodes'] if node['id'] == 'profile')['required_flow_map'] = 'misspelled'
     with pytest.raises(ValueError, match='Unknown required FlowMap input port'):
         workflows.revise(state, draft['id'], original['definition']['version'], original['digest'], draft,

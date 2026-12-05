@@ -14,13 +14,14 @@ Every composition combines three explicit relationships:
 
 ```mermaid
 flowchart LR
-  Task["Input: task"] --> Flow["flow (ergora-training-flow-map@1.1.2)"]
-  Flow -->|"port: flow.result"| Analysis["analysis (ergora-training-analysis@2.2.5)"]
-  Analysis -->|"port: analysis.result"| Kernel["kernel (ergora-kernel-assessment@1.2.2)"]
-  Flow -->|"port: flow.result"| Measure["measurement (ergora-measurement-review@2.0.4)"]
-  Analysis -->|"port: analysis.result"| Measure
-  Kernel -->|"port: kernel.result"| Measure
-  Measure --> Gather["gather (join: all)"]
+  Task["task"] --> Probe["probe"]
+  Probe -->|"probe.result"| Domains["specialists"]
+  Domains -->|"specialists.result"| Design["design"]
+  Domains -->|"specialists.result"| Review["measurement"]
+  Probe -->|"probe.result"| Design
+  Probe -->|"probe.result"| Review
+  Design -->|"design.result"| Review
+  Review --> Gather["gather · all"]
 ```
 
 ## Preview, freeze, and check
@@ -33,19 +34,11 @@ Ergora never executes an unreviewed graph directly from a preset name. Every sta
 
 ## Concrete `demo-opt` example
 
-In the [Getting Started guide](../getting-started.md), `ergora-training-proposal@4.2.19` expands to five specialist leaves (`root/flow/map`, `root/analysis/design`, `root/analysis/profile`, `root/kernel/assess`, and `root/measurement/review`; inspect current packaged versions with `ergora workflow presets`):
-
-```text
-preview_sha256: 6b744d5d9c63fc990cb9a8fe79ce69156f313d720d9d549cf90f1cbf50bb9b0e
-manifest digest: 175e48dfa02b391f4e29eedc76cafe81968f35307e0f6139e718d35a1beba630
-execution_authorized: false
-```
-
-Preparing one leaf (`prepare-from-manifest ... root/flow/map`) copies the compiled `40`-KiB prompt and assets into a self-contained input directory (`$WORK_DIR/flow-input`). Editing `task.json` later does not change that frozen input directory.
+The [Getting Started guide](../getting-started.md) freezes `training-flow-map` and prepares `root/map` in a self-contained directory with the exact task, compiled prompt and resources. Editing the original task file keeps the frozen copy intact.
 
 ## Static manifests vs live execution
 
-Freezing a manifest or checking an input directory does not run upstream ports, contact models, or authorize code edits. Single-leaf `run-input` runs only the selected leaf against the task body you supply. Full multi-stage scheduling uses formal task contracts.
+Freezing records a manifest. Running a leaf or graph additionally requires admission against the frozen inputs and grant.
 
 ## Next reading
 

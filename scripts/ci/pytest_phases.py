@@ -15,8 +15,8 @@ SMOKE_TESTS = (
     'tests/test_state_migrations.py::test_abrupt_process_exit_during_init_recovers_the_old_transaction',
     'tests/test_repo_governance.py::test_repository_hygiene_and_external_confidentiality_gate',
     'tests/test_registrations.py::test_v1_history_keeps_status_and_resume_after_input_schema_tightening',
-    'tests/test_autopilot_handoff.py::test_owner_run_reservation_publication_cut_retains_original_and_stop',
-    'tests/test_composition_invocations.py::test_pilot_a_branch_completion_corroborates_its_own_reservation',
+    'tests/test_autopilot_handoff.py::test_owner_partial_revision_requires_an_original_target_reservation',
+    'tests/test_composition_invocations.py::test_leaf_route_preview_binds_the_same_prepared_input_and_policy',
 )
 
 

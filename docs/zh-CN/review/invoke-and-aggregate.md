@@ -22,30 +22,28 @@
 
 ## 移交至领域或专项审查叶节点
 
-对于通用工程审查，可安装 `engineering-review`：它保留默认的结构 / 正确性 / 测试价值三个分支，并在冻结前根据原始需求和 diff 显式选择性能、资源生命周期、依赖、安全或度量维度。选择记录会以事实理由标明 `selected / not-applicable / blocked`，而不会自动全部运行。完整的五叶修订、只读授权、逐叶调用及精确报告清单请参阅 [PR 选择示例](../../../examples/composition/pr-review-selected/README.md)。性能审查复用现有专家且最低 effort 为 `max`；其余审查者最低要求为 `gpt-6.2-sol/high`。读取 Skill 附件请使用实际受支持的 `task-mcp`；`text-only` 不提供完整附件访问能力。
+安装 `engineering-review-orthogonal`，对同一候选执行架构、代码质量、行为正确性与测试质量审查。审查预训练或后训练时，可为[自定义定义](training.md)添加领域 Skill。每个叶节点的专长、祖先材料和权限由冻结组合决定。
 
-先按[领域审查手册](training.md)安装 `pretraining-review` 或 `posttraining-review`，并准备所选的完整 manifest 与显式授权（grant）。自定义审查组合请按[定义手册](../definitions/workflows/compose.md)导入，无需修改 Python 代码。每个叶节点的专长、祖先 Skill、上下文、MCP 声明及逐级收窄的权限均来自该冻结组合；后端在调用时按叶节点选择。
-
-下面的示例使用本地材料包和预训练根 `ergora-pretraining-review@1.1.10`。`review-grant.json` 应包含所选根的 `permissions` 和 `limits`，格式请参阅[组合分享](../definitions/workflows/compose.md)。从 prepare-manifest 回执的 `digest` 获取 `MANIFEST_DIGEST`，从原始材料回执获取 `PACKET_SHA256`，并显式核对两者。
+以下以本地材料包与 `root/correctness` 为例。用选定根的权限和上限编写 `review-grant.json`，参阅[完整清单格式](../definitions/workflows/compose.md#保存和分享完整组合)。使用清单回执中的 `MANIFEST_DIGEST` 与原材料回执中的 `PACKET_SHA256`。
 
 ```bash
-ergora workflow install-preset pretraining-review
-ergora workflow prepare-manifest ergora-pretraining-review 1.1.10 \
-  --grant ./review-grant.json --directory ./reviews/pretraining-manifest
+ergora workflow install-preset engineering-review-orthogonal
+ergora workflow prepare-manifest ergora-orthogonal-review 1.0.2 \
+  --grant ./review-grant.json --directory ./reviews/engineering-manifest
 
 ergora run review prepare-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
-  --instance root/domain/review --max-prompt-bytes 1000000 \
-  --directory ./reviews/domain-input > ./input-receipt.json
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
+  --instance root/correctness --max-prompt-bytes 1000000 \
+  --directory ./reviews/correctness-input > ./input-receipt.json
 
 ergora run review verify-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest-digest MANIFEST_DIGEST \
-  --input ./reviews/domain-input --input-digest INPUT_DIGEST
+  --input ./reviews/correctness-input --input-digest INPUT_DIGEST
 ```
 
-对于外部 PR / MR，将材料目录替换为完整的外部来源目录并使用 `--source-kind external --source-sha256 SOURCE_SHA256`，以保留完整平台观察及其内部来源材料包。后训练根为 `ergora-posttraining-review@1.1.10`，领域路径同样为 `root/domain/review`；两个根中的通用叶节点均为 `root/general/structure/review`、`root/general/correctness/review` 和 `root/general/test-value/review`。一次 prepare 操作仅准备选定的单个叶节点，不会运行其他分支或 `all-join`。
+对于外部 PR / MR，将材料目录替换为完整的外部来源目录并使用 `--source-kind external --source-sha256 SOURCE_SHA256`，以保留完整平台观察及其内部来源材料包。一次准备仅生成所选叶节点的输入。
 
 新生成的目录是原格式的完整组合输入。`task.txt` 包含原始需求、全部源码 / 显式上下文 / 祖先规范 / 检查、外部观察以及选定的来源与 manifest 身份；`prompt.txt` 附加完整的祖先模板材料。从新回执中获取 `input_digest`；完整 prompt（包含 JSON 编码与材料）上限为 1,000,000B，可通过 `--max-prompt-bytes` 设定更小的上限。超出上限会显式失败，绝不截断材料。需要未运行前驱节点、拥有写 / shell / 网络权限，或缺少材料包中任意源文件读取权限的叶节点也会被拒绝。
 
@@ -54,10 +52,10 @@ ergora run review verify-input ./reviews/candidate-01 \
 实际调用前，请先按[单叶调用](../definitions/workflows/leaf-calls.md)登记项目并配置可用后端，再运行原 `ergora workflow check-input` / `run-input`。例如，已登记项目 `demo` 可以显式选择 Codex：
 
 ```bash
-ergora workflow check-input demo ./reviews/domain-input \
+ergora workflow check-input demo ./reviews/correctness-input \
   --mode text-only \
   --backend codex --backend-reason "操作者选择了可用的审查后端"
-ergora workflow run-input demo ./reviews/domain-input \
+ergora workflow run-input demo ./reviews/correctness-input \
   --mode text-only \
   --backend codex --backend-reason "操作者选择了可用的审查后端" --timeout 240
 ```
@@ -68,14 +66,14 @@ ergora workflow run-input demo ./reviews/domain-input \
 
 ## 汇总完整的多分支审查
 
-使用同一份来源材料包与 manifest，按上述步骤分别为每个必选叶节点执行 prepare / check / run-input。将原始回执中的精确 run ID 写入 `review-runs.json`；预训练和后训练根都可使用以下四条路径：
+使用同一材料包和清单调用各个必需叶节点，将原运行 ID 写入 `review-runs.json`：
 
 ```json
 {
-  "root/domain/review": "DOMAIN_RUN_ID",
-  "root/general/structure/review": "STRUCTURE_RUN_ID",
-  "root/general/correctness/review": "CORRECTNESS_RUN_ID",
-  "root/general/test-value/review": "TEST_VALUE_RUN_ID"
+  "root/correctness": "CORRECTNESS_RUN_ID",
+  "root/architecture": "ARCHITECTURE_RUN_ID",
+  "root/code-quality": "CODE_QUALITY_RUN_ID",
+  "root/test-quality": "TEST_QUALITY_RUN_ID"
 }
 ```
 
@@ -84,12 +82,12 @@ ergora workflow run-input demo ./reviews/domain-input \
 ```bash
 ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json > ./review-report.json
 
 ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json --format markdown > ./review-report.md
 ```
 
@@ -137,7 +135,7 @@ ergora run review report demo ./reviews/candidate-01 \
 
 ```json
 {
-  "instance": "root/domain/review",
+  "instance": "root/correctness",
   "run_id": "ORIGINAL_RUN_ID",
   "result_sha256": "ORIGINAL_RESULT_SHA256",
   "response_span": [25, 100]
@@ -147,7 +145,7 @@ ergora run review report demo ./reviews/candidate-01 \
 ```bash
 ergora run review prepare-finding demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
   --finding ./finding.json --validator-manifest ./reviews/validator-manifest \
   --validator-manifest-digest VALIDATOR_MANIFEST_DIGEST --max-prompt-bytes 1000000 \
   --directory ./reviews/finding-input

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-import ergora.native.resources as native_resources
+import ergora.configuration.installation as native_resources
 
 _FIXTURES_DIR = Path(__file__).resolve().parent
 
@@ -27,7 +27,7 @@ def make_prepared_training_installation(tmp_path_factory):
 
 def make_configuration_source(tmp_path: Path, monkeypatch) -> dict:
     """A real reviewed source identity; constructing its reference never imports it."""
-    import ergora.training.configuration as training_configuration
+    import ergora.experiments.configuration as training_configuration
 
     source = tmp_path / "trusted configuration source"
     source.mkdir()

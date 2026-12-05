@@ -4,17 +4,17 @@ English · [简体中文](zh-CN/PLAN.md) · [Documentation](README.md)
 
 Read the root [cooperation rules](../AGENTS.md), this page and the active delivery before repository changes. Reconcile them with the actual branch, working tree and recent commits. Older decisions and results retain their original scope; they do not prove a current feature or candidate.
 
-## Active slice
+## Active delivery
 
-Qualify the foundation hardening candidate against the source tree and installed wheel. See `foundation-hardening.md` in the [delivery records](delivery/). Retain the candidate commit and wheel digest with the verification results.
+The [bilingual site and wheel qualification](delivery/site-and-wheel.md) tracks the current candidate and the isolated test environments used for its full Linux rerun. The graph implementation has completed its source verification and independent integration review.
 
-Review behavior against the [component change protocols](architecture/component-change-protocols.md). Bind source checks, installed package checks and hosted CI to the exact candidate they covered.
+Single-shot and checkpointed graphs share ready-node scheduling and tool execution. Bounded rounds retain falsified constraints, metric decisions and original operation receipts. Experiment preparation and historical evidence readers live under `experiments`. Local and Kubernetes jobs require explicit tool grants. [Graph execution delivery record](delivery/graph-execution.md)
 
-Campaign, task and experiment operations now release their operation locks during Temporal calls. See `foundation-hardening.md` in the [delivery records](delivery/) for the receipt, wheel verification, and Temporal dispatch records.
+The five presets and the shared Skill library retain their [catalog](delivery/bundled-presets.md). Standalone review and candidate checks retain their [execution routes](delivery/development-runtime-removal.md). Earlier [job runner](delivery/job-runners.md) and [prompt measurement](delivery/autopilot-prompts.md) results retain their original scope.
 
 ## Contracts to preserve
 
-Formal development keeps the existing six stages, exact plan approval, candidate-bound trusted checks and independent review. Definitions retain complete ancestor resources and narrowing permissions. Original task/run/intent identities, attempt-before-send, unknown reconciliation, nonrenewable budgets and owned-process cleanup remain with their actual owners. Optional integrations report real availability and supported operations; unsupported capabilities fail visibly.
+Historical development records retain the exact plan, candidate, trusted checks and independent review from their original execution. Definitions retain complete ancestor resources and narrowing permissions. Original task/run/intent identities, attempt-before-send, unknown reconciliation, nonrenewable budgets and owned-process cleanup remain with their actual owners. Optional integrations report real availability and supported operations; unsupported capabilities fail visibly.
 
 ## Remaining boundaries
 

@@ -17,6 +17,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 import pytest
+from fixtures.autopilot_support import install_training_dag, install_workspace_workflow
 from fixtures.workflow_support import (
     EXAMPLES,
     write_bundle,
@@ -36,7 +37,7 @@ import ergora.agents.runs as agent_runs
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
 from ergora.agents.backend_adapters import headless
-from ergora.autopilot import _dispatch, _scheduler, _store, engine, profiles, supervisor
+from ergora.autopilot import _dispatch, _events, _receipts, _scheduler, _store, _types, engine, profiles, supervisor
 from ergora.configuration import projects
 from ergora.interfaces import autopilot_cli, cli, tui
 from ergora.runtime import landlock
@@ -105,7 +106,7 @@ def test_final_checkpoint_rechecks_frozen_evidence_stage(tmp_path: Path):
     assert run["status"] == "awaiting_acceptance"
     directory = state.root / "autopilot" / "runs" / run_id
     run["acceptance_report"]["measured_adoption_eligible"] = True
-    engine._save_run_state(directory, run)
+    _store.save_run_state(directory, run)
 
     paused = engine.set_checkpoint(state, run_id, "final_accept", mode="auto")
     assert paused["status"] == "awaiting_acceptance"
@@ -114,46 +115,12 @@ def test_final_checkpoint_rechecks_frozen_evidence_stage(tmp_path: Path):
     paused["initial_context"]["extra"].pop("review_stage")
     pending = paused["pending_decision"]
     pending["options"].append("approve")
-    engine._save_run_state(directory, paused)
+    _store.save_run_state(directory, paused)
     with pytest.raises(ValueError, match="disagree on the measured-adoption review stage"):
         engine.decide_run(
             state, run_id, "approve", engine.DecisionOptions(expected_decision_id=pending["decision_id"]),
         )
     assert engine.inspect_run(state, run_id)["status"] == "awaiting_acceptance"
-
-
-def _install_exploratory_diamond_workflow(state: State, tmp_path: Path) -> str:
-    """Install a 5-leaf exploratory diamond DAG mirroring training-optimization without required_flow_map."""
-    wf_id = "ergora-exploratory-training-dag"
-    if any(item["id"] == wf_id for item in workflow_definitions.definitions(state)):
-        return wf_id
-    workflow_definitions.install_preset(state, "training-optimization")
-    stage = tmp_path / "_exploratory_dag_bundles"
-    analysis_dir = stage / "analysis"
-    workflow_definitions.export(state, "ergora-training-analysis", "2.2.5", analysis_dir)
-    analysis_doc = json.loads((analysis_dir / "workflow.json").read_text(encoding="utf-8"))
-    analysis_doc["id"] = "ergora-exploratory-analysis"
-    for node in analysis_doc["nodes"]:
-        node.pop("required_flow_map", None)
-    (analysis_dir / "workflow.json").write_text(json.dumps(analysis_doc, indent=2) + "\n", encoding="utf-8")
-    imported_analysis = workflow_definitions.import_bundle(state, analysis_dir)
-    analysis_meta = imported_analysis.get("definition") or imported_analysis
-
-    root_dir = stage / "root"
-    workflow_definitions.export(state, "ergora-training-proposal", "4.2.19", root_dir)
-    root_doc = json.loads((root_dir / "workflow.json").read_text(encoding="utf-8"))
-    root_doc["id"] = wf_id
-    for node in root_doc["nodes"]:
-        if node.get("id") == "analysis":
-            node["ref"] = {
-                "kind": "workflow",
-                "id": analysis_meta["id"],
-                "version": analysis_meta["version"],
-                "digest": imported_analysis["digest"],
-            }
-    (root_dir / "workflow.json").write_text(json.dumps(root_doc, indent=2) + "\n", encoding="utf-8")
-    workflow_definitions.import_bundle(state, root_dir)
-    return wf_id
 
 
 def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State, Path]:
@@ -234,7 +201,7 @@ def test_auto_accept_uses_required_reviews(
 ])
 def test_review_routing_inherits_model_and_effort_only_for_same_backend(review, expected):
     config = profiles.normalize_config({
-        "project": "demo-proj", "workflow": "training-optimization", "goal": "Review the proposal",
+        "project": "demo-proj", "workflow": "test-training-dag", "goal": "Review the proposal",
         "routing": {"backend": "codex", "model": "gpt-6.2-sol", "effort": "max", **review},
     })
     route = _dispatch.routing_for_leaf(config["routing"], "reviewer")
@@ -260,11 +227,12 @@ def test_effective_prompt_limit_uses_the_selected_route_and_configured_budget(to
 
 @pytest.mark.parametrize(("workflow", "budget", "sizes", "message"), [
     ("training-flow-map", 64_000, (40_000, 40_000), r"root/map: Complete composition prompt exceeds"),
-    ("training-optimization", 250_000, (62_000, 62_000, 62_000),
+    ("test-training-dag", 250_000, (62_000, 62_000, 62_000),
      r"root/analysis/design: Antigravity text-only compiled prompt.*190,000-byte limit"),
 ])
 def test_initial_leaf_prompt_capacity_refuses_run_before_backend(tmp_path: Path, workflow, budget, sizes, message):
     state, repo = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     names = [f"context-{index}.txt" for index in range(len(sizes))]
     for name, size in zip(names, sizes, strict=True):
         (repo / name).write_text("a" * size, encoding="utf-8")
@@ -291,9 +259,10 @@ def test_initial_leaf_prompt_capacity_refuses_run_before_backend(tmp_path: Path,
 ])
 def test_mixed_autopilot_rejects_incompatible_leaf_before_creating_run(tmp_path, monkeypatch, settings, reason):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     monkeypatch.setattr(agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Rejected start dispatched a leaf"))
     with pytest.raises(ValueError, match=reason):
-        engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-optimization",
+        engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "test-training-dag",
                                             "goal": "Verify the mixed proposal admission", **settings})
     assert not (state.root / "autopilot" / "runs").exists()
     assert agent_runs.runs(state, "demo-proj") == []
@@ -303,9 +272,10 @@ def test_mixed_autopilot_rejects_native_windows_antigravity_before_creating_run(
     windows_sys = sys if sys.platform == "win32" else SimpleNamespace(platform="win32")
     monkeypatch.setattr(headless, "sys", windows_sys)
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     monkeypatch.setattr(agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Rejected start dispatched a leaf"))
     with pytest.raises(ValueError, match=r"root/analysis/design.*antigravity-cli.*native invocation requires Linux or WSL2"):
-        engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-optimization",
+        engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "test-training-dag",
                                             "goal": "Verify the native Windows route refusal"})
     assert not (state.root / "autopilot" / "runs").exists()
     assert agent_runs.runs(state, "demo-proj") == []
@@ -313,7 +283,8 @@ def test_mixed_autopilot_rejects_native_windows_antigravity_before_creating_run(
 
 def test_mixed_autopilot_admits_text_only_with_frozen_route_order(tmp_path):
     state, _ = _make_project(tmp_path)
-    run = engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "training-optimization",
+    install_training_dag(state, tmp_path / "workflows")
+    run = engine.start_run(state, raw_config={"project": "demo-proj", "workflow": "test-training-dag",
                                               "goal": "Verify the mixed proposal admission"},
                            options=engine.StartOptions(auto_advance=False))
     assert run["status"] == "running"
@@ -378,7 +349,7 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
     yaml_path = tmp_path / "minimal.yaml"
     yaml_path.write_text(
         "project: demo-proj\n"
-        "workflow: training-optimization\n"
+        "workflow: test-training-dag\n"
         "goal: Profile step latency and propose bounded optimizations\n",
         encoding="utf-8",
     )
@@ -393,7 +364,7 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
     toml_path = tmp_path / "profile.toml"
     toml_path.write_text(
         'project = "demo-proj"\n'
-        'workflow = "training-optimization"\n'
+        'workflow = "test-training-dag"\n'
         'human_gates = ["kernel/assess", "final_accept"]\n'
         "[budget]\nwall_seconds = 120\nmax_rounds = 2\ncheckpoint_ttl_seconds = 300\n"
         "[routing]\nbackend = \"codex\"\nreview_backend = \"claude\"\nreview_model = \"sonnet\"\n",
@@ -407,7 +378,7 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
     assert toml_cfg["checkpoints"]["kernel/assess"] == {"mode": "human", "when": "before"}
 
     json_path = tmp_path / "profile.json"
-    json_path.write_text(json.dumps({"project": "demo-proj", "workflow": "training-optimization"}), encoding="utf-8")
+    json_path.write_text(json.dumps({"project": "demo-proj", "workflow": "test-training-dag"}), encoding="utf-8")
     assert profiles.load_config_file(json_path)["project"] == "demo-proj"
 
     # Saved reusable profile round-trip, YAML export, overwrite guard, tamper rejection, and delete
@@ -424,7 +395,7 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
     # Reject secret/credential keys anywhere in config
     secret_yaml = tmp_path / "secret.yaml"
     secret_yaml.write_text(
-        "project: demo-proj\nworkflow: training-optimization\ninputs:\n  extra:\n    api_key: nope\n",
+        "project: demo-proj\nworkflow: test-training-dag\ninputs:\n  extra:\n    api_key: nope\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="secret or credential"):
@@ -432,7 +403,7 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
 
     # Reject duplicate YAML keys
     dup_yaml = tmp_path / "dup.yaml"
-    dup_yaml.write_text("project: demo-proj\nproject: other\nworkflow: training-optimization\n", encoding="utf-8")
+    dup_yaml.write_text("project: demo-proj\nproject: other\nworkflow: test-training-dag\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Duplicate YAML key"):
         profiles.load_config_file(dup_yaml)
 
@@ -451,7 +422,7 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
     with pytest.raises(ValueError, match="Conflicting policy"):
         profiles.normalize_config({
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "auto_accept": True,
             "human_gates": ["final_accept"],
         })
@@ -470,7 +441,7 @@ def test_declarative_config_formats_defaults_and_security_guards(tmp_path: Path,
 
 def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(tmp_path: Path):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     cfg_path = tmp_path / "opt.yaml"
     cfg_path.write_text(
         "project: demo-proj\n"
@@ -549,7 +520,7 @@ def test_short_config_auto_propose_independent_review_loop_and_final_acceptance(
 
 def test_cli_freezes_operator_evidence_for_later_leaf_dispatch(tmp_path: Path, capsys, monkeypatch):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     profile_config = {
         "project": "demo-proj", "workflow": wf, "goal": "Review baseline",
         "routing": {"backend": "codex", "model": "gpt-6.2-sol", "effort": "max", "allow_provider_switch": True,
@@ -690,7 +661,7 @@ def test_operator_evidence_counts_against_complete_leaf_prompt_limit(tmp_path: P
     (r'{entry: ["bad\0value"]}', "NUL"),
 ])
 def test_yaml_profile_rejects_invalid_nested_extra(extra, reason):
-    raw = f"project: demo-proj\nworkflow: training-optimization\ninputs:\n  extra: {extra}\n"
+    raw = f"project: demo-proj\nworkflow: test-training-dag\ninputs:\n  extra: {extra}\n"
     with pytest.raises(ValueError, match=reason):
         profiles.parse_config_bytes(raw.encode(), ".yaml")
 
@@ -741,7 +712,8 @@ def test_readback_keeps_historical_leaf_subset_and_order(tmp_path, frozen_leaf_s
 
 def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(tmp_path: Path):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     now_epoch = [1_700_000_000.0]
 
     def fake_clock() -> float:
@@ -846,7 +818,7 @@ def test_mid_dag_checkpoint_pause_resume_runtime_edit_duplicate_stop_and_expiry(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Check explicit STOP",
             "human_gates": ["flow/map"],
         },
@@ -877,7 +849,7 @@ def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_pa
     run_dir.mkdir(parents=True)
     pending = {"decision_id": "fixture-decision", "node": "root/check", "short_node": "check",
                "phase": "before", "expires_at": "1970-01-01T00:01:39.750000Z", **expiry}
-    saved = engine._save_run_state(run_dir, {"schema_version": 1, "kind": "autopilot-run", "run_id": run_id,
+    saved = _store.save_run_state(run_dir, {"schema_version": 1, "kind": "autopilot-run", "run_id": run_id,
                                             "status": "awaiting_decision", "round": 1, "decision_history": [],
                                             "pending_decision": pending})
     state_path = run_dir / "state.json"
@@ -899,6 +871,9 @@ def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_pa
         return
 
     observed = engine.inspect_run(state, run_id, clock=clock)
+    assert observed.pop("resource_meter") == {
+        "total_leaf_wall_ms": 0, "total_prompt_bytes": 0, "completed_leaves": 0, "round_index": 1,
+    }
     assert observed == ({**saved, "checkpoint_overdue": True} if overdue else saved)
     assert state_path.read_bytes() == original
     assert not (run_dir / ".state.lock").exists()
@@ -907,21 +882,18 @@ def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_pa
 
 def test_non_readonly_leaf_never_silently_escalates_permissions(tmp_path: Path):
     state, _ = _make_project(tmp_path)
-    # repository-governance contains write/shell leaves; without a formal workspace executor it must fail closed
+    workflow = install_workspace_workflow(state, tmp_path / "workflows")
     run = engine.start_run(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "repository-governance",
-            "goal": "Audit architecture boundaries",
+            "workflow": workflow,
+            "goal": "Add regression coverage",
         },
         options=engine.StartOptions(auto_advance=False),
     )
-    non_readonly_idx = next(i for i, leaf in enumerate(run["leaves"]) if not leaf["readonly_safe"])
-    # Fast-forward cursor directly to the first write/shell leaf to prove fail-closed handoff guard
-    run_dir = state.root / "autopilot" / "runs" / run["run_id"]
-    run["cursor"] = non_readonly_idx
-    engine._save_run_state(run_dir, run)
+    leaf, = run["leaves"]
+    assert leaf["readonly_safe"] is False
 
     paused = engine.advance_run(state, run["run_id"])
     assert paused["status"] == "awaiting_decision"
@@ -935,7 +907,7 @@ def test_non_readonly_leaf_never_silently_escalates_permissions(tmp_path: Path):
 
 def test_conversational_supervisor_and_cli_and_tui_integration(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     cfg_file = tmp_path / "opt-profile.yaml"
     cfg_file.write_text(
         "project: demo-proj\n"
@@ -1019,6 +991,7 @@ def test_conversational_supervisor_and_cli_and_tui_integration(tmp_path: Path, c
 
 def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tmp_path: Path):
     state, repo = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     outside = tmp_path / "outside"
     outside.mkdir()
     secret_file = outside / "secret.txt"
@@ -1029,7 +1002,7 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
         with pytest.raises(ValueError, match="relative paths"):
             profiles.normalize_config({
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "goal": "check",
                 "inputs": {"context_files": [bad_path]},
             })
@@ -1041,7 +1014,7 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
             state,
             raw_config={
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "goal": "check symlink parent",
                 "inputs": {"context_files": ["linked/secret.txt"]},
             },
@@ -1052,16 +1025,16 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
     assert not runs_dir.exists() or list(runs_dir.iterdir()) == []
 
     # Reject YAML aliases/anchors (DoS guard)
-    alias_yaml = b"project: demo-proj\nworkflow: training-optimization\ninputs:\n  extra:\n    a: &x [1, 2]\n    b: [*x, *x]\n"
+    alias_yaml = b"project: demo-proj\nworkflow: test-training-dag\ninputs:\n  extra:\n    a: &x [1, 2]\n    b: [*x, *x]\n"
     with pytest.raises(ValueError, match="aliases"):
         profiles.parse_config_bytes(alias_yaml, ".yaml")
 
     # Reject non-JSON native YAML/TOML types cleanly as ValueError (never TypeError)
     for raw, suffix in (
-        (b"project: demo-proj\nworkflow: training-optimization\ninputs:\n  extra:\n    d: 2026-12-02\n", ".yaml"),
-        (b"project: demo-proj\nworkflow: training-optimization\ninputs:\n  extra:\n    b: !!binary R0lGODlh\n", ".yaml"),
-        (b"project: demo-proj\nworkflow: training-optimization\ninputs:\n  extra:\n    s: !!set {a: null}\n", ".yaml"),
-        (b'project = "demo-proj"\nworkflow = "training-optimization"\n[inputs.extra]\nd = 2026-12-02\n', ".toml"),
+        (b"project: demo-proj\nworkflow: test-training-dag\ninputs:\n  extra:\n    d: 2026-12-02\n", ".yaml"),
+        (b"project: demo-proj\nworkflow: test-training-dag\ninputs:\n  extra:\n    b: !!binary R0lGODlh\n", ".yaml"),
+        (b"project: demo-proj\nworkflow: test-training-dag\ninputs:\n  extra:\n    s: !!set {a: null}\n", ".yaml"),
+        (b'project = "demo-proj"\nworkflow = "test-training-dag"\n[inputs.extra]\nd = 2026-12-02\n', ".toml"),
     ):
         with pytest.raises(ValueError, match="non-JSON|finite"):
             profiles.parse_config_bytes(raw, suffix)
@@ -1071,12 +1044,12 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
         with pytest.raises(ValueError, match="secret or credential"):
             profiles.normalize_config({
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "inputs": {"extra": {forbidden: "x"}},
             })
     ml_cfg = profiles.normalize_config({
         "project": "demo-proj",
-        "workflow": "training-optimization",
+        "workflow": "test-training-dag",
         "routing": {"effort": "max", "review_effort": "ultracode"},
         "inputs": {"extra": {"token_budget": 4096, "token_count": 512, "eos_token": "<eos>"}},
     })
@@ -1088,7 +1061,7 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
     with pytest.raises(ValueError, match="Conflicting policy"):
         profiles.normalize_config({
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "auto_accept": False,
             "checkpoints": {"final_accept": "auto"},
         })
@@ -1097,7 +1070,7 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
             state,
             raw_config={
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "goal": "conflict test",
                 "human_gates": ["kernel/assess"],
                 "checkpoints": {"root/kernel/assess": "auto"},
@@ -1108,7 +1081,7 @@ def test_security_path_containment_yaml_aliases_types_credentials_and_efforts(tm
 
 def test_fail_closed_verdict_revise_flows_paused_auto_release_budget_and_list_resilience(tmp_path: Path):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
 
     # Reviewer omitting verdict must fail closed to unknown & force awaiting_acceptance even when auto_accept=True
     def omitted_verdict_runner(req: dict[str, Any]) -> dict[str, Any]:
@@ -1260,7 +1233,7 @@ def test_tui_resume_reload_readonly_error_cli_advance_and_supervisor_edge_cases(
     assert ro_tui.goal_state.active is None
 
     # CLI advance command + Chinese pause on final_accept (no 前/后) + supervisor auto-unblock
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     cfg_file = tmp_path / "adv.yaml"
     cfg_file.write_text(f"project: demo-proj\nworkflow: {wf}\ngoal: Advance smoke\n", encoding="utf-8")
     assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(cfg_file), "--human-gate", "flow/map", "--no-advance"]) == 0
@@ -1285,11 +1258,12 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
     state, repo = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
 
-    # P1-A: Allowlist rejects verify-evidence, tool, choose-agent, and unknown instance kinds
-    for bad_kind in ("verify-evidence", "tool", "choose-agent", "custom-future-op"):
+    # P1-A: Allowlist rejects verify-evidence, choose-agent, and unknown instance kinds
+    for bad_kind in ("verify-evidence", "choose-agent", "custom-future-op"):
         with pytest.raises(ValueError, match="does not support workflow graph constructs"):
-            engine._extract_leaves({
+            _scheduler.extract_leaves({
                 "instances": [
                     {"path": "root", "kind": "workflow", "permissions": {"read": [], "write": [], "shell": False, "network": []}},
                     {"path": "root/gate", "kind": bad_kind, "permissions": {"read": [], "write": [], "shell": False, "network": []}},
@@ -1300,7 +1274,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     with pytest.raises(ValueError, match="Conflicting policy"):
         profiles.normalize_config({
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "human_gates": ["kernel/assess", "final_accept"],
             "checkpoints": {"kernel/assess": "auto"},
         })
@@ -1310,7 +1284,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
         "aliased-auto",
         {
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "checkpoints": {"root/kernel/assess": {"mode": "auto", "when": "before"}},
         },
     )
@@ -1329,28 +1303,28 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
         with pytest.raises(ValueError):
             profiles.parse_config_bytes(raw, suffix)
     with pytest.raises(ValueError, match="aliases and anchors"):
-        profiles.parse_config_bytes(b"project: &p demo-proj\nworkflow: training-optimization\n", ".yaml")
+        profiles.parse_config_bytes(b"project: &p demo-proj\nworkflow: test-training-dag\n", ".yaml")
 
     # P2-B: Acronym camelCase & plural compound credential keys rejected
     for secret_key in ("APIToken", "HFToken", "IDToken", "HTTPAuthorization", "apiKeys", "api_keys", "access_tokens", "refresh_tokens"):
         with pytest.raises(ValueError, match="secret or credential"):
             profiles.normalize_config({
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "inputs": {"extra": {secret_key: "x"}},
             })
 
-    # P2-D & caps: MAX_EXTRA_BYTES, MAX_TOTAL_CONTEXT_BYTES, task_file containment, missing saved_at skipped in list_profiles
+    # Input limits: MAX_EXTRA_BYTES, MAX_TOTAL_CONTEXT_BYTES, task_file containment, missing saved_at skipped in list_profiles
     with pytest.raises(ValueError, match="MAX_EXTRA_BYTES|serialized limit"):
         profiles.normalize_config({
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "inputs": {"extra": {"blob": "x" * (profiles.MAX_EXTRA_BYTES + 10)}},
         })
     with pytest.raises(ValueError, match="relative paths"):
         profiles.normalize_config({
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "inputs": {"task_file": "/etc/passwd"},
         })
     for idx in range(5):
@@ -1360,7 +1334,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
             state,
             raw_config={
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "goal": "too much context",
                 "inputs": {"context_files": [f"big_{idx}.txt" for idx in range(5)]},
             },
@@ -1368,7 +1342,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
         )
 
     prof_dir = state.root / "autopilot" / "profiles"
-    missing_saved_cfg = profiles.normalize_config({"project": "demo-proj", "workflow": "training-optimization", "name": "nosaved"})
+    missing_saved_cfg = profiles.normalize_config({"project": "demo-proj", "workflow": "test-training-dag", "name": "nosaved"})
 
     (prof_dir / "nosaved.json").write_text(
         json.dumps({
@@ -1383,7 +1357,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     assert all(item["name"] != "nosaved" for item in profiles.list_profiles(state))
 
     # P1-4 / P2-E: set_checkpoint & stop_run expiry, unapproved final_accept release refusal, final_acceptance revise
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     clock_val = [2_000_000_000.0]
 
     def clock() -> float:
@@ -1439,7 +1413,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     target_ev.write_text("", encoding="utf-8")
     (ev_dir / "events.jsonl").symlink_to(target_ev)
     with pytest.raises(ValueError, match="symlink"):
-        engine._append_event(ev_dir, "test", {})
+        _events.append_event(ev_dir, "test", {})
 
     mismatch_dir = state.root / "autopilot" / "runs" / "aaaaaaaaaaaa"
     mismatch_dir.mkdir(parents=True)
@@ -1495,7 +1469,7 @@ def test_r3_allowlist_conflicts_recursion_credentials_caps_and_tui_supervisor_ha
     other_repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=other_repo, check=True)
     projects.create(state, "other-proj", other_repo)
-    profiles.save_profile(state, "other-prof", {"project": "other-proj", "workflow": "training-optimization", "goal": "g"})
+    profiles.save_profile(state, "other-prof", {"project": "other-proj", "workflow": "test-training-dag", "goal": "g"})
     tui_proj = tui.TuiSession(state, tui.TuiLaunchConfig(project="demo-proj", resume_session="tui-proj-keep"), color=False)
     assert tui_proj.handle_line("/autopilot use profile other-prof").status == "ok"
     assert tui_proj.handle_line("/autopilot status").status == "ok"
@@ -1600,6 +1574,7 @@ def test_r4_native_subprocess_structured_result_verdict_and_evidence_propagation
     monkeypatch: pytest.MonkeyPatch,
 ):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     prompt_log = tmp_path / "prompts.jsonl"
@@ -1655,7 +1630,7 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
 
     cfg = {
         "project": "demo-proj",
-        "workflow": "training-optimization",
+        "workflow": "test-training-dag",
         "goal": "Verify real subprocess structured result inspection and evidence handoff",
         "auto_accept": True,
         "budget": {"wall_seconds": 60, "leaf_timeout_seconds": 15, "max_rounds": 2},
@@ -1724,11 +1699,12 @@ print(json.dumps({{"structured_output": result, "is_error": False}}))
 ])
 def test_autopilot_blocks_unusable_upstream_before_reserving_next_attempt(tmp_path, monkeypatch, fault):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     capacity = 240_000 if fault == "backend-prompt-capacity" else profiles.DEFAULT_MAX_PROMPT_BYTES
     response_bytes = {"response-capacity": capacity + 1, "prompt-capacity": capacity - 1024,
-                      "backend-prompt-capacity": 170_000}.get(fault, 100)
+                      "backend-prompt-capacity": 195_000}.get(fault, 100)
     _write_stub_cli(bin_dir, "codex", f"""import json, pathlib, sys
 _ = sys.stdin.read()
 out_path = pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1])
@@ -1739,7 +1715,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
     run = engine.start_run(state, raw_config={
-        "project": "demo-proj", "workflow": "training-optimization", "goal": "Verify original upstream evidence",
+        "project": "demo-proj", "workflow": "test-training-dag", "goal": "Verify original upstream evidence",
         "human_gates": ["analysis/design"], "budget": {"max_prompt_bytes": capacity},
     })
     assert run["status"] == "awaiting_decision"
@@ -1760,7 +1736,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     elif fault in ("result-digest", "input-digest"):
         field = "output_sha256" if fault == "result-digest" else "last_input_digest"
         producer[field] = "0" * 64
-        engine._save_run_state(run_dir, run)
+        _store.save_run_state(run_dir, run)
     before_inputs = set((run_dir / "inputs").iterdir())
     monkeypatch.setattr(agent_runs, "run_input", lambda *args, **kwargs: pytest.fail("Downstream backend dispatched"))
     reason = {
@@ -1788,6 +1764,7 @@ def test_r4_live_stop_midflight_checkpoint_lost_parent_and_p2_guards(
     monkeypatch: pytest.MonkeyPatch,
 ):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     bin_dir = tmp_path / "ctrl-bin"
     bin_dir.mkdir()
     starts_file = tmp_path / "starts.txt"
@@ -1835,7 +1812,7 @@ print(json.dumps({"structured_output": {"summary": "Approved", "decision": "appr
 
     base_cfg = {
         "project": "demo-proj",
-        "workflow": "training-optimization",
+        "workflow": "test-training-dag",
         "goal": "Control plane live test",
         "budget": {"wall_seconds": 40, "leaf_timeout_seconds": 12, "max_rounds": 1},
         "routing": {
@@ -1950,6 +1927,7 @@ print(json.dumps({"structured_output": {"summary": "Approved", "decision": "appr
 
 def test_workspace_leaf_and_inactive_tui_keep_their_gates(tmp_path):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     called_non_ro = [False]
 
     def should_not_run(_req: dict[str, Any]) -> dict[str, Any]:
@@ -1958,13 +1936,13 @@ def test_workspace_leaf_and_inactive_tui_keep_their_gates(tmp_path):
 
     ro_run = engine.start_run(
         state,
-        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "non-ro check"},
+        raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "non-ro check"},
         options=engine.StartOptions(auto_advance=False),
     )
     ro_dir = state.root / "autopilot" / "runs" / ro_run["run_id"]
     ro_state = json.loads((ro_dir / "state.json").read_text(encoding="utf-8"))
     ro_state["leaves"][0]["readonly_safe"] = False
-    engine._save_run_state(ro_dir, ro_state)
+    _store.save_run_state(ro_dir, ro_state)
     gated = engine.advance_run(state, ro_run["run_id"], leaf_runner=should_not_run)
     assert gated["status"] == "awaiting_decision"
     assert gated["pending_decision"]["kind"] == "workspace_handoff_required"
@@ -2000,20 +1978,21 @@ def test_r5_stop_exit_window_supervisor_live_start_tamper_promotion_and_after_ch
     monkeypatch: pytest.MonkeyPatch,
 ):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
 
     # 1) P1-1: stop_run on a parked status even while .advance.lock is still held must finalize "stopped" (never strand "stopping")
     parked = engine.start_run(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Stop exit window check",
             "human_gates": ["flow/map"],
         },
     )
     assert parked["status"] == "awaiting_decision"
     parked_dir = state.root / "autopilot" / "runs" / parked["run_id"]
-    with engine._advance_lock(parked_dir):
+    with _store.advance_lock(parked_dir):
         stopped = engine.stop_run(state, parked["run_id"], reason="Window stop")
     assert stopped["status"] == "stopped"
     assert stopped["stop_reason"] == "Window stop"
@@ -2021,13 +2000,13 @@ def test_r5_stop_exit_window_supervisor_live_start_tamper_promotion_and_after_ch
     # 2) P1-2: Supervisor "start" persists active_run_id BEFORE advancing so concurrent "stop" hits the NEW run
     prev_run = engine.start_run(
         state,
-        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "Previous run"},
+        raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "Previous run"},
         options=engine.StartOptions(auto_advance=False),
     )
     profiles.save_profile(
         state,
         "live-sup-prof",
-        {"project": "demo-proj", "workflow": "training-optimization", "goal": "Live supervisor stop"},
+        {"project": "demo-proj", "workflow": "test-training-dag", "goal": "Live supervisor stop"},
     )
     sess = supervisor.open_session(
         state,
@@ -2079,7 +2058,7 @@ def test_r5_stop_exit_window_supervisor_live_start_tamper_promotion_and_after_ch
 
     after_run = engine.start_run(
         state,
-        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "After gate live"},
+        raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "After gate live"},
         options=engine.StartOptions(auto_advance=False),
     )
     t_after = threading.Thread(
@@ -2140,7 +2119,7 @@ print(json.dumps({{"type": "turn.completed"}}))
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Lost parent verified promotion",
             "human_gates": ["analysis/design"],
             "budget": {"wall_seconds": 60, "leaf_timeout_seconds": 15, "max_rounds": 1},
@@ -2148,9 +2127,8 @@ print(json.dumps({{"type": "turn.completed"}}))
         options=engine.StartOptions(auto_advance=False),
     )
     promo_dir = state.root / "autopilot" / "runs" / promo_run["run_id"]
-    ctx = engine._ExecContext(state, promo_dir)
-    _, ticket = engine._next_step_under_state_lock(ctx, promo_run["run_id"])
-    assert ticket is not None
+    ctx = _types.ExecContext(state, promo_dir)
+    _, (ticket,) = _scheduler.next_batch_under_state_lock(ctx, promo_run["run_id"])
     raw_res = agent_runs.run_input(
         state,
         "demo-proj",
@@ -2183,12 +2161,11 @@ print(json.dumps({{"type": "turn.completed"}}))
     # P2-1: Direct stop_run after lost parent preserves unreconciled_agent_run_id observability
     orphan_run = engine.start_run(
         state,
-        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "Orphan direct stop"},
+        raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "Orphan direct stop"},
         options=engine.StartOptions(auto_advance=False),
     )
     orphan_dir = state.root / "autopilot" / "runs" / orphan_run["run_id"]
-    _, orphan_ticket = engine._next_step_under_state_lock(engine._ExecContext(state, orphan_dir), orphan_run["run_id"])
-    assert orphan_ticket is not None
+    _, (orphan_ticket,) = _scheduler.next_batch_under_state_lock(_types.ExecContext(state, orphan_dir), orphan_run["run_id"])
     stopped_orphan = engine.stop_run(state, orphan_run["run_id"], reason="Direct operator stop")
     assert stopped_orphan["status"] == "stopped"
     assert stopped_orphan["reconciliation"]["agent_run_id"] == orphan_ticket.agent_run_id
@@ -2212,7 +2189,7 @@ def _check_driver_stop_cleanup(state, monkeypatch):
 
     abort_run = engine.start_run(
         state,
-        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "Abort mid-leaf"},
+        raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "Abort mid-leaf"},
         options=engine.StartOptions(auto_advance=False),
     )
     abort_err: list[BaseException] = []
@@ -2237,43 +2214,43 @@ def _check_driver_stop_cleanup(state, monkeypatch):
     # in_flight=None abort & normal-exit stopping cleanup (e.g. concurrent set_checkpoint(auto) + stop_run before .advance.lock release)
     abort_none = engine.start_run(
         state,
-        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "Abort no in-flight"},
+        raw_config={"project": "demo-proj", "workflow": "test-training-dag", "goal": "Abort no in-flight"},
         options=engine.StartOptions(auto_advance=False),
     )
     abort_none_dir = state.root / "autopilot" / "runs" / abort_none["run_id"]
-    with engine._advance_lock(abort_none_dir):
+    with _store.advance_lock(abort_none_dir):
         assert engine.stop_run(state, abort_none["run_id"], reason="Stop before prep abort")["status"] == "stopping"
-    engine._finalize_stopping_if_idle(engine._ExecContext(state, abort_none_dir), abort_none["run_id"])
+    _scheduler.finalize_stopping_if_idle(_types.ExecContext(state, abort_none_dir), abort_none["run_id"])
     assert engine.inspect_run(state, abort_none["run_id"])["status"] == "stopped"
 
-    # Normal-exit window: set_checkpoint(auto) + stop_run interleaving while .advance.lock is still held resolves cleanly in _drive_run finally
+    # Normal-exit window: set_checkpoint(auto) + stop_run interleaving while .advance.lock is still held resolves cleanly in drive_run finally
     norm_run = engine.start_run(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Normal exit stop window",
             "human_gates": ["flow/map"],
         },
         options=engine.StartOptions(auto_advance=False),
     )
-    orig_next = engine._next_step_under_state_lock
+    orig_next = _scheduler.next_batch_under_state_lock
 
-    def interleaving_next(ctx: engine._ExecContext, rid: str):
-        state_doc, ticket = orig_next(ctx, rid)
+    def interleaving_next(ctx: _types.ExecContext, rid: str):
+        state_doc, tickets = orig_next(ctx, rid)
         if rid == norm_run["run_id"] and state_doc["status"] == "awaiting_decision":
             engine.set_checkpoint(state, rid, "flow/map", mode="auto")
             assert engine.stop_run(state, rid, reason="Normal-exit race stop")["status"] == "stopping"
-        return state_doc, ticket
+        return state_doc, tickets
 
-    monkeypatch.setattr(engine, "_next_step_under_state_lock", interleaving_next)
+    monkeypatch.setattr(_scheduler, "next_batch_under_state_lock", interleaving_next)
     engine.advance_run(state, norm_run["run_id"])
-    monkeypatch.setattr(engine, "_next_step_under_state_lock", orig_next)
+    monkeypatch.setattr(_scheduler, "next_batch_under_state_lock", orig_next)
     assert engine.inspect_run(state, norm_run["run_id"])["status"] == "stopped"
 
 
 def _check_superseded_supervisor_start(state, tmp_path):
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     profiles.save_profile(
         state,
         "prof-p2",
@@ -2325,15 +2302,14 @@ def _check_stop_after_result_recovery(state, promo_dir, monkeypatch):
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Resolved stop clears reconciliation",
             "budget": {"wall_seconds": 60, "leaf_timeout_seconds": 15, "max_rounds": 1},
         },
         options=engine.StartOptions(auto_advance=False),
     )
     res_dir = state.root / "autopilot" / "runs" / res_run["run_id"]
-    _, res_ticket = engine._next_step_under_state_lock(engine._ExecContext(state, res_dir), res_run["run_id"])
-    assert res_ticket is not None
+    _, (res_ticket,) = _scheduler.next_batch_under_state_lock(_types.ExecContext(state, res_dir), res_run["run_id"])
     raw_ok = agent_runs.run_input(
         state,
         "demo-proj",
@@ -2355,13 +2331,13 @@ def _check_stop_after_result_recovery(state, promo_dir, monkeypatch):
     assert clean_stop["reconciliation"] is None
     assert clean_stop["node_states"]["root/flow/map"]["status"] == "completed"
 
-    json_fallback_summary, _, _ = engine._extract_dict_fields({"payload": "z" * (engine.MAX_SUMMARY_CHARS + 500)})
+    json_fallback_summary, _, _ = _receipts.extract_dict_fields({"payload": "z" * (engine.MAX_SUMMARY_CHARS + 500)})
     assert len(json_fallback_summary) == engine.MAX_SUMMARY_CHARS
-    custom_out = engine._outcome_from_custom_runner({"status": "succeeded", "summary": "q" * (engine.MAX_SUMMARY_CHARS + 200)}, "analyst")
+    custom_out = _dispatch.outcome_from_custom_runner({"status": "succeeded", "summary": "q" * (engine.MAX_SUMMARY_CHARS + 200)}, "analyst")
     assert len(custom_out.summary) == engine.MAX_SUMMARY_CHARS
 
     monkeypatch.setattr(agent_runs, "run_input", lambda *_args, **_kwargs: {"status": "unknown", "error": "indeterminate"})
-    non_term_out, _ = engine._execute_dispatch_unlocked(engine._ExecContext(state, promo_dir), res_ticket)
+    non_term_out, _ = _dispatch.execute_dispatch_unlocked(_types.ExecContext(state, promo_dir), res_ticket)
     assert non_term_out.needs_reconciliation is True
 
 
@@ -2370,7 +2346,7 @@ def test_inactivity_vs_hard_timeout_and_live_stop_three_way_proof(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    state, _ = _make_project(tmp_path, "w6-proj")
+    state, _ = _make_project(tmp_path, "ap-proj")
     bin_dir = tmp_path / "timeout-bin"
     bin_dir.mkdir()
     mode_file = tmp_path / "behavior.txt"
@@ -2424,7 +2400,7 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
     run_ok = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": "training-flow-map",
             "goal": "Prove continuous output survives past inactivity_timeout_seconds",
             "auto_accept": True,
@@ -2439,7 +2415,7 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
     leaf_state_ok = run_ok["node_states"]["root/map"]
     assert leaf_state_ok["status"] == "completed"
     assert leaf_state_ok["timeout_reason"] is None
-    observed_ok = agent_runs.inspect_run(state, "w6-proj", leaf_state_ok["last_run_id"])
+    observed_ok = agent_runs.inspect_run(state, "ap-proj", leaf_state_ok["last_run_id"])
     assert observed_ok["run"]["status"] == "succeeded"
     assert observed_ok["run"]["inactivity_timeout"] == 1
 
@@ -2449,7 +2425,7 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
     run_silent = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": "training-flow-map",
             "goal": "Prove silent leaf triggers inactivity timeout",
             "budget": {"wall_seconds": 30, "inactivity_timeout_seconds": 1, "max_rounds": 1},
@@ -2464,7 +2440,7 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
     leaf_state_silent = run_silent["node_states"]["root/map"]
     assert leaf_state_silent["status"] == "failed"
     assert leaf_state_silent["timeout_reason"] == "inactivity"
-    observed_silent = agent_runs.inspect_run(state, "w6-proj", leaf_state_silent["last_run_id"])
+    observed_silent = agent_runs.inspect_run(state, "ap-proj", leaf_state_silent["last_run_id"])
     assert observed_silent["run"]["status"] == "timed_out"
     assert observed_silent["run"]["timeout_reason"] == "inactivity"
     silent_events = engine.read_run_events(state, run_silent["run_id"])["events"]
@@ -2481,7 +2457,7 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
     run_stop = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": "training-flow-map",
             "goal": "Prove live STOP cancels immediately",
             "budget": {"wall_seconds": 60, "inactivity_timeout_seconds": 30, "max_rounds": 1},
@@ -2511,7 +2487,7 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
     run_cap = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": "training-flow-map",
             "goal": "Honor explicit leaf_timeout_seconds hard cap",
             "budget": {
@@ -2528,8 +2504,8 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
 
 
 def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "w6-proj")
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    state, _ = _make_project(tmp_path, "ap-proj")
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
 
     # 1) Verify true parallel execution of analysis/design + analysis/profile via threading.Barrier(2)
     barrier = threading.Barrier(2, timeout=4.0)
@@ -2562,7 +2538,7 @@ def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
     run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Verify bounded parallel DAG execution",
             "auto_accept": True,
@@ -2585,7 +2561,7 @@ def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
         assert nstate["last_input_digest"]
         assert nstate["output_sha256"]
 
-    # 2) Verify max_concurrency bounds a 3-way parallel workflow (engineering-review) to at most 2 active leaves
+    # Verify max_concurrency bounds four independent reviews to two active leaves.
     rev_barrier = threading.Barrier(2, timeout=4.0)
     rev_lock = threading.Lock()
     rev_active = [0]
@@ -2611,9 +2587,9 @@ def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
     rev_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
-            "workflow": "engineering-review",
-            "goal": "Bound 3-way review to max_concurrency=2",
+            "project": "ap-proj",
+            "workflow": "engineering-review-orthogonal",
+            "goal": "Bound 4-way review to max_concurrency=2",
             "auto_accept": True,
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
         },
@@ -2621,20 +2597,20 @@ def test_bounded_parallel_dag_execution_and_concurrency_cap(tmp_path: Path):
     )
     assert rev_run["status"] == "completed"
     assert rev_max_active[0] == 2
-    assert len(rev_seen) == 3
+    assert len(rev_seen) == 4
 
     for bad_conc in (0, -1, 9, True):
         with pytest.raises(ValueError, match="max_concurrency"):
             profiles.normalize_config({
-                "project": "w6-proj",
-                "workflow": "training-optimization",
+                "project": "ap-proj",
+                "workflow": "test-training-dag",
                 "budget": {"max_concurrency": bad_conc},
             })
 
 
 def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "w6-proj")
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    state, _ = _make_project(tmp_path, "ap-proj")
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     wait_seconds = 20.0
 
     # 1) After checkpoint on one parallel sibling settles the other sibling deterministically before pausing
@@ -2656,7 +2632,7 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
     cp_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Settle sibling before pausing at after checkpoint",
             "auto_accept": True,
@@ -2709,7 +2685,7 @@ def test_parallel_checkpoint_settling_and_live_stop(tmp_path: Path):
     stop_run_init = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Live STOP during parallel batch",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -2750,7 +2726,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
-    state, repo = _make_project(tmp_path, "w6-proj")
+    state, repo = _make_project(tmp_path, "ap-proj")
     assert set(profiles.VALID_MODES) == {"text-only", "task-mcp", "readonly-tools"}
     monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(True, 3, "linux", "fixture", 0, "fixture"))
     readonly_routing = {
@@ -2758,11 +2734,11 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
         "allow_provider_switch": True, "backend_reason": "Select the supported read-only tools backend",
     }
 
-    expected_workspace = agent_runs.readonly_tools_workspace(state.project("w6-proj"))
+    expected_workspace = agent_runs.readonly_tools_workspace(state.project("ap-proj"))
 
     cfg_yaml = tmp_path / "ro-tools.yaml"
     cfg_yaml.write_text(
-        "project: w6-proj\n"
+        "project: ap-proj\n"
         "workflow: training-flow-map\n"
         "goal: Inspect codebase with read-only tools\n"
         "mode: readonly-tools\n",
@@ -2777,7 +2753,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     # CLI --mode readonly-tools pins project_revision + workspace in state.json
     base_json = tmp_path / "base.json"
     base_json.write_text(
-        json.dumps({"project": "w6-proj", "workflow": "training-flow-map", "goal": "CLI mode override",
+        json.dumps({"project": "ap-proj", "workflow": "training-flow-map", "goal": "CLI mode override",
                     "routing": readonly_routing}),
         encoding="utf-8",
     )
@@ -2800,7 +2776,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     assert started_cli["config"]["mode"] == "readonly-tools"
     assert started_cli["config"]["budget"]["max_concurrency"] == 3
     assert started_cli["config"]["budget"]["inactivity_timeout_seconds"] == 120
-    assert started_cli["project_revision"] == state.project("w6-proj")["revision"]
+    assert started_cli["project_revision"] == state.project("ap-proj")["revision"]
     assert isinstance(started_cli["workspace"], dict)
     assert started_cli["workspace"] == expected_workspace
 
@@ -2831,7 +2807,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     spy_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": "training-flow-map",
             "goal": "Verify run_input kwargs for readonly-tools",
             "mode": "readonly-tools",
@@ -2849,7 +2825,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     drift_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": "training-flow-map",
             "goal": "Detect workspace drift on resume",
             "mode": "readonly-tools",
@@ -2885,7 +2861,7 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     ws_mismatch_out = _dispatch.inspect_verified_leaf_outcome(
         state,
         _dispatch.LeafVerificationTarget(
-            project_id="w6-proj",
+            project_id="ap-proj",
             agent_run_id="run123",
             expected_input_digest="dig1",
             role="analyst",
@@ -2898,29 +2874,28 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     assert ws_mismatch_out.needs_reconciliation is True
 
     # Read-only workflow invariants still fail closed on write/shell leaves under readonly-tools
-    gov_run = engine.start_run(
+    workspace_workflow = install_workspace_workflow(state, tmp_path / "workflows")
+    workspace_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
-            "workflow": "repository-governance",
+            "project": "ap-proj",
+            "workflow": workspace_workflow,
             "goal": "Ensure readonly-tools never executes write leaves",
             "mode": "readonly-tools",
             "routing": readonly_routing,
         },
         options=engine.StartOptions(auto_advance=False),
     )
-    non_ro_idx = next(i for i, leaf in enumerate(gov_run["leaves"]) if not leaf["readonly_safe"])
-    gov_dir = state.root / "autopilot" / "runs" / gov_run["run_id"]
-    gov_run["cursor"] = non_ro_idx
-    engine._save_run_state(gov_dir, gov_run)
-    gated = engine.advance_run(state, gov_run["run_id"])
+    leaf, = workspace_run["leaves"]
+    assert leaf["readonly_safe"] is False
+    gated = engine.advance_run(state, workspace_run["run_id"])
     assert gated["status"] == "awaiting_decision"
     assert gated["pending_decision"]["kind"] == "workspace_handoff_required"
 
     # Gemini (antigravity-cli) reviewer & supervisor default to xhigh even when primary effort is lower or omitted
     gemini_review_cfg = profiles.normalize_config({
-        "project": "w6-proj",
-        "workflow": "training-optimization",
+        "project": "ap-proj",
+        "workflow": "test-training-dag",
         "routing": {
             "backend": "codex",
             "effort": "high",
@@ -2932,8 +2907,8 @@ def test_readonly_tools_mode_config_cli_dispatch_and_fail_closed_guard(
     assert _dispatch.routing_for_leaf(gemini_review_cfg["routing"], "implementer")["effort"] == "high"
 
     gemini_primary_cfg = profiles.normalize_config({
-        "project": "w6-proj",
-        "workflow": "training-optimization",
+        "project": "ap-proj",
+        "workflow": "test-training-dag",
         "routing": {"backend": "antigravity-cli"},
     })
     assert gemini_primary_cfg["routing"]["review_effort"] == "xhigh"
@@ -2946,7 +2921,7 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
-    state, _ = _make_project(tmp_path, "w6-proj")
+    state, _ = _make_project(tmp_path, "ap-proj")
     wait_seconds = 20.0
     live_events: list[dict[str, Any]] = []
     map_heartbeat = threading.Event()
@@ -2964,7 +2939,7 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
     run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": "training-flow-map",
             "goal": "Verify progress event journal and heartbeats",
         },
@@ -3032,15 +3007,23 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
     ndjson_lines = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
     assert len(ndjson_lines) == 2
 
+    run_dir = _store.run_dir(state, run["run_id"])
+
+    def run_files():
+        return {p.relative_to(run_dir): (p.stat().st_mtime_ns, p.stat().st_size) for p in run_dir.rglob("*")}
+
+    before_status = run_files()
     assert cli.main(["--home", str(state.root), "workflow", "autopilot", "status", run["run_id"], "--events", "--events-limit", "4"]) == 0
     status_ev = json.loads(capsys.readouterr().out)
     assert len(status_ev["events"]) == 4
     assert status_ev["latest_event_seq"] == seqs[-1]
+    assert status_ev["resource_meter"] == done["resource_meter"]
+    assert run_files() == before_status
 
     # CLI start --stream --stream-format ndjson emits NDJSON progress to stderr while keeping stdout clean JSON
     cfg_file = tmp_path / "stream.yaml"
     cfg_file.write_text(
-        "project: w6-proj\nworkflow: training-flow-map\ngoal: Stream CLI test\nhuman_gates:\n  - map\n",
+        "project: ap-proj\nworkflow: training-flow-map\ngoal: Stream CLI test\nhuman_gates:\n  - map\n",
         encoding="utf-8",
     )
     assert cli.main([
@@ -3088,7 +3071,7 @@ def test_progress_events_heartbeats_cli_stream_and_tui_progress_panel(
 
 
 def _check_live_progress_panel(state, tmp_path, monkeypatch, wait_seconds):
-    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="w6-proj", resume_session="tui-w6-live"), color=False)
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="ap-proj", resume_session="tui-live-stop"), color=False)
     assert "autopilot=" not in tui_sess.hud_line()
     assert "no active run" in tui_sess.handle_line("/autopilot panel").output
 
@@ -3113,11 +3096,11 @@ def _check_live_progress_panel(state, tmp_path, monkeypatch, wait_seconds):
             return {"status": "succeeded", "result": {"summary": f"{short} ok"}}
         return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
 
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     live_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Surface live TUI progress",
             "human_gates": ["kernel/assess"],
@@ -3127,7 +3110,7 @@ def _check_live_progress_panel(state, tmp_path, monkeypatch, wait_seconds):
     )
     supervisor.open_session(
         state,
-        supervisor.OpenSessionOptions(session_id="tui-w6-live", run_id=live_run["run_id"]),
+        supervisor.OpenSessionOptions(session_id="tui-live-stop", run_id=live_run["run_id"]),
     )
     monkeypatch.setattr(_dispatch, "DEFAULT_HEARTBEAT_INTERVAL_SECONDS", 0.08)
     t_tui = threading.Thread(
@@ -3176,8 +3159,8 @@ def _check_live_progress_panel(state, tmp_path, monkeypatch, wait_seconds):
 
 
 def test_parallel_sibling_failure_cancels_peer_and_preserves_root_cause(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "w6-proj")
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    state, _ = _make_project(tmp_path, "ap-proj")
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     barrier = threading.Barrier(2, timeout=4.0)
     peer_cancelled = [False]
 
@@ -3202,7 +3185,7 @@ def test_parallel_sibling_failure_cancels_peer_and_preserves_root_cause(tmp_path
     failed = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Cancel healthy peer when sibling fails",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -3222,7 +3205,8 @@ def test_parallel_lost_parent_partial_promotion_and_tui_live_poller(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    state, _ = _make_project(tmp_path, "w6-proj")
+    state, _ = _make_project(tmp_path, "ap-proj")
+    install_training_dag(state, tmp_path / "workflows")
     bin_dir = tmp_path / "rec-bin"
     bin_dir.mkdir()
     starts_file = tmp_path / "rec-starts.txt"
@@ -3247,8 +3231,8 @@ print(json.dumps({{"type": "turn.completed"}}))
     run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
-            "workflow": "training-optimization",
+            "project": "ap-proj",
+            "workflow": "test-training-dag",
             "goal": "Parallel lost-parent partial promotion",
             "human_gates": ["kernel/assess"],
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -3269,7 +3253,7 @@ print(json.dumps({{"type": "turn.completed"}}))
         options=engine.StartOptions(auto_advance=False),
     )
     run_dir = state.root / "autopilot" / "runs" / run["run_id"]
-    ctx = engine._ExecContext(state, run_dir)
+    ctx = _types.ExecContext(state, run_dir)
     # Complete flow/map via single batch
     _, wave1 = _scheduler.next_batch_under_state_lock(ctx, run["run_id"])
     assert [t.leaf["short_path"] for t in wave1] == ["flow/map"]
@@ -3282,7 +3266,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     design_ticket, profile_ticket = wave2
     res_design = agent_runs.run_input(
         state,
-        "w6-proj",
+        "ap-proj",
         design_ticket.input_dir,
         timeout=15,
         backend=design_ticket.routing["backend"],
@@ -3308,7 +3292,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     # Complete the original analysis/profile attempt -> next advance promotes it and pauses before kernel/assess with 0 extra spawns
     res_profile = agent_runs.run_input(
         state,
-        "w6-proj",
+        "ap-proj",
         profile_ticket.input_dir,
         timeout=15,
         backend="codex",
@@ -3326,7 +3310,7 @@ print(json.dumps({{"type": "turn.completed"}}))
 
     # Exercise TUI incremental live poller directly without requiring prompt_toolkit TTY
     supervisor.open_session(state, supervisor.OpenSessionOptions(session_id="tui-poll-1", run_id=run["run_id"]))
-    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="w6-proj", resume_session="tui-poll-1"), color=False)
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="ap-proj", resume_session="tui-poll-1"), color=False)
     appended: list[str] = []
     invalidations = [0]
 
@@ -3349,15 +3333,16 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    state, _ = _make_project(tmp_path, "w6-proj")
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    state, _ = _make_project(tmp_path, "ap-proj")
+    install_training_dag(state, tmp_path / "workflows")
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
 
-    # P1-2: Pre-Wave-6 schema_version=1 state (no dependency_graph_version, no max_concurrency, empty depends_on)
+    # Historical schema_version=1 state (no dependency_graph_version, no max_concurrency, empty depends_on)
     # must resume strictly serially in original leaf order.
     legacy = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Legacy serial resume",
             "auto_accept": True,
@@ -3370,7 +3355,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     legacy_doc["config"]["budget"].pop("max_concurrency", None)
     for leaf in legacy_doc["leaves"]:
         leaf["depends_on"] = []
-    engine._save_run_state(legacy_dir, legacy_doc)
+    _store.save_run_state(legacy_dir, legacy_doc)
 
     legacy_order: list[str] = []
     legacy_active = [0]
@@ -3398,7 +3383,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     rec_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Recover after parallel needs_reconciliation",
             "auto_accept": True,
@@ -3407,7 +3392,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
         options=engine.StartOptions(auto_advance=False),
     )
     rec_dir = state.root / "autopilot" / "runs" / rec_run["run_id"]
-    rec_ctx = engine._ExecContext(state, rec_dir)
+    rec_ctx = _types.ExecContext(state, rec_dir)
     def record_result(_binding, role, prompt, _working, output, *args, **kwargs):
         output.mkdir()
         protocol = output.with_suffix(".protocol")
@@ -3456,7 +3441,7 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
     crash_run = engine.start_run(
         state,
         raw_config={
-            "project": "w6-proj",
+            "project": "ap-proj",
             "workflow": wf,
             "goal": "Preserve root-cause failure across crash recovery",
             "budget": {"wall_seconds": 60, "max_concurrency": 2, "max_rounds": 1},
@@ -3464,18 +3449,18 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
         options=engine.StartOptions(auto_advance=False),
     )
     crash_dir = state.root / "autopilot" / "runs" / crash_run["run_id"]
-    crash_ctx = engine._ExecContext(state, crash_dir)
+    crash_ctx = _types.ExecContext(state, crash_dir)
     _, cw1 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
     _scheduler._execute_batch_and_commit(crash_ctx, crash_run["run_id"], cw1)
     _, cw2 = _scheduler.next_batch_under_state_lock(crash_ctx, crash_run["run_id"])
     c_design, c_profile = cw2
-    with engine._state_lock(crash_dir):
-        _, c_state = engine._load_run_state(state, crash_run["run_id"])
+    with _store.state_lock(crash_dir):
+        _, c_state = _store.load_run_state(state, crash_run["run_id"])
         _scheduler.commit_single_leaf_in_batch_locked(
             crash_ctx,
             c_state,
             c_design,
-            engine._LeafOutcome(
+            _types.LeafOutcome(
                 status="timed_out",
                 summary="inactivity timeout after 2s without output",
                 verdict=None,
@@ -3520,14 +3505,14 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
 
     scope_run = engine.start_run(
         state,
-        raw_config={"project": "w6-proj", "workflow": "training-optimization", "goal": "Scope check"},
+        raw_config={"project": crash_run["config"]["project"], "workflow": "test-training-dag", "goal": "Scope check"},
         options=engine.StartOptions(auto_advance=False),
     )
     scope_dir = state.root / "autopilot" / "runs" / scope_run["run_id"]
     scope_doc = engine.inspect_run(state, scope_run["run_id"])
     scope_doc["cursor"] = 1
     scope_doc["node_states"]["root/analysis/profile"]["status"] = "completed"
-    engine._save_run_state(scope_dir, scope_doc)
+    _store.save_run_state(scope_dir, scope_doc)
     scoped = engine.set_checkpoint(
         state,
         scope_run["run_id"],
@@ -3536,6 +3521,24 @@ def test_w6_r2_legacy_resume_reconciliation_and_crash_recovery(
         options=engine.CheckpointOptions(when="after"),
     )
     assert scoped["checkpoint_changes"][-1]["applies_to"] == "current_round"
+
+
+def test_archived_status_counts_retained_attempts_without_measured_prompt_sizes(tmp_path):
+    state = State(tmp_path)
+    run_id = "abc123456789"
+    directory = _store.run_dir(state, run_id, create=True)
+    retained = {"status": "completed", "last_run_id": "first", "elapsed_seconds": 0.25}
+    second = {**retained, "last_run_id": "second", "elapsed_seconds": None}
+    _store.save_run_state(directory, {
+        "schema_version": 1, "kind": "autopilot-run", "run_id": run_id, "round": 2, "status": "completed",
+        "round_history": [{"round": 1, "node_states": {"root/a": retained}}],
+        "node_states": {"root/a": retained, "root/b": second},
+    })
+    raw = (directory / "state.json").read_bytes()
+    assert engine.inspect_run(state, run_id)["resource_meter"] == {
+        "completed_leaves": 2, "round_index": 2, "total_leaf_wall_ms": None, "total_prompt_bytes": None,
+    }
+    assert (directory / "state.json").read_bytes() == raw
 
 
 def test_event_page_preserves_legacy_sequences_and_journal_order(tmp_path: Path, capsys):
@@ -3584,7 +3587,7 @@ def test_event_page_discards_unselected_records(tmp_path: Path, monkeypatch, aft
     class TrackedEvent(dict[str, Any]):
         pass
 
-    parse = engine._events._parse_event_line
+    parse = _events._parse_event_line
     retained: WeakValueDictionary[int, TrackedEvent] = WeakValueDictionary()
     peak = 0
 
@@ -3598,7 +3601,7 @@ def test_event_page_discards_unselected_records(tmp_path: Path, monkeypatch, aft
         peak = max(peak, len(retained))
         return event
 
-    monkeypatch.setattr(engine._events, "_parse_event_line", track)
+    monkeypatch.setattr(_events, "_parse_event_line", track)
     page = engine.read_run_events(state, run_id, after_seq=after, limit=limit)
     first = after + 1 if after else count - limit + 1
     assert [event["seq"] for event in page["events"]] == list(range(first, first + limit))
@@ -3607,24 +3610,24 @@ def test_event_page_discards_unselected_records(tmp_path: Path, monkeypatch, aft
 
 
 def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
-    state, _ = _make_project(tmp_path, "w6-proj")
+    state, _ = _make_project(tmp_path, "ap-proj")
     run = engine.start_run(
         state,
-        raw_config={"project": "w6-proj", "workflow": "training-flow-map", "goal": "Event hardening"},
+        raw_config={"project": "ap-proj", "workflow": "training-flow-map", "goal": "Event hardening"},
         options=engine.StartOptions(auto_advance=False),
     )
     run_dir = state.root / "autopilot" / "runs" / run["run_id"]
 
     # P1-5 & C P1-2: >70 KiB and >300 KiB event payloads stay bounded and never reset seq to 1
-    ev_large = engine._append_event(run_dir, "checkpoint_updated", {"note": "A" * 75_000})
-    ev_huge = engine._append_event(run_dir, "checkpoint_updated", {"note": "B" * 350_000})
-    ev_next = engine._append_event(run_dir, "leaf_heartbeat", {"node": "root/map", "elapsed_seconds": 1.5})
+    ev_large = _events.append_event(run_dir, "checkpoint_updated", {"note": "A" * 75_000})
+    ev_huge = _events.append_event(run_dir, "checkpoint_updated", {"note": "B" * 350_000})
+    ev_next = _events.append_event(run_dir, "leaf_heartbeat", {"node": "root/map", "elapsed_seconds": 1.5})
     assert ev_large["seq"] == 3
     assert ev_huge["seq"] == 4
     assert ev_huge["details"].get("_truncated") is True
     assert ev_next["seq"] == 5
     raw_lines = (run_dir / "events.jsonl").read_bytes().splitlines()
-    assert all(len(line) <= engine._events.MAX_EVENT_LINE_BYTES for line in raw_lines)
+    assert all(len(line) <= _events.MAX_EVENT_LINE_BYTES for line in raw_lines)
 
     # Legacy >270 KiB events.jsonl without seq fields continues monotonically without resetting
     legacy_dir = tmp_path / "legacy-events"
@@ -3635,13 +3638,13 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
                 json.dumps({"timestamp": "2026-01-01T00:00:00Z", "event": "note", "details": {"blob": f"{idx}-" + "x" * 10_000}}).encode("utf-8")
                 + b"\n"
             )
-    next_legacy = engine._append_event(legacy_dir, "run_completed", {"round": 1})
+    next_legacy = _events.append_event(legacy_dir, "run_completed", {"round": 1})
     assert next_legacy["seq"] == 31
 
     # P2-4: Oversized raw line injected externally into events.jsonl is skipped safely without OOM
     with (run_dir / "events.jsonl").open("ab") as handle:
         handle.write(b'{"seq":99,"event":"corrupt","details":{"x":"' + b"Z" * 320_000 + b'"}}\n')
-    after_corrupt = engine._append_event(run_dir, "run_completed", {"round": 1})
+    after_corrupt = _events.append_event(run_dir, "run_completed", {"round": 1})
     assert after_corrupt["seq"] >= 6
     read_back = engine.read_run_events(state, run["run_id"], after_seq=0, limit=200)
     assert any(ev["event"] == "run_completed" and ev["seq"] == after_corrupt["seq"] for ev in read_back["events"])
@@ -3677,7 +3680,7 @@ def test_w6_r2_event_journal_bounds_sanitization_and_tui_cache(tmp_path: Path):
     assert tui._active_leaves_from_run(fake_run, fresh_events)[0]["elapsed_seconds"] == 4.2
 
     # P1-4: _terminal_status_line reads cached snapshot cleanly without disk I/O
-    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="w6-proj"), color=False)
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="ap-proj"), color=False)
     tui_sess._cached_autopilot_progress = {
         "phase": "running",
         "round": 1,
@@ -3698,11 +3701,12 @@ def test_w6_d23_admission_display_cli_and_tui(
     capsys: pytest.CaptureFixture[str],
 ):
     state, _ = _make_project(tmp_path, "d23-proj")
+    install_training_dag(state, tmp_path / "workflows")
     base_run = engine.start_run(
         state,
         raw_config={
             "project": "d23-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Verify admission display",
             "human_gates": ["flow/map"],
         },
@@ -3855,7 +3859,7 @@ def test_w6_d23_admission_display_cli_and_tui(
     # 2. CLI `start` and `status`: JSON contract preserved 100%, `--format human` renders Admission, `--stream` ndjson stays pure
     cfg_file = tmp_path / "d23.yaml"
     cfg_file.write_text(
-        "project: d23-proj\nworkflow: training-optimization\ngoal: CLI admission test\n",
+        "project: d23-proj\nworkflow: test-training-dag\ngoal: CLI admission test\n",
         encoding="utf-8",
     )
     current_run_ref: dict[str, Any] = {"run": run_with_admission}
@@ -4569,7 +4573,10 @@ def test_w6_d28_sliding_window_round_transition_request_changes(tmp_path: Path):
     workflow_id = _install_asymmetric_dag_workflow(state, tmp_path)
     round_events = {1: (threading.Event(), threading.Event()), 2: (threading.Event(), threading.Event())}
 
+    sizes = {}
+
     def multi_round_runner(req: dict[str, Any]) -> dict[str, Any]:
+        sizes[req["round"], req["leaf"]["path"]] = (req["input_dir"] / "prompt.txt").stat().st_size
         short = req["leaf"]["short_path"]
         rnd = int(req["round"])
         slow_ev, fast_b_ev = round_events[rnd]
@@ -4601,6 +4608,19 @@ def test_w6_d28_sliding_window_round_transition_request_changes(tmp_path: Path):
     assert len(loop_run["round_history"]) == 1
     assert loop_run["in_flight_leaves"] == []
     assert all(loop_run["node_states"][leaf["path"]]["attempts"] == 2 for leaf in loop_run["leaves"])
+    completed = [event["details"] for event in engine.read_run_events(state, loop_run["run_id"])["events"]
+                 if event["event"] == "leaf_completed"]
+    assert len(completed) == len(sizes) == 2 * len(loop_run["leaves"])
+    for entry in completed:
+        size = sizes[entry["round"], entry["node"]]
+        limit = loop_run["admission"]["prompt_budgets"][entry["node"]]["effective_limit_bytes"]
+        assert entry["resource_meter"] == {"elapsed_wall_ms": round(entry["elapsed_seconds"] * 1000),
+                                            "prompt_bytes": size, "prompt_headroom_bytes": limit - size,
+                                            "round_index": entry["round"]}
+    assert engine.inspect_run(state, loop_run["run_id"])["resource_meter"] == {
+        "completed_leaves": len(sizes), "round_index": 2, "total_prompt_bytes": sum(sizes.values()),
+        "total_leaf_wall_ms": sum(entry["resource_meter"]["elapsed_wall_ms"] for entry in completed),
+    }
     assert _live_scheduler_threads() == []
 
 
@@ -4882,8 +4902,8 @@ def test_w6_d28_prepare_phase2_exception_cleans_up_staged_input_dirs(
         },
         options=engine.StartOptions(auto_advance=False),
     )
-    run_dir, run = engine._load_run_state(state, init_run["run_id"])
-    ctx = engine._ExecContext(state, run_dir)
+    run_dir, run = _store.load_run_state(state, init_run["run_id"])
+    ctx = _types.ExecContext(state, run_dir)
     initial_leaves = [leaf for leaf in run["leaves"] if leaf["short_path"] in ("fast-a", "slow-c")]
     original_prepare = _dispatch.workflow_definitions.prepare_input_from_manifest
     call_count = [0]
@@ -4995,8 +5015,8 @@ def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, m
     def presets_with_coverage(coverage: dict[str, Any]) -> list[dict]:
         return [{**item, "coverage": coverage} if item["id"] == specialist_id else item for item in presets]
 
-    # 1) Saved profile backward compatibility: omitting specialist_groups/source_excerpts preserves exact config_sha256
-    legacy_norm = profiles.normalize_config({"project": "demo-proj", "workflow": "training-optimization", "goal": "g"})
+    # Omitted optional fields keep the same saved profile representation.
+    legacy_norm = profiles.normalize_config({"project": "demo-proj", "workflow": "test-training-dag", "goal": "g"})
     assert "specialist_groups" not in legacy_norm
     assert "source_excerpts" not in legacy_norm["inputs"]
     assert "carryover_blockers" not in legacy_norm["inputs"]
@@ -5009,31 +5029,7 @@ def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, m
     assert subset_norm["specialist_groups"] == ["kernels-compile", "moe-comm"]
     assert "specialist_groups:" in profiles.export_profile_yaml(subset_norm)
 
-    # 2) generic-base reports active_specialist_leaves=0, info diagnostic recommending specialist preset, and rejects specialist_groups
-    gen_run = engine.start_run(
-        state,
-        raw_config={"project": "demo-proj", "workflow": "training-optimization", "goal": "Generic baseline"},
-        options=engine.StartOptions(auto_advance=False),
-    )
-    gen_cov = gen_run["admission"]["coverage"]
-    assert gen_cov["coverage_status"] == "generic-base"
-    assert gen_cov["active_specialist_leaves"] == 0
-    assert gen_cov["recommended_preset"] == "training-optimization-specialists"
-    assert any(d["code"] == "generic_base_coverage" and d["severity"] == "info" for d in gen_run["admission"]["diagnostics"])
-    with pytest.raises(ValueError, match="training-optimization-specialists"):
-        engine.start_run(
-            state,
-            raw_config={
-                "project": "demo-proj",
-                "workflow": "training-optimization",
-                "goal": "Cannot pick groups on generic base",
-                "specialist_groups": ["kernels-compile"],
-            },
-            options=engine.StartOptions(auto_advance=False),
-        )
-
-    # 3) custom-unclassified workflow reports active_specialist_leaves=0 and rejects specialist_groups
-    custom_wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    custom_wf = install_training_dag(state, tmp_path, require_flow_map=False)
     custom_run = engine.start_run(
         state,
         raw_config={"project": "demo-proj", "workflow": custom_wf, "goal": "Custom workflow"},
@@ -5053,7 +5049,7 @@ def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, m
             options=engine.StartOptions(auto_advance=False),
         )
 
-    # 4) specialist-fanout full 4-group run dispatches all 7 leaves
+    # The full fanout dispatches all seven leaves.
     dispatched_full: list[str] = []
 
     def _ok_runner(bucket: list[str]):
@@ -5170,7 +5166,7 @@ def test_w7_p2_preset_coverage_and_specialist_subset_admission(tmp_path: Path, m
 def test_w7_p1_source_excerpts_commit_blob_dirty_checkout_and_limits(tmp_path: Path):
     state, repo = _make_project(tmp_path)
     subprocess.run(["git", "config", "--local", "core.autocrlf", "false"], cwd=repo, check=True)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     git_env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "Test User",
@@ -5300,7 +5296,7 @@ def test_w7_p1_source_excerpts_commit_blob_dirty_checkout_and_limits(tmp_path: P
 
 def test_context_file_preserves_bom_and_trailing_bytes_in_the_leaf_task(tmp_path: Path):
     state, repo = _make_project(tmp_path)
-    workflow = _install_exploratory_diamond_workflow(state, tmp_path)
+    workflow = install_training_dag(state, tmp_path, require_flow_map=False)
     content = "\ufeffContext with trailing spaces \t\r\n\r\n"
     (repo / "notes.md").write_bytes(content.encode("utf-8"))
     tasks: list[str] = []
@@ -5320,18 +5316,19 @@ def test_context_file_preserves_bom_and_trailing_bytes_in_the_leaf_task(tmp_path
         options=engine.StartOptions(leaf_runner=run_leaf),
     )
 
-    assert tasks[0].endswith(f"Context File (notes.md):\n{content}\n")
+    assert f"Context File (notes.md):\n{content}\n\nTarget Leaf:" in tasks[0]
 
 
 def test_saved_flow_map_binding_must_match_verified_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     run = engine.start_run(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Read the frozen profile prerequisite",
             "inputs": {
                 "extra": {
@@ -5379,7 +5376,7 @@ def test_w7_p4_dynamic_compiled_prompt_budgets_and_exact_shortfall(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     run = engine.start_run(
         state,
         raw_config={
@@ -5478,6 +5475,7 @@ def test_w7_p3_required_flow_map_full_contract_and_negative_cases(
     capsys: pytest.CaptureFixture[str],
 ):
     state, _ = _make_project(tmp_path)
+    install_training_dag(state, tmp_path / "workflows")
     bin_dir = tmp_path / "fm-bin"
     bin_dir.mkdir()
     response_file = tmp_path / "fm-response.txt"
@@ -5518,7 +5516,7 @@ print(json.dumps({{"type": "turn.completed"}}))
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Missing original identities",
             "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
             "routing": base_routing,
@@ -5538,7 +5536,7 @@ print(json.dumps({{"type": "turn.completed"}}))
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Reject custom runner on FlowMap gate",
             "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
             "inputs": {"extra": valid_extra},
@@ -5568,7 +5566,7 @@ print(json.dumps({{"type": "turn.completed"}}))
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Detect baseline mismatch",
             "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
             "inputs": {"extra": valid_extra},
@@ -5598,7 +5596,7 @@ print(json.dumps({{"type": "turn.completed"}}))
     cfg_path.write_text(
         json.dumps({
             "project": "demo-proj",
-            "workflow": "training-optimization",
+            "workflow": "test-training-dag",
             "goal": "Detect source mismatch on max_concurrency=1",
             "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
             "inputs": {"extra": valid_extra},
@@ -5628,7 +5626,7 @@ print(json.dumps({{"type": "turn.completed"}}))
             state,
             raw_config={
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "goal": f"Verify {expected_reason}",
                 "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
                 "inputs": {"extra": valid_extra},
@@ -5639,12 +5637,12 @@ print(json.dumps({{"type": "turn.completed"}}))
         assert bad_run["node_states"]["root/analysis/profile"]["flow_map_block"]["reason"] == expected_reason
 
     # 6) Standalone workflow declaring required_flow_map with no upstream producer -> unverified-producer
-    workflow_definitions.install_preset(state, "training-optimization")
+    install_training_dag(state, tmp_path / "workflows")
     standalone_run = engine.start_run(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "ergora-training-analysis",
+            "workflow": "test-training-analysis",
             "goal": "Standalone analysis without flow producer",
             "budget": {"wall_seconds": 60, "max_concurrency": 1, "max_rounds": 1},
             "inputs": {"extra": valid_extra},
@@ -5709,7 +5707,7 @@ def test_w7_p3_probe13_required_flow_map_missing_producer_dependency_blocked(tmp
         assert isinstance(check_exc.value, _dispatch.FlowMapBlockError)
         assert check_exc.value.reason == "unverified-producer"
         with pytest.raises(agent_graphs.FlowMapBlocked) as fmt_exc:
-            _dispatch.format_upstream_evidence(engine._ExecContext(state, tmp_path), probe_run, bad_consumer)
+            _dispatch.format_upstream_evidence(_types.ExecContext(state, tmp_path), probe_run, bad_consumer)
         assert isinstance(fmt_exc.value, _dispatch.FlowMapBlockError)
         assert fmt_exc.value.reason == "unverified-producer"
 
@@ -5719,7 +5717,7 @@ def test_w7_p4_advisory_blocker_handoffs_and_cli_tui_rendering(
     capsys: pytest.CaptureFixture[str],
 ):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
     seen_tasks: list[tuple[int, str, str]] = []
 
     def blocker_runner(req: dict[str, Any]) -> dict[str, Any]:
@@ -5838,7 +5836,7 @@ def test_w7_p4_advisory_blocker_handoffs_and_cli_tui_rendering(
     assert r3_init["round"] == 3
     assert r3_init["advisory_blocker_handoffs"] == []
 
-    # CLI & TUI rendering of Wave-7 admission sections + advisory blockers (and legacy run safety)
+    # CLI & TUI rendering of admission sections + advisory blockers (and legacy run safety)
     adm_lines = autopilot_cli.format_admission_lines({
         "mode": "text-only",
         "context": {
@@ -5883,8 +5881,8 @@ def test_w7_p4_advisory_blocker_handoffs_and_cli_tui_rendering(
     assert autopilot_cli.format_advisory_blocker_lines([]) == []
 
     # TUI panel renders advisory blockers cleanly on active run
-    supervisor.open_session(state, supervisor.OpenSessionOptions(session_id="w7-tui", run_id=run["run_id"]))
-    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="demo-proj", resume_session="w7-tui"), color=False)
+    supervisor.open_session(state, supervisor.OpenSessionOptions(session_id="tui-admission", run_id=run["run_id"]))
+    tui_sess = tui.TuiSession(state, tui.TuiLaunchConfig(project="demo-proj", resume_session="tui-admission"), color=False)
     panel = tui_sess.handle_line("/autopilot panel")
     assert panel.status == "ok"
     assert "Coverage" in panel.output
@@ -5892,7 +5890,7 @@ def test_w7_p4_advisory_blocker_handoffs_and_cli_tui_rendering(
 
 def test_w7_p4_advisory_blockers_extracted_from_standard_json_fence(tmp_path: Path):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
 
     def json_fence_runner(req: dict[str, Any]) -> dict[str, Any]:
         short = req["leaf"]["short_path"]
@@ -6094,7 +6092,7 @@ def test_autopilot_admission_text_only_skill_attachment_diagnostics(tmp_path: Pa
 
 def test_w8_d11_advisory_blockers_bare_json_list_and_structured_evidence_ref(tmp_path: Path):
     state, _ = _make_project(tmp_path)
-    wf = _install_exploratory_diamond_workflow(state, tmp_path)
+    wf = install_training_dag(state, tmp_path, require_flow_map=False)
 
     def real_llm_shape_runner(req: dict[str, Any]) -> dict[str, Any]:
         short = req["leaf"]["short_path"]
@@ -6595,7 +6593,7 @@ def test_node_overrides_drive_mixed_admission_and_dispatch_after_reload(tmp_path
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": _install_exploratory_diamond_workflow(state, tmp_path),
+            "workflow": install_training_dag(state, tmp_path, require_flow_map=False),
             "goal": "Review measured results",
             "auto_accept": True,
             "budget": {"max_prompt_bytes": 240_000},
@@ -6630,15 +6628,15 @@ def test_node_effort_below_floor_identifies_leaf_and_role_before_dispatch(tmp_pa
     state, _ = _make_project(tmp_path)
     with pytest.raises(
         ValueError,
-        match=r"root/analysis/profile.*role=performance-analyst.*got 'high' on codex:gpt-6.2-sol.*at least max",
+        match=r"root/map.*role=performance-analyst.*got 'medium' on codex:gpt-6.2-sol.*at least high",
     ):
         engine.start_run(
             state,
             raw_config={
                 "project": "demo-proj",
-                "workflow": "training-optimization",
+                "workflow": "training-flow-map",
                 "goal": "Check the performance analyst floor",
-                "routing": {"node_overrides": {"root/analysis/profile": {"effort": "high"}}},
+                "routing": {"node_overrides": {"root/map": {"effort": "medium"}}},
             },
         )
     assert not (state.root / "autopilot" / "runs").exists()
@@ -6677,7 +6675,10 @@ def test_admitted_fan_in_budget_matches_compiler_and_exposes_signed_shortfall(tm
     manifest = state.root / "autopilot" / "runs" / run["run_id"] / "manifest"
     composition = workflow_definitions.inspect_manifest(manifest, material=True)["composition"]
     leaf = next(leaf for leaf in run["leaves"] if leaf["path"] == path)
-    request, prompt = workflow_definitions.compile_input(composition, path, _dispatch.build_leaf_task(run, leaf), 40_000)
+    task = _dispatch.build_leaf_task(run, leaf)
+    request, prompt = workflow_definitions.compile_input(
+        composition, path, task.content, 40_000, shared_task_bytes=task.shared_size,
+    )
     budget = run["admission"]["prompt_budgets"][path]
     assert budget["exact_base_bytes"] == budget["base_compiled_bytes"] == request["prompt_bytes"] == len(prompt)
     assert budget["upstream_count"] == 2
@@ -6721,38 +6722,81 @@ def test_node_effort_precedes_fixed_model_validation(tmp_path):
     assert route["requested_effort"] == route["effective_effort"] == "xhigh"
 
 
-@pytest.mark.parametrize(("workflow", "scoped"), [("training-flow-map", False), ("training-optimization", True)])
+@pytest.mark.parametrize(("workflow", "scoped"), [("training-flow-map", False), ("test-training-dag", True)])
 def test_opening_leaf_scope_and_exact_prompt_boundary(tmp_path, workflow, scoped):
     state, _ = _make_project(tmp_path)
-    config = {"project": "demo-proj", "workflow": workflow, "goal": "测量 UTF-8 边界"}
+    install_training_dag(state, tmp_path / "workflows")
+    config = {"project": "demo-proj", "workflow": workflow, "goal": "测量 UTF-8 边界" * 64}
     options = engine.StartOptions(auto_advance=False)
     run = engine.start_run(state, raw_config=config, options=options)
-    assert run["render_policy"] == workflow_definitions.RENDER_POLICY_V2
+    assert run["render_policy"] == workflow_definitions.RENDER_POLICY_V3
     archived = dict(run)
     del archived["render_policy"]
     composition = workflow_definitions.inspect_manifest(
         _store.run_dir(state, run["run_id"]) / "manifest", material=True,
     )["composition"]
-    note = workflow_definitions.LEAF_SCOPE_NOTE.encode()
-    assert len(note) == 178
     assert (len(run["leaves"]) > 1) == scoped
+    prompts = []
     sizes = []
     for leaf in run["leaves"]:
-        old_task = _dispatch.build_leaf_task(archived, leaf)
+        path = leaf["path"]
+        static = next(item["prompt"] for item in composition["instances"] if item["path"] == path)
+        goal = config["goal"]
+        for policy in (None, 1, 2):
+            replay = {**archived, "render_policy": policy} if policy is not None else archived
+            note = workflow_definitions.LEAF_SCOPE_NOTE if scoped and policy == 2 else ""
+            historical = (f"Autopilot Run: {run['run_id']} (round 1/{run['config']['budget']['max_rounds']})\n"
+                          f"Project: demo-proj\nTarget Leaf: {path} (role={leaf['role']})\n"
+                          f"{note}\nObjective:\n{goal}\n").encode()
+            assert _dispatch.build_leaf_task(replay, leaf).content == historical
+            _, prompt = workflow_definitions.compile_input(composition, path, historical, 262_144)
+            assert prompt == (static + "\n\nOperator supplied task (workflow ports have not been executed):\n").encode() + historical
+
         task = _dispatch.build_leaf_task(run, leaf)
-        target = f"Target Leaf: {leaf['path']} (role={leaf['role']})\n".encode()
-        assert note not in old_task
-        expected = old_task.replace(target, target + note, 1) if scoped else old_task
-        assert task == expected
-        request, _ = workflow_definitions.compile_input(composition, leaf["path"], old_task, 262_144)
-        measured = run["admission"]["prompt_budgets"][leaf["path"]]["base_compiled_bytes"]
-        assert measured == request["prompt_bytes"] + (178 if scoped else 0)
-        sizes.append(measured)
+        request, prompt = workflow_definitions.compile_input(
+            composition, path, task.content, 262_144, shared_task_bytes=task.shared_size,
+        )
+        assert prompt.index(goal.encode()) < prompt.index(f"Target Leaf: {path}".encode())
+        assert (workflow_definitions.LEAF_SCOPE_NOTE.encode() in prompt) == scoped
+        assert request["prompt_bytes"] == run["admission"]["prompt_budgets"][path]["base_compiled_bytes"]
+        prompts.append(prompt)
+        sizes.append(request["prompt_bytes"])
+    if scoped:
+        shared_goal = config["goal"].encode()
+        prefix = prompts[0][:prompts[0].index(shared_goal) + len(shared_goal)]
+        assert len(prefix) > 1024 and all(prompt.startswith(prefix) for prompt in prompts)
     limit = max(sizes)
     exact = engine.start_run(state, raw_config={**config, "budget": {"max_prompt_bytes": limit}}, options=options)
     assert min(item["base_headroom_bytes"] for item in exact["admission"]["prompt_budgets"].values()) == 0
     with pytest.raises(ValueError, match=r"base_headroom_bytes=-1"):
         engine.start_run(state, raw_config={**config, "budget": {"max_prompt_bytes": limit - 1}}, options=options)
+
+
+def test_redeclared_root_instructions_share_one_prefix_across_siblings(base):
+    state, reviewer, directory = base
+    agent = agent_definitions.import_bundle(state, EXAMPLES / "agents/validation-implementer")
+    root = workflow_definition("shared-instructions", [
+        workflow_leaf("review", reviewer),
+        {**workflow_leaf("validate", workflow_ref(agent, "agent")), "role": "implementer"},
+    ])
+    resource = agent["definition"]["resources"][0]
+    root["resources"] = [resource]
+    source = write_bundle(directory / "shared-instructions", root)
+    instructions = (EXAMPLES / "agents/validation-implementer" / resource["path"]).read_bytes()
+    (source / resource["path"]).write_bytes(instructions)
+    workflow_definitions.import_bundle(state, source)
+    grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
+    compiled = workflow_definitions.preview(state.root, root["id"], root["version"], grant)
+    shared = b"Frozen task\n\n"
+    prefixes = []
+    for path in ("root/review", "root/validate"):
+        tail = f"Target Leaf: {path}".encode()
+        _, prompt = workflow_definitions.compile_input(compiled, path, shared + tail, 262_144, shared_task_bytes=len(shared))
+        prefix, found, remainder = prompt.partition(shared)
+        assert found and instructions.strip() in prefix and prompt.endswith(tail)
+        assert (b"Additional sources for validation-instructions:" in remainder) == (path == "root/validate")
+        prefixes.append(prefix)
+    assert prefixes[0] == prefixes[1]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Task MCP scope admission requires Linux or WSL2")
@@ -6774,9 +6818,10 @@ def test_scoped_evidence_uses_frozen_files_and_reduces_compiled_bytes(tmp_path, 
     leaf, = run["leaves"]
     archived = dict(run)
     del archived["render_policy"]
-    inline = _dispatch.build_leaf_task(archived, leaf)
+    inline = _dispatch.build_leaf_task(archived, leaf).content
     for mode in ("text-only", "readonly-tools"):
-        assert _dispatch.build_leaf_task({**run, "config": {**run["config"], "mode": mode}}, leaf) == inline
+        mode_task = _dispatch.build_leaf_task({**run, "config": {**run["config"], "mode": mode}}, leaf)
+        assert all(raw in mode_task.content for raw in bodies)
     assert all(raw in inline for raw in bodies)
 
     def inspect_dispatch(attempt):
@@ -6857,7 +6902,7 @@ def test_mixed_leaf_modes_dispatch_with_admitted_prompt_limits_after_reload(tmp_
     started = engine.start_run(
         state,
         raw_config={
-            "project": "demo-proj", "workflow": _install_exploratory_diamond_workflow(state, tmp_path),
+            "project": "demo-proj", "workflow": install_training_dag(state, tmp_path, require_flow_map=False),
             "goal": "Review the proposal", "mode": "task-mcp", "auto_accept": True,
             "budget": {"max_prompt_bytes": 240_000}, "routing": {"node_overrides": overrides},
         },
@@ -6887,14 +6932,18 @@ def test_mixed_leaf_modes_dispatch_with_admitted_prompt_limits_after_reload(tmp_
 
 
 @pytest.mark.parametrize(("selection", "details"), [
-    (("training-optimization", "root/analysis/design", "task-mcp"), ("experiment-planner", "antigravity-cli", "requires Linux")),
-    (("training-optimization", "root/flow/map", "readonly-tools"), ("performance-analyst", "codex", "does not support")),
-    (("training-optimization", "root/flow/map", "task-mcp"), ("performance-analyst", "codex", "requires Linux")),
-    (("repository-governance", "root/development/work/boundary-test", "task-mcp"), ("implementer", "codex", "cannot satisfy write")),
+    (("test-training-dag", "root/analysis/design", "task-mcp"), ("experiment-planner", "antigravity-cli", "requires Linux")),
+    (("test-training-dag", "root/flow/map", "readonly-tools"), ("performance-analyst", "codex", "does not support")),
+    (("test-training-dag", "root/flow/map", "task-mcp"), ("performance-analyst", "codex", "requires Linux")),
+    (("test-workspace-work", "root/implement", "task-mcp"), ("implementer", "codex", "cannot satisfy write")),
 ])
 def test_leaf_mode_incompatibility_fails_before_run_allocation(tmp_path, monkeypatch, selection, details):
     state, _ = _make_project(tmp_path)
     workflow, path, mode = selection
+    if workflow == "test-workspace-work":
+        install_workspace_workflow(state, tmp_path / "workflows")
+    else:
+        install_training_dag(state, tmp_path / "workflows")
     monkeypatch.setattr(agent_runs.task_mcp, "sys", SimpleNamespace(platform="win32"))
     with pytest.raises(ValueError) as rejected:
         engine.start_run(state, raw_config={
@@ -6962,7 +7011,7 @@ def test_leaf_mode_override_pins_workspace_across_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(True, 3, "linux", "fixture", 0, "fixture"))
     path = "root/analysis/design"
     run = engine.start_run(state, raw_config={
-        "project": "demo-proj", "workflow": _install_exploratory_diamond_workflow(state, tmp_path),
+        "project": "demo-proj", "workflow": install_training_dag(state, tmp_path, require_flow_map=False),
         "goal": "Inspect the registered checkout", "auto_accept": True,
         "routing": {"node_overrides": {path: {"mode": "readonly-tools"}}},
     }, options=engine.StartOptions(auto_advance=False))

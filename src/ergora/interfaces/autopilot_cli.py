@@ -620,6 +620,7 @@ def _register_run_parsers(ops: Any) -> None:
     start_cmd.add_argument("--wall-seconds", type=int, help="Override execution wall_seconds budget")
     start_cmd.add_argument("--inactivity-timeout", type=int, help="Override leaf idle inactivity timeout in seconds")
     start_cmd.add_argument("--max-concurrency", type=int, help="Override max concurrent independent DAG leaves (1-8)")
+    start_cmd.add_argument("--allow-tool", action="append", default=[], help="Authorize a frozen tool capability")
     start_cmd.add_argument("--max-rounds", type=int, help="Override max proposal/review revision rounds")
     start_cmd.add_argument("--checkpoint-ttl", type=int, help="Optional checkpoint expiration window in seconds")
     start_cmd.add_argument("--no-advance", action="store_true", help="Freeze manifest and stop before advancing leaves")
@@ -665,7 +666,7 @@ def register_autopilot_parser(commands: Any) -> None:
     _register_run_parsers(ops)
 
     init_cmd = ops.add_parser("init", help="Write a starter Autopilot YAML config")
-    init_cmd.add_argument("--workflow", default="training-optimization", help="Bundled workflow preset")
+    init_cmd.add_argument("--workflow", default="training-optimization-specialists", help="Bundled workflow preset")
     init_cmd.add_argument("--out", type=Path, help="Create a new file instead of writing to stdout")
 
     decide_cmd = ops.add_parser("decide", help="Approve, revise, or abort a paused Autopilot checkpoint")
@@ -872,6 +873,7 @@ def _handle_start(state: State, args: Any) -> int:
         auto_advance=not bool(args.no_advance),
         on_event=on_event,
         evidence_files=tuple(args.evidence_file or ()),
+        allowed_tools=tuple(getattr(args, "allow_tool", ())),
         owner_receipts=bool(getattr(args, "owner_receipts", False)),
     )
     run = engine.start_run(state, profile_name=args.profile, config_path=args.config, options=options)

@@ -11,8 +11,8 @@ from fixtures.registrations_support import make_training_runtime_installation
 from fixtures.training_cycle_support import move_registration
 
 import ergora.configuration.projects as projects
+import ergora.experiments.service as training
 import ergora.runtime.processes as processes
-import ergora.training.application as training
 
 
 @pytest.fixture(scope='module')
@@ -31,7 +31,7 @@ def submitted(prepared, service, monkeypatch):
 
     def select(scenario):
         def invoke(argv, *args, **kwargs):
-            if 'from ergora.training.runtime.cancellation import main;main()' in argv:
+            if 'from ergora.experiments.cancellation import main;main()' in argv:
                 argv = list(argv)
                 argv[-1] = f'import runpy;runpy.run_path({str(fixture)!r},run_name="__main__")'
                 kwargs['env'] = {**kwargs['env'], 'ERGORA_TEST_TRAINING_SUBMISSION': scenario,
@@ -64,7 +64,7 @@ def test_original_registration_cancel_keeps_exact_run_history_and_current_revisi
     (Path(definition['execution']['config_directory']) / 'training-runners/trusted.json').unlink()
     selection = ['--original-registration', selected['operation_id'],
                  '--registration-intent-sha256', selected['intent_sha256'], '--confirm']
-    prefix = ['--home', str(state.root), 'run', 'training']
+    prefix = ['--home', str(state.root), 'run', 'experiment']
     select('lost-ack')
     assert main([*prefix, 'cancel', 'demo', 'alpha', 'cancel-original', '--revision', str(current['revision']),
                  '--run-id', receipt['run_id'], '--reason', 'stop original run', *selection]) == 2
@@ -264,7 +264,7 @@ def test_cli_http_share_unknown_recovery_and_query_exit_semantics(prepared, subm
     unknown = client.get('/api/projects/demo/training/alpha/cancellations/cancel-one').json()
     select('signal-missing')
     output = io.StringIO()
-    args = ['--home', str(state.root), 'run', 'training', 'resume-cancel', 'demo', 'alpha', 'cancel-one',
+    args = ['--home', str(state.root), 'run', 'experiment', 'resume-cancel', 'demo', 'alpha', 'cancel-one',
             '--revision', str(revision), '--intent-sha256', unknown['intent_sha256']]
     with redirect_stdout(output):
         code = main(args)
@@ -275,6 +275,6 @@ def test_cli_http_share_unknown_recovery_and_query_exit_semantics(prepared, subm
     assert restored.status_code == 200 and restored.json()['signal_delivery'] == 'history'
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'stop-status', 'demo', 'alpha'])
+        code = main(['--home', str(state.root), 'run', 'experiment', 'stop-status', 'demo', 'alpha'])
     assert code == 0 and json.loads(output.getvalue())['executor_observation'] is None
     assert json.loads(record.read_bytes())['signals'] == 1

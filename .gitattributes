@@ -1,5 +1,3 @@
 * text=auto eol=lf
-# These files are a byte-identified distribution; never rewrite their line endings.
-src/ergora/data/reference/** -text
-# Unified patch context lines contain a required leading space, including blank lines.
-src/ergora/data/native-runtime/*.patch whitespace=-blank-at-eol
+# Preserve the recorded comparator identity on every checkout.
+src/ergora/data/training/compare_runs.py -text

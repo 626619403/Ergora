@@ -24,7 +24,12 @@ from temporalio.converter import DataConverter
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from ergora.training.execution_protocol import CYCLE_MEMO_KEY, CycleAdmission, cycle_activity_names, cycle_workflow_type
+from ergora.experiments.execution_records import (
+    CYCLE_MEMO_KEY,
+    CycleAdmission,
+    cycle_activity_names,
+    cycle_workflow_type,
+)
 
 
 class Service:
@@ -196,7 +201,7 @@ class RoundService(DispatchService):
         self.folder = Path(identity['control_home']) / 'training-cycles' / identity['project'] / identity['cycle_id'] / 'controller'
         self.intent = json.loads((self.folder / 'intent.json').read_bytes())
         self.receipt = json.loads((self.folder / 'receipt.json').read_bytes())
-        from ergora.training.execution_protocol import resolve_cycle_snapshot
+        from ergora.experiments.execution_records import resolve_cycle_snapshot
         plan, authorization = resolve_cycle_snapshot(payload)
         self.runtime = Path(authorization['execution']['state_directory'])
         self.ident = plan['definition']['candidates'][identity['ordinal']]['experiment_id']
@@ -208,7 +213,7 @@ class RoundService(DispatchService):
             self.native_receipt = json.loads((self.runtime / ('ergora/training-submissions/' + self.ident + '.result.json')).read_bytes())
 
     async def describe_workflow_execution(self, request, **kwargs):
-        from ergora.training.runtime.status import MEMO_KEY
+        from ergora.experiments.status import MEMO_KEY
         error_bytes = int(os.environ.get('ERGORA_TEST_ROUND_ERROR_BYTES', '0'))
         if error_bytes:
             marker = '原 RPC 容量 🧪'
@@ -235,8 +240,9 @@ class RoundService(DispatchService):
         if not parent and request.history_event_filter_type == 2:
             from dataclasses import asdict
 
-            from perf_temporal.models import Binding, Outcome
             from temporalio.api.history.v1 import WorkflowExecutionCompletedEventAttributes
+
+            from ergora.experiments.temporal.models import Binding, Outcome
             result = json.loads((self.runtime / ('training/jobs/' + self.ident + '/result.json')).read_bytes())
             report = Path(result['gate']['report']).as_uri()
             if self.case == 'round-outcome-uri':
@@ -288,8 +294,9 @@ class RoundService(DispatchService):
     async def query_workflow(self, request, **kwargs):
         from dataclasses import asdict
 
-        from perf_temporal.models import Binding, Status
         from temporalio.api.workflowservice.v1 import QueryWorkflowResponse
+
+        from ergora.experiments.temporal.models import Binding, Status
         self.candidate(request)
         binding = self.start['observation']['experiment']['binding']
         gate_path = self.runtime / ('training/jobs/' + self.ident + '/gate-report.json')

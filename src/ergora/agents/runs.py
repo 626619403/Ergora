@@ -29,21 +29,21 @@ import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
 import ergora.improvement.document_corrections as document_corrections
 from ergora._paths import IMPORT_ROOT
-from ergora.campaigns.recipient_gate import (
+from ergora.agents.recipient_gate import (
     TRAINING_PENDING_UNAVAILABLE,
     RecipientBlocked,
     RecipientGate,
     require_payload_support,
 )
-from ergora.campaigns.records import CampaignFiles
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.configuration.bindings import validate_binding
 from ergora.definitions.bundles import parse_json
 from ergora.definitions.graph_contracts import fixed_check_review
 from ergora.definitions.workflows import OriginalEvidenceRef
+from ergora.graph.receipts import CampaignFiles
 from ergora.runtime import budget_clock, processes
-from ergora.storage.assets import inventory_tree, is_link, publish_directory
+from ergora.storage.assets import cycle_analysis_path, inventory_tree, is_link, publish_directory
 from ergora.storage.state import State, file_lock, now
 
 _MAX_SESSION_TURNS = 10_000
@@ -146,8 +146,8 @@ def _prepare_role(state, project_id, role, prompt, timeout, skill_names, recall,
     validate_binding(role, binding)
     schema = None
     if template:
-        import ergora.native.resources as native_resources
-        contract = native_resources.agent_contract(template)
+        from ergora.configuration import role_contracts
+        contract = role_contracts.agent_contract(template)
         if role not in contract["agents"]:
             raise ValueError("This template does not use the selected agent role")
         schema = agents.result_schema(contract["agents"][role]["artifacts"], role == "reviewer")
@@ -694,10 +694,7 @@ def runs(state: State, project_id: str) -> list[dict]:
             "SELECT document FROM agent_runs WHERE project=? ORDER BY rowid DESC LIMIT 100", (project_id,))]
 
 
-def cycle_analysis_path(control_home: Path, authorization_sha256: str, ordinal: int, phase: str = 'screen') -> Path:
-    """The single opportunity is independent of a caller's proposed packet/run ID."""
-    key = {'authorization_sha256': authorization_sha256, 'ordinal': ordinal, 'phase': phase}
-    return Path(control_home) / 'runs' / ('.cycle-analysis-' + native_sources.sha(key))
+
 
 
 def _analysis_identity(prepared, authority):
@@ -882,8 +879,8 @@ def inspect_cycle_analysis(state: State, project_id: str, run_id: str, *, author
 
 
 def _reserve_analysis(state, project_id, prepared, authority, run_id, chain, folder, stop_requested):
-    import ergora.training.cycles as training_cycles
-    import ergora.training.execution_protocol as training_execution_protocol
+    import ergora.experiments.consent as training_cycles
+    import ergora.experiments.execution_records as training_execution_protocol
     slot = authority['slot']
     reservation = nullcontext()
     execution: Any = None
@@ -918,7 +915,7 @@ def _reserve_analysis(state, project_id, prepared, authority, run_id, chain, fol
 
 def run_cycle_analysis(state: State, project_id: str, prepared_input: Path, authority: dict, *, stop_requested) -> dict:
     """One trusted controller opportunity, using its existing operation and clock."""
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     slot = authority['slot']
     folder = cycle_analysis_path(state.root, slot['authorization_sha256'], slot['ordinal'], slot['phase'])

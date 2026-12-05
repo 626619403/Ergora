@@ -19,7 +19,7 @@ import ergora.agents.graphs as agent_graphs
 import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _events, _owner_receipts, _receipts, _store, profiles
+from ergora.autopilot import _checkpoints, _events, _owner_receipts, _receipts, _store, profiles, tool_nodes
 from ergora.autopilot._types import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     MAX_SUMMARY_CHARS,
@@ -68,7 +68,6 @@ class LeafVerificationTarget:
 
 effective_leaf_mode = _receipts.effective_leaf_mode
 _scoped_evidence = _receipts.scoped_evidence
-verify_operator_evidence = _receipts.verify_operator_evidence
 
 
 def verify_run_binding(state: State, run: dict[str, Any]) -> None:
@@ -222,13 +221,22 @@ def _effective_compiled_limit(run: dict[str, Any], path: str) -> int:
     return config_limit if transport_limit is None else min(config_limit, transport_limit)
 
 
-def _compiled_prompt_bytes(composition: dict[str, Any], path: str, task: bytes) -> int:
-    if len(task) > _COMPOSITION_PROMPT_CEILING:
-        # Oversized tasks are refused before framing. Measure their framing with a one-byte task.
-        framing = _compiled_prompt_bytes(composition, path, b"x") - 1
-        return framing + len(task.removeprefix(b"\xef\xbb\xbf"))
+@dataclass(frozen=True)
+class LeafTask:
+    content: bytes
+    shared_size: int | None
+
+
+def _compiled_prompt_bytes(composition: dict[str, Any], path: str, task: LeafTask) -> int:
+    if len(task.content) > _COMPOSITION_PROMPT_CEILING:
+        # Measure the same resource framing with a short task when the original exceeds the parser ceiling.
+        sample = LeafTask(b"xy", 1 if task.shared_size is not None else None)
+        framing = _compiled_prompt_bytes(composition, path, sample) - len(sample.content)
+        return framing + len(task.content.removeprefix(b"\xef\xbb\xbf"))
     try:
-        request, _ = workflow_definitions.compile_input(composition, path, task, _COMPOSITION_PROMPT_CEILING)
+        request, _ = workflow_definitions.compile_input(
+            composition, path, task.content, _COMPOSITION_PROMPT_CEILING, shared_task_bytes=task.shared_size,
+        )
     except workflow_definitions.PromptCapacityError as error:
         overflow = _COMPILED_OVERFLOW_RE.fullmatch(str(error))
         if overflow is None:
@@ -284,7 +292,7 @@ def compute_initial_prompt_budgets(
     return {
         leaf["path"]: compute_leaf_prompt_budget(run, composition, leaf)
         for leaf in run["leaves"]
-        if leaf["readonly_safe"]
+        if leaf["readonly_safe"] and "capability" not in leaf
     }
 
 
@@ -363,8 +371,8 @@ def _check_upstream_byte_quota(
     producer_path, run_id = producer_info
     effective_limit = _effective_compiled_limit(run, leaf["path"])
     if composition is not None:
-        task_bytes = build_leaf_task(run, leaf, upstream=lines)
-        actual_bytes = _compiled_prompt_bytes(composition, leaf["path"], task_bytes)
+        task = build_leaf_task(run, leaf, upstream=lines)
+        actual_bytes = _compiled_prompt_bytes(composition, leaf["path"], task)
     else:
         actual_bytes = sum(len(line.encode("utf-8")) + 1 for line in lines)
     if actual_bytes > effective_limit:
@@ -463,9 +471,11 @@ def _operator_evidence_lines(run: dict, leaf_path: str) -> list[str]:
         lines.extend(["", f"Operator Evidence ({item['name']}):", f"SHA-256: {item['sha256']}",
                       item["text"], "End Operator Evidence"])
     return lines
-def _task_prefix(run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int, upstream: list[str]) -> list[str]:
+
+
+def _context_lines(run: dict, path: str) -> list[str]:
     ctx = run["initial_context"]
-    lines = _receipts.task_header(run, leaf, dispatch_round)
+    lines: list[str] = []
     if ctx["goal"]:
         lines.extend(["", "Objective:", ctx["goal"]])
     if ctx["task_text"]:
@@ -477,40 +487,58 @@ def _task_prefix(run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int,
     lines.extend(_render_source_excerpt_lines(list(ctx.get("source_excerpts") or ())))
     if ctx["extra"]:
         lines.extend(["", "Structured Parameters:", json.dumps(ctx["extra"], sort_keys=True, ensure_ascii=False)])
-    lines.extend(_operator_evidence_lines(run, leaf["path"]))
-    lines.extend(upstream)
+    lines.extend(_operator_evidence_lines(run, path))
     return lines
+
+
+def shared_task_prefix(run: dict, path: str) -> bytes:
+    if run.get("render_policy") != workflow_definitions.RENDER_POLICY_V3:
+        return b""
+    return ("\n".join([f"Project: {run['project']}", *_context_lines(run, path)]) + "\n\n").encode("utf-8")
+
+
+def _opening_task(run: dict, leaf: dict, dispatch_round: int) -> LeafTask:
+    header = _receipts.task_header(run, leaf, dispatch_round)
+    shared = shared_task_prefix(run, leaf["path"])
+    if not shared:
+        header.extend(_context_lines(run, leaf["path"]))
+    return LeafTask(shared + _task_bytes(header), len(shared) or None)
 
 
 def _task_bytes(lines: list[str]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list[str] | None = None) -> bytes:
-    lines = _task_prefix(run, leaf, run["round"], upstream or [])
+def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list[str] | None = None) -> LeafTask:
+    opening = _opening_task(run, leaf, run["round"])
+    lines = list(upstream or ())
     lines.extend(_render_advisory_blocker_lines(list(run.get("advisory_blocker_handoffs") or ())))
     if run["feedback_notes"]:
         lines.extend(["", _FEEDBACK_HEADING])
         lines.extend(f"- [round {note['round']} / {note['source']}] {note['note']}" for note in run["feedback_notes"])
-    return _task_bytes(lines)
+    return LeafTask(opening.content + _task_bytes(lines), opening.shared_size) if lines else opening
 
 
-def verify_opening_rendering(task: bytes, run: dict, leaf: dict, dispatch_round: object) -> None:
-    """Check the scoped header and any frozen evidence at its original position."""
-    if not workflow_definitions.uses_scoped_rendering(run.get("render_policy")):
+def verify_opening_rendering(task: bytes, run: dict, leaf: dict, dispatch_round: int, request: dict) -> None:
+    """Check the frozen task and its sealed layout against the original opening."""
+    if not _receipts.uses_scoped_rendering(run):
         return
-    if type(dispatch_round) is not int or not 1 <= dispatch_round <= run["round"]:
-        raise ValueError("Invalid original Autopilot dispatch round")
-    lines = (_task_prefix(run, leaf, dispatch_round, []) if run["initial_context"].get("evidence_files")
-             else _receipts.task_header(run, leaf, dispatch_round))
-    prefix = _task_bytes(lines)
-    if task != prefix and not task.startswith(prefix + b"\n"):
+    # The receipt reader has already bound the header at the sealed byte offset.
+    # Rebuild the opening when corroborating operator evidence or an owner reservation.
+    if not run["initial_context"].get("evidence_files") and "owner_clock" not in run:
+        return
+    opening = _opening_task(run, leaf, dispatch_round)
+    if request.get("shared_task_bytes") != opening.shared_size or (
+        task != opening.content and not task.startswith(opening.content + b"\n")
+    ):
         raise ValueError(f"Leaf {leaf['path']} frozen task differs from its opening header or operator evidence")
+
+
 def verify_leaf_task_prefix(
     task: bytes, run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int, upstream: list[str],
 ) -> None:
     """Check the generated bytes at their original position, leaving round notes opaque."""
-    expected = _task_bytes(_task_prefix(run, leaf, dispatch_round, upstream))
+    expected = _opening_task(run, leaf, dispatch_round).content + (_task_bytes(upstream) if upstream else b"")
     tail = task[len(expected):]
     if not task.startswith(expected) or (
         tail and not tail.startswith((_task_bytes(["", _ADVISORY_HEADING]), _task_bytes(["", _FEEDBACK_HEADING])))
@@ -716,9 +744,9 @@ def routing_for_leaf(routing: dict[str, Any], role: str, *, leaf_path: str | Non
 
 
 def _check_compiled_prompt_capacity(
-    run: dict[str, Any], composition: dict[str, Any], path: str, task: bytes, limit: int,
+    run: dict[str, Any], composition: dict[str, Any], path: str, task: LeafTask, limit: int,
 ) -> None:
-    request, _ = workflow_definitions.compile_input(composition, path, task, limit)
+    request, _ = workflow_definitions.compile_input(composition, path, task.content, limit, shared_task_bytes=task.shared_size)
     routes = (run.get("admission") or {}).get("routes", ())
     selected = next((route for route in routes if route["path"] == path), None)
     if selected is not None:
@@ -759,7 +787,7 @@ def preflight_readonly_leaves(
     selections = []
     for leaf in composition["instances"]:
         path = leaf["path"]
-        if path not in preflight_paths:
+        if leaf["kind"] != "agent" or path not in preflight_paths:
             continue
         role = leaf["role"]
         mode = effective_leaf_mode(config, path)
@@ -1046,7 +1074,10 @@ def _remaining_wall_seconds(
     wall_seconds = float(run["config"]["budget"]["wall_seconds"])
     active_elapsed = max(0.0, measure_tick(ctx.clock) - window_started) if window_started is not None else 0.0
     live_elapsed = float(run.get("execution_elapsed_seconds", 0.0)) + active_elapsed
-    return max(0.0, wall_seconds - live_elapsed)
+    remaining = wall_seconds - live_elapsed
+    if "tool_clock" in run.get("admission", {}):
+        remaining = min(remaining, tool_nodes.remaining_budget(run))
+    return max(0.0, remaining)
 
 
 def _cleanup_staged_input_dirs(staged_dirs: list[Path], run: dict[str, Any], initial_input_seq: int) -> None:
@@ -1061,9 +1092,16 @@ def _compile_leaf_tasks(
     leaves: list[dict[str, Any]],
     composition: dict[str, Any],
     limit: int,
-) -> list[tuple[dict[str, Any], bytes, dict[str, Any] | None]]:
-    tasks: list[tuple[dict[str, Any], bytes, dict[str, Any] | None]] = []
+) -> list[tuple[dict[str, Any], LeafTask, dict[str, Any] | None]]:
+    tasks: list[tuple[dict[str, Any], LeafTask, dict[str, Any] | None]] = []
     for leaf in leaves:
+        if "capability" in leaf:
+            for path in leaf["depends_on"]:
+                if _store.live_runner_outcome(ctx, run, path) is None:
+                    producer = next(item for item in run["leaves"] if item["path"] == path)
+                    _receipts.verify_leaf(ctx.state, run, producer, require_policy=True)
+            tasks.append((leaf, LeafTask(b"", None), None))
+            continue
         upstream, references = format_upstream_evidence(ctx, run, leaf, composition=composition)
         task = build_leaf_task(run, leaf, upstream=upstream)
         try:
@@ -1099,7 +1137,7 @@ def _compile_leaf_tasks(
 def _stage_prepared_inputs(
     ctx: ExecContext,
     run: dict[str, Any],
-    tasks: list[tuple[dict[str, Any], bytes, dict[str, Any] | None]],
+    tasks: list[tuple[dict[str, Any], LeafTask, dict[str, Any] | None]],
     window_started: float | None,
 ) -> tuple[list[tuple[dict[str, Any], Path, bytes, dict[str, Any], str]], float] | None:
     manifest_dir = ctx.run_dir / "manifest"
@@ -1108,23 +1146,29 @@ def _stage_prepared_inputs(
     staged_dirs: list[Path] = []
     prepared_items: list[tuple[dict[str, Any], Path, bytes, dict[str, Any], str]] = []
     try:
-        for leaf, task_bytes, envelope in tasks:
+        for leaf, task, envelope in tasks:
             if _remaining_wall_seconds(run, ctx, window_started) < 1.0:
                 _cleanup_staged_input_dirs(staged_dirs, run, initial_input_seq)
                 return None
             input_dir = _store.allocate_input_dir(ctx.run_dir, run, leaf)
             staged_dirs.append(input_dir)
+            if "capability" in leaf:
+                operation_id = uuid.uuid4().hex
+                prepared = tool_nodes.prepare(input_dir, tool_nodes.request(run, leaf, operation_id))
+                prepared_items.append((leaf, input_dir, b"", prepared, operation_id))
+                continue
             prepared = workflow_definitions.prepare_input_from_manifest(
                 manifest_dir,
                 leaf["path"],
-                task_bytes,
+                task.content,
                 input_dir,
                 limit,
                 manifest_digest=run["manifest_digest"],
                 leaf_envelope=envelope,
+                shared_task_bytes=task.shared_size,
                 operator_evidence=_scoped_evidence(run, leaf["path"]),
             )
-            prepared_items.append((leaf, input_dir, task_bytes, prepared, uuid.uuid4().hex))
+            prepared_items.append((leaf, input_dir, task.content, prepared, uuid.uuid4().hex))
         remaining = _remaining_wall_seconds(run, ctx, window_started)
         if remaining < 1.0:
             _cleanup_staged_input_dirs(staged_dirs, run, initial_input_seq)
@@ -1185,6 +1229,8 @@ def _mark_reserved_leaf(run: dict[str, Any], leaf: dict[str, Any], entry: dict[s
     node["last_run_id"] = entry["agent_run_id"]
     node["last_input_digest"] = entry["input_digest"]
     node["last_task_sha256"] = task_sha
+    if "prompt_bytes" in entry:
+        node["prompt_bytes"] = entry["prompt_bytes"]
     node["used_custom_runner"] = entry["used_custom_runner"]
     node["timeout_reason"] = None
 
@@ -1217,9 +1263,10 @@ def _book_prepared_tickets(
             "round": run["round"],
             "agent_run_id": agent_run_id,
             "input_digest": str(prepared["digest"]),
+            "prompt_bytes": prepared["request"]["prompt_bytes"],
             "input_dir": str(input_dir),
             "dispatched_at": dispatched_at,
-            "used_custom_runner": used_custom_runner,
+            "used_custom_runner": used_custom_runner and "capability" not in leaf,
             "has_leaf_timeout_cap": cap_enforced,
         })
         if owner_recorded:
@@ -1263,6 +1310,8 @@ def _verify_frozen_flow_map_bindings(composition: dict[str, Any], leaves: list[d
     for leaf in leaves:
         path = leaf["path"]
         frozen_leaf = nodes.get(path)
+        if frozen_leaf and frozen_leaf["kind"] == "tool" and leaf.get("capability") == frozen_leaf["capability"]:
+            continue
         if frozen_leaf is None or frozen_leaf["kind"] != "agent":
             raise FlowMapBlockError(
                 f"Autopilot leaf {path} is not an Agent leaf in the frozen manifest",
@@ -1303,6 +1352,11 @@ def _pending_input_ticket(
     path = Path(attempt["input_dir"])
     if path.parent != ctx.run_dir / "inputs" or attempt["role"] != leaf["role"] or attempt["round"] != run["round"]:
         raise ValueError("Uncommitted Autopilot reservation differs from its original leaf or input location")
+    if "capability" in leaf:
+        record = tool_nodes.original(path, attempt["input_digest"])
+        if record != tool_nodes.request(run, leaf, attempt["agent_run_id"]) or (path / "dispatch.json").exists():
+            raise ValueError("Uncommitted tool reservation differs from its original pending attempt")
+        return _pending_budget_ticket(run, leaf, attempt, b"")
     prepared = workflow_definitions.inspect_input(path, material=True)
     request = prepared["request"]
     if (
@@ -1406,6 +1460,7 @@ def prepare_tickets_locked(
     window_started: float | None = None,
 ) -> list[DispatchTicket] | None:
     """Persist durable pre-dispatch identity under .state.lock for one or more independent leaves."""
+    tool_nodes.verify_grant(ctx.run_dir, run)
     if _remaining_wall_seconds(run, ctx, window_started) < 1.0:
         return None
     owner_recorded = "owner_clock" in run
@@ -1423,7 +1478,8 @@ def prepare_tickets_locked(
     _verify_frozen_flow_map_bindings(composition, leaves)
     leaves = verified_leaves
     for leaf in leaves:
-        agent_runs.check_restricted_permissions(leaf["permissions"], effective_leaf_mode(run["config"], leaf["path"]))
+        if "capability" not in leaf:
+            agent_runs.check_restricted_permissions(leaf["permissions"], effective_leaf_mode(run["config"], leaf["path"]))
     pending = _owner_receipts.pending_reservation(ctx.run_dir, run) if owner_recorded else None
     if pending is not None:
         if window_started is not None:
@@ -1439,6 +1495,8 @@ def prepare_tickets_locked(
         window_started + float(run["config"]["budget"]["wall_seconds"]) - float(run["execution_elapsed_seconds"])
         if window_started is not None else None
     )
+    if "tool_clock" in run["admission"]:
+        window_deadline = measure_tick(ctx.clock) + remaining
     return _book_prepared_tickets(ctx, run, prepared_items, remaining, window_deadline)
 
 
@@ -1542,16 +1600,7 @@ def _invoke_agent_backend(
     if ctx.clock is None and ticket.window_deadline is not None:
         deadline = min(deadline, ticket.window_deadline)
     try:
-        _owner_receipts.require_reserved(
-            ctx.run_dir, {
-                "node": ticket.leaf["path"],
-                "round": ticket.round_num,
-                "agent_run_id": ticket.agent_run_id,
-                "input_digest": ticket.input_digest,
-                "window_deadline": ticket.window_deadline,
-            },
-            manifest_digest=ticket.owner_manifest_digest,
-        )
+        _owner_receipts.require_ticket(ctx.run_dir, ticket)
         result_doc = agent_runs.run_input(
             ctx.state,
             ticket.project,
@@ -1672,6 +1721,7 @@ def execute_dispatch_unlocked(
     hb_done, hb_worker = _start_heartbeat_worker(ctx, current_ticket, started, stop_fn)
     try:
         outcome = (
+            tool_nodes.execute(ctx, current_ticket, stop_fn) if "capability" in current_ticket.leaf else
             _invoke_custom_runner(ctx, current_ticket, stop_fn)
             if ctx.leaf_runner is not None
             else _invoke_agent_backend(ctx, current_ticket, stop_fn)

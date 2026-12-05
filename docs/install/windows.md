@@ -2,28 +2,28 @@
 
 English · [简体中文](../zh-CN/install/windows.md) · [Documentation](../README.md)
 
-Ergora `0.2.0` provides a native Windows CLI and local graphical console using the same project, role, template and evaluation code as Linux. An updated Windows 11 x64 system, Python 3.11+ and Git for Windows are recommended. Windows 10 can also follow these installation steps; compatibility depends on the selected Agent and device policies. GitHub Actions CI (`portability.yml`) runs application and PowerShell 5.1 installer checks on a Windows runner alongside `quality-gates.yml` and independent `campaign-temporal.yml` on Linux; it does not establish model or GPU quality for every configuration.
+Ergora `0.2.0` provides a native Windows CLI and local graphical console using the same project, role, template and evaluation code as Linux. An updated Windows 11 x64 system, Python 3.11+ and Git for Windows are recommended. Windows 10 can also follow these installation steps; compatibility depends on the selected Agent and device policies. GitHub Actions CI (`portability.yml`) runs application and PowerShell 5.1 installer checks on a Windows runner alongside `quality-gates.yml` and independent `graph-temporal.yml` on Linux; it does not establish model or GPU quality for every configuration.
 
 ## Choose an execution environment
 
 |Capability|Native Windows|WSL2 / Linux|
 |---|---|---|
 |CLI, web console, project registration and layered tool selection|Supported|Supported|
-|Copying the three templates, role contracts, work-unit DAGs and input compilation|Supported|Supported|
+|Workflow presets and shared Skills|Offline install and inspection|Supported|
 |Standalone Agent / nested Workflow definitions, complete resource revisions, preview / manifest / composition graph|Static editing, validation and sharing supported; complete packages can be exported|Supported; runtime admission remains separate|
-|Fixed-task MCP, a composition leaf with Skill attachments, and formal v6 execution|Use WSL2/Linux; native scope creation explicitly refuses the operation|Task MCP needs its optional SDK in the same interpreter; complete execution also needs the reference runtime and a trusted container|
+|Fixed-task MCP|Use WSL2/Linux|Requires the optional MCP SDK|
 |Offline handoff-package verification|Supported by the basic CLI; no online service or SDK required|Supported|
-|Collecting a closed original run's evidence index, budget and handoff|Use the Ergora entry point inside WSL2/Linux|Requires a registered complete reference runtime, Temporal and original materials|
+|Original graph history|Offline receipts|Online reads require the original Temporal service|
 |Standalone Codex / Claude Code role calls|Native `.exe`; each tool owns authentication|Linux CLI|
 |Custom Agents, evaluators and GEPA proposers|Native programs or explicit interpreters; argv and UTF-8 stdin|Linux programs|
 |SQLite memory, Skill versions, evaluation, adoption and rollback|Supported|Supported|
 |ReMe HTTP, GEPA, bounded source observation, Temporal SDK / worker|Optional integrations; configure remote services separately|Optional integrations|
 |mini-swe-agent Bash driver, native ForgeKernel campaigns|Use WSL2|Linux driver supported; prepare devices and models separately|
-|Formal six-stage execution bridge, Supervisor, MLflow / Symphony / A2A reference deployment|Use the Linux environment inside WSL2|The complete reference executor additionally requires an explicitly enabled trusted Linux container|
+|Supervisor-managed services and registered fixed checks|Use WSL2/Linux|Fixed checks require the trusted Linux container|
 
-A native installation does not deploy the complete reference services. Viewing or designing templates and running one role do not produce formal-task acceptance. Install the Windows control plane directly from this repository, and use WSL2 for Linux-only formal execution.
+Install the native control plane directly from this repository. Select WSL2 for Linux-specific operations.
 
-Structural inheritance, serial/parallel dependencies, named ports and per-leaf default backends in the Agent and composition library are cross-platform static data. Importing or freezing does not start an Agent. Native backend calls through ordinary `agent run` differ from a composition leaf's `task-mcp` mode: the latter reads its fixed scope through Linux no-follow file descriptors. Installing the MCP SDK or authenticating a model on Windows does not remove that platform restriction. See the [three-template walkthrough](../development/templates.md) for complete ancestor Skill reading and the page's v6 creation sequence; run its Linux steps inside WSL2. Windows CI covers its explicitly selected installation/application checks; it does not establish WSL2, both-backend or GPU execution results.
+Definitions, manifests and grants can be inspected on either platform. Use Linux/WSL2 for task MCP and its no-follow file descriptors. [Getting started](../getting-started.md)
 
 ## Install the control plane
 
@@ -99,7 +99,7 @@ Create your own Git repository first. Issues remain in that project; a central m
 ```powershell
 git init "$HOME\source\my-project"
 ergora project add my-project --repo "$HOME\source\my-project"
-ergora workflow templates copy repository-governance "$HOME\source\my-project\workflow-governance"
+ergora workflow install-preset engineering-review-orthogonal
 ergora tools check my-project
 ergora ui web
 ```
@@ -135,9 +135,9 @@ The basic installation can verify the package without starting the console, Temp
 
 Local Supervisor management through `ergora ops services status/start/stop/logs/shutdown` runs on Linux/WSL2. Native Windows explicitly returns WSL2 guidance. Installing the control plane or Temporal SDK does not start these services; see [explicit service management](../operations/services.md#manage-services-explicitly).
 
-When the complete reference executor or Linux tools are needed, enable WSL2 on the Windows host using [Microsoft's WSL installation instructions](https://learn.microsoft.com/en-us/windows/wsl/install). This usually requires an administrator to enable system components and restart the host. Without host privileges, ask an administrator to provide WSL2 or use an existing Linux machine.
+Enable WSL2 using the [Windows installation instructions](https://learn.microsoft.com/en-us/windows/wsl/install) if a selected operation needs Linux.
 
-Clone the repository again inside the WSL2 Linux home and follow the [Linux installation guide](linux.md#install-in-a-clean-environment). The complete reference distribution still requires its supported trusted Linux container. Entering WSL2 alone does not satisfy container admission or automatically enable execution. See the two packaged reference manuals for deployment, Docker and execution admission steps.
+In the WSL2 checkout, follow the [Linux installation guide](linux.md) and bind the project to paths visible in that environment.
 
 Install interpreters, Agents and dependencies separately on Windows and WSL2, and register each platform's business-repository paths separately. Do not copy virtual environments or share one SQLite state directory between active writers. Stop writers and retain backups before migrating across systems, then recheck absolute paths and tool bindings. Skill executable bits and line endings may affect their digests. Reimport and evaluate Skills on the new system; do not reuse old-machine evidence directly. GPU training still depends on host drivers, WSL GPU support and the selected tools' requirements.
 

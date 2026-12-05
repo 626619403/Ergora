@@ -8,7 +8,7 @@
 
 每个 Agent 定义都拥有不可变的 `id`、`version` 与内容摘要，并绑定三类版本化资源：
 
-- **说明（`instructions`）**：角色契约与输出格式约束（例如 `ergora-training-flow-analyst@1.1.1` 的 `training-flow-map` 契约）。
+- **说明（`instructions`）**：角色契约与输出格式约束（例如 `ergora-training-flow-analyst@1.1.2` 的 `training-flow-map` 契约）。
 - **Skill（`skill`）**：包含 `SKILL.md` 及可选参考资料或脚本的领域目录。
 - **上下文（`context`）**：每次调用均附加的固定背景文档（例如 `environment-change-record.md`）。
 
@@ -16,8 +16,8 @@
 
 ```mermaid
 flowchart TD
-  Root["根工作流：ergora-training-proposal@4.2.19"] --> Res["继承资源：说明 + 2 份 Skill + 上下文"]
-  Res --> Leaf["叶节点 Agent：ergora-training-flow-analyst@1.1.1"]
+  Root["根工作流：ergora-training-flow-map@1.1.3"] --> Res["继承工作流说明"]
+  Res --> Leaf["叶节点 Agent：ergora-training-flow-analyst@1.1.2"]
   Binding["后端绑定：codex / claude-code / 自定义供应商"] --> Leaf
   Leaf --> Prompt["冻结编译提示词与 SHA-256 摘要"]
 ```
@@ -28,22 +28,14 @@ Ergora 将专家角色定义和后端 CLI 绑定分为两个独立层次。
 
 | 层次 | 定义内容 | `demo-opt` 示例 |
 |---|---|---|
-| 专家 Agent | 领域角色、说明、Skill 与输出契约 | `ergora-training-flow-analyst@1.1.1`（`role: performance-analyst`） |
+| 专家 Agent | 领域角色、说明、Skill 与输出契约 | `ergora-training-flow-analyst@1.1.2`（`role: performance-analyst`） |
 | 后端绑定 | CLI 可执行文件、模型 ID、推理力度与认证路径 | `codex`（`gpt-6.2-sol`、`reasoning_effort: high`），通过原生登录或 `--codex-config` |
 
 切换后端时必须重新选择目标后端支持的模型。任一后端失败时，Ergora 不会静默回退到其他供应商。
 
 ## `demo-opt` 实操示例
 
-安装 `training-optimization` 预设会导入五个版本化专家 Agent（运行 `ergora workflow presets` 可查看当前随包版本）：
-
-- `ergora-training-flow-analyst@1.1.1`（`performance-analyst`，`codex`）
-- `ergora-experiment-designer@2.1.3`（`experiment-planner`，`antigravity-cli` / `gemini-4-neon-xhigh`）
-- `ergora-performance-analyst@2.3.2`（`performance-analyst`，`codex`）
-- `ergora-kernel-designer@2.2.1`（`kernel-tuner`，`codex`）
-- `ergora-measurement-reviewer@2.0.4`（`reviewer`，`antigravity-cli` / `gemini-4-neon-xhigh`）
-
-每个 Agent 在 `$ERGORA_HOME` 中独立管理版本；更新单个 Agent 会发布新版本，而不会篡改历史 manifest。
+`training-flow-map` 安装独立版本的 `ergora-training-flow-analyst@1.1.2`。该 Agent 负责 `performance-analyst` 角色，使用声明的 Codex 后端。修订 Agent 时发布新版本，旧清单继续绑定原版本。
 
 ## Agent 定义不授予哪些权限
 

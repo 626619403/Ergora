@@ -34,6 +34,10 @@ _LAUNCHER_REFUSALS = {
 }
 
 
+class GuardAdmissionRefused(ValueError):
+    """The original owner refused the input before the guard process was created."""
+
+
 class _LauncherPreflightError(ValueError):
     """The original guard refused the launcher before resource admission."""
 
@@ -239,7 +243,7 @@ def run_owned_guard(pool, origin, argv, cwd, env, *, device_uuids, source_refs, 
 
     initial = check()
     if initial['decision'] != 'permit':
-        raise ValueError('Original owner refused guard before creation: ' + initial['reason'])
+        raise GuardAdmissionRefused('Original owner refused guard before creation: ' + initial['reason'])
     parent, child = socket.socketpair()
     parent.set_inheritable(False)
     child.set_inheritable(False)

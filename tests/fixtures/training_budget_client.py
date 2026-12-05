@@ -20,8 +20,8 @@ if fault == 'monitor-blocked' and not light_root:
     blocked_payload = json.load(sys.stdin)
     sys.stdin = io.StringIO(json.dumps(blocked_payload))
     if blocked_payload.get('mode') == 'monitor':
-        import ergora.training.runtime.budget as budget
-        from ergora.training.runtime.submission import _Submission
+        import ergora.experiments.budget as budget
+        from ergora.experiments.submission import _Submission
 
         context = blocked_payload['cached']
         operation = _Submission(blocked_payload)
@@ -37,7 +37,7 @@ if fault == 'monitor-blocked' and not light_root:
 
 def install_root_faults(budget, envelope):
     if fault in ('owner-before-publish', 'owner-initialization-held'):
-        import ergora.training.execution_protocol as protocol
+        import ergora.experiments.execution_records as protocol
         from ergora.storage.assets import decode_record
 
         markers = Path(os.environ['ERGORA_TEST_CYCLE_MARKERS'])
@@ -49,7 +49,7 @@ def install_root_faults(budget, envelope):
             pending = markers / ('owner-held-' + str(os.getpid()) + '.pending')
             pending.write_text(json.dumps({'root': budget._process_identity(os.getpid()), 'fault': fault,
                 'entry': 'cycle_root_main' if light_root else 'budget_main', 'imports': [name for name in sys.modules
-                    if name == 'ergora.training.runtime.worker' or name.startswith('temporalio')]}))
+                    if name == 'ergora.experiments.worker' or name.startswith('temporalio')]}))
             pending.replace(markers / 'owner-held')
             while not (markers / 'owner-release').exists():
                 if protocol.cycle_operation_remaining(source) <= 0:
@@ -101,7 +101,7 @@ def install_launch_fault(budget, payload):
 
 if light_root:
     # Select the actual root entry before importing any SDK service doubles.
-    import ergora.training.runtime.budget as budget
+    import ergora.experiments.budget as budget
 
     envelope = json.load(sys.stdin)
     sys.stdin = io.StringIO(json.dumps(envelope))
@@ -110,17 +110,17 @@ if light_root:
     launch, start_phase = subprocess.Popen, budget._BudgetPhase.start
 
     def launch_phase(argv, *args, **kwargs):
-        if argv[-1] == 'from ergora.training.runtime.worker import budget_main;budget_main()':
+        if argv[-1] == 'from ergora.experiments.worker import budget_main;budget_main()':
             argv = [*argv[:-1], f'import runpy;runpy.run_path({__file__!r},run_name="__main__")']
         return launch(argv, *args, **kwargs)
 
     def checked_phase(phase):
-        assert not any(name == 'ergora.training.runtime.worker' or name.startswith('temporalio') for name in sys.modules)
+        assert not any(name == 'ergora.experiments.worker' or name.startswith('temporalio') for name in sys.modules)
         return start_phase(phase)
 
     subprocess.Popen = launch_phase
     budget._BudgetPhase.start = checked_phase
-    from ergora.training.runtime.submission import cycle_root_main
+    from ergora.experiments.submission import cycle_root_main
 
     cycle_root_main()
     raise SystemExit(0)
@@ -129,13 +129,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 import training_cancellation_client  # noqa: E402
 import training_submission_client as base  # noqa: E402
 
-import ergora.training.runtime.budget as budget  # noqa: E402
-from ergora.training.runtime.worker import budget_main  # noqa: E402
+import ergora.experiments.budget as budget  # noqa: E402
+from ergora.experiments.worker import budget_main  # noqa: E402
 
 if (os.environ.get('ERGORA_TEST_TRAINING_CONTROLLER_PAUSE') in ('attempt', 'ack', 'executor-lock')
         and base.payload['mode'] == 'phase-supervisor' and base.payload['phase']['mode'] == 'execute'):
     import ergora
-    import ergora.native.commands as native_commands
+    import ergora.runtime.commands as native_commands
 
     worker_command = native_commands.worker_command
     def paused_native_command(installation, **kwargs):
@@ -152,10 +152,10 @@ if (os.environ.get('ERGORA_TEST_TRAINING_CONTROLLER_PAUSE') in ('attempt', 'ack'
     native_commands.worker_command = paused_native_command
 
 if fault == 'configuration-full' and base.payload['mode'] == 'phase-supervisor' and base.payload['phase']['mode'] == 'execute':
-    import ergora.native.commands as native_commands
+    import ergora.runtime.commands as native_commands
 
     if os.environ.get('ERGORA_TEST_BLOCK_GPU_STOP_RECORD'):
-        from ergora.training import execution_protocol
+        from ergora.experiments import execution_records as execution_protocol
 
         original_read_gpu_stop = execution_protocol.read_raw
 
@@ -169,7 +169,7 @@ if fault == 'configuration-full' and base.payload['mode'] == 'phase-supervisor' 
     if os.environ.get('ERGORA_TEST_DELAY_GUARD_ACK'):
         import socket
 
-        from ergora.training import execution_protocol
+        from ergora.experiments import execution_records as execution_protocol
 
         release_ack = Path(os.environ['ERGORA_TEST_DELAY_GUARD_ACK'])
         guard_init = budget._GuardCleanup.__init__
@@ -200,7 +200,7 @@ if fault == 'configuration-full' and base.payload['mode'] == 'phase-supervisor' 
         return command
     native_commands.worker_command = configuration_native_command
 
-if os.environ.get('ERGORA_TEST_TRAINING_CONTROLLER') or fault == 'configuration-full':
+if os.environ.get('ERGORA_TEST_TRAINING_CONTROLLER') or fault in ('configuration-full', 'native-publication'):
     training_cancellation_client.Service.query_workflow = base.Service.query_workflow
 
 if base.envelope.get('protocol') == 'ergora-training-cycle-root':
@@ -251,7 +251,7 @@ if fault in ('phase-isolation', 'phase-reap-overrun'):
     peer_id = 'e' * 32
     peer_marker = base.storage.with_suffix('.peer')
     if base.payload['mode'] == 'cleanup' and base.payload.get('phase', {}).get('phase_id') == peer_id:
-        import ergora.training.runtime.worker as worker
+        import ergora.experiments.worker as worker
         async def peer_cleanup(active, context):
             active.validate_cached(context)
             peer_marker.write_text(json.dumps({'supervisor': budget._process_identity(os.getppid()),
@@ -275,7 +275,7 @@ if fault in ('phase-isolation', 'phase-reap-overrun'):
             return await completion(active, adapter, timeout=timeout)
         budget.BudgetedStart.completion = with_descendant
     if fault == 'phase-isolation' and base.payload['mode'] == 'owner':
-        import ergora.training.runtime.execution as reference_training_execution
+        import ergora.experiments.execution as reference_training_execution
 
         drive = reference_training_execution.Execution.drive
         def with_peer(execution, context, phase_type):
@@ -389,7 +389,7 @@ if fault in ('phase-slow-reader', 'phase-held-reader') and base.payload['mode'] 
         finally:
             transferring_monitor = False
     def delayed_reader(argv, *args, **kwargs):
-        selected = transferring_monitor and 'from ergora.training.runtime.worker import budget_main;budget_main()' in argv
+        selected = transferring_monitor and 'from ergora.experiments.worker import budget_main;budget_main()' in argv
         if selected:
             delay = .25 if fault == 'phase-slow-reader' else 60
             argv = [*argv[:-1], f'import time,runpy;time.sleep({delay});runpy.run_path({__file__!r},run_name="__main__")']

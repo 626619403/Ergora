@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import ergora.agents.graphs as agent_graphs
-from ergora.autopilot import _checkpoints, _dispatch, _events, _store, profiles, specialist_selection
+from ergora.autopilot import _checkpoints, _dispatch, _events, _store, profiles, specialist_selection, tool_nodes
 from ergora.autopilot._dispatch import FlowMapBlockError, LeafAdmissionRejectionError
 from ergora.autopilot._types import (
     MAX_SUMMARY_CHARS,
     SUPPORTED_INSTANCE_KINDS,
     TERMINAL_STATUSES,
     DispatchTicket,
-    EventCallback,
     ExecContext,
     LeafOutcome,
     RunVerificationPolicy,
@@ -25,6 +23,7 @@ from ergora.autopilot._types import (
 )
 from ergora.definitions.graph_contracts import fixed_check_review
 from ergora.definitions.workflows import PromptCapacityError
+from ergora.graph import kernel
 from ergora.storage.state import State, now
 
 
@@ -49,7 +48,7 @@ class _DependencyResolver:
         visiting.add(path)
         node = self.by_path[path]
         kind = node.get("kind")
-        if kind == "agent":
+        if kind in {"agent", "tool"}:
             result = frozenset({path})
         elif kind == "join":
             result = frozenset(self._collect_dep_leaves(node.get("depends_on", []), visiting))
@@ -114,7 +113,7 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
             f"Autopilot does not support workflow graph constructs ({', '.join(unsupported)}); "
             "run via `ergora workflow run`"
         )
-    agent_items = [item for item in instances if item.get("kind") == "agent"]
+    agent_items = [item for item in instances if item.get("kind") in {"agent", "tool"}]
     if not agent_items:
         raise ValueError("Resolved workflow contains no executable agent leaves")
     _store.require_unique_leaf_paths(agent_items, "Autopilot composition")
@@ -130,12 +129,20 @@ def extract_leaves(composition: dict[str, Any]) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {
             "path": path,
             "short_path": path.removeprefix("root/"),
-            "role": str(item["role"]),
-            "ref": dict(item["ref"]),
+            "role": str(item.get("role", "tool")),
+            **({"capability": item["capability"]} if item["kind"] == "tool" else {"ref": dict(item["ref"])}),
             "depends_on": resolved_deps.get(path, []),
+            **({"concurrency_scopes": item["concurrency_scopes"]} if item.get("concurrency_scopes") else {}),
             "readonly_safe": readonly_safe,
             "permissions": dict(perms),
         }
+        if item["kind"] == "tool":
+            parent = by_path[item["parent"]]
+            scopes = []
+            while parent:
+                scopes.append({"path": parent["path"], "limit": parent["limits"]["concurrency"]})
+                parent = by_path.get(parent.get("parent"))
+            entry["concurrency_scopes"] = list(reversed(scopes))
         if entry["role"] == "reviewer":
             entry["review_requirement"] = item.get("review_requirement", "required")
         if isinstance(item.get("required_flow_map"), str) and item["required_flow_map"]:
@@ -190,26 +197,6 @@ def verify_dispatch_leaves(
     return [by_path[leaf["path"]] for leaf in selected]
 
 
-def finalize_stopped(
-    run_dir: Path,
-    run: dict[str, Any],
-    reason: str,
-    *,
-    extra_event: dict[str, Any] | None = None,
-    on_event: EventCallback | None = None,
-) -> dict[str, Any]:
-    run["status"] = "stopped"
-    run["stop_reason"] = reason
-    run["pending_decision"] = None
-    _store.set_in_flight_leaves(run, [])
-    run["finished_at"] = now()
-    event_data: dict[str, Any] = {"run_id": run["run_id"], "round": run["round"], "reason": reason}
-    if extra_event:
-        event_data.update(extra_event)
-    _events.append_event(run_dir, "run_stopped", event_data, on_event=on_event)
-    return _store.save_run_state(run_dir, run)
-
-
 def _apply_observed_leaf_result(
     run: dict[str, Any],
     leaf_path: str,
@@ -259,7 +246,7 @@ def _observe_single_stop_entry(
             "reason": f"Stopped after lost parent while attempt {agent_run_id} was unreconciled",
         }
         return rec, agent_run_id or None
-    outcome = _dispatch.inspect_verified_leaf_outcome(
+    outcome = tool_nodes.reconcile(state, run, leaf, entry) if "capability" in leaf else _dispatch.inspect_verified_leaf_outcome(
         state,
         _dispatch.LeafVerificationTarget(
             project_id=run["project"],
@@ -317,8 +304,11 @@ def finalize_stopping_if_idle(ctx: ExecContext, run_id: str) -> None:
                 return
             _, latest = _store.load_run_state(ctx.state, run_id)
             if latest["status"] == "stopping":
+                unresolved = {entry["node"] for entry in _store.active_in_flight_list(latest)}
+                if any(leaf["path"] in unresolved and "capability" in leaf for leaf in latest["leaves"]):
+                    return
                 extra_event = observe_in_flight_for_stop(ctx.state, latest)
-                finalize_stopped(
+                _checkpoints.finalize_stopped(
                     ctx.run_dir,
                     latest,
                     _store.read_stop_reason(ctx.run_dir, latest) or "stopped by operator",
@@ -357,6 +347,8 @@ def _inspect_reconcile_entry(
 ) -> LeafOutcome:
     agent_run_id = str(entry.get("agent_run_id") or "")
     input_digest = str(entry.get("input_digest") or "")
+    if "capability" in leaf:
+        return tool_nodes.reconcile(ctx.state, run, leaf, entry)
     if entry.get("used_custom_runner"):
         return LeafOutcome(
             status="lost_parent",
@@ -408,6 +400,9 @@ def _merge_advisory_blockers(ctx: ExecContext, run: dict[str, Any], leaf: dict[s
 
 
 def _commit_promoted_leaf(ctx: ExecContext, run: dict[str, Any], leaf: dict[str, Any], outcome: LeafOutcome) -> None:
+    if "capability" in leaf:
+        attempt = next(entry for entry in _store.active_in_flight_list(run) if entry["node"] == leaf["path"])
+        run["node_states"][leaf["path"]]["tool_attempt"] = attempt.copy()
     _apply_observed_leaf_result(run, leaf["path"], outcome)
     _merge_advisory_blockers(ctx, run, leaf)
     nstate = run["node_states"][leaf["path"]]
@@ -423,6 +418,7 @@ def _commit_promoted_leaf(ctx: ExecContext, run: dict[str, Any], leaf: dict[str,
             "input_digest": nstate["last_input_digest"],
             "output_sha256": outcome.output_sha256,
             "reconciled": True,
+            "resource_meter": _events.leaf_resource_meter(run, leaf["path"]),
         },
         on_event=ctx.on_event,
     )
@@ -460,7 +456,7 @@ def _finish_reconciled_entries(
     stop_reason = _store.read_stop_reason(ctx.run_dir, run)
     if stop_reason is not None:
         run["reconciliation"] = None
-        finalize_stopped(ctx.run_dir, run, stop_reason, on_event=ctx.on_event)
+        _checkpoints.finalize_stopped(ctx.run_dir, run, stop_reason, on_event=ctx.on_event)
         return False
     run["reconciliation"] = None
     if _fail_from_remaining_terminal_leaf(run):
@@ -479,7 +475,15 @@ def _finish_reconciled_entries(
     return True
 
 
-def reconcile_in_flight_locked(ctx: ExecContext, run: dict[str, Any]) -> bool:
+def refresh_tool_attempts(state, run, *, cancel=False):
+    """Read the original provider handles outside the coordinator lock."""
+    tools = {leaf["path"]: leaf for leaf in run["leaves"] if "capability" in leaf}
+    return {entry["agent_run_id"]: tool_nodes.reconcile(state, run, tools[entry["node"]], entry,
+                                                       refresh=True, cancel=cancel)
+            for entry in _store.active_in_flight_list(run) if entry["node"] in tools}
+
+
+def reconcile_in_flight_locked(ctx: ExecContext, run: dict[str, Any], observed=None) -> bool:
     """Reconcile pre-dispatched in-flight attempts after a lost parent without re-dispatching."""
     entries = _store.active_in_flight_list(run)
     if not entries:
@@ -497,7 +501,7 @@ def reconcile_in_flight_locked(ctx: ExecContext, run: dict[str, Any]) -> bool:
             run["stop_reason"] = "In-flight record references an unknown workflow node"
             _store.save_run_state(ctx.run_dir, run)
             return False
-        outcome = _inspect_reconcile_entry(ctx, run, entry, leaf)
+        outcome = (observed or {}).get(entry["agent_run_id"]) or _inspect_reconcile_entry(ctx, run, entry, leaf)
         if outcome.needs_reconciliation:
             remaining_entries.append(entry)
             if first_unreconciled is None:
@@ -525,6 +529,9 @@ def commit_single_leaf_in_batch_locked(
     """Atomically commit one finished leaf under .state.lock while siblings may still run."""
     leaf = ticket.leaf
     nstate = run["node_states"][leaf["path"]]
+    if "capability" in leaf:
+        nstate["tool_attempt"] = {"round": ticket.round_num, "input_dir": str(ticket.input_dir), "input_digest": ticket.input_digest,
+                                 "agent_run_id": ticket.agent_run_id}
     nstate["elapsed_seconds"] = round(max(0.0, leaf_elapsed), 4)
     if outcome.needs_reconciliation:
         nstate["timeout_reason"] = outcome.timeout_reason
@@ -549,6 +556,7 @@ def commit_single_leaf_in_batch_locked(
                 "input_digest": nstate["last_input_digest"],
                 "output_sha256": outcome.output_sha256,
                 "elapsed_seconds": nstate["elapsed_seconds"],
+                "resource_meter": _events.leaf_resource_meter(run, leaf["path"]),
             },
             on_event=ctx.on_event,
         )
@@ -592,7 +600,7 @@ def _reset_aborted_siblings_for_reconciliation(
     """Restore healthy batch_abort-cancelled siblings to pending so recovery never bricks the DAG."""
     for ticket in tickets:
         outcome = outcomes[ticket.leaf["path"]]
-        if outcome.status == "cancelled" and not outcome.needs_reconciliation:
+        if outcome.status == "cancelled" and not outcome.needs_reconciliation and "capability" not in ticket.leaf:
             _store.reset_node_outcome(run["node_states"][ticket.leaf["path"]])
 
 
@@ -761,7 +769,7 @@ def _finalize_window_locked(
         return False
     if stop_reason is not None:
         run["reconciliation"] = None
-        finalize_stopped(ctx.run_dir, run, stop_reason, on_event=ctx.on_event)
+        _checkpoints.finalize_stopped(ctx.run_dir, run, stop_reason, on_event=ctx.on_event)
         return False
     _store.set_in_flight_leaves(run, [])
     run["reconciliation"] = None
@@ -843,9 +851,19 @@ def _find_ready_and_pending_after(run: dict[str, Any]) -> tuple[list[dict[str, A
             continue
         if nstate["status"] != "pending":
             continue
-        if all(_dependency_satisfied(run, dep, leaf_index, cursor) for dep in leaf.get("depends_on", [])):
+        if kernel.dependencies_ready(leaf, lambda dep: _dependency_satisfied(run, dep, leaf_index, cursor)):
             ready.append(leaf)
     return ready, pending_after
+
+
+def _available_leaves(run, ready_leaves):
+    active = {entry["node"] for entry in _store.active_in_flight_list(run)}
+    occupied = Counter(scope["path"] for node in run["leaves"] if node["path"] in active
+                       for scope in node.get("concurrency_scopes", ()))
+    for node in ready_leaves:
+        if kernel.scopes_available(node, occupied):
+            yield node
+            occupied.update(scope["path"] for scope in node.get("concurrency_scopes", ()))
 
 
 def _select_unblocked_batch(
@@ -855,9 +873,9 @@ def _select_unblocked_batch(
     cap: int,
 ) -> tuple[list[dict[str, Any]], bool]:
     batch: list[dict[str, Any]] = []
-    for leaf in ready_leaves:
+    for leaf in _available_leaves(run, ready_leaves):
         nstate = run["node_states"][leaf["path"]]
-        if not leaf["readonly_safe"]:
+        if ("capability" not in leaf and not leaf["readonly_safe"]):
             if not batch:
                 _checkpoints.pause_at_leaf(ctx, run, leaf, kind="workspace_handoff_required", phase="before")
                 return [], True
@@ -880,9 +898,9 @@ def _select_backfill_leaves(
 ) -> list[dict[str, Any]]:
     """Select up to ``cap`` unblocked ready leaves without pausing while siblings remain active."""
     selected: list[dict[str, Any]] = []
-    for leaf in ready_leaves:
+    for leaf in _available_leaves(run, ready_leaves):
         nstate = run["node_states"][leaf["path"]]
-        if not leaf["readonly_safe"] or _checkpoints.needs_before_checkpoint(run, leaf, nstate):
+        if ("capability" not in leaf and not leaf["readonly_safe"]) or _checkpoints.needs_before_checkpoint(run, leaf, nstate):
             break
         selected.append(leaf)
         if len(selected) >= cap:
@@ -1011,25 +1029,21 @@ def _advance_running_dag(
     ctx: ExecContext,
     run: dict[str, Any],
     run_id: str,
-    *,
-    max_batch: int | None = None,
 ) -> tuple[dict[str, Any], list[DispatchTicket]]:
     max_concurrency = _effective_max_concurrency(run)
-    cap = min(max_concurrency, max_batch) if max_batch is not None else max_concurrency
     while run["status"] == "running":
         cursor = _checkpoints.sync_cursor(run)
         if cursor >= len(run["leaves"]):
             run = _checkpoints.finish_round_or_loop(ctx, run)
             continue
-        return _prepare_next_wave(ctx, run, run_id, cap)
+        return _prepare_next_wave(ctx, run, run_id, max_concurrency)
     return run, []
 
 
 def next_batch_under_state_lock(
     ctx: ExecContext,
     run_id: str,
-    *,
-    max_batch: int | None = None,
+    observed=None,
 ) -> tuple[dict[str, Any], list[DispatchTicket]]:
     """Advance state machine up to a terminal/paused state or a batch of pre-dispatched leaf tickets."""
     with _store.state_lock(ctx.run_dir):
@@ -1039,20 +1053,14 @@ def next_batch_under_state_lock(
         if (
             run["status"] not in TERMINAL_STATUSES
             and _store.active_in_flight_list(run)
-            and not reconcile_in_flight_locked(ctx, run)
+            and not reconcile_in_flight_locked(ctx, run, observed)
         ):
             _, latest = _store.load_run_state(ctx.state, run_id)
             return latest, []
         stop_reason = _store.read_stop_reason(ctx.run_dir, run)
         if stop_reason is not None and run["status"] not in TERMINAL_STATUSES:
-            return finalize_stopped(ctx.run_dir, run, stop_reason, on_event=ctx.on_event), []
-        return _advance_running_dag(ctx, run, run_id, max_batch=max_batch)
-
-
-def next_step_under_state_lock(ctx: ExecContext, run_id: str) -> tuple[dict[str, Any], DispatchTicket | None]:
-    """Single-ticket compatibility entrypoint for targeted inspection and unit tests."""
-    state_doc, tickets = next_batch_under_state_lock(ctx, run_id, max_batch=1)
-    return state_doc, (tickets[0] if tickets else None)
+            return _checkpoints.finalize_stopped(ctx.run_dir, run, stop_reason, on_event=ctx.on_event), []
+        return _advance_running_dag(ctx, run, run_id)
 
 
 class _SlidingWindowState:
@@ -1097,12 +1105,11 @@ class _SlidingWindowState:
                 _, latest = _store.load_run_state(ctx.state, run_id)
                 commit_single_leaf_in_batch_locked(ctx, latest, ticket, outcome, leaf_elapsed)
 
-    def backfill_if_possible(self, pool: ThreadPoolExecutor, ctx: ExecContext, run_id: str) -> None:
+    def backfill(self, ctx: ExecContext, run_id: str, slots: int) -> list[DispatchTicket]:
         if not self.allow_backfill or self.draining or not self.active_futures:
-            return
-        slots = self.max_concurrency - len(self.active_futures)
+            return []
         if slots <= 0:
-            return
+            return []
         with _store.state_lock(ctx.run_dir):
             _, latest = _store.load_run_state(ctx.state, run_id)
             decision = _try_backfill_locked(ctx, latest, slots, self.window_started)
@@ -1112,9 +1119,8 @@ class _SlidingWindowState:
             self.draining = True
         if decision.rejection is not None and self.backfill_rejection is None:
             self.backfill_rejection = decision.rejection
-        for ticket in decision.tickets:
-            self.all_tickets.append(ticket)
-            self.submit(pool, ctx, ticket)
+        self.all_tickets.extend(decision.tickets)
+        return decision.tickets
 
 
 def _execute_parallel_window(
@@ -1133,13 +1139,22 @@ def _execute_parallel_window(
         window_started=started,
     )
     with ThreadPoolExecutor(max_workers=window.max_concurrency, thread_name_prefix="ergora-leaf") as pool:
+        initial = list(tickets)
+
+        def poll():
+            done = {future for future in window.active_futures if future.done()}
+            window.record_completed(ctx, run_id, done)
+            return window.active_futures.keys(), ()
+
+        def reserve(slots: int) -> list[DispatchTicket]:
+            if initial:
+                batch = list(initial)
+                initial.clear()
+                return batch
+            return window.backfill(ctx, run_id, slots)
+
         try:
-            for ticket in tickets:
-                window.submit(pool, ctx, ticket)
-            while window.active_futures:
-                done, _ = wait(window.active_futures, return_when=FIRST_COMPLETED)
-                window.record_completed(ctx, run_id, done)
-                window.backfill_if_possible(pool, ctx, run_id)
+            kernel.run_window(window.max_concurrency, poll, reserve, lambda ticket: window.submit(pool, ctx, ticket))
         except BaseException:
             window.batch_abort.set()
             raise
@@ -1160,20 +1175,6 @@ def _execute_batch_and_commit(
     max_concurrency: int | None = None,
     allow_backfill: bool = False,
 ) -> tuple[bool, dict[str, Any]]:
-    if len(tickets) == 1:
-        batch_started = measure_tick(ctx.clock)
-        ticket = tickets[0]
-        outcome, leaf_elapsed = _dispatch.execute_dispatch_unlocked(ctx, ticket)
-        outcomes = {ticket.leaf["path"]: outcome}
-        with _store.state_lock(ctx.run_dir):
-            _, latest = _store.load_run_state(ctx.state, run_id)
-            commit_single_leaf_in_batch_locked(ctx, latest, ticket, outcome, leaf_elapsed)
-            _, committed = _store.load_run_state(ctx.state, run_id)
-            batch_elapsed = max(0.0, measure_tick(ctx.clock) - batch_started)
-            keep_going = finalize_batch_locked(ctx, committed, tickets, outcomes, batch_elapsed)
-            _, final_doc = _store.load_run_state(ctx.state, run_id)
-            return keep_going, final_doc
-
     effective_conc = max_concurrency if max_concurrency is not None else len(tickets)
     window = _execute_parallel_window(
         ctx,
@@ -1193,12 +1194,7 @@ class AdvanceInProgress(ValueError):
     """Another driver holds the original run advance lock."""
 
 
-def drive_run(
-    ctx: ExecContext,
-    run_id: str,
-    *,
-    next_step_override: Callable[[ExecContext, str], tuple[dict[str, Any], DispatchTicket | None]] | None = None,
-) -> dict[str, Any]:
+def drive_run(ctx: ExecContext, run_id: str) -> dict[str, Any]:
     """Drive a run under .advance.lock, releasing .state.lock during every leaf execution."""
     try:
         advance_ctx = _store.advance_lock(ctx.run_dir)
@@ -1207,24 +1203,23 @@ def drive_run(
         raise AdvanceInProgress(f"Autopilot run {run_id} is currently advancing in another process") from error
     try:
         try:
+            observed = {}
+            if (ctx.run_dir / "tool-grant.json").exists():
+                _, opening = _store.load_run_state(ctx.state, run_id)
+                observed = refresh_tool_attempts(ctx.state, opening, cancel=_store.stop_flag_present(ctx.run_dir))
             while True:
-                if next_step_override is not None:
-                    state_doc, single = next_step_override(ctx, run_id)
-                    tickets = [single] if single is not None else []
-                    max_concurrency = 1
-                    allow_backfill = False
-                else:
-                    state_doc, tickets = next_batch_under_state_lock(ctx, run_id)
-                    max_concurrency = _effective_max_concurrency(state_doc)
-                    allow_backfill = max_concurrency > 1
+                state_doc, tickets = (next_batch_under_state_lock(ctx, run_id, observed) if observed
+                                      else next_batch_under_state_lock(ctx, run_id))
+                observed = {}
                 if not tickets:
                     return state_doc
+                max_concurrency = _effective_max_concurrency(state_doc)
                 keep_going, latest = _execute_batch_and_commit(
                     ctx,
                     run_id,
                     tickets,
                     max_concurrency=max_concurrency,
-                    allow_backfill=allow_backfill,
+                    allow_backfill=max_concurrency > 1,
                 )
                 if not keep_going:
                     return latest

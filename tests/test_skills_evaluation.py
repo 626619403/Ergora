@@ -1356,11 +1356,10 @@ def test_reported_cost_lost_evaluation_return_stays_unresolved(skill_project, mo
 
 @pytest.fixture
 def retrospective_case(tmp_path):
-    from fixtures.workflow_support import make_evidence, text_evidence
+    from fixtures.workflow_support import make_evidence, readonly_proposal_manifest, text_evidence
 
     import ergora.definitions.skills as skill_assets
-    import ergora.definitions.workflows as workflows
-    import ergora.development.handoff as handoff
+    import ergora.evidence.handoff as handoff
 
     repo = tmp_path / 'repo'
     subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
@@ -1375,14 +1374,11 @@ def retrospective_case(tmp_path):
     index, blobs = text_evidence(make_evidence(), ['Original failed observation; cost unknown.\n'])
     packet = tmp_path / 'source.zip'
     collected = handoff.create(index, lambda artifact: blobs[artifact['sha256']], packet)
-    installed = workflows.install_preset(state, 'retrospective')
-    root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
-    manifest = workflows.prepare_manifest(state.root, root['id'], root['version'],
-        {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}, tmp_path / 'manifest')
+    manifest = readonly_proposal_manifest(state, tmp_path / 'manifest')
     return state, packet, source, baseline, {
         'packet_sha256': collected['sha256'], 'name': baseline['name'], 'digest': baseline['digest'],
         'head_revision': 1, 'objective': 'Improve evidence applicability without inventing measurements.',
-        'manifest': Path(manifest['path']), 'instance': 'root/propose', 'destination': tmp_path / 'input',
+        'manifest': manifest, 'instance': 'root/propose', 'destination': tmp_path / 'input',
         'max_prompt_bytes': 200000}
 
 

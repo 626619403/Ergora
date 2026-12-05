@@ -2,7 +2,7 @@
 
 English · [简体中文](../../zh-CN/architecture/decisions/0001-refactoring-foundations.md) · [Documentation](../../README.md)
 
-Date: 2026-11-01. This ADR records the foundational refactoring constraints; see the [architecture](../current.md), [migration contract](../state-migrations.md), and [reference boundary](../reference-boundary.md) for the current implementation.
+Date: 2026-11-01. This ADR records the foundational refactoring constraints; see the [architecture](../current.md), [migration contract](../state-migrations.md), and [current architecture](../current.md) for the current implementation.
 
 Implementation check (2026-11-02): The foundational refactoring stages were completed according to this decision. See the [current architecture](../current.md) for current owners, retained/removed items, and compatibility exit conditions. The following text preserves the motivations and constraints at decision time; see [ADR 0002](0002-static-boundaries.md) for static boundary choices and dependency protection. Actual acceptance is governed by the respective delivery records.
 
@@ -32,7 +32,7 @@ A self-built complete schema validator, private DSL, or placing all rules in tra
 
 ## State authority and migration
 
-Continue domain ownership of facts: control-plane projects/assets, Temporal history, reference job ledgers/evidence, Forge native state, and MLflow observations remain separate. Formal task queries are projections with provenance, not a second page state machine; command success, native_finished, and acceptance passing cannot map to the same success.
+Continue domain ownership of facts: control-plane projects/assets, Temporal history, reference job ledgers/evidence, Forge native state, and MLflow observations remain separate. Development Task queries are projections with provenance, not a second page state machine; command success, native_finished, and acceptance passing cannot map to the same success.
 
 Storage initialization places control-plane DDL and ordered version migrations at the storage boundary, while business modules retain SQL transactions and specific queries; no ORM/universal repository is introduced. The legacy format is SQLite user_version=0, 16 tables, and JSON documents; synthetic fixtures cover these tables and file assets. Before schema changes, storage migration must also implement backups, transaction failure recovery, rejection of newer versions, and isolation of legacy unversioned clients from new databases. **Legacy unversioned binaries themselves have no schema version check; setting user_version alone cannot justify claiming they will reject writes.** This is an explicit migration acceptance item; the baseline audit did not implement migration.
 

@@ -16,7 +16,7 @@ budget:
   wall_seconds: 1800
 ```
 
-当目标为自由文本探索或需要跨全部十九个规范方向开展并行多领域瓶颈初筛时，请选择 `training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.1`，`coverage.kind: "specialist-fanout"`，`active_specialist_leaves: 4`）；通用五叶基线 `training-optimization`（`ergora-training-proposal@4.2.19`，`coverage.kind: "generic-base"`，`active_specialist_leaves: 0`）保留原版本并执行其已声明的 `required_flow_map` 门禁，要求提供带候选请求身份的 `inputs.extra.baseline.raw_sha256` 与 `inputs.extra.source.source_sha256`（64 位小写 hex；未提供时在 `run.admission` 报不兼容并引导改用 `training-optimization-specialists`）。可通过 `ergora workflow presets` 离线查看精确根版本与经校验的 `coverage` 声明。
+`training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.3`）是默认预设，用于并行瓶颈筛选。通过 `ergora workflow presets` 离线查看准确根版本与经校验的 `coverage`。
 
 如需针对已知瓶颈显式筛选领域子集，可配置顶层可选字段 `specialist_groups`（省略时默认运行全部 4 组），并可按需配合 `inputs.source_excerpts` 与 `inputs.carryover_blockers` 使用：
 
@@ -189,12 +189,12 @@ CLI 使用以下 `ergora.autopilot.handoff` API。
    - 仅接受已进入验收通过终态的运行（`status == "completed"` 且具备匹配的验收通过 `acceptance_report`）；对 `awaiting_acceptance`、`aborted`、`stopped`、`running` 与 `needs_reconciliation` 均严格 fail-closed 拒收。
    - 重新核验磁盘上的冻结工作流清单，并通过 `agent_runs.inspect_run` 逐一复核每个叶节点磁盘 `result.json` 的真实 SHA-256；任意回执缺失、被篡改或被替换为符号链接时立即拒收。
    - 支持两种显式目标类型，且始终硬锁 **`execution_authorized: false`**：
-     - `training-experiment` 交接绑定验收通过的运行 ID、清单 SHA-256、本次启用的冻结叶节点的已核验回执、候选摘要、工作负载和预算，以及未授权的 `experiment.json` 草案（`contract_approved: false`）。运行的专家组覆盖记录保留明确跳过的组。操作者通过 `ergora run training ...` 准备实验并明确授权执行。[准备精确训练实验](../training/prepare-experiments.md)
-     - `kind="development-work"`：绑定验收通过的运行 ID、经核验的规划/契约/审查叶节点回执、仓内相对路径 `allowed_paths`、验收/约束范围及开发任务草稿脚手架，等待操作者通过 `ergora run development ...` 显式准备与确认（详见[准备任务的冻结编排](../development/preparation.md)）。
+     - `training-experiment` 交接绑定验收通过的运行 ID、清单 SHA-256、本次启用的冻结叶节点的已核验回执、候选摘要、工作负载和预算，以及未授权的 `experiment.json` 草案（`contract_approved: false`）。运行的专家组覆盖记录保留明确跳过的组。操作者通过 `ergora run experiment ...` 准备实验并明确授权执行。[准备精确训练实验](../training/prepare-experiments.md)
+     - `development-work` 交接单绑定运行 ID、经核验的规划、契约及审查回执、仓内相对路径 `allowed_paths`、验收标准与约束。操作者通过项目自身的开发流程准备任务草稿并授权执行。Ergora 可收集独立审查材料并运行已登记的候选检查。[审查材料](../review/materials.md) · [候选检查](../development/run-and-recover.md#对已导出候选运行已登记的固定检查)
    - 以原子方式将不可变规范 JSON 交接单及 `handoff_sha256` 写入 `$ERGORA_HOME/autopilot/runs/<run_id>/handoffs/<handoff_id>.json`（可选同步导出到经校验的 `output_dir/handoff.json`）。读取时通过 `list_handoffs` 与 `inspect_handoff` 强制校验路径安全与摘要完整性。
 
 2. **挂载实测执行证据并回流下一轮（`attach_execution_evidence` / `verify_evidence_packet`）**：
-   - 当操作者通过 Ergora 正式门禁完成训练实验或开发任务后，构造 `EvidenceSubmission(evidence_files=..., correctness_passed=..., metrics=..., summary=...)` 并调用 `attach_execution_evidence(state, run_id, handoff_id, submission)`，挂载真实产出的普通证据文件（整条祖先路径均禁止符号链接、单文件 `<= 4 MiB`、数量有上限）与有限 JSON `metrics`。
+   - 当操作者通过相应的训练流程或项目自身的开发流程执行并验证工作后，构造 `EvidenceSubmission(evidence_files=..., correctness_passed=..., metrics=..., summary=...)` 并调用 `attach_execution_evidence(state, run_id, handoff_id, submission)`，挂载真实产出的普通证据文件（整条祖先路径均禁止符号链接、单文件 `<= 4 MiB`、数量有上限）与有限 JSON `metrics`。
    - 每个证据回传包及其 `next_round_inputs["extra"]` 均显式标注 `"evidence_trust_level": "operator_attestation"` 与 `"operator_attestation": {"correctness_passed": ..., "verified_by_training_readback": false, ...}`，诚实标明 `correctness_passed` 属于调用方人工声明，SHA-256 仅保证文件完整性而非独立训练执行器回读认证。
    - 在运行交接目录下原子写入不可变证据回传包 `evidence-<id>.json`，并产出可直接喂给 `ergora.autopilot.profiles.normalize_config(...)` 与下一轮 Autopilot 的 `next_round_inputs`（其中 `context_files` 仅纳入仓内 UTF-8 相对路径，`extra` 精确绑定 `handoff_id`、`handoff_sha256`、`evidence_sha256`、`correctness_passed`、`evidence_trust_level`、`operator_attestation` 与 `metrics`）。
    - `verify_evidence_packet(packet_path)` 可独立复核证据包摘要、`next_round_inputs` 绑定关系，以及每个引用证据文件的磁盘 SHA-256 与非符号链接状态。
@@ -203,7 +203,9 @@ CLI 使用以下 `ergora.autopilot.handoff` API。
 
 - **配置与指标零密钥**：严禁在配置文件、已保存配置档或挂载的实测指标中写入密钥字段（如 `api_key`、`token`、`secret`、`password`、`authorization`）；同时拒绝 YAML 锚点/别名、非 JSON 原生类型、`NaN` / `Infinity` 非有限数值与符号链接路径。
 - **上下文文件限仓内读取**：`inputs.task_file` 与 `inputs.context_files` 必须为仓库内普通相对路径，禁止 `..` 越界与中间符号链接，并受单文件（`64 KiB`）与总计（`256 KiB`）大小限制。
-- **绝不静默扩权**：Autopilot 仅执行只读叶准入（`text-only`、`task-mcp` 或 `readonly-tools`）。遇到申请工作区 `write`、`shell` 或 `network` 权限的叶节点时会自动 fail-closed（`workspace_handoff_required`），提示转交正式开发授权（`ergora run development`）。包含 `tool`、`choose-agent`、`verify-evidence` 或 `verify-fixed-check` 节点的图会在启动前拒收，需改用 `ergora workflow run`。
-- **显式执行交接门禁**：交接单始终固定 `execution_authorized: false`，读取时拒绝任何被篡改或伪造 `execution_authorized: true` 的记录；提案验收绝不绕过 `ergora run training` 或 `ergora run development` 的人工确认门禁。
+- **绝不静默扩权**：Autopilot 仅执行只读叶准入（`text-only`、`task-mcp` 或 `readonly-tools`）。遇到申请工作区 `write`、`shell` 或 `network` 权限的叶节点时会自动 fail-closed（`workspace_handoff_required`），此时可中止运行，通过项目自身的开发流程取得工作区授权。包含 `tool`、`choose-agent`、`verify-evidence` 或 `verify-fixed-check` 节点的图会在启动前拒收，需改用 `ergora workflow run`。
+- **显式执行交接门禁**：交接单始终固定 `execution_authorized: false`，读取时拒绝任何被篡改或伪造 `execution_authorized: true` 的记录。操作者需通过 `ergora run experiment` 或项目自身的开发流程另行授权执行。
 - **预算与超时硬约束**：Autopilot 与模板监管者均不能绕过冻结的 `budget.wall_seconds`、`budget.inactivity_timeout_seconds`、`budget.leaf_timeout_seconds`、`budget.max_concurrency`、`budget.max_rounds` 与 `budget.checkpoint_ttl_seconds` 上限。
 - **运行中无阻塞控制与失联恢复**：`stop` 与 `checkpoint` 均在推进锁之外立即登记控制意图，不会被正在运行的叶进程阻塞；`stop` 通过 `stop_requested` 通知底层回收子进程（`stopping` → `stopped`）并永久禁止再次推进。每次派发后端前，Autopilot 会先持久化具体 `agent_run_id` 与 `input_digest`（`status: dispatched`）；若驱动进程异常失联，后续 `advance` 仅只读核验该原尝试，在状态未明时保留 `needs_reconciliation`，绝不盲目重复拉起第二个后端进程。
+
+工具作业的显式授权、有限实验选集和指标反馈参见[有界实验轮次](../training/controllers.md)。

@@ -77,6 +77,6 @@ Ergora 在并发治理中总结出一条极关键的区分：**并非所有文�
 | 锁类型 | 典型位置 | 正确的持锁生命周期 | 设计原因 |
 |---|---|---|---|
 | **短元数据锁** | Temporal 或 HTTP 远端调用前后的本地 `state.json` / `intent` / `receipt` 锁 | 拿锁 -> 同步读写本地 intent -> **在任何 `await` 或网络 RPC 前释放锁** -> 返回后短暂拿锁 CAS 提交回执 | 跨 15 秒 HTTP 或 Temporal RPC 持续持阻塞锁会饿死并发 `status` 读取，甚至导致紧急人工 `STOP` 报 `BlockingIOError`。 |
-| **OS 权能围栏锁** | `CycleAdmission` 的共享/排他 `flock` 停机否决门（`training/runtime/budget.py`）与继承式进程守卫锁 FD（`improvement/kernel.py`） | 按设计跨越启动/停机竞态临界区持有 | 试次启动前持共享锁检查 `stop.json`；人工 `STOP` 持排他锁原子落盘 `stop.json` 后才返回。若盲目缩短这类锁，会重新打开“`STOP` 已返回却仍有迟到试次拉起新 GPU 任务”的致命竞态窗口。 |
+| **OS 权能围栏锁** | `CycleAdmission` 的共享/排他 `flock` 停机否决门（`experiments/budget.py`）与继承式进程守卫锁 FD（`improvement/kernel.py`） | 按设计跨越启动/停机竞态临界区持有 | 试次启动前持共享锁检查 `stop.json`；人工 `STOP` 持排他锁原子落盘 `stop.json` 后才返回。若盲目缩短这类锁，会重新打开“`STOP` 已返回却仍有迟到试次拉起新 GPU 任务”的致命竞态窗口。 |
 
 明确区分这两类锁，才能同时避免“锁太宽导致阻塞停机”与“误拆围栏锁导致竞态失控”两种极端错误。

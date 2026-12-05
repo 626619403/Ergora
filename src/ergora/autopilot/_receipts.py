@@ -11,6 +11,7 @@ from typing import Any
 
 from ergora.agents import native_sources
 from ergora.agents import runs as agent_runs
+from ergora.autopilot import tool_nodes
 from ergora.autopilot._types import (
     APPROVE_TOKENS,
     MAX_RESPONSE_EXCERPT_CHARS,
@@ -107,9 +108,13 @@ def effective_leaf_mode(config: dict[str, Any], leaf_path: str) -> str:
     return str(config["mode"])
 
 
+def uses_scoped_rendering(run: dict) -> bool:
+    return workflow_definitions.uses_scoped_rendering(run.get("render_policy"), latest=workflow_definitions.RENDER_POLICY_V3)
+
+
 def scoped_evidence(run: dict[str, Any], leaf_path: str) -> tuple[workflow_definitions.OperatorEvidence, ...]:
     if (
-        not workflow_definitions.uses_scoped_rendering(run.get("render_policy"))
+        not uses_scoped_rendering(run)
         or effective_leaf_mode(run["config"], leaf_path) != "task-mcp"
     ):
         return ()
@@ -127,13 +132,14 @@ def verify_operator_evidence(run: dict[str, Any], request: dict[str, Any], leaf_
 
 
 def task_header(run: dict[str, Any], leaf: dict[str, Any], dispatch_round: int) -> list[str]:
-    lines = [
-        f"Autopilot Run: {run['run_id']} (round {dispatch_round}/{run['config']['budget']['max_rounds']})",
-        f"Project: {run['project']}",
-        f"Target Leaf: {leaf['path']} (role={leaf['role']})",
-    ]
-    if workflow_definitions.uses_scoped_rendering(run.get("render_policy")) and len(run["leaves"]) > 1:
+    run_line = f"Autopilot Run: {run['run_id']} (round {dispatch_round}/{run['config']['budget']['max_rounds']})"
+    lines = [f"Target Leaf: {leaf['path']} (role={leaf['role']})"]
+    if uses_scoped_rendering(run) and len(run["leaves"]) > 1:
         lines.append(workflow_definitions.LEAF_SCOPE_NOTE.removesuffix("\n"))
+    if run.get("render_policy") == workflow_definitions.RENDER_POLICY_V3:
+        lines.append(run_line)
+    else:
+        lines = [run_line, f"Project: {run['project']}", *lines]
     return lines
 
 
@@ -164,8 +170,12 @@ def read_bound_leaf_task(supplied: dict, run: dict, leaf: dict, dispatch_round: 
         dispatch_round = int(match[1]) if match else None
     if type(dispatch_round) is not int or not 1 <= dispatch_round <= run["round"]:
         raise ReceiptVerificationError(path, "has no valid original dispatch round")
-    header = "\n".join(task_header(run, leaf, dispatch_round)) + "\n"
-    if not task.startswith(header.encode("utf-8")):
+    header = ("\n".join(task_header(run, leaf, dispatch_round)) + "\n").encode("utf-8")
+    shared_size = request.get("shared_task_bytes")
+    if (shared_size is not None) != (run.get("render_policy") == workflow_definitions.RENDER_POLICY_V3):
+        raise ReceiptVerificationError(path, "frozen input differs from its original render policy")
+    project_matches = shared_size is None or task.startswith(f"Project: {run['project']}\n".encode())
+    if not project_matches or not task.startswith(header, shared_size or 0):
         raise ReceiptVerificationError(path, "frozen task differs from its Autopilot parent, instance or dispatch round")
     return dispatch_round, task
 
@@ -225,7 +235,7 @@ def matches_policy(run_meta: dict[str, Any], policy: RunVerificationPolicy | Non
 
 
 def _verify_provenance(original: dict, run: dict, path: str, required: bool) -> None:
-    required = required or "owner_clock" in run or workflow_definitions.uses_scoped_rendering(run.get("render_policy"))
+    required = required or "owner_clock" in run or uses_scoped_rendering(run)
     mode = effective_leaf_mode(run["config"], path)
     expected_ws = run.get("workspace") if mode == "readonly-tools" else None
     policy = RunVerificationPolicy(mode=mode, expected_workspace=expected_ws)
@@ -263,6 +273,20 @@ def verify_leaf(state: State, run: dict, leaf: dict, *, require_policy: bool = F
     for field in ("last_input_digest", "output_sha256"):
         if not isinstance(node.get(field), str) or not _SHA256.fullmatch(node[field]):
             raise ReceiptVerificationError(path, f"has missing or invalid {field}")
+    if "capability" in leaf:
+        try:
+            record, result = tool_nodes.inspect(state, run, leaf, node["tool_attempt"])
+            document = tool_nodes.document(record, result)
+            digest = native_sources.sha(document)
+            if node["tool_attempt"]["agent_run_id"] != run_id or node["tool_attempt"]["input_digest"] != node["last_input_digest"] or digest != node["output_sha256"]:
+                raise ValueError("Tool receipt differs from its original attempt")
+        except (KeyError, ValueError, OSError) as error:
+            raise ReceiptVerificationError(path, str(error)) from error
+        receipt = {"node": path, "short_node": leaf["short_path"], "role": "tool", "agent_run_id": run_id,
+                   "input_digest": node["last_input_digest"], "result_sha256": digest, "verdict": None,
+                   "summary": document["summary"], "verified": True, "capability": leaf["capability"]}
+        return VerifiedLeafReceipt(receipt, document, {"request": {"task_sha256": node["last_input_digest"]},
+                                   "leaf_envelope": {"upstream": record["upstream"]}}, b"", record["round"])
     try:
         size, document = _result_document(state, run_id, node["output_sha256"], path)
     except ReceiptVerificationError:
@@ -297,7 +321,6 @@ def review_row(receipt: dict, leaf: dict) -> dict[str, Any]:
 @dataclass(frozen=True)
 class SpecialistSelection:
     allowed_optional_paths: set[str]
-    required_paths: set[str]
     min_specialists: int
     selected_groups: set[str]
     skipped_groups: set[str]
@@ -325,7 +348,7 @@ def _authoritative_optional_groups(
     coverage: dict[str, Any],
     manifest_agents: dict[str, dict[str, Any]],
     run_id: str,
-) -> tuple[dict[str, str], set[str], int]:
+) -> tuple[dict[str, str], int]:
     optional_groups = coverage.get("optional_domain_groups")
     if not isinstance(optional_groups, dict) or not optional_groups:
         raise ValueError(f"Autopilot run {run_id} authoritative coverage lacks optional_domain_groups")
@@ -341,7 +364,7 @@ def _authoritative_optional_groups(
         if leaf_path not in manifest_agents or leaf_path in required_paths:
             raise ValueError(f"Autopilot run {run_id} authoritative optional group points to invalid leaf: {leaf_path!r}")
         group_to_leaf[group_id] = leaf_path
-    return group_to_leaf, required_paths, min_specialists
+    return group_to_leaf, min_specialists
 
 
 def _resolve_specialist_selection(
@@ -350,7 +373,7 @@ def _resolve_specialist_selection(
     manifest_agents: dict[str, dict[str, Any]],
     run_id: str,
 ) -> SpecialistSelection:
-    group_to_leaf, required_paths, min_specialists = _authoritative_optional_groups(
+    group_to_leaf, min_specialists = _authoritative_optional_groups(
         auth_coverage, manifest_agents, run_id
     )
     if not isinstance(raw_groups, list) or not raw_groups:
@@ -376,7 +399,6 @@ def _resolve_specialist_selection(
         )
     return SpecialistSelection(
         allowed_optional_paths=allowed_optional_paths,
-        required_paths=required_paths,
         min_specialists=min_specialists,
         selected_groups=selected,
         skipped_groups=skipped_groups,

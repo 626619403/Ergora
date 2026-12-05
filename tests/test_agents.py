@@ -14,8 +14,8 @@ import pytest
 import ergora.agents.invocation as agents
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
+import ergora.configuration.role_contracts as native_resources
 import ergora.improvement.kernel as kernel
-import ergora.native.resources as native_resources
 import ergora.operations.tools as tools
 from ergora._paths import DATA_ROOT
 from ergora.runtime import processes
@@ -895,8 +895,7 @@ def test_native_continuation_forwards_original_context_to_inert_reservation(tmp_
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    from ergora.agents import runs
-    from ergora.campaigns import recipient_gate
+    from ergora.agents import recipient_gate, runs
 
     state = SimpleNamespace(root=tmp_path)
     session, parent_id, intent_id = f'{route}-session', f'{route}-parent', 'original-intent'
@@ -3436,25 +3435,24 @@ def test_w8_p6_readonly_evidence_chunks_never_split_crlf_or_stall(monkeypatch):
     assert tiny_chunks == [b"\r", b"\n"]
 
 
-def test_w8_d46_dual_declared_presets_and_sibling_attachment_parity(tmp_path):
+def test_optimization_report_template_and_sibling_attachment_visibility(tmp_path):
     import ergora.agents.mcp as task_mcp
     import ergora.definitions.workflows as workflow_definitions
 
     state, _ = project(tmp_path)
     template_rel = "skills/ergora-optimization-report/assets/optimization-report-template.md"
-    for preset_id in ("optimization-report", "optimization-report-concise"):
-        root = workflow_definitions.install_preset(state, preset_id)["root"]
-        defn = workflow_definitions.get(state, root["id"], root["version"])["definition"]
-        grant = {"schema_version": 1, "permissions": defn["permissions"], "limits": defn["limits"]}
-        prepared = workflow_definitions.prepare_input(
-            state.root, root["id"], root["version"], "root/author", grant, b"Report.\n",
-            tmp_path / f"in-{preset_id}", 131_072,
-        )
-        inspected = workflow_definitions.inspect_input(Path(prepared["path"]), material=True)
-        leaf = next(i for i in inspected["composition"]["instances"] if i["path"] == "root/author")
-        assert any(r["kind"] == "context" and any(s["path"] == template_rel for s in r["sources"]) for r in leaf["resources"])
-        checked = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only", backend="codex")
-        assert "diagnostics" not in checked
+    root = workflow_definitions.install_preset(state, "optimization-report")["root"]
+    defn = workflow_definitions.get(state, root["id"], root["version"])["definition"]
+    grant = {"schema_version": 1, "permissions": defn["permissions"], "limits": defn["limits"]}
+    prepared = workflow_definitions.prepare_input(
+        state.root, root["id"], root["version"], "root/author", grant, b"Report.\n",
+        tmp_path / "report-input", 131_072,
+    )
+    inspected = workflow_definitions.inspect_input(Path(prepared["path"]), material=True)
+    leaf = next(i for i in inspected["composition"]["instances"] if i["path"] == "root/author")
+    assert any(r["kind"] == "context" and any(s["path"] == template_rel for s in r["sources"]) for r in leaf["resources"])
+    checked = agent_runs.check_input(state, "demo", Path(prepared["path"]), mode="text-only", backend="codex")
+    assert "diagnostics" not in checked
 
     # Same-bundle context excludes template.md; workflow-owned same-named context does NOT mask agent's guide.md.
     wf = _import_skill_attachment_workflow(

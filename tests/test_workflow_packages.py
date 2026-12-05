@@ -3,6 +3,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import socket
 import stat
 import struct
@@ -17,7 +18,7 @@ from ergora.definitions import packages, workflows
 from ergora.definitions.bundles import DefinitionLibrary
 from ergora.interfaces.cli import main
 from ergora.storage import assets
-from ergora.storage.assets import canonical_json_bytes, inventory_tree
+from ergora.storage.assets import canonical_json_bytes, digest_tree, inventory_tree
 from ergora.storage.state import State
 
 
@@ -74,38 +75,64 @@ def test_shipped_preset_lock_and_sync_without_a_database(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("archive", [False, True])
-def test_offline_report_closure_installs_exact_shared_dependencies(tmp_path, reports, archive, monkeypatch):
+def test_offline_report_closure_installs_exact_shared_dependencies(tmp_path, reports, archive, monkeypatch, capsys):
     lock, manifest = reports
     manifest_doc = workflows.inspect_manifest(manifest, material=True)
     expected = json.loads(lock.read_bytes())
-    packages_by_kind = {
-        kind: [record for record in expected["packages"] if record["ref"]["kind"] == kind]
-        for kind in ("agent", "workflow")
+    shared_tree = workflows._PRESETS / "skills" / "ergora-evidence-report"
+    shared_digest, _ = digest_tree(shared_tree)
+    agent_records = {
+        item["ref"]["id"]: item for item in expected["packages"] if item["ref"]["kind"] == "agent"
     }
-    assert len(packages_by_kind["agent"]) == 2 and len(packages_by_kind["workflow"]) == 4
-    skills = [skill for item in packages_by_kind["agent"] for skill in item["skills"]]
-    shared = [skill for skill in skills if skill["name"] == "ergora-evidence-report"]
-    assert len(shared) == 2 and shared[0]["digest"] == shared[1]["digest"]
-    assert any(skill["name"] == "ergora-optimization-report" for skill in skills)
-    assert sum(item["kind"] == "agent" for item in manifest_doc["composition"]["instances"]) == 3
+    assert agent_records.keys() == {"ergora-evidence-report-author", "ergora-optimization-report-author"}
+    assert len(expected["packages"]) == 6
+    for item in agent_records.values():
+        shared, = (skill for skill in item["skills"] if skill["name"] == "ergora-evidence-report")
+        assert shared["digest"] == shared_digest
+        frozen_skill = (
+            manifest / "assets" / "agent-definitions" / "objects" / item["ref"]["digest"]
+            / "skills" / shared["name"]
+        )
+        assert inventory_tree(frozen_skill) == inventory_tree(shared_tree)
+    assert any(skill["name"] == "ergora-optimization-report" for skill in agent_records[
+        "ergora-optimization-report-author"
+    ]["skills"])
+    authors = [item for item in manifest_doc["composition"]["instances"] if item["kind"] == "agent"]
+    assert len(authors) == 3
+    for author in authors:
+        skill, = (item for item in author["resources"] if item["id"] == "ergora-evidence-report-skill")
+        assert skill["digest"] == shared_digest
+        assert {source["instance"] for source in skill["sources"]} == {author["path"]}
+
+    grant_file = tmp_path / "grant.json"
+    grant_file.write_bytes(canonical_json_bytes(expected["grant"]))
+    cli_lock = tmp_path / "cli-lock.json"
+    assert main([
+        "--home", str(tmp_path / "reports"), "workflow", "lock", expected["root"]["id"], expected["root"]["version"],
+        "--grant", str(grant_file), "-o", str(cli_lock),
+    ]) == 0
+    capsys.readouterr()
+    assert cli_lock.read_bytes() == lock.read_bytes()
 
     def blocked_network(*args, **kwargs):
         pytest.fail("Offline workflow sync attempted a network connection")
 
     monkeypatch.setattr(socket, "create_connection", blocked_network)
+    monkeypatch.setattr(workflows, "_PRESETS", tmp_path / "missing-catalog")
+    shutil.rmtree(tmp_path / "reports")
     home = tmp_path / "cold"
-    assert packages.sync(home, lock, check=True)["status"] == "missing"
+    command = ["--home", str(home), "workflow", "sync", str(cli_lock)]
+    assert main([*command, "--check"]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "missing"
     assert not home.exists()
-    source = manifest
-    if archive:
-        source = tmp_path / "manifest.zip"
-        with zipfile.ZipFile(source, mode="w", compression=zipfile.ZIP_DEFLATED) as packed:
-            for path in manifest.rglob("*"):
-                if path.is_file():
-                    packed.writestr(path.relative_to(manifest).as_posix(), path.read_bytes())
-    assert packages.sync(home, lock, source=source, check=True)["status"] == "ready"
+    source = _zip_manifest(manifest, tmp_path / "manifest.zip") if archive else manifest
+    assert main([*command, "--source", str(source), "--check"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ready"
     assert not home.exists()
-    assert len(packages.sync(home, lock, source=source)["installed"]) == 6
+    assert main([*command, "--source", str(source)]) == 0
+    installed = json.loads(capsys.readouterr().out)
+    assert installed["installed"] == [item["ref"] for item in expected["packages"]]
+    assert installed["execution_authorized"] is False
     assert packages.sync(home, lock)["installed"] == []
     restored = workflows.preview(home, expected["root"]["id"], expected["root"]["version"], expected["grant"])
     assert restored["preview_sha256"] == expected["preview_sha256"]

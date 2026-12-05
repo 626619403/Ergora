@@ -32,12 +32,12 @@ Use this guide to diagnose installation and runtime failures in Ergora `0.2.0`.
 
 ### `prepare-from-manifest` fails on prompt byte cap
 
-- **Symptom**: `ergora workflow prepare-from-manifest` rejects `root/flow/map` when `--max-prompt-bytes` is `32768` or omitted.
-- **Cause**: `ergora-training-proposal@4.2.19` (from commit `8077f920`) inherits root instructions, two bundled Skills, and `task.json`, producing ~`40` KiB (`40997` bytes in verification).
+- **Symptom**. `prepare-from-manifest` rejects a complete compiled input over the `--max-prompt-bytes` limit.
+- **Cause**. The cap covers the complete task plus all inherited and leaf resources.
 - **Fix**: Pass `--max-prompt-bytes 65536`:
 
 ```bash
-ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
+ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/map \
   --task "$WORK_DIR/task.json" --directory "$WORK_DIR/flow-input" --max-prompt-bytes 65536
 ```
 
@@ -93,6 +93,4 @@ ergora ui keymap --reset
 
 ## 5. Windows and WSL2 Boundaries
 
-- **Symptom**: Formal six-stage Linux execution, `gpu-pool`, or `deepseek-harness` commands fail on native Windows.
-- **Cause**: Native Windows supports the CLI, local web console, project registration, and static composition checks. The bundled v2.2 reference execution stack and Linux GPU/namespace guards require Linux or WSL2.
-- **Fix**: Run full execution pipelines inside WSL2 or a Linux host, and keep separate `$ERGORA_HOME` directories and virtual environments for Windows and WSL2. Read [Windows install](../install/windows.md) for handoff verification rules.
+The native Windows CLI supports the local console, project registration and static composition checks. Linux GPU leases and task MCP require Linux kernel facilities. Run those operations in Linux or WSL2 using its own virtual environment and control directory. [Windows installation](../install/windows.md)

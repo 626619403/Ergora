@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "ergora-measurement-reviewer",
+  "version": "2.0.6",
+  "description": "Independently assess candidate-bound correctness, quality, measurement validity, uncertainty and end-to-end cost.",
+  "roles": [
+    "reviewer"
+  ],
+  "specialties": [
+    "measurement-validity",
+    "quality-and-correctness-evidence",
+    "paired-comparison",
+    "end-to-end-cost"
+  ],
+  "backend": {
+    "tool": "antigravity-cli",
+    "model": "gemini-4-neon-xhigh",
+    "effort": "xhigh"
+  },
+  "resources": [
+    {
+      "id": "ergora-measurement-reviewer-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "e1a8cb3b72d019fc9876dbba3cee88457082fd4246ceab654e6f17edecacd7bd"
+    },
+    {
+      "id": "ergora-optimization-evidence-skill",
+      "kind": "skill",
+      "path": "skills/ergora-optimization-evidence",
+      "digest": "81e1155d252cf4c330339b538d8acc9722e18d90965b1c4b33ff572e7f7721f5"
+    },
+    {
+      "id": "ergora-measurement-reviewer-skill",
+      "kind": "skill",
+      "path": "skills/ergora-measurement-reviewer",
+      "digest": "30981d55aeea3a3d650e5747e7f88f36bf3d05ff39ded3935a6054a00012b460"
+    }
+  ],
+  "invocation_minimum": {
+    "tool": "antigravity-cli",
+    "model": "gemini-4-neon-xhigh",
+    "effort": "xhigh"
+  }
+}

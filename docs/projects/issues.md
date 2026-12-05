@@ -73,44 +73,11 @@ After selecting the current project's GitHub or GitLab source under “Tool bind
 
 “Reread and save snapshot” reads the platform again and saves using the project revision currently held by the page. Platform content may have changed, so check the returned complete snapshot. Saving does not create or start a task, or send comments, labels or PRs/MRs. If the project revision changes, click “Refresh” at the top before operating. If saving is unconfirmed, use “Reread list” first to check; a failed response does not establish that nothing was saved.
 
-History contains at most 20 entries per page. “Previous page/Next page” follows the original cursor, and “View snapshot” reads the complete snapshot offline. The list sorts by content digest; new content may appear on earlier pages, so reread the first page when needed. Historical snapshots retain their source at the time and remain readable if the project changes to another source or manual. They do not represent current platform content or the current tool binding. manual disables external issue reads. Bodies do not execute HTML/Markdown, and issue text cannot expand Agent permissions. “Prepare formal task from this snapshot” on a saved snapshot opens the existing formal task form; the page carries this project's digest temporarily. After refreshing, reenter from the snapshot or paste the SHA yourself. The source page itself handles reading only; use the CLI below for candidate actions.
+The snapshot reader displays the saved original by SHA-256; a new observation can have a different digest.
 
-## Create a source task from an issue snapshot
+## Use a saved snapshot
 
-Page entry: view a saved snapshot in “Issue sources,” click “Prepare formal task from this snapshot,” then “Preview and create from selected snapshot.” You can also manually enter the optional source SHA under “Preview and create” in “Formal tasks.” Click “Read source snapshot” to read and check the complete body and source offline; the issue number is then fixed. After changing the digest, you must read it again; “Clear source selection” restores the entry without a source. A failed source read does not automatically fall back to a task without a source.
-
-Select a registered development template and edit the complete input. Under “Agent source for this task,” choose “Complete manifest · composed execution and review.” Follow [Formal composition selection](../definitions/workflows/compose.md#select-a-composition-on-the-formal-task-page) to verify the package, assign work units, choose each leaf's backend and select execution trust. The preview displays the source SHA and complete frozen files; review them and explicitly create the task. The server rechecks the current binding, registered source and project revision. Readable historical snapshots are not proof that creation is currently allowed. Preview and creation do not connect to the issue platform, start Agents or write back to issues; submit the run separately. If creation is unknown, read/recover under the original ID without recapturing or resending with a different ID.
-
-Start with a complete composed task definition (`schema_version: 1`) to freeze the issue body. Include `budget`, `composition.preparation` and `composition.native`. Use a governance or major-change template with an explicit `work-units` execution and review composition. First follow [Specialist executor configuration](../definitions/workflows/contracts.md#specialist-writers-and-original-work-units) to prepare a complete `task-definition.json` containing the actual manifest, digest, work assignments and per-instance backends. Then save the snapshot and replace the project, number and revision in the following commands with current values:
-
-```bash
-ergora project issue capture my-project 7 --revision 2 > issue-capture.json
-python - <<'PY'
-import json
-from pathlib import Path
-definition = json.loads(Path('task-definition.json').read_text(encoding='utf-8'))
-saved = json.loads(Path('issue-capture.json').read_text(encoding='utf-8'))['snapshot']
-definition.update(schema_version=1, task_id='issue-7-r1',
-    issue_id=saved['payload']['observation']['source']['issue_id'],
-    source={'snapshot_sha256': saved['sha256']})
-Path('issue-task.json').write_text(json.dumps(definition, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-PY
-ergora run development preview my-project --definition issue-task.json --revision 2
-ergora run development prepare my-project --definition issue-task.json --revision 2
-ergora run development preparation my-project issue-7-r1
-ergora run development preview my-project --definition issue-task.json --revision 2
-ergora run development create my-project --definition issue-task.json --revision 2 --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
-ergora run development creation my-project issue-7-r1
-ergora run development show my-project issue-7-r1
-```
-
-The snapshot and current execution configuration must belong to the same project, provider, complete API address and namespace, with matching number/iid. If the source is unchanged, changing Agents or the token variable reference after capture does not force a new issue read; the capture revision and this creation revision are saved separately. Reading a saved snapshot and previewing do not require an online tracker or token, but still require a registered project and the selected complete composition. After changing the API host/path or project, capture again; do not infer source identity from a web URL or old registration without a host.
-
-Review the static preview before you authorize preparation. When preparation finishes, preview again and read both digests from the original receipts. The composed formal admission envelope (`schema_version: 1`, `kind: "composition-task-admission"`) contains the complete source. Work and review use this source with the Skills and permissions from the original composition. After publication, the task no longer depends on that snapshot in the control database, the current binding or the external body. `resume-create` recovers using the original intent SHA without reselecting the source. If an issue update requires another piece of work, use a new task ID and preview; old tasks, approvals and context links remain intact.
-
-Source tasks are admitted according to their frozen selections: checks cover only the actual inventory/plan roles, work/review leaf programs and configuration, the selected MCP mode, and the existing Git, timeout, Python and confirmed execution conditions in the current container. A2A, MLflow, LangGraph and unselected default implementer/reviewer roles are not required dependencies for this entry. Explicitly start `temporal worker executor` first, then start according to [Formal submission](../development/run-and-recover.md#submit-formal-tasks-and-recover-unknown-results). Trusted checks, policy, Temporal connectivity and shared issue claims retain the existing flow. Program availability does not establish authentication, quota or worker readiness; an actual failure retains the specific dependency and original submission status. Unknown recovery only queries the original ID without resending or repeating admission due to current tool changes.
-
-Install this version and restart its Worker and Executor before accepting composition tasks. Check the original invocation materials and receipts for actual Agent consumption. Use the [material and transport limits](../architecture/contracts/formats.md#supported-task-routes-and-material-limits). Preview rejects static material above its limit. Each stage rejects oversized artifacts. A handoff for a verified composed formal admission retains the complete `contract.original_input` and checks the source and admission SHA. The handoff manifest limit is 4 MiB. Use the matching installation to read earlier handoff packages.
+Read the immutable snapshot by its SHA-256 and select its exact bytes as context when preparing a workflow. Preserve the source repository, issue number and observation time. [Prepare a leaf](../definitions/workflows/leaf-calls.md)
 
 ## Project issue sources
 
@@ -120,4 +87,4 @@ New implementations in this family follow the existing `IssueBackend` Interface.
 
 Current capabilities include ordinary issue reads / immutable snapshots / offline lists and task-context association, formal source tasks, original candidate-neutral comments and explicit GitHub single-label writeback, read-only local / remote ref checks, and local immutable associations to existing PRs / MRs in the same repository. Formats are owned respectively by [issue-observation](../../src/ergora/data/schemas/issue-observation.json), the original task contract, the writeback owner, and [candidate-review-context](../../src/ergora/data/schemas/candidate-review-context.json); they do not share a remote-success marker. Association confirms neither the original attempt nor approval; unknown does not trigger resending, and current observations / ETags cannot serve as write CAS. There is no automatic issue intake, remote issue search / listing, or PR / MR creation / merging. Existing Symphony retains its configuration and behavior; see the [user manual](#read-and-save-issues-on-the-page) for page operations.
 
-Continue: [Create a formal development task](../development/tasks.md) · [Observe and write back an exact candidate](candidate-actions.md).
+Continue: [workflow composition](../definitions/workflows/compose.md) · [Observe and write back an exact candidate](candidate-actions.md).

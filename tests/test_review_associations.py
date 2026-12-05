@@ -24,7 +24,6 @@ from fixtures.review_support import (
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.definitions.workflows as workflows
-import ergora.development.application as tasks
 import ergora.development.review.requests as review_requests
 import ergora.development.review.sources as review_sources
 import ergora.interfaces.cli as cli
@@ -33,6 +32,7 @@ import ergora.issues.backends as issue_backends
 import ergora.issues.writebacks as issue_writebacks
 import ergora.operations.backups as backups
 from ergora.runtime import processes
+from ergora.storage import candidate_exports as tasks
 from ergora.storage.state import State
 
 
@@ -142,7 +142,8 @@ def test_association_preserves_separate_base_facts_and_cannot_acknowledge_an_unk
 
     # Offline load, backup, restore do not require the task runtime, Git or tracker token.
     monkeypatch.delenv('ERGORA_FIXTURE_ISSUE_TOKEN')
-    monkeypatch.setattr(tasks, 'exported_source_candidate', lambda *a: pytest.fail('Offline read inspected a task'))
+    from ergora.issues import candidates
+    monkeypatch.setattr(candidates, 'exported_source_candidate', lambda *a: pytest.fail('Offline read inspected a task'))
     archive = tmp_path / 'review-backup'
     before = len(review.calls)
     assert issues.review_link(State(review.state.root), 'demo', record['sha256']) == record

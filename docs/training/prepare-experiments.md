@@ -2,34 +2,27 @@
 
 English · [简体中文](../zh-CN/training/prepare-experiments.md) · [Documentation](../README.md)
 
-## Prepare versioned native sources
+## Prepare a training installation
 
-On Linux/WSL2, use installed Ergora and Git to explicitly select versioned sources in a persistent directory that does not yet exist. The current training source is `training-executor-admission`; it preserves original admission behavior and leaves SDK imports at the actual CLI-use boundary:
+On Linux or WSL2, select a new persistent directory for the registered comparator.
 
 ```bash
-ergora ops reference prepare-training \
-  --protocol training-executor-admission \
-  --directory "$HOME/.local/share/ergora/native/training-admission"
+ergora run experiment prepare-installation ./training-runtime
+python -m venv ./training-runtime/.venv
 ```
 
-Success returns `status=source_prepared` and normalized `installation`. This only copies validated current sources and syncs the descriptor; `dependencies_installed`, `runtime_started` and `execution_authorized` are all false. It creates no control project, experiment or service and runs no runner. Existing directories are never overwritten. Interrupted preparation leaves the directory for inspection; choose another new directory to retry.
-
-The new source preserves original Git, the two-arm runner, Sandbox, archives, MLflow and result handling, adding only a narrow admission seam inside the original `executor.lock`. Reentry is rejected when `started.json` exists without a result. Manual calls without the hook cannot take over managed tasks under `managed-execution/`. Existing results are still returned read-only and cannot retroactively establish managed stop. Current sources check the complete platform files and fixed descriptor; empty, damaged, linked or tampered declarations are rejected directly. Source code, examples and validation inventories track the current implementation; public HTML/zip records only the original provenance.
-
-Preparation only copies current sources and syncs declarations; it installs no dependencies, grants no execution authority and enables no automatic multi-round loop. Native admission and trusted configuration drivers do not depend on the Temporal SDK; actual `run-local`/`approve` control-plane operations still require their original dependencies. Training installations must match the current descriptor; existing runs remain constrained by their complete source, owner, original clock and single launch fixed at creation.
-
-Dependencies still belong to that native installation's own `.venv` and pinned `requirements.lock`; base Ergora or the `temporal` extra does not replace them. Source preparation does not initialize these dependencies. Satisfy the [current native provisioning gate](../install/linux.md#prepare-the-formal-reference-runtime), selected dependencies/services and explicit trusted-container boundary. The original reference manual describes its own distribution and does not provision a current compatible installation. [Managed execution](execution.md#explicit-managed-execution-and-offline-stop-observation) requires a separate new state directory and the same protocol for all participating executors; it cannot take over old started records or live old owners. Template proposals and kernel experts only advise; execution still requires the original budget and explicit confirmation. Finite-candidate controllers are [authorized and submitted separately](controllers.md#start-a-local-training-budget-and-recover-original-authorization).
+Preparation verifies the comparator bytes against the packaged descriptor and returns the installation path. Provision the dependencies selected by the runner in its environment. Project registration selects separate configuration and state directories. Operations using Temporal also require the SDK and service. [Training execution](execution.md)
 
 ## Preview and initialize a baseline
 
 First register a real Git project selecting `training-optimization` and its reference installation, then fill the template's `baseline.json`. `commit` must be a complete existing commit in that repository, and configuration/workload digests must be real. Registration does not establish that these measurements or quality checks passed.
 
 ```bash
-ergora run training baseline-preview my-project --baseline ./training-task/baseline.json
+ergora run experiment baseline-preview my-project --baseline ./training-task/baseline.json
 # Verify the returned complete baseline, project_revision, and baseline_sha256
-ergora run training init-baseline my-project --baseline ./training-task/baseline.json \
+ergora run experiment init-baseline my-project --baseline ./training-task/baseline.json \
   --revision REVISION --baseline-sha256 PREVIEW_BASELINE_CONTENT_SHA256
-ergora run training list my-project
+ergora run experiment list my-project
 ```
 
 The console's “Training experiments” → “Current baseline” → “Preview and initialize baseline” supports the same flow: paste complete JSON, preview, check complete materials and project revision, then paste the preview's content SHA and confirm. Editing JSON or switching projects invalidates the old preview. CLI, page, `POST /api/projects/{project}/training/baseline-preview` (`baseline` object) and `POST .../init-baseline` (plus `revision / baseline_sha256`) share the application entry point.
@@ -43,9 +36,9 @@ Preview `not_initialized` means no original baseline exists, `already_initialize
 Fill in the training template's `runner-template.example.json` in the Linux/WSL2 control environment. Preview and registration require no Temporal SDK, service or GPU. A runner is a per-experiment command authorized by a trusted operator. Registration saves argv without running it; subsequent native `run-local` replaces its `{manifest}`/`{output}` placeholders at execution.
 
 ```bash
-ergora run training runner-preview my-project --runner ./training-task/runner-template.example.json
+ergora run experiment runner-preview my-project --runner ./training-task/runner-template.example.json
 # Verify the complete normalized runner, project_revision, and runner_sha256
-ergora run training register-runner my-project --runner ./training-task/runner-template.example.json \
+ergora run experiment register-runner my-project --runner ./training-task/runner-template.example.json \
   --revision REVISION --runner-sha256 PREVIEW_RUNNER_CONTENT_SHA256
 ```
 
@@ -68,13 +61,13 @@ Preview states are `not_registered / already_registered / conflict`; successful 
 Fill in complete real `experiment.json` reviewed by the project owner, after registering the trusted runner and baseline. Experiment IDs are globally unique in shared execution state; include the project name. Existing native experiments remain visible through `list / show`. These CLI/HTTP entry points work on Linux/WSL2 without the Temporal SDK or running services. Preparation does not run runners, submit workflows or approve performance results; it does not change `contract_approved` to true for you.
 
 ```bash
-ergora run training experiment-preview my-project --experiment ./training-task/experiment.json \
+ergora run experiment experiment-preview my-project --experiment ./training-task/experiment.json \
   --runner my-project-training-v1 --max-run-seconds 25200
 # Verify the complete plan, three target files, baseline/runner, project_revision, and preview_sha256
-ergora run training prepare my-project --experiment ./training-task/experiment.json \
+ergora run experiment prepare my-project --experiment ./training-task/experiment.json \
   --runner my-project-training-v1 --max-run-seconds 25200 \
   --revision REVISION --preview-sha256 PREVIEW_SHA256
-ergora run training preparation my-project EXPERIMENT_ID
+ergora run experiment preparation my-project EXPERIMENT_ID
 ```
 
 Omit `--max-run-seconds` to use the original owner's default window. Explicit values are 60–86400 seconds and must cover the runner timeout; 0/False does not mean omitted. The original CLI draft and each native file are limited to 1MiB; the complete recovery intent is limited to 16MiB. Oversized inputs fail visibly. Preview invokes original prepare in temporary configuration/state directories, binding the real Git commit, baseline and comparator. Spec URIs map back to registered real manifest paths; manifest byte binding retains the original owner's result. Preview writes no real execution directory.
@@ -84,9 +77,9 @@ Confirmation first saves the original intent immutably, syncs the formal intent 
 If a request fails or its receipt is lost, first read the preparation record for the original experiment ID. Repeating identical `prepare` syncs and checks the same original intent and current existing files, without automatically filling missing files. Confirm recovery using the original intent SHA and current project revision:
 
 ```bash
-ergora run training resume-prepare my-project EXPERIMENT_ID \
+ergora run experiment resume-prepare my-project EXPERIMENT_ID \
   --revision CURRENT_REVISION --intent-sha256 ORIGINAL_INTENT_SHA256
-ergora run training show my-project EXPERIMENT_ID
+ergora run experiment show my-project EXPERIMENT_ID
 ```
 
 Recovery rechecks original source bytes, registration identity, exact file plan and existing content before the original owner fills missing outputs; differing content is never overwritten. Explicit recovery rejects existing job/fence/start records even if all outputs are complete. In that case `preparation` or identical `prepare` can still confirm existing originals and read preparation state. Source drift, existing job/fence/start records, or old native files without this tool's intent require checking original records first. This entry point does not automatically take over, clean up or retry with another ID. Original intents reside in registered execution state under `ergora/training-preparations/`; there is no second experiment database.
@@ -125,9 +118,9 @@ First obtain an exact selector through [baseline reference reading](evidence-and
 
 `verification_experiment_id` links another full-verification ID; the field itself neither prepares nor authorizes that experiment. Each candidate is frozen separately and these IDs must differ within one manual selection. input_plan binds input/initialization/order; seed alone is insufficient. window.unit is source_samples or source_tokens. Both check kinds are required; contract_sha256 is the original byte SHA of a regular file in the same reviewed source inventory. The trusted source supplies expected values and tolerances. comparison_scheme must match the applicability relation of its reference projection. Declare metric/unit/scope/aggregation/required/limit according to actual source support. Optional missing measurements explicitly become NOT_RUN; missing required measurements block completion. Device capacity cannot replace a peak measurement.
 
-The source additionally implements `screen(context, request, output, *, record_first_failure) -> report_data`, reusing the same context as prepare/describe/baseline_reference_read. It runs only frozen candidate windows, without a baseline training arm or baseline_reference_record. Any reduction in object construction/model residency requires separate evidence. report_data contains `workload / windows / checks / checks_not_run / resources / artifacts / reasons`; original references use regular relative paths as `{path,sha256,bytes}`. See [screen-report validation](../../src/ergora/training/runtime/evidence.py) for complete raw fields. Core derives throughput, tier and decision from actual valid work and positive finite elapsed time. On the first finite/behavior FAIL identified, the source stops adding training work/windows and synchronously calls `record_first_failure`, whose payload contains `check_id / rank / phase / window_id / work_index / observation_order / diagnostic_refs`. Confirm the original first failure is durable before necessary record handling or propagating exceptions. Put nonfinite diagnostics in raw text; do not write NaN JSON or overwrite them with later exceptions.
+The source additionally implements `screen(context, request, output, *, record_first_failure) -> report_data`, reusing the same context as prepare/describe/baseline_reference_read. It runs only frozen candidate windows, without a baseline training arm or baseline_reference_record. Any reduction in object construction/model residency requires separate evidence. report_data contains `workload / windows / checks / checks_not_run / resources / artifacts / reasons`; original references use regular relative paths as `{path,sha256,bytes}`. See [screen-report validation](../../src/ergora/experiments/evidence.py) for complete raw fields. Core derives throughput, tier and decision from actual valid work and positive finite elapsed time. On the first finite/behavior FAIL identified, the source stops adding training work/windows and synchronously calls `record_first_failure`, whose payload contains `check_id / rank / phase / window_id / work_index / observation_order / diagnostic_refs`. Confirm the original first failure is durable before necessary record handling or propagating exceptions. Put nonfinite diagnostics in raw text; do not write NaN JSON or overwrite them with later exceptions.
 
-Use the same `experiment-preview → prepare` flow above. Pass prepared JSON materials per experiment as `configuration_materials` through the API below; omit draft `configuration_inputs` so the original owner generates it, retaining each complete configuration and verification ID. Then run through schema1 authorization, explicit cycle-start and managed execute under the [original manual budget](controllers.md#start-a-local-training-budget-and-recover-original-authorization). Candidates must share operation and screen contract; do not mix full and screen or differing resource policies. The original clock covers construction, reference reading, checks and cleanup. window.maximum_seconds accepts 1–86400 seconds including fractions within that range; 0.5 seconds is rejected before preparation, although actual measured elapsed time may be less than 1 second. Runner or original remaining budget can cut off sooner. Less than 1 second remaining before the request process or final work yields blocked; time is not rounded up and the clock is not restarted.
+Use the same `experiment-preview → prepare` flow above. Pass prepared JSON materials per experiment as `configuration_materials` through the API below; omit draft `configuration_inputs` so the original owner generates it, retaining each complete configuration and verification ID. Then run through schema1 authorization, explicit cycle-start and managed execute under the [original manual budget](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/training/controllers.md#start-a-local-training-budget-and-recover-original-authorization). Candidates must share operation and screen contract; do not mix full and screen or differing resource policies. The original clock covers construction, reference reading, checks and cleanup. window.maximum_seconds accepts 1–86400 seconds including fractions within that range; 0.5 seconds is rejected before preparation, although actual measured elapsed time may be less than 1 second. Runner or original remaining budget can cut off sooner. Less than 1 second remaining before the request process or final work yields blocked; time is not rounded up and the clock is not restarted.
 
 Complete checks can produce `SCREEN_COMPLETED`; proven finite/behavior failure or required-resource limit breach produces `SCREEN_REJECTED`/tier none. A missing currently required oracle, invalid raw data or runtime exception remains FAILED; fences follow CANCELLED. If the reference inventory is fully readable but baseline quality/provenance/timing evidence is missing, completed checks may reach screened, while performance is unavailable and inconclusive. promising is only a directional judgment under frozen exploration policy. Subsequent full verification must be separately prepared, executed and reviewed; it does not automatically advance the baseline, deep verification, negative/skip cycles or per-round profiling.
 
@@ -135,18 +128,13 @@ Complete checks can produce `SCREEN_COMPLETED`; proven finite/behavior failure o
 
 `training search-preview/search-prepare/search-read` use the current [schema2 search request](../../src/ergora/data/schemas/training-search.json). The package expands complete baseline UTF-8 configuration and finite scalar choices while retaining the candidate commit, six-stage export/source materials and original family-policy projection. First-round model/objective/precision restrictions and the workload's complete quality contract remain binding.
 
-```bash
-ergora run training search-preview my-project --request ./search-request.json
-ergora run training search-prepare my-project --request ./search-request.json \
-  --revision REVISION --preview-sha256 PREVIEW_SHA256 --directory ./search-inputs
-ergora run training search-read ./search-inputs --sha256 SEARCH_JSON_RAW_SHA256
-```
+The original command sequence is recorded in the [historical execution guide](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/training/prepare-experiments.md).
 
 The selected runner needs a trusted non-null configuration driver and `prepared_json_format="json"`. Missing or mismatched capability refuses before package/native-intent publication; discovery does not import the driver. Each logical choice has distinct screen and full experiment IDs and real native preview/preparation bindings for both stages. Each stage consumes its own complete baseline/candidate JSON material and manifest/spec under the original preparation intent. Prepared full roles are facts, not D1 full-execution permission.
 
 Configuration copies remain under `training/configurations/EXPERIMENT_ID/{baseline,candidate}.json`; descriptors bind format and complete raw paths/SHA/lengths. The public preparation API's `configuration_materials` carries complete JSON bytes and identities, not a snapshot or pickle reconstruction. The wrapper's original raw/source/fence/clock checks and distinct raw, canonical-snapshot and semantic identities remain unchanged.
 
-Standalone search preparation grants no execution, creates no experiment clock and starts no loop. Execution requires its separate original manual/full consent or an explicit schema5 D1 birth selecting the complete prepared package. The [bounded CPU source contract](controllers.md#bounded-cpu-search-and-per-round-diagnostics) describes D1's consented screen/profile/qualified no-effect-skip behavior; it is not an automatic consequence of preparation or proof that this source candidate passed runtime acceptance. Automatic full upgrade, adoption and verified gain remain separate work/gates.
+Standalone search preparation grants no execution, creates no experiment clock and starts no loop. Execution requires its separate original manual/full consent or an explicit schema5 D1 birth selecting the complete prepared package. The [bounded CPU source contract](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/training/controllers.md#bounded-cpu-search-and-per-round-diagnostics) describes D1's consented screen/profile/qualified no-effect-skip behavior; it is not an automatic consequence of preparation or proof that this source candidate passed runtime acceptance. Automatic full upgrade, adoption and verified gain remain separate work/gates.
 
 `search-read` validates the frozen package without current native/source admission, State creation or Temporal SDK. Lost replies/partial publication recover only the same package, original intents and IDs. Existing job/submission/fence or unknown consumed opportunities are not repaired, and missing original intents are not regenerated from the package. Original baseline references, typed screen, diagnostics and cleanup evidence retain their declared scope; a JSON capability statement does not certify target workloads, GPU performance, model quality or gain.
 

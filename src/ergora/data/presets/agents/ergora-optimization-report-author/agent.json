@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-optimization-report-author",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Readonly progressive optimization reports with source flow, comparable trial tables, full configurations and evidence-linked Markdown/static HTML.",
   "roles": [
     "implementer"
@@ -30,13 +30,13 @@
       "id": "ergora-evidence-report-skill",
       "kind": "skill",
       "path": "skills/ergora-evidence-report",
-      "digest": "8a78da65e035d7f637b16c341526ba7034c9aa1477bac1ca2c6408cbbd2f1713"
+      "digest": "be26f7002a57717fbb6159af0256f00d643847fee5323158a2e7708c7024fb3d"
     },
     {
       "id": "ergora-optimization-report-skill",
       "kind": "skill",
       "path": "skills/ergora-optimization-report",
-      "digest": "11167b9365a810be28ebe8fc1e4410055c7bca592be5bb474c4f4d6159055b62"
+      "digest": "95054cedd73d6954c26a752292a625bb293be61fce668b5042268f7488a72281"
     },
     {
       "id": "ergora-optimization-report-template",

@@ -2,34 +2,27 @@
 
 [English](../../training/prepare-experiments.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
 
-## 准备版本化原生源码
+## 准备训练安装目录
 
-在 Linux/WSL2 上，使用已安装的 Ergora 和 Git，在尚不存在的持久目录中显式选择版本化源码。当前训练源码协议为 `training-executor-admission`；它保留原有准入行为，并将 SDK 导入留在真正使用 CLI 的边界处：
+在 Linux 或 WSL2 中为训练比较器选择新的持久目录。
 
 ```bash
-ergora ops reference prepare-training \
-  --protocol training-executor-admission \
-  --directory "$HOME/.local/share/ergora/native/training-admission"
+ergora run experiment prepare-installation ./training-runtime
+python -m venv ./training-runtime/.venv
 ```
 
-成功时返回 `status=source_prepared` 和规范化的 `installation`。该步骤只复制经校验的当前源码并同步描述符；`dependencies_installed`、`runtime_started` 和 `execution_authorized` 均为 `false`。它不会创建控制项目、实验或服务，也不会运行任何 runner。已有目录绝不会被覆盖。如果准备过程被中断，原目录会保留以供检查；如需重试，请另选一个新目录。
-
-新源码保留原有 Git、双臂 runner、Sandbox、归档、MLflow 与结果处理逻辑，仅在原 `executor.lock` 内部新增一个窄准入接缝。当 `started.json` 已存在且尚无结果时，重入会被拒绝。不带该钩子的手动调用无法接管 `managed-execution/` 下的托管任务。已有结果仍以只读方式返回，且不能事后确立托管停止事实。当前源码会检查完整平台文件与固定描述符；空白、损坏、符号链接或遭篡改的声明会被直接拒绝。源码、示例与校验清单跟踪当前实现；公开 HTML/zip 仅记录原始出处。
-
-源码准备仅复制当前源码并同步声明；它不会安装依赖、授予执行权限或启用自动多轮循环。原生准入与可信配置驱动不依赖 Temporal SDK；实际的 `run-local`/`approve` 控制面操作仍需要其原有依赖。训练安装必须与当前描述符匹配；已有运行仍受创建时固定的完整源码、owner、原时钟及单次启动约束。
-
-依赖仍属于该原生安装自身的 `.venv` 和固定的 `requirements.lock`；基础 Ergora 或 `temporal` extra 均不能替代它们。源码准备不会初始化这些依赖。请先满足[当前原生环境配置门禁](../install/linux.md)、所选依赖/服务及显式可信容器边界。原参考手册描述的是其自身发行版，不会配置当前兼容的安装环境。[托管执行](execution.md#显式托管执行与离线停止观察)要求独立的新状态目录，且所有参与执行器必须使用相同协议；它不能接管旧的启动记录或仍在运行的旧 owner。模板提案和算子专家仅提供建议；执行仍需原预算与显式确认。有限候选控制器须[单独授权并提交](controllers.md#启动本地训练预算并恢复原授权)。
+准备命令核验比较器的原始字节与描述文件，并返回安装目录。按所选运行器的要求为该环境安装依赖。配置目录和状态目录由项目登记指定。需要 Temporal 的操作还须提供对应 SDK 与服务。[训练执行](execution.md)
 
 ## 预览与初始化基线
 
 首先登记一个选择了 `training-optimization` 及其参考安装的真实 Git 项目，然后填写模板中的 `baseline.json`。`commit` 必须是该仓库中完整存在的提交，配置与工作负载摘要必须真实。登记操作不代表这些测量或质量检查已经通过。
 
 ```bash
-ergora run training baseline-preview my-project --baseline ./training-task/baseline.json
+ergora run experiment baseline-preview my-project --baseline ./training-task/baseline.json
 # 核对返回的完整 baseline、project_revision 和 baseline_sha256
-ergora run training init-baseline my-project --baseline ./training-task/baseline.json \
+ergora run experiment init-baseline my-project --baseline ./training-task/baseline.json \
   --revision REVISION --baseline-sha256 PREVIEW_BASELINE_CONTENT_SHA256
-ergora run training list my-project
+ergora run experiment list my-project
 ```
 
 控制台的“训练实验” → “当前基线” → “预览与初始化基线”支持相同流程：粘贴完整 JSON、预览、核对完整材料和项目修订号，然后粘贴预览返回的内容 SHA 并确认。编辑 JSON 或切换项目会使旧预览失效。CLI、页面、`POST /api/projects/{project}/training/baseline-preview`（`baseline` 对象）以及 `POST .../init-baseline`（额外带 `revision / baseline_sha256`）共享同一应用入口。
@@ -43,9 +36,9 @@ ergora run training list my-project
 在 Linux/WSL2 控制环境中填写训练模板的 `runner-template.example.json`。预览与登记无需 Temporal SDK、服务或 GPU。runner 是由可信操作者授权的逐实验命令。登记只会保存 `argv` 而不运行它；后续原生 `run-local` 在执行时替换其中的 `{manifest}`/`{output}` 占位符。
 
 ```bash
-ergora run training runner-preview my-project --runner ./training-task/runner-template.example.json
+ergora run experiment runner-preview my-project --runner ./training-task/runner-template.example.json
 # 核对完整规范化 runner、project_revision 和 runner_sha256
-ergora run training register-runner my-project --runner ./training-task/runner-template.example.json \
+ergora run experiment register-runner my-project --runner ./training-task/runner-template.example.json \
   --revision REVISION --runner-sha256 PREVIEW_RUNNER_CONTENT_SHA256
 ```
 
@@ -68,13 +61,13 @@ ergora run training register-runner my-project --runner ./training-task/runner-t
 在登记可信 runner 和基线之后，填写经项目 owner 审阅的完整真实 `experiment.json`。实验 ID 在共享执行状态中全局唯一，请包含项目名称。已有原生实验仍可通过 `list / show` 查看。这些 CLI/HTTP 入口可在 Linux/WSL2 上运行，无需 Temporal SDK 或运行中的服务。准备不会运行 runner、提交工作流或批准性能结果，也不会替你将 `contract_approved` 改为 `true`。
 
 ```bash
-ergora run training experiment-preview my-project --experiment ./training-task/experiment.json \
+ergora run experiment experiment-preview my-project --experiment ./training-task/experiment.json \
   --runner my-project-training-v1 --max-run-seconds 25200
 # 核对完整 plan、三目标文件、baseline/runner、project_revision 及 preview_sha256
-ergora run training prepare my-project --experiment ./training-task/experiment.json \
+ergora run experiment prepare my-project --experiment ./training-task/experiment.json \
   --runner my-project-training-v1 --max-run-seconds 25200 \
   --revision REVISION --preview-sha256 PREVIEW_SHA256
-ergora run training preparation my-project EXPERIMENT_ID
+ergora run experiment preparation my-project EXPERIMENT_ID
 ```
 
 省略 `--max-run-seconds` 时使用原 owner 的默认窗口。显式指定的值范围为 60–86400 秒且必须覆盖 runner 超时；`0` 或 `False` 不等同于省略。CLI 原始草稿和每个原生文件各限制为 1 MiB；完整恢复意图限制为 16 MiB。超限输入会显式失败。预览在临时配置/状态目录中调用原 prepare，绑定真实 Git 提交、基线和比较器。spec URI 会映射回已登记的真实清单路径；清单字节绑定保留原 owner 的结果。预览不会写入真实执行目录。
@@ -84,9 +77,9 @@ ergora run training preparation my-project EXPERIMENT_ID
 如果请求失败或回执丢失，请先读取原实验 ID 的准备记录。重复完全相同的 `prepare` 会同步并核对同一原意图与当前已有文件，不会自动补齐缺失文件。使用原意图 SHA 和当前项目修订号显式确认恢复：
 
 ```bash
-ergora run training resume-prepare my-project EXPERIMENT_ID \
+ergora run experiment resume-prepare my-project EXPERIMENT_ID \
   --revision CURRENT_REVISION --intent-sha256 ORIGINAL_INTENT_SHA256
-ergora run training show my-project EXPERIMENT_ID
+ergora run experiment show my-project EXPERIMENT_ID
 ```
 
 恢复会重新检查原始源码字节、登记身份、精确文件计划和已有内容，然后才由原 owner 补齐缺失输出；绝不覆盖不同内容。即使全部输出已完整，只要已存在 job、围栏（fence）或启动记录，显式恢复就会拒绝执行。这种情况下，`preparation` 或完全相同的 `prepare` 仍可用于确认已有原件并读取准备状态。若出现源码漂移、已有 job/围栏/启动记录，或存在不带本工具意图的旧原生文件，必须先核查原记录。本入口不会自动接管、清理或换用其他 ID 重试。原意图存放在已登记执行状态的 `ergora/training-preparations/` 下，不存在第二套实验数据库。
@@ -125,9 +118,9 @@ HTTP 使用 `POST /api/projects/{project}/training/experiment-preview`，携带 
 
 `verification_experiment_id` 关联另一个完整验证实验 ID；该字段本身既不准备也不授权该实验。每个候选须分别冻结，且在同一次手动选择中这些 ID 必须互不相同。`input_plan` 绑定输入、初始化与顺序；仅靠随机种子不足以复现。`window.unit` 取 `source_samples` 或 `source_tokens`。两类检查均不可或缺；`contract_sha256` 是同一经审阅源码清单中某个普通文件的原字节 SHA。期望值与容差由可信源码提供。`comparison_scheme` 必须匹配其参考投影的适用关系。请根据实际源码支持声明 `metric / unit / scope / aggregation / required / limit`。缺失的可选测量会显式记为 `NOT_RUN`；缺失必需测量则会阻断完成。设备标称容量不能替代峰值实测。
 
-源码还须实现 `screen(context, request, output, *, record_first_failure) -> report_data`，并复用与 `prepare`、`describe`、`baseline_reference_read` 相同的上下文。它只运行冻结的候选窗口，不运行基线训练臂，也不调用 `baseline_reference_record`。任何对象构造或模型驻留开销的减少都需独立证据。`report_data` 包含 `workload / windows / checks / checks_not_run / resources / artifacts / reasons`；原件引用使用相对普通路径格式 `{path,sha256,bytes}`。完整原始字段见[筛选报告校验源码](../../../src/ergora/training/runtime/evidence.py)。核心层根据实际有效工作量与正的有限耗时推导吞吐、层级与结论。一旦识别到首个 `finite` 或 `behavior` 的 `FAIL`，源码须立即停止追加训练工作或窗口，并同步调用 `record_first_failure`，其载荷包含 `check_id / rank / phase / window_id / work_index / observation_order / diagnostic_refs`。须先确认原首败记录已持久化，再做必要记录处理或继续抛出异常。非有限数值诊断请写入原始文本，切勿写出含 `NaN` 的 JSON，也不要被后续异常覆盖。
+源码还须实现 `screen(context, request, output, *, record_first_failure) -> report_data`，并复用与 `prepare`、`describe`、`baseline_reference_read` 相同的上下文。它只运行冻结的候选窗口，不运行基线训练臂，也不调用 `baseline_reference_record`。任何对象构造或模型驻留开销的减少都需独立证据。`report_data` 包含 `workload / windows / checks / checks_not_run / resources / artifacts / reasons`；原件引用使用相对普通路径格式 `{path,sha256,bytes}`。完整原始字段见[筛选报告校验源码](../../../src/ergora/experiments/evidence.py)。核心层根据实际有效工作量与正的有限耗时推导吞吐、层级与结论。一旦识别到首个 `finite` 或 `behavior` 的 `FAIL`，源码须立即停止追加训练工作或窗口，并同步调用 `record_first_failure`，其载荷包含 `check_id / rank / phase / window_id / work_index / observation_order / diagnostic_refs`。须先确认原首败记录已持久化，再做必要记录处理或继续抛出异常。非有限数值诊断请写入原始文本，切勿写出含 `NaN` 的 JSON，也不要被后续异常覆盖。
 
-沿用上文的 `experiment-preview → prepare` 流程。若要通过下方 API 为每个实验传入预备好的 JSON 材料，请使用 `configuration_materials` 并省略草稿中的 `configuration_inputs`，由原 owner 生成，以保留每份完整配置和验证 ID。随后按[原手动预算](controllers.md#启动本地训练预算并恢复原授权)依次通过 schema1 授权、显式 `cycle-start` 和托管 `execute` 执行。同一批候选必须共享相同的操作与筛选合同；不得混用完整验证与筛选，也不得混用不同的资源策略。原时钟涵盖构造、参考读取、检查与清理全过程。`window.maximum_seconds` 接受 1–86400 秒（含该范围内小数）；0.5 秒会在准备前被拒绝，但实际测得耗时可以小于 1 秒。runner 或原剩余预算可能会更早截断。在请求进程或最终工作前剩余时间不足 1 秒将直接阻断；时间不会向上取整，时钟也不会重启。
+沿用上文的 `experiment-preview → prepare` 流程。若要通过下方 API 为每个实验传入预备好的 JSON 材料，请使用 `configuration_materials` 并省略草稿中的 `configuration_inputs`，由原 owner 生成，以保留每份完整配置和验证 ID。随后按[原手动预算](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/zh-CN/training/controllers.md#启动本地训练预算并恢复原授权)依次通过 schema1 授权、显式 `cycle-start` 和托管 `execute` 执行。同一批候选必须共享相同的操作与筛选合同；不得混用完整验证与筛选，也不得混用不同的资源策略。原时钟涵盖构造、参考读取、检查与清理全过程。`window.maximum_seconds` 接受 1–86400 秒（含该范围内小数）；0.5 秒会在准备前被拒绝，但实际测得耗时可以小于 1 秒。runner 或原剩余预算可能会更早截断。在请求进程或最终工作前剩余时间不足 1 秒将直接阻断；时间不会向上取整，时钟也不会重启。
 
 完整检查通过可产出 `SCREEN_COMPLETED`；确证的 `finite`/`behavior` 失败或必需资源越限将产出 `SCREEN_REJECTED`（层级为 `none`）。当前必需 oracle 缺失、原始数据非法或运行时异常仍记为 `FAILED`；触发围栏按 `CANCELLED` 处理。如果参考清单完整可读，但基线质量、出处或计时证据缺失，已完成检查仍可能达到 `screened`，但性能判定保持不可用且无定论（`inconclusive`）。`promising` 仅代表冻结探索策略下的方向性判断。后续完整验证必须单独准备、执行与审阅；筛选不会自动推进基线，也不会自动触发深度验证、负结果/跳过周期或逐轮剖析。
 
@@ -135,18 +128,13 @@ HTTP 使用 `POST /api/projects/{project}/training/experiment-preview`，携带 
 
 `training search-preview / search-prepare / search-read` 使用当前 [schema2 搜索请求](../../../src/ergora/data/schemas/training-search.json)。该打包流程展开完整的基线 UTF-8 配置与有限标量选项，同时保留候选提交、六阶段导出/源码材料以及原族策略投影。第一轮的模型/目标/精度限制以及工作负载的完整质量合同依然具有约束力。
 
-```bash
-ergora run training search-preview my-project --request ./search-request.json
-ergora run training search-prepare my-project --request ./search-request.json \
-  --revision REVISION --preview-sha256 PREVIEW_SHA256 --directory ./search-inputs
-ergora run training search-read ./search-inputs --sha256 SEARCH_JSON_RAW_SHA256
-```
+旧版操作步骤见[原始执行指南](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/zh-CN/training/prepare-experiments.md).
 
 所选 runner 必须配置非空可信配置驱动且声明 `prepared_json_format="json"`。能力缺失或不匹配会在打包与原生意图发布前被拒绝；能力发现不会导入该驱动。每个逻辑选项都拥有互不相同的筛选与完整验证实验 ID，以及两阶段各自的真实原生预览/准备绑定。每个阶段都在原准备意图下消费各自的完整基线/候选 JSON 材料与清单/spec。已准备好的完整验证角色只是事实记录，不构成 D1 完整执行许可。
 
 配置副本保存在 `training/configurations/EXPERIMENT_ID/{baseline,candidate}.json`；描述符绑定格式以及完整的原始路径、SHA 与字节长度。公开准备 API 的 `configuration_materials` 携带完整 JSON 字节与标识，而非快照或 pickle 重建。包装器原有的原始文件、源码、围栏与时钟检查，以及相互独立的原始字节、规范快照和语义身份均保持不变。
 
-独立执行搜索准备不会授予执行权、不会启动实验时钟，也不会启动任何循环。真正执行需要单独的原手动/完整验证同意，或显式创建选择了该完整已准备包的 schema5 D1 控制器。[有界 CPU 源码合同](controllers.md#有界-cpu-搜索与逐轮诊断)说明了 D1 经同意后的筛选、剖析与合资格无效应跳过行为；它不是准备步骤的自动结果，也不能证明该源码候选已通过运行时验收。自动升级为完整验证、采用与已验证收益仍属独立工作与门禁。
+独立执行搜索准备不会授予执行权、不会启动实验时钟，也不会启动任何循环。真正执行需要单独的原手动/完整验证同意，或显式创建选择了该完整已准备包的 schema5 D1 控制器。[有界 CPU 源码合同](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/zh-CN/training/controllers.md#有界-cpu-搜索与逐轮诊断)说明了 D1 经同意后的筛选、剖析与合资格无效应跳过行为；它不是准备步骤的自动结果，也不能证明该源码候选已通过运行时验收。自动升级为完整验证、采用与已验证收益仍属独立工作与门禁。
 
 `search-read` 校验冻结包时不要求当前原生/源码准入、State 创建或 Temporal SDK。丢失回复或部分发布只能恢复同一个包、原意图和原 ID。已有 job、提交、围栏或未知已消耗机会不会被修复，也不会从包中重新生成缺失的原意图。原基线参考、类型化筛选、诊断与清理证据各自保留声明范围；JSON 能力声明不认证目标工作负载、GPU 性能、模型质量或收益。
 

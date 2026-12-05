@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -9,69 +10,14 @@ from copy import deepcopy
 from pathlib import Path
 
 from fixtures.presets_support import _selected_engineering_review
-from fixtures.workflow_support import EXAMPLES, ref
+from fixtures.workflow_support import EXAMPLES, child, definition, leaf, ref, write_bundle
 
 import ergora.configuration.projects as projects
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflows
-import ergora.development.application as tasks
-import ergora.native.resources as native_resources
+from ergora._paths import DATA_ROOT
+from ergora.storage.assets import digest_tree
 from ergora.storage.state import State
-
-
-def make_requirements_creation(budget_creation, budget_graph, tmp_path: Path, request):
-    state, registered, definition = budget_creation
-    library, grant, parent, _, _, _ = budget_graph
-    source = tmp_path / "selected-review"
-    shutil.copytree(EXAMPLES / "composition/review-requirements", source)
-    graph = json.loads((source / "workflow.json").read_bytes())
-    mode = getattr(request, "param", "parallel")
-    if mode in ("serial", "unrelated"):
-        structure, test_value, gather = graph["nodes"]
-        test_value.update(
-            depends_on=[structure["id"]],
-            inputs={"task": {"node": structure["id"], "output": "result"}},
-        )
-        if mode == "unrelated":
-            slow = {**deepcopy(structure), "id": "slow"}
-            graph["nodes"].insert(0, slow)
-            gather["depends_on"].append("slow")
-        graph["limits"]["concurrency"] = 2
-    if mode == "limited":
-        graph["limits"]["concurrency"] = 1
-    (source / "workflow.json").write_text(json.dumps(graph), encoding="utf-8")
-    replacement = workflows.import_bundle(library, source)
-    for name, child_id in (("prepared-delivery", "review"), ("native-development", "development")):
-        source = tmp_path / ("requirements-" + name)
-        workflows.export(library, name, "1.1.0", source)
-        graph = json.loads((source / "workflow.json").read_bytes())
-        graph["version"] = "1.2.0"
-        next(node for node in graph["nodes"] if node["id"] == child_id)["ref"] = ref(replacement, "workflow")
-        (source / "workflow.json").write_text(json.dumps(graph), encoding="utf-8")
-        replacement = workflows.import_bundle(library, source)
-    manifest = workflows.prepare_manifest(
-        library.root,
-        parent["definition"]["id"],
-        "1.2.0",
-        grant,
-        tmp_path / "requirements",
-    )
-    definition["composition"].update(manifest=manifest["path"], manifest_digest=manifest["digest"])
-    return state, registered, definition
-
-
-def make_requirements_input(requirements_creation, monkeypatch):
-    monkeypatch.syspath_prepend(str(native_resources.ROOT / "platform/upstream/platform"))
-    state, _, definition = requirements_creation
-    assert tasks.prepare(state, "demo", definition, 1)["status"] == "prepared"
-    return tasks.preview(state, "demo", definition, 1)["files"]["task.spec.json"]
-
-
-def review_run(selected):
-    run = selected.workflow_type()()
-    run.spec, run.admission = selected.spec, selected.document
-    run.results["work:validation"] = {"actor": {"id": "author", "session_id": "author-session"}}
-    return run
 
 
 def make_restricted_composition_prepared(tmp_path: Path):
@@ -189,17 +135,45 @@ def make_review_manifest(tmp_path: Path):
         if domain == "engineering":
             _, document = _selected_engineering_review(state)
         else:
-            installed = workflows.install_preset(state, domain + "-review")
-            document = workflows.get(state, installed["root"]["id"], installed["root"]["version"])
+            for source in (
+                EXAMPLES / "agents/architecture-reviewer",
+                EXAMPLES / "composition/agents/correctness-reviewer",
+                EXAMPLES / "composition/agents/test-value-reviewer",
+            ):
+                agent_definitions.import_bundle(state, source)
+            for name in ("structure-review", "correctness-review", "test-value-review"):
+                workflows.import_bundle(state, EXAMPLES / "composition" / name)
+            general = workflows.import_bundle(state, EXAMPLES / "composition/parallel-review")
+
+            agent_id = f"fixture-{domain}-reviewer"
+            source = tmp_path / agent_id
+            skill_name = f"ergora-{domain}-reviewer"
+            skill_path = Path("skills") / skill_name
+            shutil.copytree(DATA_ROOT / "presets/skills" / skill_name, source / skill_path)
+            instructions = b"Review the supplied training change using the domain Skill.\n"
+            (source / "instructions.md").write_bytes(instructions)
+            agent = {"schema_version": 1, "id": agent_id, "version": "1.0.0", "roles": ["reviewer"],
+                     "description": "Review the supplied training change.", "specialties": [domain],
+                     "backend": {"tool": "codex"}, "resources": [
+                         {"kind": "instructions", "id": agent_id + "-instructions", "path": "instructions.md",
+                          "sha256": hashlib.sha256(instructions).hexdigest()},
+                         {"kind": "skill", "id": skill_name, "path": skill_path.as_posix(),
+                          "digest": digest_tree(source / skill_path)[0]},
+                     ]}
+            (source / "agent.json").write_text(json.dumps(agent), encoding="utf-8")
+            reviewer = agent_definitions.import_bundle(state, source)
+            domain_doc = definition(f"fixture-{domain}-review", [
+                {**leaf("review", ref(reviewer, "agent")), "review_requirement": "required"},
+            ])
+            review = workflows.import_bundle(state, write_bundle(tmp_path / domain_doc["id"], domain_doc))
+            domain_node = child("domain", ref(review, "workflow"))
+            if after_general:
+                domain_node["depends_on"] = ["general"]
+            root = definition(f"fixture-{domain}-review-root", [child("general", ref(general, "workflow")), domain_node,
+                {"id": "gather", "join": "all", "depends_on": ["general", "domain"]}])
+            document = workflows.import_bundle(state, write_bundle(tmp_path / root["id"], root,
+                "Review the complete candidate with both general engineering and domain evidence.\n"))
         root = document["definition"]
-        if after_general:
-            major, minor, patch = map(int, root["version"].split("."))
-            root["version"] = f"{major}.{minor}.{patch + 1}"
-            next(node for node in root["nodes"] if node["id"] == "domain")["depends_on"] = ["general"]
-            bundle = tmp_path / "serial-domain"
-            shutil.copytree(document["path"], bundle)
-            (bundle / "workflow.json").write_text(json.dumps(root), encoding="utf-8")
-            workflows.import_bundle(state, bundle)
         grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
         return workflows.prepare_manifest(state.root, root["id"], root["version"], grant, tmp_path / domain)
 

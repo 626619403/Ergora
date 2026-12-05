@@ -22,9 +22,9 @@ from ergora.storage.state import State
 
 def test_installed_cli_prefixes_use_the_normal_dispatch(tmp_path, capsys):
     home = str(tmp_path / "control with spaces")
-    assert cli.main(["--home", home, "wo", "temp", "l"]) == 0
+    assert cli.main(["--home", home, "wo", "pres"]) == 0
     abbreviated = capsys.readouterr()
-    assert cli.main(["--home", home, "workflow", "templates", "list"]) == 0
+    assert cli.main(["--home", home, "workflow", "presets"]) == 0
     assert capsys.readouterr() == abbreviated
 
     with pytest.raises(SystemExit) as ambiguous:
@@ -354,7 +354,7 @@ class TestResolveCommandArgv:
                 "demo",
             )
             with pytest.raises(CommandCompletionError) as amb:
-                resolve_command_argv(real_parser, ["r", "tr", "st"])
+                resolve_command_argv(real_parser, ["r", "exp", "st"])
             assert amb.value.kind == "ambiguous"
             assert "status" in amb.value.candidates
         else:

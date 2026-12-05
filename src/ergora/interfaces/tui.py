@@ -997,7 +997,7 @@ class TuiSession:
             output=(
                 f"State directory: {self.state.root}\n"
                 f"Active project : {self.project or '(none)'}\n"
-                "Inspect task and verification receipts via `ergora run development ...` or the Obsidian Web Console."
+                "Inspect verification receipts with `ergora run candidate-check status`."
             )
         )
 

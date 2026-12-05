@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import math
 import os
 import re
-import stat
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,7 +24,7 @@ from ergora.autopilot import (
     profiles,
     specialist_selection,
 )
-from ergora.autopilot._types import MAX_EVIDENCE_FILE_BYTES, MAX_EVIDENCE_FILES
+from ergora.autopilot._types import MAX_EVIDENCE_FILE_BYTES, MAX_EVIDENCE_FILES, AutopilotNotFoundError
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -34,6 +32,8 @@ from ergora.storage.assets import (
     check_input_path,
     is_link,
     parse_json,
+    read_regular_bytes,
+    read_regular_with_stat,
     relative_input_path,
     write_atomic_bytes,
 )
@@ -68,39 +68,6 @@ _UPSTREAM_PRODUCER_LINE_RE = re.compile(
 )
 _UPSTREAM_SUMMARY_PREFIXES = ("  Verified Summary: ", "  Unverified Custom Runner Summary: ")
 
-_ACRONYM_BOUNDARY_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
-_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
-_DISALLOWED_KEY_EXACT = frozenset({"token", "tokens"})
-_DISALLOWED_KEY_SEGMENTS = (
-    "api_key",
-    "apikey",
-    "access_key",
-    "secret_key",
-    "private_key",
-    "secret",
-    "password",
-    "passwd",
-    "passphrase",
-    "credential",
-    "authorization",
-    "bearer",
-    "auth_token",
-    "access_token",
-    "api_token",
-    "refresh_token",
-    "bearer_token",
-    "id_token",
-    "session_token",
-    "oauth_token",
-    "hf_token",
-    "github_token",
-    "gitlab_token",
-    "client_secret",
-)
-_DISALLOWED_KEY_SEGMENT_RE = re.compile(
-    r"_(?:" + "|".join(re.escape(marker) + r"s?" for marker in _DISALLOWED_KEY_SEGMENTS) + r")_"
-)
 _EXPECTED_EXTRA_KEYS = frozenset(
     {
         "source_run_id",
@@ -203,17 +170,6 @@ def _validate_optional_text(value: Any, label: str, *, max_len: int) -> str:
     return cleaned
 
 
-def _looks_like_credential_key(key: str) -> bool:
-    split = _ACRONYM_BOUNDARY_RE.sub(r"\1_\2", key.strip())
-    camel = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", split)
-    norm = _NON_ALNUM_RE.sub("_", camel.lower()).strip("_")
-    if not norm:
-        return False
-    if norm in _DISALLOWED_KEY_EXACT:
-        return True
-    return _DISALLOWED_KEY_SEGMENT_RE.search(f"_{norm}_") is not None
-
-
 def _push_json_mapping(
     mapping: dict[Any, Any],
     path: str,
@@ -223,7 +179,7 @@ def _push_json_mapping(
     for key, child in mapping.items():
         if not isinstance(key, str):
             raise ValueError(f"{path} keys must be strings")
-        if _looks_like_credential_key(key):
+        if profiles.looks_like_credential_key(key):
             raise ValueError(f"Evidence payload must not embed secret or credential fields: {path}.{key}")
         pending.append((child, f"{path}.{key}", depth + 1))
 
@@ -311,38 +267,15 @@ def _reject_symlink_chain(path: Path, label: str, *, include_self: bool = True) 
 
 
 def _read_verified_regular_file(path: Path, *, max_bytes: int, label: str) -> tuple[bytes, Path]:
-    """Read a regular non-symlink file with full ancestor symlink refusal and FD identity check."""
-    expanded = _normalize_safe_path(path, label)
-    _reject_symlink_chain(expanded, label, include_self=True)
+    """Bind the retained path to the descriptor that supplied the bytes."""
+    expanded = _normalize_safe_path(path, label).absolute()
     try:
-        before = expanded.lstat()
+        raw, opened = read_regular_with_stat(expanded, max_bytes=max_bytes, reject_symlink_ancestors=True)
     except FileNotFoundError:
         raise ValueError(f"{label} does not exist: {expanded}") from None
-    if not stat.S_ISREG(before.st_mode):
-        raise ValueError(f"{label} must be a regular file: {expanded.name}")
-
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    try:
-        fd = os.open(expanded, flags)
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise ValueError(f"Refusing symlink path in {label}: {expanded.name}") from error
-        raise
-    with os.fdopen(fd, "rb") as stream:
-        opened = os.fstat(stream.fileno())
-        if not stat.S_ISREG(opened.st_mode):
-            raise ValueError(f"{label} must be a regular file: {expanded.name}")
-        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
-            raise ValueError(f"{label} identity changed during open: {expanded.name}")
-        if opened.st_size > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} byte limit: {expanded.name}")
-        raw = stream.read(max_bytes + 1)
-    if len(raw) > max_bytes:
-        raise ValueError(f"{label} exceeds {max_bytes} byte limit: {expanded.name}")
-    _reject_symlink_chain(expanded, label, include_self=True)
+    _reject_symlink_chain(expanded, label)
     resolved = expanded.resolve(strict=True)
-    after = resolved.lstat()
-    if (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino):
+    if not os.path.samestat(resolved.lstat(), opened):
         raise ValueError(f"{label} identity changed after read: {expanded.name}")
     return raw, resolved
 
@@ -360,7 +293,7 @@ def _run_dir(state: State, run_id: str) -> Path:
 def _handoffs_dir(state: State, run_id: str, *, create: bool = False) -> Path:
     run_dir = _run_dir(state, run_id)
     if not run_dir.exists():
-        raise ValueError(f"Unknown Autopilot run: {run_id}")
+        raise AutopilotNotFoundError(f"Unknown Autopilot run: {run_id}")
     return profiles.ensure_safe_dir(run_dir / "handoffs", create=create, label="Autopilot handoffs")
 
 
@@ -649,11 +582,11 @@ def _verify_manifest_on_disk(
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest has malformed composition")
     manifest_agents: dict[str, dict[str, Any]] = {}
     for inst in instances:
-        if isinstance(inst, dict) and inst.get("kind") == "agent":
+        if isinstance(inst, dict) and inst.get("kind") in {"agent", "tool"}:
             inst_path = str(inst["path"])
             if inst_path in manifest_agents:
                 raise ValueError(f"Duplicate agent leaf in frozen manifest: {inst_path}")
-            manifest_agents[inst_path] = inst
+            manifest_agents[inst_path] = {**inst, "role": "tool"} if inst.get("kind") == "tool" else inst
     if not manifest_agents:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest contains no agent leaves")
     return manifest_agents, manifest_root, omitted
@@ -758,9 +691,10 @@ def _verify_single_leaf_receipt(
     node = run["node_states"][leaf["path"]]
     if verify_ctx.owner_backed and node.get("used_custom_runner") is True:
         raise ValueError(f"Leaf {leaf['path']} is missing original Agent evidence from its custom runner")
-    if not verify_ctx.owner_backed:
+    if not verify_ctx.owner_backed and "capability" not in leaf:
         _verify_frozen_leaf_task(original.task.decode("utf-8-sig"), leaf["path"], verify_ctx)
-        _dispatch.verify_opening_rendering(original.task, run, leaf, original.dispatch_round)
+    if "capability" not in leaf:
+        _dispatch.verify_opening_rendering(original.task, run, leaf, original.dispatch_round, original.supplied_input["request"])
     rendered = (
         _dispatch.render_original_upstream(_upstream_reference(receipt), original.document, leaf["role"])
         if verify_ctx.owner_backed and used_as_producer else []
@@ -780,47 +714,36 @@ def _validate_admission_group_list(raw: Any, expected: set[str], label: str, run
 def _verify_declared_skipped_list(
     raw_skipped: Any,
     selection: _receipts.SpecialistSelection,
-    manifest_agents: dict[str, dict[str, Any]],
     run_id: str,
-) -> set[str]:
+) -> None:
     if not isinstance(raw_skipped, list):
         raise ValueError(f"Autopilot run {run_id} declares malformed skipped_leaf_paths")
     skipped: set[str] = set()
     for item in raw_skipped:
-        if (
-            not isinstance(item, str)
-            or item not in manifest_agents
-            or item not in selection.allowed_optional_paths
-            or item in selection.required_paths
-            or manifest_agents[item].get("role") == "reviewer"
-        ):
+        if not isinstance(item, str) or item not in selection.allowed_optional_paths:
             raise ValueError(f"Autopilot run {run_id} declares invalid skipped specialist leaf: {item!r}")
         if item in skipped:
             raise ValueError(f"Autopilot run {run_id} declares duplicate skipped specialist leaf: {item!r}")
         skipped.add(item)
-    return skipped
+    if skipped == selection.skipped_paths:
+        return
+    if len(selection.allowed_optional_paths) - len(skipped) < selection.min_specialists:
+        raise ValueError(
+            f"Autopilot run {run_id} leaves fewer active specialists than authoritative minimum {selection.min_specialists}"
+        )
+    raise ValueError(f"Autopilot run {run_id} admission.coverage.skipped_leaf_paths contradicts config.specialist_groups")
 
 
 def _verify_specialist_admission_projection(
     admission_cov: dict[str, Any],
     selection: _receipts.SpecialistSelection,
-    manifest_agents: dict[str, dict[str, Any]],
     run_id: str,
 ) -> None:
     if admission_cov.get("kind") != "specialist-fanout":
         raise ValueError(f"Autopilot run {run_id} admission.coverage.kind contradicts specialist-fanout config")
     raw_skipped = admission_cov.get("skipped_leaf_paths")
     if raw_skipped is not None:
-        declared_skipped = _verify_declared_skipped_list(raw_skipped, selection, manifest_agents, run_id)
-        if len(selection.allowed_optional_paths - declared_skipped) < selection.min_specialists:
-            raise ValueError(
-                f"Autopilot run {run_id} leaves fewer active specialists than authoritative minimum "
-                f"{selection.min_specialists}"
-            )
-        if declared_skipped != selection.skipped_paths:
-            raise ValueError(
-                f"Autopilot run {run_id} admission.coverage.skipped_leaf_paths contradicts config.specialist_groups"
-            )
+        _verify_declared_skipped_list(raw_skipped, selection, run_id)
     _validate_admission_group_list(
         admission_cov.get("selected_groups"), selection.selected_groups, "selected_groups", run_id
     )
@@ -866,7 +789,7 @@ def _declared_skipped_leaf_paths(
 
     selection = _receipts.historical_selection(run, manifest_agents, manifest_root)
     if isinstance(admission_cov, dict):
-        _verify_specialist_admission_projection(admission_cov, selection, manifest_agents, run_id)
+        _verify_specialist_admission_projection(admission_cov, selection, run_id)
     return set(selection.skipped_paths)
 
 
@@ -888,7 +811,7 @@ def _verify_manifest_leaf_binding(
             raise ValueError(f"Autopilot run {run_id} leaf {leaf_path} is absent from frozen manifest")
         if (
             leaf.get("role") != inst.get("role")
-            or leaf.get("ref") != inst.get("ref")
+            or leaf.get("ref") != inst.get("ref") or leaf.get("capability") != inst.get("capability")
             or leaf.get("short_path") != leaf_path.removeprefix("root/")
         ):
             raise ValueError(f"Autopilot run {run_id} leaf {leaf_path} differs from frozen manifest instance")
@@ -1025,6 +948,8 @@ def _verify_owner_dependencies(
         raise ValueError(f"Leaf {leaf['path']} cites a producer dispatched in a future round")
     if envelope["upstream"] != [_upstream_reference(producer.receipt) for producer in producers]:
         raise ValueError(f"Leaf {leaf['path']} frozen upstream receipts differ from its exact original producers")
+    if "capability" in leaf:
+        return  # Tool input and original grant were verified with the provider receipt.
     _verify_owner_parameters(verify_ctx, leaf["path"], envelope["inputs_extra"])
     rendered = ["", _dispatch.UPSTREAM_HEADING] if producers else []
     for producer in producers:
@@ -1146,11 +1071,11 @@ def _build_training_experiment_payload(
             "notes": trace_note,
         },
         "required_operator_gates": [
-            "Register verified baseline via `ergora run training baseline-preview` / `init-baseline`.",
-            "Register trusted runner via `ergora run training runner-preview` / `register-runner`.",
+            "Register verified baseline via `ergora run experiment baseline-preview` / `init-baseline`.",
+            "Register trusted runner via `ergora run experiment runner-preview` / `register-runner`.",
             "Populate real Git commits, digests, checks, and human `contract_approved: true` in experiment.json.",
-            "Preview and freeze exact experiment via `ergora run training experiment-preview` / `prepare`.",
-            "Confirm explicit execution via `ergora run training start` / `execute` before running any GPU job.",
+            "Preview and freeze exact experiment via `ergora run experiment experiment-preview` / `prepare`.",
+            "Confirm explicit execution via `ergora run experiment start` / `execute` before running any GPU job.",
         ],
     }
 
@@ -1258,8 +1183,8 @@ def _build_development_work_payload(
         },
         "required_operator_gates": [
             "Bind real issue_id, starting_sha, task_type, and work_units for explicit development preparation.",
-            "Run `ergora run development preview` and `ergora run development prepare` under a single budget.",
-            "Confirm both prepare_sha256 and preview_sha256 via `ergora run development create`.",
+            "Use the project's development workflow to preview and prepare the task under a single budget.",
+            "Confirm both prepare_sha256 and preview_sha256 before authorizing task creation.",
             "Approve the frozen implementation plan before workspace write/shell execution begins.",
         ],
     }
@@ -1305,7 +1230,7 @@ def export_execution_handoff(
     safe_kind = _validate_kind(kind)
     cleaned_notes = _validate_optional_text(notes, "notes", max_len=MAX_NOTES_CHARS)
 
-    run = engine.inspect_run(state, safe_run_id)
+    _, run = _store.load_run_state(state, safe_run_id)
     acceptance, verified_receipts, receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
     _require_compatible_kind(safe_kind, acceptance.owner_head_sha256, verified_receipts)
     report = {**acceptance.report, "all_reviews_approved": acceptance.all_reviews_approved}
@@ -1382,11 +1307,7 @@ def _verify_nested_handoff_gates(record: dict[str, Any], handoff_id: str) -> Non
 
 
 def _read_handoff_record(path: Path, expected_run_id: str, expected_handoff_id: str) -> dict[str, Any]:
-    raw, _ = _read_verified_regular_file(
-        path,
-        max_bytes=MAX_HANDOFF_BYTES,
-        label=f"Autopilot handoff {expected_handoff_id}",
-    )
+    raw, _ = _read_verified_regular_file(path, max_bytes=MAX_HANDOFF_BYTES, label=f"Autopilot handoff {expected_handoff_id}")
     try:
         record = parse_json(raw.decode("utf-8"), f"Autopilot handoff {expected_handoff_id}", finite=True, bounded=True)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
@@ -1440,10 +1361,10 @@ def inspect_handoff(state: State, run_id: str, handoff_id: str) -> dict[str, Any
     """Load and verify a stored Autopilot execution handoff bundle against its live run."""
     safe_run_id = _validate_run_id(run_id)
     safe_hid = _validate_handoff_id(handoff_id)
-    run = engine.inspect_run(state, safe_run_id)
+    _, run = _store.load_run_state(state, safe_run_id)
     path = _handoff_path(state, safe_run_id, safe_hid, create_dir=False)
     if not path.exists() and not path.is_symlink():
-        raise ValueError(f"Unknown Autopilot handoff: {safe_hid}")
+        raise AutopilotNotFoundError(f"Unknown Autopilot handoff: {safe_hid}")
     record = _read_handoff_record(path, safe_run_id, safe_hid)
     acceptance, _, verified_receipts_sha256 = _verify_live_run_for_handoff(state, run, safe_run_id)
     _verify_handoff_matches_run(record, run, verified_receipts_sha256, acceptance.owner_head_sha256)
@@ -1462,7 +1383,7 @@ def inspect_handoff(state: State, run_id: str, handoff_id: str) -> dict[str, Any
 def list_handoffs(state: State, run_id: str) -> list[dict[str, Any]]:
     """List and integrity-verify all stored handoff bundles for one Autopilot run."""
     safe_run_id = _validate_run_id(run_id)
-    run = engine.inspect_run(state, safe_run_id)
+    _, run = _store.load_run_state(state, safe_run_id)
     directory = _handoffs_dir(state, safe_run_id, create=False)
     if not directory.exists():
         return []
@@ -1901,7 +1822,7 @@ def summarize_handoffs(run_dir: Path, *, max_items: int = 32) -> dict[str, Any]:
         raise ValueError("max_items must be a non-negative integer")
 
     def read_metadata(path: Path) -> dict[str, Any]:
-        raw, _ = _read_verified_regular_file(path, max_bytes=128 * 1024, label="Handoff status record")
+        raw = read_regular_bytes(path, max_bytes=128 * 1024, reject_symlink_ancestors=True)
         record = parse_json(raw.decode("utf-8"), "Handoff status record", finite=True, bounded=True)
         is_evidence = path.name.startswith("evidence-")
         expected_kind = "autopilot-execution-evidence" if is_evidence else "autopilot-execution-handoff"

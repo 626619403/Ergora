@@ -86,29 +86,17 @@ flowchart LR
 | `ergora workflow run-input` | `id`, `kind`, `status`, `role`, `model`, `input_digest` | Single leaf invocation receipt (`id` feeds `ergora run graph leaf`) |
 | `ergora run graph leaf` | `run.status`, `input.available`, `prompt.input_compared`, `result.available`, `result.document.artifacts.response` | Complete offline audit record comparing original input, prompt, and structured response |
 
-For `root/flow/map`, parsing `result.document.artifacts.response` as JSON returns `kind: "training-flow-map"`, `source_sha256`, `baseline_sha256`, and `map` (the source-anchored Markdown analysis).
+For `root/map`, parsing `result.document.artifacts.response` as JSON returns `kind: "training-flow-map"`, `source_sha256`, `baseline_sha256`, and `map` (the source-anchored Markdown analysis).
 
-## 4. Training Optimization Template Bundle (11 Files)
+## Graph rounds, jobs and measurements
 
-`ergora workflow templates copy training-optimization <dir>` writes 11 contract files:
+A bounded `LoopNode` has a positive `max_rounds` and can bind a named metric, comparison direction and finite target. Structured feedback contains `experiment_cards`, `falsified_constraints` and `metrics`. The original deadline and STOP fence apply across rounds.
 
-| File | Contract Role |
-|---|---|
-| `LOCAL-GUIDE.md` | Operator checklist for paired experiments |
-| `agent-contract.json` | Generated role capability requirements for this template |
-| `workload-contract.md` | Workload boundaries, invariants, and acceptance criteria |
-| `hypothesis.md` | One falsifiable optimization hypothesis per trial |
-| `baseline.json` | Versioned baseline specification (`baseline_sha256`) |
-| `runner-template.example.json` | Trusted runner configuration template (`runner_sha256`) |
-| `experiment.json` | Exact candidate experiment parameters |
-| `attestation.json` | Provenance and environment attestation fields |
-| `evidence.json` | Paired measurement evidence bundle metadata |
-| `result.md` | Human-readable experiment summary |
-| `negative-results.jsonl` | Append-only ledger of failed or rejected trials |
+A granted `JobRunner` submission returns a `JobHandle` for the `local` or `k8s` provider. Observe, cancel and fetch artifacts using this handle. In a leaf receipt, `resource_meter` includes `elapsed_wall_ms`, `prompt_bytes`, `prompt_headroom_bytes` and `round_index`. A missing historical measurement remains null. New runs freeze `RENDER_POLICY_V3` to preserve shared prompt bytes before the leaf-specific suffix.
 
-## 5. Paired-Measurement Gate Receipt (`perfctl.py gate`)
+## 5. Paired-measurement receipt
 
-Running `perfctl.py gate` on an archived evidence bundle produces a read-only gate verdict. Important distinction: performance comparison fields live under the **`performance`** key.
+When publishing an experiment archive, `experiments.perfctl` snapshots the bundle, evaluates the gate, and stores the verdict with the archived evidence. Comparison fields live under `performance`.
 
 | Field | Example Value | Boundary |
 |---|---|---|

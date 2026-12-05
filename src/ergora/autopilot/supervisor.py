@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ergora.autopilot import _store, engine, handoff, profiles
+from ergora.autopilot._types import AutopilotNotFoundError
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -139,7 +140,7 @@ def load_session(state: State, session_id: str) -> dict[str, Any]:
     safe_id = validate_session_id(session_id)
     path = _session_path(state, safe_id, create_dir=False)
     if not path.exists() and not path.is_symlink():
-        raise ValueError(f"Unknown Supervisor session: {safe_id}")
+        raise AutopilotNotFoundError(f"Unknown Supervisor session: {safe_id}")
     return _read_session_file(path, safe_id)
 
 
@@ -672,13 +673,13 @@ def handle_message(
     directory = _sessions_dir(state, create=False)
     path = _session_path(state, safe_id, create_dir=False)
     if not directory.exists() or (not path.exists() and not path.is_symlink()):
-        raise ValueError(f"Unknown Supervisor session: {safe_id}")
+        raise AutopilotNotFoundError(f"Unknown Supervisor session: {safe_id}")
     lock_path = directory / f".{safe_id}.lock"
 
     # Snapshot session under short lock, execute potentially long engine work unlocked, then merge updates under lock.
     with file_lock(lock_path):
         if not path.exists() and not path.is_symlink():
-            raise ValueError(f"Unknown Supervisor session: {safe_id}")
+            raise AutopilotNotFoundError(f"Unknown Supervisor session: {safe_id}")
         session = _read_session_file(path, safe_id)
     working = {
         **session,

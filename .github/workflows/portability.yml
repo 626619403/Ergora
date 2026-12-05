@@ -7,7 +7,7 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      campaign_temporal:
+      graph_temporal:
         description: Require the real Temporal Campaign Worker replacement test
         type: boolean
         default: false
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.campaign_temporal && '-campaign-temporal' || '' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.graph_temporal && '-graph-temporal' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -30,7 +30,7 @@ jobs:
       - id: groups
         name: Read explicit test groups
         env:
-          CAMPAIGN_TEMPORAL_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.campaign_temporal }}
+          GRAPH_TEMPORAL_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.graph_temporal }}
         shell: python
         run: |
           import json, os
@@ -40,7 +40,7 @@ jobs:
               raise ValueError('Configure at least one Linux test group')
           include = [{'os': 'ubuntu-latest', 'python': '3.11', 'group': str(index)}
                      for index in range(len(groups))]
-          if os.environ['CAMPAIGN_TEMPORAL_ONLY'] == 'true':
+          if os.environ['GRAPH_TEMPORAL_ONLY'] == 'true':
               include = include[:1]
           else:
               include.extend({'os': 'windows-latest', 'python': '3.12', 'group': f'shard-{index}', 'shard': index}
@@ -66,7 +66,7 @@ jobs:
           if-no-files-found: error
   native:
     needs: [plan, build]
-    name: ${{ inputs.campaign_temporal && 'Campaign Temporal Worker replacement' || format('Native ({0}, {1}, group {2})', matrix.os, matrix.python, matrix.group) }}
+    name: ${{ inputs.graph_temporal && 'Durable graph Temporal Worker replacement' || format('Native ({0}, {1}, group {2})', matrix.os, matrix.python, matrix.group) }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -90,24 +90,22 @@ jobs:
           wheel="$(python -c 'from pathlib import Path; from scripts.ci.build_wheel import PROVENANCE, git_output, wheel_binding; wheel, = Path("dist").glob("*.whl"); wheel_binding(wheel, wheel.with_name(PROVENANCE), git_output("rev-parse", "HEAD")); print(wheel.as_posix())')"
           python -m pip install "$wheel[dev,web,gepa,temporal,task-mcp]"
           printf 'ERGORA_CI_WHEEL=%s\n' "$wheel" >> "$GITHUB_ENV"
-      - name: Packaged reference identity
-        run: python -m ergora ops reference verify
       - name: Early Windows smoke
         if: runner.os == 'Windows' && matrix.group == 'shard-0'
         run: python scripts/ci/run.py --smoke --output ci-results/smoke
       - name: Linux application regression
-        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || !inputs.campaign_temporal)
+        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || !inputs.graph_temporal)
         run: python scripts/ci/run.py --group ${{ matrix.group }} --output ci-results
       - name: Windows application regression
         if: runner.os == 'Windows'
         run: python scripts/ci/run.py --shards 3 --shard ${{ matrix.shard }} --output ci-results/regression
       - name: Require Campaign Worker replacement with real Temporal
-        if: github.event_name == 'workflow_dispatch' && inputs.campaign_temporal && runner.os == 'Linux' && matrix.group == '0'
+        if: github.event_name == 'workflow_dispatch' && inputs.graph_temporal && runner.os == 'Linux' && matrix.group == '0'
         timeout-minutes: 4
         shell: bash
         run: |
-          pins=src/ergora/data/reference/platform/downloads/temporal-cli.json
-          evidence=ci-results/campaign-temporal
+          pins=scripts/ci/temporal-cli.json
+          evidence=ci-results/graph-temporal
           mkdir -p "$evidence"
           cp "$pins" "$evidence/temporal-pin.json"
           tool_dir="$(mktemp -d)"
@@ -125,7 +123,7 @@ jobs:
           "$tool_dir/temporal" --version | tee "$evidence/temporal-version.txt"
           ERGORA_TEST_TEMPORAL_BIN="$tool_dir/temporal" \
             timeout --signal=INT --kill-after=10s 120s python scripts/ci/run.py \
-              --require-test tests/test_campaigns.py::test_worker_arms_original_fixed_wait_and_reconciles_after_replacement \
+              --require-test tests/test_unified_graph_loop.py::test_durable_round_survives_worker_replacement \
               --output "$evidence/regression"
       - name: Windows PowerShell 5.1 installer and upgrade
         if: runner.os == 'Windows' && matrix.group == 'shard-0' && !cancelled()

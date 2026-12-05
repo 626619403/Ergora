@@ -1,11 +1,7 @@
-import asyncio
 import configparser
-import hashlib
 import http.client
 import json
 import os
-import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -13,13 +9,11 @@ import tempfile
 import threading
 import time
 import xmlrpc.client
-from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
 import ergora.configuration.registrations as registrations
-import ergora.native.resources as native_resources
 import ergora.operations.services as services
 from ergora.storage.state import State
 
@@ -45,8 +39,6 @@ def stack(request):
     with tempfile.TemporaryDirectory(prefix="ergora-svc-") as temporary:
         root = Path(temporary)
         installation = root / "installation with space 项目"
-        for part in ("local", "upstream/platform"):
-            shutil.copytree(native_resources.ROOT / "platform" / part, installation / part)
         binary = installation / ".venv/bin"
         binary.mkdir(parents=True)
         (binary / "python").symlink_to(sys.executable)
@@ -60,9 +52,14 @@ def stack(request):
         config.mkdir()
         (config / "supervisor.d").mkdir()
         (config / "platform.json").write_text('{"execution_enabled": false}', encoding="utf-8")
-        env = dict(os.environ, AGENTFLOW_CONFIG_DIR=str(config), AGENTFLOW_STATE_DIR=str(runtime),
-                   PYTHONPATH=str(installation / "local"))
-        subprocess.run([sys.executable, "-c", "from agent_platform.setup import supervisor_config; supervisor_config()"], env=env, check=True)
+        (config / "supervisord.ini").write_text(
+            f"[supervisord]\n[unix_http_server]\nfile={runtime}/supervisor.sock\n"
+            "[rpcinterface:supervisor]\nsupervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface\n"
+            "[supervisorctl]\n[include]\nfiles=supervisor.d/*.ini\n")
+        for service_name in ("temporal", "mlflow", "training-worker"):
+            (config / "supervisor.d" / (service_name + ".ini")).write_text(
+                f"[program:{service_name}]\ncommand=unused\nstdout_logfile={runtime}/logs/{service_name}.log\n"
+                f"stderr_logfile={runtime}/logs/{service_name}.err.log\n")
         for path in (config / "supervisor.d").glob("*.ini"):
             parser = configparser.ConfigParser(interpolation=None)
             parser.read(path)
@@ -120,8 +117,9 @@ def test_selected_start_is_idempotent_and_does_not_autostart_other_programs(stac
     assert all(p["statename"] == "STOPPED" for name, p in states.items() if name != "temporal")
     managed = configparser.ConfigParser(interpolation=None)
     managed.read(runtime / "ergora-services/supervisord.ini")
-    assert "from ergora.training.runtime.worker import main;main(" in managed["program:training-budget-worker"]["command"]
-    assert "agent_platform.service training-worker" in managed["program:training-worker"]["command"]
+    assert "run candidate-check worker demo" in managed["program:candidate-check-worker"]["command"]
+    assert "from ergora.experiments.worker import main;main(" in managed["program:training-budget-worker"]["command"]
+    assert "ergora.experiments.worker import experiment_main" in managed["program:training-worker"]["command"]
     assert managed["program:training-budget-worker"]["stdout_logfile"] != managed["program:training-worker"]["stdout_logfile"]
 
     def refuse_launch_check(*_):
@@ -149,316 +147,6 @@ def test_shared_supervisor_refuses_socket_without_room_for_pid_suffix(stack, mon
     assert {path.name for path in folder.iterdir()} <= {"lock"}
     assert services.status(state, "demo")["daemon"] == "not_running"
     assert not (runtime / "temporal.started").exists()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux UNIX socket and PID allocation limits")
-def test_campaign_supervisor_refuses_socket_without_room_for_pid_suffix(monkeypatch):
-    with tempfile.TemporaryDirectory(prefix="ergora-svc-") as temporary:
-        root = Path(temporary)
-        pid_max = root / "pid-max"
-        pid_max.write_text("100000\n", encoding="ascii")
-        monkeypatch.setattr(services, "_PID_MAX_PATH", pid_max)
-        room = 103 - len(os.fsencode(root / "svc/s.sock")) - 1
-        folder = root / ("é" * (room // 2) + "x" * (room % 2)) / "svc"
-        folder.parent.mkdir()
-        binding = {"project": "demo", "installation": str(root), "campaign": "one", "control_home": str(root)}
-        with pytest.raises(ValueError, match=r"temporary \.PID suffix \(103 bytes, at most 101.*Campaign ID"):
-            services.control_campaign_worker(folder, binding, "start", timeout=2, admit_start=nullcontext)
-        assert not folder.exists()
-        assert services.campaign_worker_status(folder, binding)["daemon"] == "not_running"
-        assert services.control_campaign_worker(folder, binding, "stop", timeout=2,
-                                                admit_start=nullcontext)["outcome"] == "confirmed"
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Linux process evidence for the managed Campaign Worker')
-def test_campaign_worker_reports_a_real_unreaped_process_exit():
-    from ergora.campaigns.worker_service import _generation
-
-    with subprocess.Popen([sys.executable, '-c', 'pass']) as process:
-        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
-        state, generation = _generation({'statename': 'RUNNING', 'pid': process.pid})
-        assert state == 'exited' and generation['pid'] == process.pid
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Linux process evidence for the managed Campaign Worker')
-@pytest.mark.parametrize('interruption', ['run', 'queue', 'worker_query'])
-def test_managed_campaign_health_retains_earlier_verified_observations(tmp_path, monkeypatch, interruption):
-    from types import SimpleNamespace
-
-    pytest.importorskip('temporalio')
-    from temporalio.client import WorkflowExecutionStatus, WorkflowQueryFailedError
-    from temporalio.service import RPCError
-
-    from ergora.campaigns import worker_service, workflow
-    from ergora.runtime import processes
-
-    scheduler = {'address': '127.0.0.1:1234', 'namespace': 'fixture'}
-    opening = {'scheduler': scheduler, 'task_queue': 'original-campaign'}
-    attempt = {'attempt_id': 'original-start'}
-    files = SimpleNamespace(directory=tmp_path, home=tmp_path, project='demo', campaign='fixture',
-                            load_stop=lambda *_: (None, None, None))
-    registration = {'registration': {'definition': {'execution': {'installation': str(tmp_path)}}}}
-    worker = {'name': services.CAMPAIGN_WORKER, 'pid': os.getpid(), 'statename': 'RUNNING'}
-    poller = worker_service._poller(opening, processes.identity(os.getpid()))
-    monkeypatch.setattr(services, 'campaign_worker_status',
-                        lambda *_: {'daemon': 'running', 'services': [worker]})
-    calls = []
-
-    async def current(client, owner, original, start, run_id):
-        assert (owner, original, start, run_id) == (files, opening, attempt, 'original-run')
-        calls.append('run')
-        if interruption == 'run':
-            raise ConnectionError('Original Run read unavailable')
-        status = WorkflowExecutionStatus.COMPLETED if interruption == 'queue' else WorkflowExecutionStatus.RUNNING
-        return SimpleNamespace(run_id='verified-successor', query=query), SimpleNamespace(status=status), object()
-
-    async def describe(request, **kwargs):
-        calls.append('queue')
-        assert request.task_queue.name == opening['task_queue'] and request.namespace == 'fixture'
-        if interruption == 'queue':
-            raise TimeoutError('Original Task Queue description unavailable')
-        return SimpleNamespace(pollers=[SimpleNamespace(identity=poller)])
-
-    async def query(handler, **kwargs):
-        assert handler == workflow.Campaign.stop_capability
-        calls.append('worker_query')
-        raise WorkflowQueryFailedError('Original Worker readiness query unavailable')
-
-    async def connect(selected):
-        assert selected == opening
-        return SimpleNamespace(namespace='fixture',
-                               workflow_service=SimpleNamespace(describe_task_queue=describe))
-
-    runtime = SimpleNamespace(connect=connect, current=current, stop_supported=workflow.stop_supported, RPCError=RPCError,
-                              RPC_SECONDS=2, WorkflowExecutionStatus=WorkflowExecutionStatus)
-    result = asyncio.run(worker_service.manage(files, opening, attempt, {'run_id': 'original-run'},
-        registration, 'status', confirm=False, timeout=2, temporal=lambda: runtime))
-
-    assert result['run_id'] == 'original-run' and result['start_attempt_id'] == 'original-start'
-    assert result['worker'] == worker and result['outcome'] == 'observed'
-    queue = result['queue']
-    if interruption == 'run':
-        assert calls == ['run']
-        assert 'temporal_status' not in queue and 'current_run_id' not in queue
-    else:
-        assert queue['current_run_id'] == 'verified-successor'
-        assert queue['temporal_status'] == ('COMPLETED' if interruption == 'queue' else 'RUNNING')
-    if interruption in ('run', 'queue'):
-        assert calls == (['run'] if interruption == 'run' else ['run', 'queue'])
-        assert queue['status'] == 'unavailable' and 'poller_count' not in queue
-        assert queue['managed_poller_report'] == 'unavailable'
-        assert queue['reason'] == 'original_queue_unavailable'
-        assert queue['managed_polling'] == ('unavailable' if interruption == 'run' else 'closed')
-    else:
-        assert calls == ['run', 'queue', 'worker_query']
-        assert queue['status'] == 'observed' and queue['poller_count'] == 1
-        assert queue['managed_poller_report'] == 'reported'
-        assert queue['reason'] == 'original_worker_query_unavailable'
-        assert queue['managed_polling'] == 'unavailable'
-
-
-@pytest.mark.skipif(not os.environ.get('ERGORA_TEST_TEMPORAL_BIN'), reason='Requires the pinned local Temporal CLI')
-def test_managed_campaign_worker_uses_original_run_and_drains(stack, monkeypatch):
-    pytest.importorskip('temporalio')
-    from temporalio.service import RPCError, RPCStatusCode
-    from temporalio.testing import WorkflowEnvironment
-
-    from ergora.campaigns import application, workflow
-    from ergora.configuration import projects
-    from ergora.runtime import processes
-    from ergora.storage.state import file_lock
-
-    state, runtime, _ = stack
-    directory = state.root / 'campaigns/demo/one'
-    folder = directory / 'svc'
-    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'run', 'campaign']
-
-    async def cli(operation, *arguments, code=0):
-        result = await asyncio.to_thread(subprocess.run, [*command, operation, 'demo', 'one', *map(str, arguments)],
-                                         timeout=35, capture_output=True, text=True)
-        expected = (code,) if isinstance(code, int) else code
-        assert result.returncode in expected, result.stderr or result.stdout
-        return json.loads(result.stdout) if result.stdout else result.stderr
-
-    async def until(condition):
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            result = await cli('worker-service', 'status')
-            if condition(result):
-                return result
-            await asyncio.sleep(.1)
-        pytest.fail(f'The original Campaign Worker state did not arrive: {result}')
-
-    def ready(view):
-        return view['queue']['managed_polling'] == 'observed'
-
-    async def race_start(action):
-        entered, released = threading.Event(), threading.Event()
-        control = services.control_campaign_worker
-
-        def park(*args, **kwargs):
-            entered.set()
-            assert released.wait(15)
-            return control(*args, **kwargs)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(services, 'control_campaign_worker', park)
-            start = asyncio.create_task(application.manage_worker(state, 'demo', 'one', 'start'))
-            try:
-                if not await asyncio.to_thread(entered.wait, 10):
-                    if start.done():
-                        start.result()
-                    pytest.fail('Worker start never reached its original control boundary')
-                await action()
-            finally:
-                released.set()
-                await asyncio.gather(start, return_exceptions=True)
-            return start.result()
-
-    async def reject_overtaking_stop():
-        stop = await cli('worker-service', 'stop', '--confirm', code=1)
-        assert stop['outcome'] == 'unconfirmed' and stop['control_reason'] == 'worker_control_busy'
-        assert stop['daemon'] == 'not_running'
-
-    async def exercise():
-        async with await WorkflowEnvironment.start_local(
-            ip='127.0.0.1', ui=False, dev_server_existing_path=os.environ['ERGORA_TEST_TEMPORAL_BIN'],
-            dev_server_database_filename=str(runtime / 'campaign-temporal.sqlite'),
-        ) as env:
-            scheduler = {'tool': 'temporal', 'address': env.client.service_client.config.target_host,
-                         'namespace': env.client.namespace, 'task_queue': 'original-scheduler'}
-            projects.bind(state, 'demo', 'scheduler', scheduler, 1)
-            baseline = subprocess.check_output(['git', '-C', state.project('demo')['repo'], 'rev-parse', 'HEAD'],
-                                               text=True).strip()
-            plan = runtime / 'plan.json'
-            plan.write_text(json.dumps({'schema_version': 1, 'goal': 'Read the original Worker',
-                'acceptance': 'Observe a single original Run', 'evidence_format': 'Original History',
-                'baseline_commit': baseline, 'limits': {'expires_at': int(time.time()) + 120}}))
-            created = await cli('create', plan, '--revision', 2, '--plan-sha256', hashlib.sha256(plan.read_bytes()).hexdigest(),
-                                '--confirm')
-            projects.bind(state, 'demo', 'scheduler', {**scheduler, 'task_queue': 'different-current-queue'}, 2)
-            start_evidence = {path: path.read_bytes() for path in directory.glob('start-*.json')}
-            stopped = await cli('worker-service', 'status')
-            assert stopped['queue']['poller_count'] == 0 and stopped['queue']['managed_polling'] == 'unavailable'
-            try:
-                started = await cli('worker-service', 'start', code=(0, 1))
-                assert started['control_outcome'] == 'confirmed'
-                first = await until(ready)
-                assert first['queue']['scheduler'] == scheduler and first['queue']['task_queue'] == created['task_queue']
-                duplicate = await cli('worker-service', 'start')
-                assert duplicate['worker']['pid'] == first['worker']['pid']
-                assert 'managed service owns the original' in await cli('worker', code=2)
-                with file_lock(directory / '.start.lock', blocking=False):
-                    busy = await cli('worker-service', 'stop', '--confirm', code=1)
-                assert busy['outcome'] == 'unconfirmed' and busy['control_reason'] == 'campaign_control_busy'
-                assert busy['worker']['pid'] == first['worker']['pid']
-                daemon = (folder / 'supervisord.pid').read_bytes()
-                original_worker = processes.identity(first['worker']['pid'])
-                processes.notify_identity(original_worker, signal.SIGSTOP)
-                try:
-                    paused = await until(lambda view: view['queue']['managed_polling'] == 'suspended')
-                    assert paused['worker']['statename'] == 'RUNNING'
-                    assert paused['queue']['managed_poller_report'] == 'reported'
-                finally:
-                    processes.notify_identity(original_worker, signal.SIGCONT)
-                await until(ready)
-                processes.notify_identity(original_worker, signal.SIGKILL)
-                new = await until(lambda view: ready(view) and view['worker']['pid'] != first['worker']['pid'])
-                assert new['run_id'] == created['run_id'] and new['start_attempt_id'] == first['start_attempt_id']
-                assert (folder / 'supervisord.pid').read_bytes() == daemon
-                assert 'requires explicit --confirm' in await cli('worker-service', 'stop', code=2)
-                stopped = await cli('worker-service', 'stop', '--confirm')
-                assert stopped['daemon'] == 'not_running' and stopped['queue']['managed_polling'] == 'unavailable'
-                assert stopped['queue']['temporal_status'] == 'RUNNING' and not (directory / 'stop-attempt.json').exists()
-
-                original_current = workflow.current
-                preflight_runs = []
-
-                async def interrupt_preflight(client, files, opening, attempt, run_id):
-                    preflight_runs.append(run_id)
-                    if len(preflight_runs) == 1:
-                        assert not (folder / 's.sock').exists()
-                        raise RPCError('Temporary managed Worker preflight loss', RPCStatusCode.UNAVAILABLE, b'')
-                    return await original_current(client, files, opening, attempt, run_id)
-
-                with monkeypatch.context() as patch:
-                    patch.setattr(workflow, 'current', interrupt_preflight)
-                    assert (await race_start(reject_overtaking_stop))['control_outcome'] == 'confirmed'
-                assert len(preflight_runs) > 1 and set(preflight_runs) == {created['run_id']}
-                await until(ready)
-                logs = folder / 'supervisord.log'
-                before = None
-
-                async def close_original():
-                    nonlocal before
-                    decision = await cli('stop', '--confirm')
-                    assert decision['run_id'] == created['run_id'] and decision['stop']['receipt']['decision'] == 'accepted'
-                    await until(lambda view: view['queue']['temporal_status'] == 'COMPLETED'
-                                and view['worker']['statename'] == 'EXITED')
-                    before = logs.read_bytes()
-
-                with pytest.raises(ValueError, match='original Campaign Run has closed'):
-                    await race_start(close_original)
-                assert before is not None and logs.read_bytes() == before
-                drained = await until(lambda view: view['queue']['temporal_status'] == 'COMPLETED'
-                                      and view['worker']['statename'] == 'EXITED')
-                assert drained['queue']['managed_polling'] == 'closed'
-                assert 'original Campaign Run has closed' in await cli('worker-service', 'start', code=2)
-                history = await env.client.get_workflow_handle(created['workflow_id'], run_id=created['run_id']).fetch_history()
-                assert sum(event.HasField('workflow_execution_started_event_attributes') for event in history.events) == 1
-                assert sum(event.HasField('workflow_execution_update_accepted_event_attributes') for event in history.events) == 1
-                assert not any(event.HasField('activity_task_scheduled_event_attributes') for event in history.events)
-                assert all(path.read_bytes() == raw for path, raw in start_evidence.items())
-            finally:
-                final = await cli('worker-service', 'stop', '--confirm')
-                assert final['daemon'] == 'not_running'
-
-    asyncio.run(exercise())
-
-
-def test_cycle_configuration_reuses_training_owner_without_autostart(stack):
-    state, runtime, config = stack
-    source = configparser.ConfigParser(interpolation=None)
-    source.read(config / "supervisor.d/training-worker.ini")
-    source["program:training-worker"]["environment"] = 'CYCLE_OWNER_MARKER="inherited"'
-    with (config / "supervisor.d/training-worker.ini").open("w") as stream:
-        source.write(stream)
-    result = services.control(state, "demo", "start", ["temporal"], 1, timeout=5)
-    cycle = next(item for item in result["services"] if item["name"] == "training-cycle-worker")
-    assert cycle["statename"] == "STOPPED" and result["task_readiness"] == "not_checked"
-    managed = configparser.ConfigParser(interpolation=None)
-    managed.read(runtime / "ergora-services/supervisord.ini")
-    program = managed["program:training-cycle-worker"]
-    assert program["environment"] == source["program:training-worker"]["environment"]
-    assert program["stdout_logfile"] != managed["program:training-budget-worker"]["stdout_logfile"]
-    assert program["stderr_logfile"] != managed["program:training-worker"]["stderr_logfile"]
-
-
-def test_old_running_supervisor_requires_explicit_restart_for_cycle_service(stack, monkeypatch):
-    state, runtime, _ = stack
-    # Start a real daemon with the pre-cycle program set, then restore the new client.
-    with monkeypatch.context() as old:
-        old.setattr(services, "NAMES", tuple(name for name in services.NAMES if name != "training-cycle-worker"))
-        services.control(state, "demo", "start", ["temporal"], 1, timeout=5)
-    original = (runtime / "ergora-services/supervisord.ini").read_bytes()
-    monkeypatch.setattr(services.importlib.util, "find_spec", lambda _: object())
-    with pytest.raises(ValueError, match="explicitly stop services, shutdown"):
-        services.control(state, "demo", "start", ["training-cycle-worker"], 1, timeout=5)
-    assert (runtime / "ergora-services/supervisord.ini").read_bytes() == original
-    assert services.status(state, "demo")["daemon"] == "running"
-    services.control(state, "demo", "shutdown", [], 1, confirm=True, timeout=5)
-    restarted = services.control(state, "demo", "start", ["temporal"], 1, timeout=5)
-    assert any(item["name"] == "training-cycle-worker" for item in restarted["services"])
-
-
-def test_missing_sdk_rejects_cycle_start_but_keeps_offline_services_readable(stack, monkeypatch):
-    state, runtime, _ = stack
-    monkeypatch.setattr(services.importlib.util, "find_spec", lambda _: None)
-    with pytest.raises(ValueError, match=r"ergora\[temporal\]"):
-        services.control(state, "demo", "start", ["training-cycle-worker"], 1)
-    assert services.status(state, "demo")["daemon"] == "not_running"
-    assert not (runtime / "ergora-services/supervisord.ini").exists()
-    assert services.control(state, "demo", "start", ["temporal"], 1, timeout=5)["outcome"] == "confirmed"
 
 
 def test_logs_are_bounded_and_return_native_cursor_for_large_files(stack):

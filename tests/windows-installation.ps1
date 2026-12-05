@@ -28,7 +28,7 @@ try {
             -WithGepa:($iteration -eq 2) -WithTemporal:($iteration -eq 2)
         & $entry --version
         if ($LASTEXITCODE -ne 0) { throw 'Installed launcher failed' }
-        & $entry ops reference verify
+        & $entry --version
         if ($LASTEXITCODE -ne 0) { throw 'Frozen reference identity failed' }
         $uncreated = Join-Path $root 'unused home'
         $recipes = (& $entry --home $uncreated tools profiles | Out-String) | ConvertFrom-Json

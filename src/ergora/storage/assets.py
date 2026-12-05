@@ -13,22 +13,15 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ergora.identity import canonical_json_bytes as canonical_json_bytes
+from ergora.identity import canonical_sha256 as canonical_sha256
+
 INPUT_LIMIT = 1_048_576
 MAX_TREE_BYTES = 10_000_000
 
 
 class WindowsReparsePointError(ValueError):
     """The opened Windows handle names a reparse point."""
-
-
-def canonical_json_bytes(value: object) -> bytes:
-    """Encode structured JSON deterministically without NaN/Infinity."""
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')
-
-
-def canonical_sha256(value: object) -> str:
-    """Compute the canonical SHA-256 digest of a JSON-compatible value."""
-    return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
 
 
 def check_document_tree(value: Any, label: str) -> None:
@@ -132,6 +125,19 @@ def read_raw(path: Path | str, limit: int = INPUT_LIMIT) -> bytes:
     return raw
 
 
+def read_windows_contract(path: Path, limit: int = INPUT_LIMIT) -> bytes:
+    """Read the pinned regular file with concurrent writers excluded."""
+    path = check_input_path(path.absolute(), path.absolute().parent)
+    fd = open_windows_nofollow_fd(path, share_write=False)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Contract must be a regular file")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Contract exceeds size limit")
+    return raw
+
+
 def fsync_directory(directory: Path, *, nofollow_ancestors: bool = False) -> None:
     """Flush directory entry updates on POSIX filesystems that support O_DIRECTORY."""
     if not hasattr(os, 'O_DIRECTORY'):
@@ -167,6 +173,18 @@ def write_atomic_bytes(path: Path, data: bytes, *, mode: int = 0o600, exclusive:
         fsync_directory(path.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def write_immutable_record(path: Path, value: object) -> None:
+    """Create a JSON record once. A retry may observe the same canonical value."""
+    raw = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8')
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        write_atomic_bytes(path, raw, exclusive=True)
+    except FileExistsError:
+        if canonical_sha256(json.loads(read_raw(path, max(len(raw), 16 * INPUT_LIMIT)))) != canonical_sha256(value):
+            raise ValueError(f'Immutable file already exists with different content: {path}') from None
+        fsync_directory(path.parent)
 
 
 def write_atomic_text(path: Path, content: str, *, mode: int = 0o600, exclusive: bool = False) -> None:
@@ -236,9 +254,10 @@ def _supports_pinned_open() -> bool:
             and os.listdir in os.supports_fd and os.stat in os.supports_dir_fd)
 
 
-def _read_regular_with_stat(
+def read_regular_with_stat(
     path: Path, *, max_bytes: int | None = None, reject_symlink_ancestors: bool = False,
 ) -> tuple[bytes, os.stat_result]:
+    """Return the bytes and identity of the same opened regular file."""
     if reject_symlink_ancestors:
         if not path.name or '..' in path.parts or (path.anchor and not path.is_absolute()):
             raise ValueError('Expected a complete file path without traversal segments')
@@ -251,7 +270,7 @@ def read_regular_bytes(
     path: Path, *, max_bytes: int | None = None, reject_symlink_ancestors: bool = False,
 ) -> bytes:
     """Read a bounded regular file, with optional no-follow checks on every path component."""
-    return _read_regular_with_stat(
+    return read_regular_with_stat(
         path, max_bytes=max_bytes, reject_symlink_ancestors=reject_symlink_ancestors,
     )[0]
 
@@ -483,7 +502,7 @@ def fsync_tree(root: Path) -> None:
 
 def _read_strict_entry(path: Path, max_bytes: int | None, dir_fd: int | None) -> tuple[bytes, os.stat_result]:
     if dir_fd is None:
-        return _read_regular_with_stat(path, max_bytes=max_bytes, reject_symlink_ancestors=True)
+        return read_regular_with_stat(path, max_bytes=max_bytes, reject_symlink_ancestors=True)
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0)
     try:
         descriptor = os.open(path.name, flags, dir_fd=dir_fd)
@@ -570,3 +589,9 @@ def publish_directory(staged: Path, destination: Path) -> None:
     else:
         raise ValueError("Atomic directory publication is supported on Linux and Windows")
     fsync_directory(destination.parent)
+
+
+def cycle_analysis_path(control_home: Path, authorization_sha256: str, ordinal: int, phase: str = 'screen') -> Path:
+    """The single opportunity is independent of a caller's proposed packet/run ID."""
+    key = {'authorization_sha256': authorization_sha256, 'ordinal': ordinal, 'phase': phase}
+    return Path(control_home) / 'runs' / ('.cycle-analysis-' + canonical_sha256(key))

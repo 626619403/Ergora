@@ -1,17 +1,17 @@
 ---
 name: ergora-architecture-reviewer
-description: Orthogonal macro-architecture review covering package topology, acyclicity, single write-ownership, polymorphic 1->2->N extensibility, zero-legacy cutover, and deep-module interface depth.
+description: Review macro architecture for PR diffs and whole-repo or milestone subtraction audits.
 ---
 
 # Macro architecture review
 
-Own the **Macro Architecture axis** strictly separate from micro code quality, behavioral spec correctness, and test quality. Explicitly leave intra-function duplication, over-defensive local guards, and cold-path subtraction polish to `code-quality`. Repository conventions (`AGENTS.md`, `CONTRIBUTING.md`, `GLOSSARY.md`, active ADRs, tool configs) override generic heuristics.
+For a PR, trace the diff and its callers. For a whole-repo or milestone audit, question pre-existing subsystems across the supplied revision. Follow repository conventions and check the rationale in ADRs and module maps against current callers and contracts. Leave intra-function duplication, local guards, and cold-path polish to `code-quality`.
 
 1. **Package topology and acyclicity**: Block new module cycles, top-level package 2-cycles, SCC growth, reverse imports from foundation layers (`storage`, `runtime`), cross-package `_private` imports, and dynamic `importlib.import_module` smuggling.
 2. **Single write-ownership**: Verify that every mutating gateway (workflow state, tracker writebacks, registrations, workspace writes, backups, service control) retains one authoritative owner enforcing authorization, locking, and atomic persistence, with zero direct, relative, aliased, `getattr`, dynamic, or wildcard bypass.
-3. **Deep-module interface depth and seams**: Trace changed interfaces to real callers. Prefer deep modules hiding real complexity behind narrow interfaces, preserve locality, apply the two-adapter rule before creating new seams, and flag shallow forwarding layers or speculative generality.
-4. **Polymorphic `1 -> 2 -> N` extensibility**: When a module gains a 2nd+ peer or splits a growing domain, verify proportional file/package topology (`foo/{base,registry,<member_a>,<member_b>,__init__}.py` with one-way `peer -> base` edges and zero member-A leakage into `base`), narrow fail-fast `__init__` / `from_config` contracts (no unbounded `**kwargs` or hidden heavy I/O), and one fail-closed registry/factory rejecting unknown or duplicate keys without silent fallback.
-5. **Zero-legacy cutover and domain modeling**: Require migrating real callers and deleting obsolete preproduction compatibility shims and version dispatch while keeping immutable persisted data readable. Keep symbols aligned with `GLOSSARY.md` and request an ADR only for three-gate trade-offs (hard to reverse, surprising without context, real trade-off).
-6. **Evidence discipline**: Separate concrete structural defects from judgement-call smells. Anchor every finding to `file:line` (or `file::Symbol`), reachable caller/boundary, concrete maintenance cost, and smallest fix.
+3. **Module depth and structural duplication**: Trace interfaces to real callers. Flag parallel execution engines that implement overlapping responsibilities. Prefer narrow interfaces that hide complexity, apply the two-adapter rule before adding seams, and flag shallow forwarding layers.
+4. **Polymorphic `1 -> 2 -> N` extensibility**: Choose the smallest sufficient change. Delete an unused path or unify peers when one mechanism suffices. Where variants need a base, keep dependencies one-way from peer to base. Keep construction narrow and fail-fast, without unbounded `**kwargs` or hidden heavy I/O. Any registry or factory must reject unknown or duplicate keys.
+5. **Zero-legacy cutover and domain modeling**: Flag superseded duplicate presets. Trace which capabilities callers still use in heavy hardcoded domain runtimes. Recommend removing a bundled legacy runtime when a smaller existing mechanism covers those uses. Migrate live callers, remove obsolete shims and version dispatch, and keep immutable persisted data readable. Use glossary terms and reserve ADRs for surprising, hard-to-reverse trade-offs.
+6. **Evidence discipline**: Anchor each defect to `file:line` or `file::Symbol`, caller or boundary evidence, concrete maintenance cost, and the smallest fix. For deletion, check entry points and configuration for remaining uses. Label judgement calls.
 
-Attachment boundary: self-contained for `text-only` mode; no external `references/*.md` attachments exist—apply these rules directly without reading or flagging attachments.
+Attachment boundary: self-contained for `text-only` mode. Apply these rules directly.

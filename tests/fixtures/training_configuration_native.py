@@ -11,14 +11,14 @@ from types import ModuleType, SimpleNamespace
 
 
 def install():
-    from agent_platform import training_executor
-    from agent_platform.core import Blocked
+    from ergora.execution.registered import Blocked
+    from ergora.experiments import job_executor as training_executor
 
     class LocalRunner:
         def run(self, name, checkout, output, command, **options):
             output.mkdir(parents=True, exist_ok=True)
             environment = dict(os.environ)
-            if len(command) > 1 and command[1].endswith('/training/configuration.py'):
+            if len(command) > 1 and command[1].endswith('/experiments/configuration.py'):
                 for key in ('PYTHONPATH', 'AGENTFLOW_CONFIG_DIR', 'AGENTFLOW_STATE_DIR'):
                     environment.pop(key, None)
             sync_mode = environment.get('ERGORA_TEST_PRIMARY_SYNC') if name.endswith('-archive') else None

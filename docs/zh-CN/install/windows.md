@@ -2,28 +2,28 @@
 
 [English](../../install/windows.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-Ergora `0.2.0` 提供原生 Windows CLI 与本地图形控制台，与 Linux 共享同一套项目、角色、模板和评价代码。建议使用已更新的 Windows 11 x64、Python 3.11+ 和 Git for Windows；Windows 10 也可按以下步骤安装，实际兼容性取决于所选 Agent 与设备策略。GitHub Actions CI（`portability.yml`）在 Windows runner 上运行应用与 PowerShell 5.1 安装器检查，并与 Linux 上的 `quality-gates.yml` 及独立 `campaign-temporal.yml` 并行；CI 通过不代表已完成每种配置的模型或 GPU 质量验收。
+Ergora `0.2.0` 提供原生 Windows CLI 与本地图形控制台，与 Linux 共享同一套项目、角色、模板和评价代码。建议使用已更新的 Windows 11 x64、Python 3.11+ 和 Git for Windows；Windows 10 也可按以下步骤安装，实际兼容性取决于所选 Agent 与设备策略。GitHub Actions CI（`portability.yml`）在 Windows runner 上运行应用与 PowerShell 5.1 安装器检查，并与 Linux 上的 `quality-gates.yml` 及独立 `graph-temporal.yml` 并行；CI 通过不代表已完成每种配置的模型或 GPU 质量验收。
 
 ## 选择运行环境
 
 |能力|原生 Windows|WSL2 / Linux|
 |---|---|---|
 |CLI、Web 控制台、项目登记与分层工具选择|支持|支持|
-|复制三个模板、角色合同、工作单元 DAG 与输入编译|支持|支持|
+|工作流预设与共享 Skill|离线安装及检查|支持|
 |独立 Agent / 嵌套 Workflow 定义、完整资源修订、预览 / manifest / 组合图|支持静态编辑、校验与分享；可导出完整包|支持；运行时准入仍独立核验|
-|固定任务 MCP、带 Skill 附件的组合单叶与正式 v6 执行|使用 WSL2/Linux；原生环境创建 scope 会显式拒绝|任务 MCP 需在同一解释器安装可选 SDK；完整执行另需参考运行时与可信容器|
+|固定任务 MCP|使用 WSL2/Linux|需要可选 MCP SDK|
 |离线交接包核验|基础 CLI 支持，无需在线服务或 SDK|支持|
-|收集闭合原运行的证据索引、预算与交接包|在 WSL2/Linux 中使用 Ergora 入口|需要已登记完整参考运行时、Temporal 与原始材料|
+|原图历史|离线回执|在线读取需要原 Temporal 服务|
 |独立 Codex / Claude Code 角色调用|原生 `.exe`，由各工具负责认证|Linux CLI|
 |自定义 Agent、评价器与 GEPA 提案器|原生程序或显式解释器；使用 argv 与 UTF-8 stdin|Linux 程序|
 |SQLite 记忆、Skill 版本、评价、采用与回退|支持|支持|
 |ReMe HTTP、GEPA、有界来源观察、Temporal SDK / Worker|可选集成；远端服务另行配置|可选集成|
 |mini-swe-agent Bash 驱动、ForgeKernel 原生 campaign|使用 WSL2|支持 Linux 驱动；设备与模型另行准备|
-|正式六阶段执行桥接、Supervisor、MLflow / Symphony / A2A 参考部署|使用 WSL2 内的 Linux 环境|完整参考执行器另需显式启用的可信 Linux 容器|
+|Supervisor 管理的服务与登记固定检查|使用 WSL2/Linux|固定检查需要受信任的 Linux 容器|
 
-原生安装不会部署完整参考服务。查看或设计模板以及运行单个角色均不产生正式任务验收。请直接从本仓库安装 Windows 控制平面，并在 WSL2 中运行仅限 Linux 的正式执行路径。
+从本仓库安装原生控制平面。Linux 专用操作请在 WSL2 中执行。
 
-“Agent 与组合库”中的结构继承、串并行依赖、具名端口与逐叶默认后端均属于跨平台静态数据，导入或冻结不会启动 Agent。普通 `agent run` 的原生后端调用不同于组合单叶的 `task-mcp` 模式：后者在 Linux 上通过不跟随符号链接的文件描述符读取固定 scope，在 Windows 上安装 MCP SDK 或完成模型认证不能解除该平台限制。完整祖先 Skill 读取与页面 v6 创建步骤见[内置开发模板旅程](../development/templates.md)，其中 Linux 步骤请在 WSL2 内执行。Windows CI 仅覆盖显式选中的安装与应用检查，不代表 WSL2、双后端或 GPU 执行结果。
+两种平台都可查看定义、清单和授权。任务 MCP 的文件描述符检查要求 Linux/WSL2。[快速上手](../getting-started.md)
 
 ## 安装控制平面
 
@@ -99,7 +99,7 @@ Ergora 优先匹配 `.exe`，并显式拒绝 Agent、评价器与提案器的 `.
 ```powershell
 git init "$HOME\source\my-project"
 ergora project add my-project --repo "$HOME\source\my-project"
-ergora workflow templates copy repository-governance "$HOME\source\my-project\workflow-governance"
+ergora workflow install-preset engineering-review-orthogonal
 ergora tools check my-project
 ergora ui web
 ```
@@ -129,15 +129,15 @@ Windows 上命令与资料抓取使用 Job Object 管理生命周期：超时、
 ergora run handoff verify .\task-handoff.zip --sha256 EXPECTED_PACKET_SHA256
 ```
 
-基础安装即可离线核包，无需启动控制台、Temporal 或模型，也不解压或执行材料。`verified` 仅证明包字节符合声明的合同/回执/材料关系，不认证来源也不推断执行成功，原取消结果保持不变；包自带摘要不证明来源，候选代码与原历史须另行核查。格式、限额与 Linux 侧收集见[收集与离线核对交接包](../development/evidence-and-export.md#收集与离线核对交接包)。
+基础安装即可离线核包，无需启动控制台、Temporal 或模型，也不解压或执行材料。`verified` 仅证明包字节符合声明的合同/回执/材料关系，不认证来源也不推断执行成功，原取消结果保持不变；包自带摘要不证明来源，候选代码与原历史须另行核查。格式、限额与 Linux 侧收集见[收集与离线核对交接包](../development/evidence-and-export.md)。
 
 ## 在 WSL2 中运行完整工作流
 
 通过 `ergora ops services status/start/stop/logs/shutdown` 进行的本地 Supervisor 管理仅运行于 Linux/WSL2；原生 Windows 会显式返回 WSL2 指引。安装控制平面或 Temporal SDK 不会自动启动这些服务，见[显式服务管理](../operations/services.md)。
 
-需要完整参考执行器或 Linux 工具时，按 [Microsoft WSL 安装指南](https://learn.microsoft.com/en-us/windows/wsl/install)在 Windows 宿主机启用 WSL2（通常需管理员启用系统组件并重启；无权限时请管理员预置 WSL2 或使用现有 Linux 主机）。
+所选操作需要 Linux 时，请按 [Windows 安装说明](https://learn.microsoft.com/en-us/windows/wsl/install)启用 WSL2。
 
-在 WSL2 的 Linux 主目录中重新克隆仓库，并按[Linux 干净环境安装](linux.md#在干净环境中安装)完成安装。完整参考发行仍要求其受支持的可信 Linux 容器；仅进入 WSL2 既不满足容器准入，也不会自动启用执行。部署、Docker 与执行准入步骤见两本随包参考手册。
+在 WSL2 的检出目录中按照 [Linux 安装指南](linux.md)操作，并将项目绑定到该环境可见的路径。
 
 请在 Windows 与 WSL2 中分别安装解释器、Agent 与依赖，并分别登记各平台的业务仓库路径。切勿互拷虚拟环境，或在活跃写入期间共享同一 SQLite 状态目录。跨系统迁移前先停止写入并保留备份，再重新核对绝对路径与工具绑定。Skill 的可执行位与换行可能改变摘要，须在新系统重新导入与评价，不可直接复用旧机证据。GPU 训练仍取决于宿主机驱动、WSL GPU 支持与所选工具要求。
 

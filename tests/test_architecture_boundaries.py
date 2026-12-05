@@ -66,47 +66,47 @@ def test_control_plane_import_graph_is_acyclic(local_dependencies):
     ("ergora.configuration.catalog", {"ergora._paths"}),
     ("ergora.configuration.validation", {"ergora._paths"}),
     ("ergora.storage.state", set()), ("ergora.storage.git", set()),
-    ("ergora.storage.assets", set()),
+    ("ergora.runtime.github_actions_notice", set()),
+    ("ergora.storage.assets", {"ergora.identity"}),
     ("ergora.improvement.case_markdown", {"ergora.storage.assets"}),
-    ("ergora.training.materials", {"ergora.storage.assets"}),
+    ("ergora.experiments.materials", {"ergora.experiments.contracts", "ergora.experiments.cprofile", "ergora.storage.assets"}),
+    ("ergora.experiments.contracts", {"ergora.storage.assets"}),
+    ("ergora.experiments.cprofile", {"ergora.experiments.contracts", "ergora.storage.assets"}),
     ("ergora.definitions.graph_contracts", set()),
-    ("ergora.development.route_errors", {"ergora.definitions.graph_contracts"}),
-    ("ergora.development.dags", {"ergora.definitions.graph_contracts", "ergora.development.route_errors"}), ("ergora.issues.identity", {"ergora.storage.urls"}),
+    ("ergora.development.dags", {"ergora.definitions.graph_contracts"}), ("ergora.issues.identity", {"ergora.storage.urls"}),
     ("ergora.runtime.action_observations", set()),
     ("ergora.runtime.budget_clock", set()),
-    ("ergora.development.budget", {
-        "ergora.runtime", "ergora.runtime.budget_clock", "ergora.development.dags",
-    }),
-    ("ergora.development.six_stage", {"ergora.development.route_errors"}),
-    ("ergora.development.envelopes", {
-        "ergora.configuration.catalog", "ergora.development.dags", "ergora.issues.identity",
-        "ergora.development.budget", "ergora.development.six_stage", "ergora.development.route_errors",
-        "ergora.development", "ergora.development.verification", "ergora.storage.assets",
-        "ergora.improvement.case_markdown",
-    }),
-    ("ergora.development.handoff", {
+    ("ergora.evidence.handoff", {
         "ergora._paths", "ergora.configuration", "ergora.configuration.validation",
-        "ergora.development.envelopes", "ergora.issues.identity",
+        "ergora.storage.candidate_exports", "ergora.issues.identity",
     }),
     ("ergora.runtime.windows_job", set()),
     ("ergora.runtime.processes", {"ergora.runtime.windows_job"}),
     ("ergora.configuration.verification", {"ergora.storage.assets"}),
-    ("ergora.development.verification", {
+    ("ergora.execution.verification", {
         "ergora.configuration.verification", "ergora.storage.assets", "ergora.storage.git",
     }),
 ])
 def test_foundations_do_not_depend_on_application_modules(local_dependencies, module_imports, module, allowed):
     assert local_dependencies[module] <= allowed, (module, local_dependencies[module] - allowed)
     if module in {
+        "ergora.runtime.github_actions_notice", "ergora.experiments.contracts", "ergora.experiments.cprofile",
         "ergora._paths", "ergora.configuration.catalog", "ergora.definitions.graph_contracts", "ergora.development.dags",
-        "ergora.development.envelopes", "ergora.development.route_errors", "ergora.issues.identity",
+        "ergora.issues.identity",
         "ergora.runtime.action_observations", "ergora.runtime.budget_clock",
-        "ergora.development.budget", "ergora.development.six_stage", "ergora.storage.git",
-        "ergora.development.verification", "ergora.improvement.case_markdown", "ergora.training.materials", "ergora.storage.assets",
+        "ergora.storage.git",
+        "ergora.execution.verification", "ergora.improvement.case_markdown", "ergora.experiments.materials", "ergora.storage.assets",
     }:
         external_roots = {name.split(".")[0] for name in module_imports[module]
                           if name.split(".")[0] != "ergora"}
         assert external_roots <= sys.stdlib_module_names
+
+
+def test_job_runner_foundation_imports_only_stdlib_and_runtime(module_imports):
+    for module, imports in module_imports.items():
+        if module.startswith("ergora.runtime.jobs."):
+            assert all(name.split(".")[0] in sys.stdlib_module_names
+                       or name == "ergora.runtime" or name.startswith("ergora.runtime.") for name in imports), module
 
 
 def test_configuration_verification_uses_only_stdlib(module_imports):
@@ -129,82 +129,25 @@ def test_application_modules_do_not_import_entry_points(local_dependencies):
 
 def test_reference_internals_are_imported_only_at_the_boundary(module_imports):
     internal_roots = ("agent_platform", "dev_platform", "perf_temporal", "ergora.data.reference")
-    native_owners = {
-        "ergora.development.native", "ergora.development.inputs", "ergora.training.native",
-        "ergora.training.execution_protocol",
-    }
-    native_packages = ("ergora.native", "ergora.development.runtime", "ergora.training.runtime")
     for module, names in module_imports.items():
-        if module not in native_owners and not any(
-            module == owner or module.startswith(owner + ".") for owner in native_packages
-        ):
-            internals = {name for name in names
-                         if any(name == root or name.startswith(root + ".") for root in internal_roots)}
-            assert not internals, (module, internals)
+        internals = {name for name in names if any(name == root or name.startswith(root + ".") for root in internal_roots)}
+        assert not internals, (module, internals)
+
 
 
 _AUTHORITATIVE_WRITE_GATES: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = (
     (
-        "ergora.campaigns.workflow",
-        frozenset({
-            "start",
-            "send_stop",
-            "send_check",
-            "send_rollover",
-            "send_screen_owner_notice",
-            "send_acceptance",
-            "send_claim",
-        }),
-        frozenset({"ergora.campaigns.workflow", "ergora.campaigns.application"}),
-    ),
-    (
-        "ergora.agents.runs",
-        frozenset({"run_workspace"}),
-        frozenset({"ergora.agents.runs", "ergora.agents.stage_driver"}),
-    ),
-    (
-        "ergora.native.registration",
+        "ergora.configuration.registration_files",
         frozenset({"registration_io"}),
-        frozenset({"ergora.native.registration", "ergora.configuration.registrations"}),
+        frozenset({"ergora.configuration.registrations"}),
     ),
     (
-        "ergora.development.native",
-        frozenset({
-            "task_approval",
-            "task_cancellation",
-            "task_design_source",
-            "task_export",
-            "task_fixed_candidate_check",
-            "task_work_priority",
-        }),
-        frozenset({"ergora.development.native", "ergora.development.application"}),
+        "ergora.agents.check_operations",
+        frozenset({"authorize_candidate_check", "stop_candidate_check"}),
+        frozenset({"ergora.interfaces.cli"}),
     ),
     (
-        "ergora.development.native",
-        frozenset({"task_submission"}),
-        frozenset({"ergora.development.native", "ergora.development.application", "ergora.operations.backups"}),
-    ),
-    (
-        "ergora.development.native",
-        frozenset({"task_reconciliation"}),
-        frozenset({"ergora.development.native", "ergora.development.application", "ergora.development.runtime.creation"}),
-    ),
-    (
-        "ergora.development.runtime.creation_process",
-        frozenset({"task_preparation"}),
-        frozenset({"ergora.development.runtime.creation_process", "ergora.development.application"}),
-    ),
-    (
-        "ergora.development.runtime.creation_process",
-        frozenset({"task_creation"}),
-        frozenset({
-            "ergora.development.runtime.creation_process",
-            "ergora.development.application",
-            "ergora.development.runtime.executor",
-        }),
-    ),
-    (
-        "ergora.training.native",
+        "ergora.experiments.registered_process",
         frozenset({
             "training_setup",
             "training_preparation",
@@ -213,17 +156,17 @@ _AUTHORITATIVE_WRITE_GATES: tuple[tuple[str, frozenset[str], frozenset[str]], ..
             "training_release",
             "training_cancellation",
         }),
-        frozenset({"ergora.training.native", "ergora.training.application"}),
+        frozenset({"ergora.experiments.registered_process", "ergora.experiments.service"}),
     ),
     (
-        "ergora.training.execution_protocol",
+        "ergora.experiments.execution_records",
         frozenset({"admit_cycle_capacity"}),
-        frozenset({"ergora.training.execution_protocol", "ergora.training.cycles"}),
+        frozenset({"ergora.experiments.execution_records", "ergora.experiments.consent"}),
     ),
     (
-        "ergora.training.execution_protocol",
+        "ergora.experiments.execution_records",
         frozenset({"record_stopped"}),
-        frozenset({"ergora.training.execution_protocol", "ergora.training.runtime.budget"}),
+        frozenset({"ergora.experiments.execution_records", "ergora.experiments.budget"}),
     ),
     (
         "ergora.issues.backends",
@@ -362,45 +305,45 @@ def test_authoritative_write_entrypoints_allow_only_authorized_callers(module_pa
     [
         # Positive controls: adapter calling authorized application entrypoints or read-only workflow helpers.
         (
-            "ergora.campaigns.task_acceptance",
-            "from ergora.campaigns.application import record_acceptance, claim_successor\n"
-            "record_acceptance()\nclaim_successor()\n",
+            "ergora.experiments.service",
+            "from ergora.experiments.service import initialize_baseline, register_runner\n"
+            "initialize_baseline()\nregister_runner()\n",
             False,
         ),
         (
-            "ergora.interfaces.campaign_http",
-            "from ergora.campaigns import workflow\nworkflow.read_acceptance_history()\n",
+            "ergora.interfaces.experiment_http",
+            "from ergora.experiments import registered_process\nregistered_process.training_files()\n",
             False,
         ),
         # Negative controls: direct, relative, aliased, dynamic, getattr, and wildcard bypasses.
         (
-            "ergora.campaigns.task_acceptance",
-            "from ergora.campaigns.workflow import send_acceptance\nsend_acceptance()\n",
+            "ergora.experiments.service",
+            "from ergora.experiments.registered_process import training_setup\ntraining_setup()\n",
             True,
         ),
         (
-            "ergora.interfaces.campaign_http",
-            "from ..campaigns.workflow import send_claim as sneaky\nsneaky()\n",
+            "ergora.interfaces.experiment_http",
+            "from ..experiments.registered_process import training_release as sneaky\nsneaky()\n",
             True,
         ),
         (
             "ergora.interfaces.cli",
-            "import ergora.campaigns.workflow as wf\nwf.send_acceptance()\n",
+            "import ergora.experiments.registered_process as wf\nwf.training_setup()\n",
             True,
         ),
         (
-            "ergora.campaigns.task_acceptance",
-            "from . import workflow as local_wf\ngetattr(local_wf, 'send_claim')()\n",
+            "ergora.experiments.service",
+            "from . import registered_process as local_wf\ngetattr(local_wf, 'training_release')()\n",
             True,
         ),
         (
-            "ergora.campaigns.task_acceptance",
-            "import importlib\nwf = importlib.import_module('ergora.campaigns.workflow')\nwf.send_acceptance()\n",
+            "ergora.graph.task_acceptance",
+            "import importlib\nwf = importlib.import_module('ergora.experiments.registered_process')\nwf.training_setup()\n",
             True,
         ),
         (
-            "ergora.campaigns.task_acceptance",
-            "from .workflow import *\n",
+            "ergora.experiments.service",
+            "from .registered_process import *\n",
             True,
         ),
     ],
@@ -414,8 +357,8 @@ def test_authoritative_write_gate_blocks_direct_relative_alias_getattr_and_wildc
     hits = _find_guarded_symbol_uses(
         ast.parse(source, filename=f"{module}.py"),
         package=package,
-        target_module="ergora.campaigns.workflow",
-        guarded_symbols=frozenset({"send_acceptance", "send_claim"}),
+        target_module="ergora.experiments.registered_process",
+        guarded_symbols=frozenset({"training_setup", "training_release"}),
     )
     assert bool(hits) is expected_blocked, (module, hits)
 

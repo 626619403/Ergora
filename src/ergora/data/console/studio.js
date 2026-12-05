@@ -1,5 +1,5 @@
 // Ergora Obsidian Studio shell: Activity Rail, Cmd/Ctrl+K Palette, Slide-over Drawer,
-// Character Micro-Animation Widget, and Campaign Goal Mode HUD.
+// Character Micro-Animation Widget, and graph goal display.
 // All dynamic text enters the DOM exclusively through Text nodes (never innerHTML).
 import { api } from "./api.js";
 import { $, node, button, pre, badge, row, field, notify } from "./ui.js";
@@ -7,7 +7,7 @@ import { app } from "./state.js";
 
 const ZONE_TABS = {
   workspace: ["overview", "tools", "memory", "research"],
-  delivery: ["tasks", "issues", "workflow", "autopilot"],
+  delivery: ["issues", "autopilot"],
   training: ["training", "skills", "retrospectives"],
   definitions: ["definitions"],
 };
@@ -17,9 +17,7 @@ const TAB_LABELS = {
   tools: ["⌘", "工具绑定", "workspace"],
   memory: ["▤", "长期记忆", "workspace"],
   research: ["◎", "资料观察", "workspace"],
-  tasks: ["▷", "正式任务", "delivery"],
   issues: ["▧", "工单来源", "delivery"],
-  workflow: ["⌁", "工作流设计", "delivery"],
   autopilot: ["✦", "Autopilot 自动驾驶", "delivery"],
   training: ["△", "训练实验", "training"],
   skills: ["◇", "Skill 演进", "training"],
@@ -348,9 +346,9 @@ function updateGoalHudPill() {
   const snapshot = goalSnapshot;
   const observed = snapshot && goalScopeIsCurrent(snapshot.project, snapshot.controlHome)
     ? snapshot.response : null;
-  pill.classList.toggle("active", observed?.goal.status === "completed");
-  label.textContent = observed ? `Goal Mode · ${observed.goal.status}` : "Goal Mode · 只读";
-  pill.title = observed ? `Campaign ${observed.campaign}` : "按 Campaign ID 读取目标";
+  pill.classList.toggle("active", observed?.status === "completed");
+  label.textContent = observed ? `Goal Mode · ${observed.status}` : "Goal Mode · 只读";
+  pill.title = observed ? `Run ${observed.run_id}` : "按运行标识读取目标";
 }
 
 export function invalidateGoalStatus() {
@@ -360,23 +358,13 @@ export function invalidateGoalStatus() {
 }
 
 function goalReadback(response) {
-  const { goal } = response;
   const fields = [
-    ["目标状态", goal.status],
-    ["原运行", response.remote_status],
-    ["工作流状态", response.workflow_state_status],
-    ["验收历史", response.acceptance_history_status],
-    ["Run ID", response.run_id],
-    ["目标任务", goal.parent_task_id],
-    ["固定检查", goal.task_id],
-    ["冻结项目修订", response.project_revision],
-    ["计划 SHA-256", response.plan_sha256],
-    ["回执 SHA-256", goal.receipt_sha256],
-    ["状态来源", goal.state_source],
-    ["启动阻塞", goal.launch_block_reason],
+    ["运行状态", response.status], ["Run ID", response.run_id], ["轮次", response.round],
+    ["冻结项目修订", response.project_revision], ["清单摘要", response.manifest_digest],
+    ["停止原因", response.stop_reason], ["待决节点", response.pending_decision?.node],
   ];
   return [
-    node("h3", {}, goal.objective),
+    node("h3", {}, response.initial_context?.goal || response.workflow?.id),
     node("dl", { className: "task-facts" }, fields.filter(([, value]) => value)
       .flatMap(([label, value]) => [node("dt", {}, label), node("dd", {}, value)])),
   ];
@@ -390,7 +378,7 @@ function openGoalDrawer() {
   const result = node("div", { className: "goal-card", "aria-live": "polite" },
     previous ? goalReadback(previous.response) : null);
   result.hidden = !previous;
-  const campaign = field("原 Campaign ID", "campaign", previous?.response.campaign || "", "text", {
+  const runField = field("运行标识", "run", previous?.response.run_id || "", "text", {
     required: true, pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}", maxlength: 64, autocomplete: "off",
   });
   let selection = 0;
@@ -406,17 +394,17 @@ function openGoalDrawer() {
   const read = async (event) => {
     event.preventDefault();
     if (!active()) return;
-    const campaignId = new FormData(event.currentTarget).get("campaign");
+    const runId = new FormData(event.currentTarget).get("run");
     clear();
     const request = selection;
     result.hidden = false;
-    result.textContent = "正在读取原 Campaign…";
-    const base = `/api/projects/${encodeURIComponent(project)}/campaigns/${encodeURIComponent(campaignId)}`;
+    result.textContent = "正在读取原运行…";
+    const url = `/api/autopilot/runs/${encodeURIComponent(runId)}`;
     try {
-      const response = await api(`${base}/goal?online=true`);
+      const response = await api(url);
       if (!active() || request !== selection) return;
-      if (response?.project !== project || response.campaign !== campaignId || !response.goal?.status)
-        throw new Error("返回的目标与所选 Campaign 不匹配");
+      if (response?.project !== project || response.run_id !== runId || !response.status)
+        throw new Error("返回的目标与所选运行 不匹配");
       result.replaceChildren(...goalReadback(response));
       goalSnapshot = { project, controlHome, response };
       updateGoalHudPill();
@@ -429,10 +417,10 @@ function openGoalDrawer() {
     title: "监管者 Goal Mode",
     subtitle: project || "未选择项目",
     content: project && controlHome ? [
-      node("form", { onsubmit: read, oninput: clear }, campaign,
+      node("form", { onsubmit: read, oninput: clear }, runField,
         row(node("button", { className: "primary", type: "submit" }, `读取 ${project} 的目标`))),
       result,
-    ] : node("p", {}, "选择项目后可读取 Campaign 目标。"),
+    ] : node("p", {}, "选择项目后可读取 运行目标。"),
     kind: "goal",
   });
 }

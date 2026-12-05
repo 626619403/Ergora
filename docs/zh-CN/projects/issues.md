@@ -73,44 +73,11 @@ HTTP 与 CLI 共用同一用例，POST 保留本地 Origin 与 `X-Ergora-Request
 
 点击“重新读取并保存快照”会重新访问平台并按页面当前项目修订保存；平台内容可能已变化，请核对返回的完整快照。保存不创建或启动任务，也不发送评论、标签或 PR/MR。若项目修订变化，先点击顶部“刷新”再操作。保存结果未确认时先“重新读取列表”核查，不要把响应失败当作未保存。
 
-历史记录每页最多 20 条，“上一页/下一页”沿原游标翻页，“查看快照”离线读取完整快照。列表按内容摘要排序，新内容可能出现在前面页，必要时请重读首页。历史快照保留当时来源，即使项目切换来源或改为 `manual` 仍可阅读，但不再代表平台当前内容或当前工具绑定；`manual` 禁用外部工单读取。正文不执行 HTML/Markdown，工单文本也不能扩大 Agent 权限。在已保存快照上点击“以此快照准备正式任务”会打开正式任务表单并临时带入该摘要；刷新后需从快照重新进入或手动粘贴 SHA。来源页本身仅负责读取，候选动作请使用 CLI 或任务页导出入口。
+快照读取器按 SHA-256 显示已保存的原始记录，新观测可能有不同摘要。
 
-## 从工单快照创建来源任务
+## 使用已保存的快照
 
-页面入口：在“工单来源”查看已保存快照，点击“以此快照准备正式任务”→“从所选快照预览与创建”；也可在“正式任务”→“预览与创建”中手动填入可选来源 SHA。点击“读取来源快照”即可离线校验完整正文与来源并固定工单号；修改摘要须重新读取，“清除来源选择”恢复无来源入口。读取失败不会自动退回无来源任务。
-
-选择已登记开发模板并编辑完整输入，在“本任务 Agent 来源”选择“完整 manifest · 组合执行与审查”，按[在正式任务页面选择组合](../definitions/workflows/compose.md#在正式任务页面选择组合)核验包、分配工作单元、选择逐叶后端与执行信任。预览展示来源 SHA 与完整冻结文件，审阅后显式创建。服务端会重核当前绑定、登记来源与项目修订；历史快照可读不代表当前允许创建。预览与创建不连接工单平台、不启动 Agent 也不回写工单，须另行提交运行。若创建结果未知，沿原 ID 读取与恢复，切勿重新捕获或换 ID 重发。
-
-用完整的组合任务定义（`schema_version: 1`）冻结工单正文。包含 `budget`、`composition.preparation` 与 `composition.native`。选择治理或大型变更模板。指定明确的 `work-units` 执行与审查组合。先按[专长写者与原工作单元](../definitions/workflows/contracts.md#专长写者与原工作单元)准备包含实际 manifest、摘要、工作分配与逐实例后端的 `task-definition.json`，再捕获快照并将下列命令中的项目、编号与修订替换为当前值：
-
-```bash
-ergora project issue capture my-project 7 --revision 2 > issue-capture.json
-python - <<'PY'
-import json
-from pathlib import Path
-definition = json.loads(Path('task-definition.json').read_text(encoding='utf-8'))
-saved = json.loads(Path('issue-capture.json').read_text(encoding='utf-8'))['snapshot']
-definition.update(schema_version=1, task_id='issue-7-r1',
-    issue_id=saved['payload']['observation']['source']['issue_id'],
-    source={'snapshot_sha256': saved['sha256']})
-Path('issue-task.json').write_text(json.dumps(definition, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-PY
-ergora run development preview my-project --definition issue-task.json --revision 2
-ergora run development prepare my-project --definition issue-task.json --revision 2
-ergora run development preparation my-project issue-7-r1
-ergora run development preview my-project --definition issue-task.json --revision 2
-ergora run development create my-project --definition issue-task.json --revision 2 --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
-ergora run development creation my-project issue-7-r1
-ergora run development show my-project issue-7-r1
-```
-
-快照与当前执行配置必须同属一个项目、provider、完整 API 地址与命名空间，且 number/iid 一致。只要来源未变，捕获后更换 Agent 或 token 变量引用不会强制重读工单，捕获修订与本次创建修订分开保存。读取快照与预览不要求 tracker 在线或提供 token，但仍要求已登记项目与所选完整组合。变更 API 主机/路径或项目后须重新捕获，不得从网页 URL 或无主机的旧登记推断来源身份。
-
-先审阅静态预览，再授权准备。准备完成后重新预览，从原回执取得两个摘要。组合正式准入信封（`schema_version: 1`，`kind: "composition-task-admission"`）保存完整来源。工作与审查阶段使用该来源和原组合的祖先 Skill 与权限。发布后任务不再依赖控制库中的该快照、当前绑定或外部正文；`resume-create` 按原意图 SHA 恢复而不重选来源。若工单更新需开启新工作，使用新任务 ID 重新预览，旧任务、批准与上下文关联保持不变。
-
-来源任务按冻结选择准入：仅检查实际盘点/规划角色、工作/审查叶程序与配置、所选 MCP 模式，以及当前容器中的 Git、timeout、Python 与已确认执行条件；A2A、MLflow、LangGraph 与未选默认实现/审查角色不作为此入口必需依赖。先显式启动 `temporal worker executor`，再按[提交正式任务与恢复未知结果](../development/run-and-recover.md#提交正式任务与恢复未知结果)启动。可信检查、策略、Temporal 连通性与共享工单占用沿用原流程。程序可用不证明认证、配额或 Worker 就绪；实际失败保留具体依赖与原提交状态。`unknown` 恢复仅查询原 ID，不重发，也不因当前工具变动重跑准入。
-
-安装本版并重启 Worker 与 Executor 后，再接收组合任务。以原调用材料和回执核对 Agent 实际读取的内容。请遵循[材料与传输上限](../architecture/contracts/formats.md)。静态材料超限时，预览拒绝。动态产物超限时，原阶段拒绝。校验后的组合正式准入交接包保留完整的 `contract.original_input`，并检查来源与原准入 SHA。交接包 manifest 上限为 4 MiB。用匹配的安装读取原有交接包。
+按 SHA-256 读取不可变快照，准备工作流时选择该快照的确切内容作为上下文。保留来源仓库、工单编号与观测时间。[准备叶节点](../definitions/workflows/leaf-calls.md)
 
 ## 项目工单来源
 
@@ -120,4 +87,4 @@ ergora run development show my-project issue-7-r1
 
 当前能力涵盖常规工单读取/不可变快照/离线列表与任务上下文关联、正式来源任务、原候选的中性评论与显式 GitHub 单标签回写、只读本地/远端引用检查，以及与同仓库已有 PR/MR 的本地不可变关联。格式分别由 [issue-observation](../../../src/ergora/data/schemas/issue-observation.json)、原任务合同、回写所有者与 [candidate-review-context](../../../src/ergora/data/schemas/candidate-review-context.json) 维护，不共享远端成功标记。关联既不确认原 attempt 也不构成批准；`unknown` 不触发重发，当前观察与 ETag 不能充当写 CAS。暂不支持自动工单拉取、远端工单搜索/列表或自动创建/合并 PR/MR。既有 Symphony 保持原配置与行为；页面操作见[在页面读取与保存工单](#在页面读取与保存工单)。
 
-继续阅读：[创建正式开发任务](../development/tasks.md) · [观察与回写精确候选](candidate-actions.md)。
+继续阅读：[工作流组合](../definitions/workflows/compose.md) · [观察与回写精确候选](candidate-actions.md)。

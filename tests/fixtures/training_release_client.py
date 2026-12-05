@@ -8,14 +8,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import training_submission_client as base
-from agent_platform import training as owner
-from dev_platform.contracts import canonical_sha
-from perf_temporal.models import Binding, ReleaseRequest, Status
 from temporalio.api.common.v1 import Payloads
 from temporalio.api.history.v1 import HistoryEvent, WorkflowExecutionSignaledEventAttributes
 from temporalio.api.workflowservice.v1 import QueryWorkflowResponse, SignalWorkflowExecutionResponse
 
-from ergora.training.runtime.release import main
+from ergora.experiments import runner as owner
+from ergora.experiments.release import main
+from ergora.experiments.temporal.models import Binding, ReleaseRequest, Status
+from ergora.storage.assets import canonical_sha256 as canonical_sha
 
 
 async def spec():

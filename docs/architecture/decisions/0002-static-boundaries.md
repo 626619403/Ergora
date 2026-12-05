@@ -2,7 +2,7 @@
 
 English · [简体中文](../../zh-CN/architecture/decisions/0002-static-boundaries.md) · [Documentation](../../README.md)
 
-Date: 2026-11-02 (Superseded by [ADR 0008](0008-subpackage-topology-and-write-ownership-gates.md) for the current 13-subpackage topology, package-cycle ratchet, Ruff/Pyright gates, and AST write-ownership gates). This ADR preserves the original static boundary decision; see the [architecture](../module-map.md#modules-and-dependencies) and [component protocols](../component-change-protocols.md) for current owners and checks.
+Date: 2026-11-02 (Superseded by [ADR 0008](0008-subpackage-topology-and-write-ownership-gates.md) for the package topology at the time of that decision, package-cycle ratchet, Ruff/Pyright gates, and AST write-ownership gates). This ADR preserves the original static boundary decision; see the [architecture](../module-map.md) and [component protocols](../component-change-protocols.md) for current owners and checks.
 
 ## Problem and choice
 
@@ -35,4 +35,4 @@ The test locates the package under test through `ergora.__file__`; CI first inst
 
 Static checks do not parse Python in strings, `importlib` dynamic module names, JS, subprocess commands, implicit attribute access, or runtime configuration, and do not prove permissions/cancellation/recovery/model effectiveness. The dedicated compilation/dynamic execution bridge in `reference`, SDK drivers, frontend ES modules, package resource identities, and platform lifecycles are validated by existing tests and real probes respectively. Acceptance testing injects reverse imports and cycles into isolated installed copies and records actual rejection results; do not add a self-mirroring test framework to the product or CI.
 
-This boundary gate changes no runtime code, defaults, evidence digests, or SQLite schema, and introduces no data migration or new synchronous dual writer. The existing two project configuration entry points remain explicit; one-way effective configuration and formal task pages are tracked separately as follow-on feature milestones. Reverting this change reverts only its documentation/test commit; it cannot downgrade data already migrated by storage schema upgrades.
+This boundary gate changes no runtime code, defaults, evidence digests, or SQLite schema, and introduces no data migration or new synchronous dual writer. The existing two project configuration entry points remain explicit; one-way effective configuration and Development Task pages are tracked separately as follow-on feature milestones. Reverting this change reverts only its documentation/test commit; it cannot downgrade data already migrated by storage schema upgrades.

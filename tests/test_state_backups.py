@@ -13,10 +13,10 @@ import pytest
 from fixtures.registrations_support import design_policy
 
 import ergora.configuration.projects as projects
+import ergora.configuration.registration_files as native_registration
 import ergora.configuration.registrations as registrations
 import ergora.definitions.skills as skill_assets
 import ergora.improvement.memory as memory
-import ergora.native.registration as native_registration
 import ergora.operations.backups as backups
 from ergora.configuration import validation as contracts
 from ergora.storage.state import SCHEMA_VERSION, State
@@ -526,3 +526,26 @@ def test_sync_tree_skips_readonly_fsync_on_windows(tmp_path, monkeypatch):
     monkeypatch.setattr(backups.os, "name", "nt")
     monkeypatch.setattr(backups.os, "fsync", fail_if_called)
     backups._sync_tree(staged)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Local Supervisor recovery uses Linux')
+def test_recovery_scope_observes_each_original_dispatch_checkpoint(registration):
+    from fixtures.candidate_archive import save_export
+
+    state, definition = registration
+    exported = save_export(state, definition)
+    runtime = Path(definition['execution']['state_directory'])
+    with sqlite3.connect(runtime / 'temporal.sqlite3') as db:
+        db.execute('CREATE TABLE original (identity TEXT)')
+    folder = runtime / 'ergora/task-submissions'
+
+    def inspect():
+        return backups.recovery_scope(state.root, 'demo', task_id=exported['task_id'])['inventory']['submission']
+
+    assert inspect()['run_id'] == exported['run_id']
+    for suffix, status in [('result', 'unknown'), ('attempt', 'prepared'), ('intent', 'not_recorded')]:
+        (folder / (exported['task_id'] + '.' + suffix + '.json')).unlink()
+        before = {path: path.read_bytes() for path in folder.iterdir()}
+        observed = inspect()
+        assert observed['status'] == status and observed['run_id'] is None
+        assert {path: path.read_bytes() for path in folder.iterdir()} == before

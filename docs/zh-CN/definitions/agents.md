@@ -4,7 +4,7 @@
 
 Agent 定义包保存一名专家的角色、专长、后端、初始指令、上下文和 Skill 资源。同一个后端可拥有多份互补定义；同一份定义之后也可服务多个模板。当前入口提供静态检查、导入、查看和分享功能；导入定义包不会运行其中的命令或脚本。
 
-项目角色调用使用[角色绑定](../agents/backends.md)。[工作流定义](workflows/compose.md)可以引用 Agent 定义、预览完整祖先链，并通过 `ergora workflow run-input` 显式调用固定叶。正式六阶段任务可[冻结审查组合](../development/preparation.md)，按顺序或并行（带显式 all-join）运行单个或多个嵌套只读审查者；[work-units](workflows/contracts.md) 还可将互补实现专家分配给原工作单元，再承接总审查。原 v1 协议与已封存任务保持各自合同。其他角色拓扑见[继承与权限指南](workflows/permissions.md)。
+项目角色使用已保存的绑定。组合按 ID、版本及摘要解析每个 Agent。[角色绑定](../agents/backends.md) · [组合工作流](workflows/compose.md)
 
 ## 当前可用性与运行边界
 
@@ -14,11 +14,11 @@ Agent 定义包保存一名专家的角色、专长、后端、初始指令、�
 
 受限组合调用会忽略环境中的用户配置。若使用自定义 provider，通过 `--codex-config ./inference.toml` 提供原始推理配置并保留环境变量凭据引用；模板不保存 provider 或私有路径。显式模型/强度会覆盖该配置中的对应项，同时保留 provider 配置。省略 `--backend` 时继承模板 binding；选择同一后端时保留模板中未指定的字段。
 
-正式执行保持原六阶段及[已支持的审查与工作单元合同](workflows/contracts.md)；静态图不会让任意角色拓扑或一般 Repeat 变得可执行。当前[设计策略登记](../projects/registration.md)仍仅存储、不支持执行。仅用于检查的[来源日志记录](../development/design-and-approval.md)不授予执行权；有限训练控制器须经[明确授权](../training/controllers.md)。导入定义或选择后端不会扩大这些边界。
+工作流清单为每个所选叶节点保留祖先指令、Skill 和收窄后的权限。
 
 ## 内置专家
 
-`ergora workflow install-preset large-change` 可一次导入该领域的独立专家及完整子工作流；治理、开发与训练入口见[使用内置领域组合](workflows/compose.md)。这些定义随 wheel 安装，专长由初始指令和 Skill 描述；不同实例仍可选择不同后端，模板通过精确引用组合它们。要修改默认专家，先 export、更新内容与版本，再沿父引用发布新根；不会覆盖已有版本。导入不证明专家效果或后端推理可用。
+`ergora workflow install-preset engineering-review-orthogonal` 导入四名独立审查者及其工作流。参阅[随包目录](workflows/compose.md#使用内置领域组合)。每个实例固定 Agent 的准确版本，按需选择后端。修订资源后沿父引用发布新版本。
 
 Web 控制台的“Agent 与组合库”可在未注册项目时导入这些组合，选择精确 Agent 版本并查看标准正文、自身完整资源与包文件身份；操作见[在页面浏览与预览定义](workflows/compose.md)。默认后端仅是请求；导入成功不证明认证通过。下载定义 JSON 只保存 `agent.json` 正文；包含 Skill 附件的完整可移植包仍使用下文的 `export`。当子工作流引用该 Agent 时，选择并预览对应工作流可查看该实例的全部祖先资源和装配后的指令。
 
@@ -126,5 +126,5 @@ YAML 采用 JSON 数据模型：对象键必须为字符串，拒绝重复键、
 完成静态工作流预览后，可在控制台显式将当前根及所有 Agent/Skill 附件保存为完整 manifest，或通过 `ergora workflow freeze-manifest` 绑定原预览摘要。不同后端的正式准入与写入者信任仍在任务交接时检查；详见[工作流组合与冻结](workflows/compose.md)。
 
 正式任务页面可为[每个组合实例选择后端](workflows/compose.md)，不会改变该 Agent 的默认请求或其他引用实例。审查者默认遵循精确定义；可写实现者必须显式提供后端/执行边界覆盖及原因。后端表单与项目绑定共享组件 schema。选择本身不证明认证或该执行模式受支持；正式任务预览会重新核对原合同。
-
+调用已准备的输入前，先核对叶路径和生效绑定。[单叶调用](workflows/leaf-calls.md)
 继续阅读：[修订与读取完整定义资源](resources.md) · [组合与冻结工作流](workflows/compose.md)。

@@ -8,14 +8,14 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from fixtures.development_support import _inject
+from fixtures.candidate_archive import save_creation
 from fixtures.issues_support import bind, native
 
 import ergora.configuration.projects as projects
 import ergora.configuration.registrations as registrations
-import ergora.development.application as tasks
 import ergora.issues.application as issues
 import ergora.operations.backups as backups
+from ergora.storage import candidate_exports as tasks
 from ergora.storage.state import State
 
 
@@ -35,9 +35,8 @@ def mapping_project(source, registration):
 
 
 def _publish(state, task):
-    revision = state.project('demo')['revision']
-    preview = tasks.preview(state, 'demo', task, revision)
-    return tasks.create(state, 'demo', task, revision, preview['preview_sha256'])
+    save_creation(state, state.project('demo'), task['task_id'])
+    return tasks.creation(state, 'demo', task['task_id'])
 
 
 def _files(folder):
@@ -218,32 +217,18 @@ def test_pending_conflicting_and_unrecorded_creations_cannot_be_linked(mapping_p
     monkeypatch.setenv('ERGORA_FIXTURE_ISSUE_TOKEN', 'fixture-token')
     state = source.state
     saved = issues.capture(state, 'demo', '7', 2)['snapshot']
-    preview = tasks.preview(state, 'demo', task, 2)
-    with monkeypatch.context() as patch:
-        _inject(patch, '''
-original_init = _Creation.__init__
-def initialize(self, *args):
-    original_init(self, *args)
-    original_write = self.core.write
-    def interrupted(path, value, **kwargs):
-        if path.parent == self.target:
-            raise OSError('simulated publication loss')
-        return original_write(path, value, **kwargs)
-    self.core.write = interrupted
-_Creation.__init__ = initialize
-''')
-        with pytest.raises(ValueError, match='publication loss'):
-            tasks.create(state, 'demo', task, 2, preview['preview_sha256'])
-    assert tasks.creation(state, 'demo', task['task_id'])['status'] == 'pending'
-    with pytest.raises(ValueError, match='exact published'):
-        issues.link_task(state, 'demo', saved['sha256'], task['task_id'], preview['preview_sha256'], 2, 'Pending target')
-    tasks.resume_create(state, 'demo', task['task_id'], 2, preview['preview_sha256'])
-    compiled = Path(definition['execution']['state_directory']) / 'tasks' / task['task_id'] / 'compiled.json'
-    compiled.write_text('{}', encoding='utf-8')
-    assert tasks.creation(state, 'demo', task['task_id'])['status'] == 'conflict'
+    created = _publish(state, task)
+    runtime = Path(definition['execution']['state_directory'])
+    receipt = runtime / 'ergora/task-creations/implementation.result.json'
+    original = receipt.read_bytes()
+    receipt.unlink()
+    with pytest.raises(ValueError, match="Original candidate record is unavailable"):
+        issues.link_task(state, 'demo', saved['sha256'], task['task_id'], created['intent_sha256'], 2, 'Pending target')
+    receipt.write_bytes(original)
+    (runtime / 'tasks/implementation/compiled.json').write_text('{}', encoding='utf-8')
     for task_id in (task['task_id'], 'missing'):
-        with pytest.raises(ValueError, match='exact published'):
-            issues.link_task(state, 'demo', saved['sha256'], task_id, preview['preview_sha256'], 2, 'Unpublished target')
+        with pytest.raises((ValueError, FileNotFoundError)):
+            issues.link_task(state, 'demo', saved['sha256'], task_id, created['intent_sha256'], 2, 'Unpublished target')
     assert issues.links(state, 'demo')['links'] == []
 
 

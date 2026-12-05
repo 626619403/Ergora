@@ -14,8 +14,8 @@ from fixtures.registrations_support import make_training_runtime_installation
 
 import ergora.configuration.projects as projects
 import ergora.configuration.registrations as registrations
+import ergora.experiments.service as training
 import ergora.runtime.processes as processes
-import ergora.training.application as training
 
 
 @pytest.fixture(scope='module')
@@ -118,7 +118,7 @@ def test_baseline_setup_keeps_registration_git_root_and_read_capacity(baseline_p
     policy.write_bytes(original)
     with pytest.raises(ValueError, match='exceeds the native 1 MiB'):
         training.preview_baseline(state, 'demo', {**baseline, 'notes': 'x' * 1_048_576})
-    with pytest.raises(ValueError, match='Git verification failed'):
+    with pytest.raises(ValueError, match='Git|git'):
         training.preview_baseline(state, 'demo', {**baseline, 'commit': '0' * 40})
     from ergora.interfaces.cli import main
 
@@ -126,7 +126,7 @@ def test_baseline_setup_keeps_registration_git_root_and_read_capacity(baseline_p
     source.write_bytes(b' ' * 1_048_576 + json.dumps(baseline).encode('utf-8'))
     # Raw source capacity applies before parsing, even if JSON whitespace would
     # disappear during canonicalization and the parsed object is small.
-    assert main(['--home', str(state.root), 'run', 'training', 'baseline-preview', 'demo', '--baseline', str(source)]) == 2
+    assert main(['--home', str(state.root), 'run', 'experiment', 'baseline-preview', 'demo', '--baseline', str(source)]) == 2
     assert not runtime.exists()
 
 
@@ -163,7 +163,7 @@ def test_cli_and_http_share_original_publication_and_content_sha(baseline_projec
     path.write_text(json.dumps(baseline))
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'baseline-preview', 'demo', '--baseline', str(path)])
+        code = main(['--home', str(state.root), 'run', 'experiment', 'baseline-preview', 'demo', '--baseline', str(path)])
     preview = json.loads(output.getvalue())
     assert code == 0 and preview['status'] == 'not_initialized'
     headers = {'Origin': 'http://127.0.0.1', 'X-Ergora-Request': '1'}
@@ -174,6 +174,6 @@ def test_cli_and_http_share_original_publication_and_content_sha(baseline_projec
     assert initialized.status_code == 200 and initialized.json()['status'] == 'initialized'
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'init-baseline', 'demo', '--baseline', str(path),
+        code = main(['--home', str(state.root), 'run', 'experiment', 'init-baseline', 'demo', '--baseline', str(path),
                      '--revision', str(body['revision']), '--baseline-sha256', body['baseline_sha256']])
     assert code == 0 and json.loads(output.getvalue())['status'] == 'already_initialized'

@@ -427,7 +427,9 @@ def test_source_bound_domain_input_preserves_complete_material_and_frozen_ancest
     task = json.loads((destination / "task.txt").read_bytes())
     assert task["material"] == review_packets.read(packet, sha256=receipt["packet_sha256"])
     leaf = next(item for item in frozen["composition"]["instances"] if item["path"] == selected["instance"])
-    assert leaf["ref"]["id"] == "ergora-" + domain + "-reviewer"
+    assert leaf["ref"]["id"] == "fixture-" + domain + "-reviewer"
+    skill, = (resource for resource in leaf["resources"] if resource["kind"] == "skill")
+    assert skill["skill"]["name"] == "ergora-" + domain + "-reviewer"
     assert all(resource["text"] in frozen["prompt"] for resource in leaf["resources"])
     assert any(source["instance"] == "root" for resource in leaf["resources"] for source in resource["sources"])
     monkeypatch.setenv("PATH", "")
@@ -526,7 +528,7 @@ def reviewed_source(source, review_manifest, tmp_path, monkeypatch):
         path = run["input_request"]["instance"]
         response = "Original reply for " + path + ":\n````\nUnicode: \u0085\u2028\u2029\r\n" + "完整审查意见。" * 10000
         result = {"summary": path, "artifacts": {"response": response},
-                  "decision": decision if path in ("root/domain/review", "root/resource-lifecycle") else "approve"}
+                  "decision": decision if path in ("root/domain/review", "root/correctness") else "approve"}
         Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(result), encoding="utf-8")
         output.mkdir()
         return {"status": "succeeded", "returncode": 0, "output": str(output)}
@@ -572,7 +574,7 @@ def test_complete_review_report_retains_each_original_and_minority_without_redis
     count = len(options["runs"])
     assert observed["coverage"] == {"expected": count, "selected": count, "verified": count, "completed": count, "complete": True}
     assert observed["decision"] == decision and not observed["formal_execution_authorized"]
-    opposed = "root/resource-lifecycle" if domain == "engineering" else "root/domain/review"
+    opposed = "root/correctness" if domain == "engineering" else "root/domain/review"
     assert observed["request_changes"] == ([opposed] if decision == "request-changes" else [])
     for branch in observed["branches"]:
         original = branch["observation"]

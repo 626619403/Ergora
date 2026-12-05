@@ -6,10 +6,9 @@
 
 当一次行为纠正应当沉淀为持久的项目规则或经验教训时，使用此显式路径。在已登记项目仓库中选择一个现有 Markdown 文件（例如 `AGENTS.md`）。已经由开发任务授权的常规文档修改沿用该任务合同；导入的聊天文本仅作报告来源材料。符合条件的普通[项目原生会话](../operations/services.md#项目原生会话)也可在其当前轮次内建议具体改动（项目可选择退出），但后续仍须经过相同的精确操作员应用门禁。
 
-先安装只读提案 preset，再按[固定当前预览到持久控制目录](../definitions/workflows/compose.md#固定当前预览到持久控制目录)准备完整 manifest 与授权。根为 `ergora-document-correction 1.0.3`，叶为 `root/propose`，使用 Codex `gpt-6.2-sol` `high`，写与网络权限为空且禁用 shell。安装与准备 manifest 均不调用模型：
+冻结自定义只读作者的完整清单。示例使用 `root/propose`，请按实际清单选择实例。作者须按 `prepare-document` 提供的响应合同返回 JSON。
 
 ```bash
-ergora workflow install-preset document-correction
 ergora run retrospective prepare-document my-project --document AGENTS.md --correction ./correction.txt --source "Explicit operator correction" --revision PROJECT_REVISION --manifest ./correction-manifest --instance root/propose --directory ./correction-input --max-prompt-bytes 500000
 ergora workflow run-input my-project ./correction-input --mode text-only --timeout 240
 ```
@@ -99,11 +98,7 @@ ergora run handoff read ./task-handoff.zip --selection ./selection.json --sha256
 
 准备已登记项目、可核验交接包以及该项目已导入的基线 Skill。`ergora project skill list my-project` 返回当前 `active` 的名称、摘要与修订（首次导入仅建立基线，不证明提升）。使用上节的选择 JSON 选定完整来源，并编写 UTF-8 `objective.txt` 说明改进目标。
 
-```bash
-ergora workflow install-preset retrospective
-```
-
-新组合根为 `ergora-skill-retrospective 1.0.4`，包含只读作者 `root/propose` 与后续审查者 `root/review`，两者均使用 Codex `gpt-6.2-sol` `high`。按[固定当前预览到持久控制目录](../definitions/workflows/compose.md#固定当前预览到持久控制目录)准备该根的 manifest 目录；授权须显式允许读取 `workspace`/`definitions`、写与网络为空、`shell=false` 并提供根所需上限。导入、生成 manifest 与下方准备均不发模型请求：
+冻结自定义只读作者及独立审查者清单。示例使用 `root/propose` 与 `root/review`，请以实际实例路径为准。作者按冻结格式返回提案，审查者读取完整已核对提案。
 
 ```bash
 ergora run retrospective prepare my-project ./task-handoff.zip --selection ./selection.json --packet-sha256 PACKET_SHA --skill SKILL_NAME --digest BASELINE_DIGEST --head-revision HEAD_REVISION --objective ./objective.txt --manifest ./retrospective-manifest --instance root/propose --directory ./retrospective-author-input --max-prompt-bytes 500000
@@ -148,10 +143,9 @@ ergora project skill rollback my-project SKILL_NAME BASELINE_DIGEST --revision A
 
 ## 生成来源绑定的记忆复盘候选
 
-使用同一项目的完整交接包与选择 JSON 准备记忆建议。安装 `memory-retrospective`，按[固定当前预览到持久控制目录](../definitions/workflows/compose.md#固定当前预览到持久控制目录)将根 `ergora-memory-retrospective 1.0.5` 固定到 `memory-retrospective-manifest`。其 `root/propose` 与 `root/review` 均默认 Codex `gpt-6.2-sol` `high`；权限与显式调用遵循前节，所有叶读取全部祖先材料：
+使用同一项目及完整交接。为记忆建议冻结只读作者清单，按需选择独立审查叶节点。
 
 ```bash
-ergora workflow install-preset memory-retrospective
 ergora project memory catalog my-project
 ergora run retrospective prepare-memory my-project ./task-handoff.zip --selection ./selection.json --packet-sha256 PACKET_SHA --memory-id MEMORY_ID --revision MEMORY_REVISION --objective ./objective.txt --manifest ./memory-retrospective-manifest --instance root/propose --directory ./memory-author-input --max-prompt-bytes 500000
 ergora workflow run-input my-project ./memory-author-input --backend codex --mode text-only --timeout 240
@@ -191,10 +185,9 @@ ergora project memory restore my-project MEMORY_ID --from-revision BASELINE_REVI
 
 ## 生成来源绑定的工作流复盘候选
 
-安装 `workflow-retrospective`，按[固定当前预览到持久控制目录](../definitions/workflows/compose.md#固定当前预览到持久控制目录)将根 `ergora-workflow-retrospective 1.0.4` 保存到 `workflow-retrospective-manifest`；另为待改进根保存完整 `target-manifest` 并保留原检查返回的完整摘要。前者为作者/审查图，后者为目标图。按[生成来源绑定的 Skill 复盘候选](#生成来源绑定的-skill-复盘候选)准备同项目的交接包、选择 JSON 与改进目标：
+分别冻结只读提案作者清单与待优化的 `target-manifest`，保留后者的准确摘要。沿用 Skill 候选所需的同一项目、完整交接、选择文件与目标。
 
 ```bash
-ergora workflow install-preset workflow-retrospective
 ergora run retrospective prepare-workflow my-project ./task-handoff.zip --selection ./selection.json --packet-sha256 PACKET_SHA --target-manifest ./target-manifest --target-digest TARGET_MANIFEST_DIGEST --next-version 1.0.1 --objective ./objective.txt --manifest ./workflow-retrospective-manifest --instance root/propose --directory ./workflow-author-input --max-prompt-bytes 1000000
 ergora workflow run-input my-project ./workflow-author-input --backend codex --mode text-only --timeout 240
 ```

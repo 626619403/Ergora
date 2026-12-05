@@ -99,4 +99,4 @@ ergora project memory shared publish ./reviewed-case.md --library "$case_library
 
 首次发布在所选目录中初始化 `cases/`。新案例从修订 1 开始并使用 `--expected-revision 0`；更正或撤回须保留同一 ID、将草稿修订递增 1 并以当前修订作为 `--expected-revision`，状态可选 `verified`、`unresolved` 或 `withdrawn`。单一加锁发布器以 `cases/ID/REVISION/case.md` 公开每个完整修订。若发布中断，先核对当前修订与摘要再重试。请在暂停发布时单独离线备份完整共享案例库目录，独立于 `ERGORA_HOME` 备份。
 
-继续阅读：[将复盘带入后续任务](workflow.md) · [准备任务的冻结组合](../development/preparation.md)。
+继续阅读：[将复盘带入后续任务](workflow.md) · [工作流组合](../definitions/workflows/compose.md)。

@@ -71,14 +71,6 @@ Instead, Ergora gates owner receipts via **structural capability predicates** ev
 
 Storage preflight diagnostics (`admission_clock`) report stable error codes and fixed logical labels (`home`, `autopilot`, `autopilot/runs`, `ancestor`, `clock`) with actionable remediation (`chmod 700`), deliberately withholding raw host paths, UIDs, and procfs identifiers.
 
-## Engine-owned single-leaf scope envelopes
+## Leaf scope and receipts
 
-In multi-leaf parallel workflows, root instructions naturally describe the whole team ("gather four reviews and join them"). Without an explicit boundary, an individual leaf agent can mistake the root workflow description for its own personal task and try to spawn sibling reviews or block waiting for sibling replies.
-
-Fixing this manually in 42 separate multi-leaf `instructions.md` files does not scale. Instead, Ergora solves it once at the engine boundary:
-
-- Whenever an admitted compiled graph contains more than one Agent leaf, the engine injects one fixed **178-byte** scope block declaring that this invocation executes only the selected leaf's role while the orchestrator handles sibling execution and joins.
-- **KV-cache and format safe placement**:
-  - In **Autopilot**, the block sits immediately after `Target Leaf` inside the volatile tail header—after all static instructions and Skills, preserving 100% of the static KV prefix cache.
-  - In **standalone composition graphs**, `task.txt` is machine-parsed JSON (and SHA-verified by FlowMap), so the block is injected into the compiled prompt prefix immediately *before* the JSON task label—keeping raw `task.txt` pure JSON.
-- Admission and dispatch use the exact same renderer so those 178 bytes are counted in prompt budgets before freezing `input_digest`, and historical runs without the new `render_policy` replay their original frozen bytes untouched.
+Multi-leaf graph runs identify the selected leaf and its responsibility in the prepared prompt. The frozen render policy determines the exact bytes used for admission and dispatch. The resource meter attaches to the individual attempt. On recovery, an operator can compare the original prompt and result before reusing any evidence. [Rendering policy](composition-and-definitions.md)

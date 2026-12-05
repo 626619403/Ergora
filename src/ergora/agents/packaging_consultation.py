@@ -1,7 +1,7 @@
 """The original supervised packaging question and the reply it can consume."""
 
 from ergora.agents import native_sources
-from ergora.definitions import bundles
+from ergora.definitions import bundles, workflows
 
 REQUEST = 'packaging-request.json'
 REPLY = 'packaging-reply.json'
@@ -9,13 +9,10 @@ _ACTION = 'review-standalone-packaging'
 _EVIDENCE = ('input_id', 'candidate_id', 'candidate_import', 'pyproject_excerpt')
 _REPLY = ('reply_to', 'candidate_id', 'recommendation', 'classification', 'basis')
 _QUESTION = 'Does the proposed eager import require temporalio in the standalone CLI installation?'
-_REQUESTER = {'kind': 'agent', 'id': 'ergora-structure-reviewer', 'version': '1.0.4',
-              'digest': 'd75cb5d2f94facb31676e124cc3d718d1abaa1f4466c631675732cc463c17704'}
-_RECIPIENT = {'kind': 'agent', 'id': 'ergora-dependency-reviewer', 'version': '1.0.2',
-              'digest': '0daf9d4ae5d3f6055355444b1bfeb142a313a5c6fce09e30e0ca8af1d7a93da2'}
 
 
-def binding(composition, inputs, selector):
+def binding(composition, inputs, selector, *, admit: bool = True):
+    """Bind the consultation to the requester and recipient in the selected manifest."""
     nodes = {node['path']: node for node in composition['instances']}
     route = nodes.get(selector, {})
     if (route.get('kind') != 'choose-agent' or route['parent'] != 'root' or len(route['branches']) != 1
@@ -27,13 +24,15 @@ def binding(composition, inputs, selector):
     source = {'node': requester.rsplit('/', 1)[1], 'output': 'result'}
     if (any(node['kind'] != 'agent' or node['parent'] != 'root' or node['role'] != 'reviewer'
             for node in (analyzer, specialist))
-            or analyzer['ref'] != _REQUESTER or specialist['ref'] != _RECIPIENT
             or analyzer['inputs'] != {'task': {'input': 'task'}}
             or route['inputs'] != {'source': source}
             or specialist['inputs'] != {'task': source}
             or any(node['kind'] != 'join' for path, node in nodes.items()
                    if path not in {'root', selector, requester, recipient})):
-        raise ValueError('Packaging consultation requires the exact packaged structure and dependency reviewer references')
+        raise ValueError('Packaging consultation requires two original reviewer leaves forwarding only the selected ports')
+    if admit:
+        # Saved calls already bind the exact grant and both leaves through their manifest digest.
+        workflows._within(specialist['permissions'], analyzer['permissions'], recipient)
     _evidence(inputs)
     return {'action': _ACTION, 'requester': requester, 'recipient': recipient, 'recipient_ref': specialist['ref']}
 

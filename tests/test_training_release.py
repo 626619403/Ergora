@@ -14,9 +14,9 @@ import pytest
 from fixtures.registrations_support import make_training_runtime_installation
 from fixtures.training_cycle_support import synthetic_execution
 
+import ergora.experiments.registered_process as training_native
+import ergora.experiments.service as training
 import ergora.runtime.processes as processes
-import ergora.training.application as training
-import ergora.training.native as training_native
 
 
 @pytest.fixture(scope='module')
@@ -25,7 +25,7 @@ def installation(tmp_path_factory):
 
 
 def test_historical_owner_decision_is_read_only_without_current_release_authority(prepared, monkeypatch):
-    from ergora.training.cycles import _sha
+    from ergora.experiments.consent import _sha
 
     state, _, runtime, prefix, write, _ = prepared
     manifest_path = runtime / 'training/manifests/alpha.json'
@@ -88,7 +88,7 @@ def submitted_archive(archive, monkeypatch, tmp_path):
     def select(scenario):
         def invoke(argv, *args, **kwargs):
             for module, fixture in [('submission', 'training_submission_client.py'), ('release', 'training_release_client.py')]:
-                if f'from ergora.training.runtime.{module} import main;main()' in argv:
+                if f'from ergora.experiments.{module} import main;main()' in argv:
                     argv = list(argv)
                     argv[-1] = f'import runpy;runpy.run_path({str(fixtures / fixture)!r},run_name="__main__")'
                     kwargs['env'] = {**kwargs['env'], 'ERGORA_TEST_TRAINING_SUBMISSION': scenario,
@@ -137,11 +137,10 @@ def test_local_fence_uses_original_release_lock_without_rolling_back_existing_ti
                   gate={**result['gate'], 'report': str(runtime / 'training/jobs/beta/gate-report.json'), 'report_sha256': gate_sha})
     write(runtime / 'training/jobs/beta/result.json', result)
     before_beta = {p: p.read_bytes() for p in (runtime / 'training/jobs/beta').rglob('*') if p.is_file()}
-    installation = Path(definition['execution']['installation'])
+    from ergora._paths import IMPORT_ROOT
     environment = {**os.environ, 'AGENTFLOW_CONFIG_DIR': definition['execution']['config_directory'],
                    'AGENTFLOW_STATE_DIR': str(runtime), 'PYTHONDONTWRITEBYTECODE': '1',
-                   'PYTHONPATH': os.pathsep.join(str(installation / name) for name in
-                                                ('local', 'upstream/platform', 'upstream/temporal', 'upstream'))}
+                   'PYTHONPATH': str(IMPORT_ROOT)}
     command = [sys.executable, '-P', str(Path(__file__).parent / 'fixtures/training_fence_registry.py')]
     if ticket_first:
         created = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=20)
@@ -360,7 +359,7 @@ def test_cli_http_confirmations_and_unknown_recovery_share_one_intent(archive, s
     unknown = client.get('/api/projects/demo/training/alpha/approval').json()
     select('signal-missing')
     output = io.StringIO()
-    args = ['--home', str(state.root), 'run', 'training', 'resume-approve', 'demo', 'alpha', '--revision', str(revision),
+    args = ['--home', str(state.root), 'run', 'experiment', 'resume-approve', 'demo', 'alpha', '--revision', str(revision),
             '--intent-sha256', unknown['intent_sha256'], '--confirm']
     with redirect_stdout(output):
         code = main(args)
@@ -373,7 +372,7 @@ def test_cli_http_confirmations_and_unknown_recovery_share_one_intent(archive, s
 
 
 def test_profiled_full_still_requires_the_original_archive_preflight(tmp_path):
-    from ergora.training.runtime.release import _Release
+    from ergora.experiments.release import _Release
 
     policy = {'protocol': 'training-profile', 'tool': 'cprofile', 'reader': 'cprofile-json',
               'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],

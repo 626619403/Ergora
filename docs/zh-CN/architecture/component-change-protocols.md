@@ -12,8 +12,8 @@
 | 工单平台与原始 PR/MR 关联 | `issues.backends`、`issues.identity`；消费方 `issues.application`、`issues.writebacks`、`development.review.sources` | [Agent 与外部来源](#agent-与外部来源) |
 | 角色、专长、嵌套模板、Skill/MCP/上下文 | `definitions.agents`、`definitions.workflows`、`definitions.bundles`、`agents.mcp` | [定义与完整资源](#定义与完整资源) |
 | 项目配置、持久化格式或数据库迁移 | `configuration.projects`、`configuration.registrations`、`configuration.validation`、`storage.state` 及对应领域消费方 | [配置与持久化格式](#配置与持久化格式) |
-| 正式任务/训练执行、审批、取消、恢复或结果 | `development.application`、`training.application`、各自的原生客户端/运行时所有者以及共享进程/预算资源 | [执行与证据](#执行与证据) |
-| 项目记忆、Skill、评测、调研或复盘 | `improvement` 领域所有者、`definitions.skills` 与 `development.context` | [改进与可选工具](#改进与可选工具) |
+|图与实验的执行、取消及恢复|`graph.kernel`、`experiments.service`、`execution` 与 `runtime.jobs`|[执行与证据](#执行与证据)|
+| 项目记忆、Skill、评测、调研或复盘 | `improvement` 领域所有者、`definitions.skills` 与 `definitions.workflows` | [改进与可选工具](#改进与可选工具) |
 | CLI、HTTP 或页面交互 | `interfaces.cli`、`interfaces.web`、`data/console`，均调用同一套领域用例 | [交互入口](#交互入口) |
 | 安装、升级、平台脚本或校验门禁 | `scripts`、`tests` 以及显式 CI 分组 | [脚本与检查](#脚本与检查) |
 
@@ -53,11 +53,11 @@ SQLite 仅通过 [State](../../../src/ergora/storage/state.py) 与所属领域�
 
 ## 执行与证据
 
-[development.application](../../../src/ergora/development/application.py) 与 [training.application](../../../src/ergora/training/application.py) 提供应用层入口；原生操作进程负责加载选定的登记配置。版本化的 [WorkflowInput](../../../src/ergora/development/inputs.py)、原始 Temporal 以及执行器/作业/进程/预算所有者负责执行、取消与恢复。修改前先通过[当前架构](current.md)与[参考访问边界](reference-boundary.md)定位具体所有者；页面、CLI 与新提案模板不得维护第二套运行时状态。
+就绪节点调度见 `graph.kernel`，本地与 Kubernetes 句柄见 `runtime.jobs`，实验操作见 `experiments.service`，登记检查见 `execution.fixed_check_jobs`。恢复时保留原时钟、尝试、操作 ID 和清理证据。
 
-新增外部操作必须保留先记尝试后发送（attempt-before-send）以及原始 ID、完整意图与回执身份。应答丢失即意味着状态未知，必须先经原始运行与历史完成对账；重启、当前配置变更或缺失成功回执都不能成为重发理由。预算变更必须检查跨阶段行为、恢复、子孙进程停止与取消逻辑，而不仅是约束单次模型调用；请从对应 `test_task_*`、`test_budget_*` 或 `test_training_*` 中选取覆盖这些状态转移的既有接缝。托管训练的显式请求与单次启动归属 `training.runtime.execution`；跨解释器完整记录、血缘证明与离线观测归属 `training.execution_protocol`。必须保留原始锁内的最终准入、原始时钟与唯一 reaper。停止帧发出后不得再派生子进程；缺失所选原生安装也不得阻塞历史记录读取。持久化确认必须同步并重读同一条既有记录链，不能伪造停止证明或重新授予执行权。
+新增外部操作必须保留先记尝试后发送（attempt-before-send）以及原始 ID、完整意图与回执身份。应答丢失即意味着状态未知，必须先经原始运行与历史完成对账；重启、当前配置变更或缺失成功回执都不能成为重发理由。预算变更必须检查跨阶段行为、恢复、子孙进程停止与取消逻辑，而不仅是约束单次模型调用；请从对应 `test_task_*`、`test_budget_*` 或 `test_training_*` 中选取覆盖这些状态转移的既有接缝。托管训练的显式请求与单次启动归属 `experiments.execution`；跨解释器完整记录、血缘证明与离线观测归属 `experiments.execution_records`。必须保留原始锁内的最终准入、原始时钟与唯一 reaper。停止帧发出后不得再派生子进程；缺失所选原生安装也不得阻塞历史记录读取。持久化确认必须同步并重读同一条既有记录链，不能伪造停止证明或重新授予执行权。
 
-训练清单、基线、运行器、比较门禁、质量约束、归档与精确批准仍归原始所有者；[多轮索引](../../../src/ergora/training/rounds.py)仅关联原始观测，既不执行优化，也不推进基线或授予批准。流程图、内核设计与测量建议都不等于真实执行。内核评估仍在整体提案路径内，不允许直接改写内核代码。任何新的性能宣称都必须绑定原始基线与候选、固定工作负载与质量基准、运行环境、配对原始数据与测量窗口以及收益不确定性；CPU 契约测试不能验收真实 GPU 行为或训练质量。
+训练清单、基线、运行器、比较门禁、质量约束、归档与精确批准仍归原始所有者；[多轮索引](../../../src/ergora/experiments/round_index.py)仅关联原始观测，既不执行优化，也不推进基线或授予批准。流程图、内核设计与测量建议都不等于真实执行。内核评估仍在整体提案路径内，不允许直接改写内核代码。任何新的性能宣称都必须绑定原始基线与候选、固定工作负载与质量基准、运行环境、配对原始数据与测量窗口以及收益不确定性；CPU 契约测试不能验收真实 GPU 行为或训练质量。
 
 当前控制器授权采用 `schema5`，显式选择完整验收执行（strong full-accepted）或有界筛查/剖析/无效果跳过（bounded screen/profile/no-effect-skip）；手动 `schema1` 保持独立，当前搜索与周期输入采用 `schema2`。保持单一的当前工作流与 Worker 接口，保留原有父级许可、先记尝试后发送、不可逆停止、分离的持久确认/排空/执行器清理事实以及唯一 reaper。已保存的旧记录保留纯数据范围，不套用默认值、不重放、不续期时钟。
 
@@ -69,7 +69,7 @@ SQLite 仅通过 [State](../../../src/ergora/storage/state.py) 与所属领域�
 
 ## 改进与可选工具
 
-[memory](../../../src/ergora/improvement/memory.py) 拥有记忆有效性与修订版；[skill_assets](../../../src/ergora/definitions/skills.py) 拥有 Skill 内容与活动头；[evaluation](../../../src/ergora/improvement/evaluation.py) 拥有可信套件与评测执行；[retrospectives](../../../src/ergora/improvement/retrospectives.py) 拥有复盘生成与候选导出；[task_context](../../../src/ergora/development/context.py) 拥有材料选择与初始冻结，恢复时使用原始冻结输入。候选生成、静态检查、真实评测、显式采纳与回滚是彼此独立的操作；生成器不能篡改可信套件，也不能把当前活动头替换进历史任务。
+生成、检查、采纳及回滚分别使用原记忆、Skill、复盘和评估模块，恢复时使用原冻结输入。
 
 GEPA 文本搜索、调研来源、镜像记忆与原生内核工具分别在 `optimization`、`research` / `scheduling`、`memory` 与 `kernel` 中拥有各自的真实选择与生命周期所有者。这些领域并未统一塞进同一个抽象基类或插件总线。修改前先核查现有支持与真实消费方；确需多实现接缝时，应在各自家族内定义独立切片，而不要在调度层引入万能工具分发器。可选工具的声明、安装状态、原生身份、认证、支持的操作与实际执行必须分开报告；不可用时应指出具体缺口，不得假装成功。
 

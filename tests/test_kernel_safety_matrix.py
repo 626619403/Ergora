@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import subprocess
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,14 +15,13 @@ from fixtures.workflow_support import EXAMPLES, child, definition, grant, import
 
 from ergora.agents import graphs, runs
 from ergora.autopilot import _events, engine, handoff
-from ergora.campaigns import application, records, task_acceptance
-from ergora.configuration import projects, registrations
+from ergora.configuration import projects
 from ergora.definitions import agents, workflows
 from ergora.definitions.graph_contracts import RouteBlocked
-from ergora.development import budget
+from ergora.graph import task_acceptance
 from ergora.runtime import budget_clock, processes
 from ergora.storage.assets import canonical_sha256
-from ergora.storage.state import State, file_lock
+from ergora.storage.state import State
 
 EPOCH = 1_700_000_000
 
@@ -341,194 +337,6 @@ def test_autopilot_stop_fences_next_dispatch(project_base: tuple[State, dict, Pa
     assert engine.advance_run(state, run_id, leaf_runner=_no_dispatch) == stopped
 
 
-@pytest.fixture
-def campaign_origin(registration: tuple[State, dict]) -> tuple[State, records.CampaignFiles, dict, dict]:
-    state, registration_doc = registration
-    registrations.register(state, registration_doc, 0)
-    project = projects.bind(
-        state,
-        "demo",
-        "scheduler",
-        {"tool": "temporal", "address": "127.0.0.1:1", "namespace": "default", "task_queue": "original"},
-        1,
-    )
-    revision = project["revision"]
-    source = {
-        "operation_id": "original",
-        "request_file_sha256": "b" * 64,
-        "job_sha256": "c" * 64,
-        "candidate_sha": "d" * 40,
-        "project_revision": revision,
-        "job_id": "check-" + "d" * 40 + "-" + "e" * 24,
-        "authorization_sha256": "f" * 64,
-        "verification_sha256": "1" * 64,
-        "pending": True,
-    }
-    task = {"task_id": "wait", "depends_on": [], "source": source}
-    plan = {
-        "schema_version": 1,
-        "goal": "Verify the candidate",
-        "acceptance": "Read original proof",
-        "evidence_format": "Original workflow history",
-        "baseline_commit": "a" * 40,
-        "limits": {"expires_at": EPOCH + 60},
-        "tasks": [task],
-        "rollover": True,
-    }
-    records.validate_plan(plan)
-    files = records.CampaignFiles(state.root, "demo", "safety-review")
-    files.ensure_directory()
-    selection = records.project_selection(state, project, revision, plan=plan)
-    opening = application._opening(files, revision, plan, records.identity(plan), selection)
-    start = records.attempt_document(opening, "cb38dad2-1800-4de9-b959-613dc9499897")
-    run_id = "51432d2b-a061-4e30-bd39-20c4e13f2905"
-    files.write("start-intent", opening)
-    files.write("start-attempt", start)
-    files.write("start-result", records.result_document(opening, start, run_id))
-    queued = {
-        **source,
-        "project": "demo",
-        "status": "queued",
-        "stop_requested": False,
-        "cleanup_confirmed": None,
-        "receipt_sha256": None,
-        "fixed_results_sha256": None,
-    }
-    evidence, job = records.original_check_evidence(opening, task, queued)
-    intent = records.check_intent(opening, records.identity(start), run_id, "wait", evidence, job=job)
-    command = {
-        "intent": intent,
-        "attempt": records.update_attempt(
-            intent, records.FIXED_TASK_UPDATE_PREFIX + "22222222-2222-4222-8222-222222222222"
-        ),
-    }
-    files.write(records.check_record_name("wait", waiting=True), command)
-    return state, files, task, records.check_receipt(command)
-
-
-class _CampaignTransport:
-    """Temporal port with an explicit suspension point and lost acknowledgements."""
-
-    class RPCError(Exception):
-        pass
-
-    RPC_SECONDS = 2
-    WorkflowExecutionStatus = SimpleNamespace(RUNNING=SimpleNamespace(name="RUNNING"))
-
-    def __init__(self, task: dict, receipt: dict) -> None:
-        self.task = task
-        self.receipt = receipt
-        self.on_probe: Callable[[], Any] | None = None
-        self.rollover_sends: list[dict] = []
-        self.stop_sends: list[dict] = []
-
-    async def connect(self, opening: dict) -> _CampaignTransport:
-        return self
-
-    async def current(
-        self, client: Any, files: records.CampaignFiles, opening: dict, start: dict, run_id: str
-    ) -> tuple:
-        handle = SimpleNamespace(id=opening["workflow_id"], run_id=run_id)
-        return handle, SimpleNamespace(run_id=run_id, status=self.WorkflowExecutionStatus.RUNNING), None
-
-    async def read_check(self, client: Any, handle: Any, command: dict) -> dict:
-        assert records.check_receipt(command) == self.receipt
-        return self.receipt
-
-    async def runtime_status(self, *args: Any, **kwargs: Any) -> dict:
-        return {
-            "workflow_state_status": "observed",
-            "tasks": {
-                "wait": {
-                    **self.task,
-                    "eligible": True,
-                    "status": "waiting_job",
-                    "waiting_receipt": self.receipt,
-                    "receipt": None,
-                }
-            },
-        }
-
-    async def rollover_supported(self, *args: Any) -> bool:
-        if self.on_probe is not None:
-            await self.on_probe()
-        return True
-
-    async def stop_supported(self, *args: Any) -> bool:
-        return True
-
-    async def send_rollover(self, client: Any, command: dict, *, expires_at: int) -> None:
-        assert expires_at == EPOCH + 60
-        self.rollover_sends.append(command)
-        raise ConnectionError("Rollover acknowledgement lost")
-
-    async def send_stop(self, client: Any, command: dict) -> None:
-        self.stop_sends.append(command)
-        raise ConnectionError("STOP acknowledgement lost")
-
-    async def read_stop(self, *args: Any) -> None:
-        return None
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Campaign records require Unix local owner permissions")
-@pytest.mark.parametrize("fault", ["stop-during-probe", "contended-reservation", "expiry-during-probe"])
-def test_campaign_rollover_fences_and_recovers(
-    campaign_origin: tuple[State, records.CampaignFiles, dict, dict],
-    monkeypatch: pytest.MonkeyPatch,
-    fault: str,
-) -> None:
-    state, files, task, receipt = campaign_origin
-    opening, start, result = files.load()
-    assert result is not None
-    run_id = result["run_id"]
-    transport = _CampaignTransport(task, receipt)
-    tick = EPOCH
-    monkeypatch.setattr(application, "_temporal", lambda: transport)
-    monkeypatch.setattr(application, "time", SimpleNamespace(time=lambda: tick))
-
-    async def stop_during_probe() -> None:
-        stopped = await application.stop(state, files.project, files.campaign, confirm=True)
-        assert stopped["stop"]["status"] == "unknown"
-        assert not stopped["tasks"]["wait"]["eligible"]
-
-    async def expire_during_probe() -> None:
-        nonlocal tick
-        tick = EPOCH + 60
-
-    async def exercise() -> None:
-        async def rollover() -> dict:
-            return await application.rollover(State(state.root), files.project, files.campaign, confirm=True)
-
-        if fault == "stop-during-probe":
-            transport.on_probe = stop_during_probe
-            with pytest.raises(ValueError, match="fenced by its original STOP"):
-                await rollover()
-            assert len(transport.stop_sends) == 1
-            assert files.load_stop(opening, start, result)[1] == transport.stop_sends[0]["attempt"]
-        elif fault == "expiry-during-probe":
-            transport.on_probe = expire_during_probe
-            with pytest.raises(ValueError, match="no longer admits original task observations"):
-                await rollover()
-        else:
-            with file_lock(files.lock, blocking=False), pytest.raises(BlockingIOError):
-                await rollover()
-        assert not transport.rollover_sends
-        assert files.load_rollover(opening, start, run_id) is None
-
-        if fault == "contended-reservation":
-            first = await rollover()
-            saved = files.load_rollover(opening, start, run_id)
-            assert first["rollover"]["status"] == "unresolved"
-            assert not first["tasks"]["wait"]["eligible"]
-            assert await rollover() == first
-            assert transport.rollover_sends == [saved]
-        else:
-            with pytest.raises(ValueError, match="original STOP|no longer admits"):
-                await rollover()
-
-    asyncio.run(exercise())
-
-
 def test_revision_keeps_the_original_wall_budget_under_clock_rollback(
     project_base: tuple[State, dict, Path], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -605,18 +413,8 @@ def test_budget_clock_rejects_boot_mismatch_negative_jump_and_drift(
     monkeypatch.setattr(
         budget_clock, "datetime", SimpleNamespace(now=lambda _: wall, fromisoformat=datetime.fromisoformat)
     )
-    owner = budget.scope(
-        {
-            "id": "demo",
-            "repo": "workspace",
-            "revision": 1,
-            "registration": {"sha256": "a" * 64, "definition": {"execution": {}}},
-        },
-        tmp_path,
-        {"task_id": "review"},
-    )
-    instance = budget.authorize({"wall_seconds": 10, "cleanup_seconds": 2, "model_invocations": 1}, owner)
-    assert budget.require_remaining(instance) == 8
+    instance = budget_clock.authorize(10)
+    assert budget_clock.remaining(instance, 10, 2) == 8
     for boot_id, ticks, wall_delta, error in [
         ("11111111-2222-3333-4444-555555555555", initial_ticks, 0, "across boot"),
         (original_boot, initial_ticks - 1, 0, "clock discontinuity"),
@@ -628,9 +426,8 @@ def test_budget_clock_rejects_boot_mismatch_negative_jump_and_drift(
             budget_clock.remaining(instance, 10)
 
     reading, wall = (original_boot, initial_ticks + 8_000_000_000), started + timedelta(seconds=8)
-    assert budget.require_remaining(instance, cleanup=True) == 2
-    with pytest.raises(ValueError, match="Original budget is exhausted"):
-        budget.require_remaining(instance)
+    assert budget_clock.remaining(instance, 10) == 2
+    assert budget_clock.remaining(instance, 10, 2) == 0
 
 
 def test_bounded_readback_keeps_deterministic_cursors(project_base: tuple[State, dict, Path]) -> None:

@@ -10,12 +10,12 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from perf_temporal import connection
-from perf_temporal.models import Binding, Outcome, Status
 from temporalio.client import WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 
-from ergora.training.runtime.status import main
+from ergora.experiments.status import main
+from ergora.experiments.temporal import connection
+from ergora.experiments.temporal.models import Binding, Outcome, Status
 
 payload = json.load(sys.stdin)
 sys.stdin = io.StringIO(json.dumps(payload))

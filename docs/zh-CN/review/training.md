@@ -2,62 +2,15 @@
 
 [English](../../review/training.md) · 简体中文 · [文档索引](../../README.zh-CN.md)
 
-`pretraining-review` 和 `posttraining-review` 各自在现有的结构、正确性与测试价值审查者之外新增了一名领域专家。两个根工作流均为只读，包含四个必选叶节点与显式 `all-join`，并为领域专家提供独立的子模板。它们复用现有的定义、权限继承、后端与正式 ReviewDAG，不安装额外的训练器或审查服务。
+使用[预训练审查 Skill](../../../src/ergora/data/presets/skills/ergora-pretraining-reviewer/SKILL.md) 核对有效 token、loss 与 mask、梯度累积和更新时钟、精度、并行通信、状态与恢复。使用[后训练审查 Skill](../../../src/ergora/data/presets/skills/ergora-posttraining-reviewer/SKILL.md) 核对实际 SFT、偏好优化或 RL 算法，以及样本、反馈、策略与奖励版本和异步恢复。Skill 正文记录了参考方法及其改编范围。
 
-这些是基于固定 Bridge / slime 方法整理的 Ergora 审查配方。来源与具体适配说明随完整 Skill 一并提供；上游实现身份请参阅[当前指南](../../../src/ergora/data/presets/agents/ergora-pretraining-reviewer/skills/ergora-pretraining-review/SKILL.md)。它们不是官方 NVIDIA / slime Agent，也不代表 GPU、数值、分布式或收敛验收。结论的实际适用范围请参阅[解释审查结果](#解释审查结果)。
+## 准备审查定义与输入
 
-## 选择专家与后端
+1. 先按[本地材料说明](materials.md)冻结原要求、准确 base/head、完整变更、真实调用方、配置与原检查。
+2. 把选定的完整 Skill 目录加入自定义 Agent 包的 `skills/`，按[资源定义](../definitions/agents.md)声明路径与树摘要，发布新 Agent 版本。可从正交审查的正确性 Agent 派生，也可创建独立领域 Agent。调整审查根并固定新的精确引用。
+3. 按[冻结审查与单叶调用](invoke-and-aggregate.md)准备完整清单，通过同一来源调用每个选定的审查者。正式开发应在原六阶段任务中通过 `review_protocol: dag` 选择审查子树。
 
-| 预设 / 根工作流 | 领域叶节点 | 主要关注点 |
-|---|---|---|
-| `pretraining-review` / `ergora-pretraining-review` | `root/domain/review` → `ergora-pretraining-reviewer` | 有效 token 与 loss / mask、梯度累积与更新时钟、数值精度、mesh / 集合通信操作、状态与恢复 |
-| `posttraining-review` / `ergora-posttraining-review` | `root/domain/review` → `ergora-posttraining-reviewer` | 实际 SFT / 偏好优化 / RL 算法、样本 / 分组 / 反馈 / mask、policy / reference / reward、版本与异步恢复 |
-
-两个根工作流还包含 `root/general/structure/review`、`root/general/correctness/review` 和 `root/general/test-value/review`。两个外层根向所有通用叶和领域叶提供完整原始材料、需求/规范审查维度、覆盖缺口以及后续任务交接合同。领域分支与通用分支互为同级节点，领域分支不继承通用分支的材料。协调者必须阅读完整回复；非空 schema 或 `approve` 决定不能补足缺失证据，实际结果和工具决定保持不变。后续提案可以分批提交，或在前一批尚未结束时追加；监督者按原始依赖、资源与预算处理这些提案，保持当前冻结图与原始时钟不变，对未知结果仅按原作业对账。
-
-如需增加工程专项审查，请参照 [PR 选择示例](../../../examples/composition/pr-review-selected/README.md)：先发布新的 delivery-review 修订版本，再将其精确引用填入该根的 general 节点并递增外层版本。请保留领域分支以及传给两个分支的完整输入；来自其他 manifest 的结果不能替代联合审查。每个实例仅从自身结构祖先继承材料与权限上限；领域专家的 Skill 归属其自身的 Agent 定义。如需修改专业方向，请导出并派生新版本，再按[定义手册](../definitions/workflows/compose.md)在新的根工作流中引用；保留原版本以及进行中的任务。
-
-默认使用 Codex gpt-6.2-sol high；逐实例覆盖必须满足[定义最低要求](../definitions/agents.md)。建议执行者与审查者使用不同后端；回退至同一后端时，须记录原因、独立会话与覆盖情况。模型之间的一致意见不能替代可信检查。
-
-使用对应预设安装返回的完整 `root` 引用准备 manifest。全部四个叶节点继承根工作流共享的报告与完成前核验合同，同时保留各自 Agent 的 Skill。选择后端或安装预设不会自动安装 CLI、开通订阅服务或发布 PR / MR 评论。
-
-## 准备完整的本地输入
-
-首先按[本地审查材料包手册](materials.md)保存原始需求、精确的 base / head、全部变更以及显式指定的调用方、配置和原始检查，然后校验该材料包。优先使用其[来源绑定入口](invoke-and-aggregate.md)，将完整的本地或外部来源绑定到所选 manifest 与审查叶节点；该入口不会自动运行其余分支。通用组合输入方式见下方示例：将完整的 `review read` 输出作为任务传入，而不仅仅是回执、作者摘要或 diff。
-
-```bash
-ergora run review read ./candidate-packet --sha256 PACKET_SHA256 > ./review-task.json
-ergora workflow install-preset pretraining-review
-```
-
-以下 Python 代码从当前定义库读取原始根工作流的权限与限额以生成新的 manifest，不预填任何机器路径或凭据。若用于后训练审查，将预设名称改为 `posttraining-review`。
-
-```python
-from pathlib import Path
-from ergora.definitions import workflows
-from ergora.storage.state import State
-
-state = State()
-selected = workflows.install_preset(state, "pretraining-review")
-root = workflows.get(state, selected["root"]["id"], selected["root"]["version"])["definition"]
-grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
-workflows.prepare_manifest(state.root, root["id"], root["version"], grant, Path("pretraining-review-manifest"))
-```
-
-为目标仓库登记项目后，显式准备并调用一个领域叶节点。以下示例使用 Codex；如果已有可用的 Claude 认证，可改选 `claude-code`。请在 `--backend-reason` 中填写实际选择原因。
-
-```bash
-ergora project add training-review --repo /path/to/project
-ergora workflow prepare-from-manifest ./pretraining-review-manifest root/domain/review \
-  --task ./review-task.json --directory ./domain-review-input --max-prompt-bytes 1000000
-ergora workflow check-input training-review ./domain-review-input --backend codex --mode text-only
-ergora workflow run-input training-review ./domain-review-input --backend codex \
-  --backend-reason '在独立会话中使用已配置的审查后端' --mode text-only --timeout 600
-```
-
-超出上限的完整输入会被拒绝；请调整所选材料或预算后重新准备，不要静默抽取摘要并称之为完整输入。`text-only` 模式会将声明的完整资源放入 prompt 中，不提供任意 shell、文件系统或网络工具。返回的记录包含原始运行、输入摘要与结果路径；结果回复中保留发现与覆盖缺口。
-
-独立的 `run-input` **只调用指定的单个叶节点**；根工作流的 `all-join` 不会自动运行其他三个分支。如需补充多角度意见，请针对三个通用路径分别用同一份完整任务准备并显式调用，同时保留每份结果和任何缺失分支。通过来源绑定入口准备的运行可使用[完整多分支报告](invoke-and-aggregate.md)：显式选择来源、manifest 以及四个实例的原始 run ID，生成 JSON / Markdown 报告。缺失叶节点或失败运行会保持“未完成”状态，且每一条经核验的反对意见都会保留。通过通用组合输入方式准备的任务缺少该来源绑定合同，不能自动替代来源报告。正式开发任务则可以在现有 `review_protocol: dag` 下选择整个根工作流，由原六阶段执行四个分支与 `all-join`，并保留精确候选、必选分支、批准与恢复机制；参阅[原始模板旅程](../development/templates.md)。
+每个实例继承其结构祖先的完整材料和权限上限。选用 `task-mcp` 时核对实际附件读取。用同一精确来源和清单汇总全部原始审查结果，明确记录缺失材料、未执行的核验和不同意见。
 
 ## 一步生成 CPU 合同示例
 

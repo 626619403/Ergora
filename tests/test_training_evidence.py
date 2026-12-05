@@ -15,9 +15,9 @@ import pytest
 from fixtures.registrations_support import make_training_runtime_installation
 from fixtures.training_search_support import _execute_search, _prepare_cpu_screens
 
-import ergora.native.registration as native_registration
-import ergora.native.resources as native_resources
-import ergora.training.application as training
+import ergora.configuration.installation as native_resources
+import ergora.configuration.registration_files as native_registration
+import ergora.experiments.service as training
 from ergora._paths import IMPORT_ROOT
 
 
@@ -32,7 +32,7 @@ def installation(tmp_path_factory):
 def test_training_tracking_observation_reads_effects_only_for_the_original_run(monkeypatch, case, outcome):
     from http.client import RemoteDisconnected
 
-    from ergora.training.runtime import tracking
+    from ergora.experiments import tracking
 
     run_id, other = 'a' * 32, 'b' * 32
     binding = {'manifest_sha': '1' * 64, 'experiment_id': 'alpha', 'baseline_sha': '2' * 40, 'candidate_sha': '3' * 40}
@@ -117,7 +117,7 @@ def test_training_tracking_observation_refuses_invalid_chunked_effect(monkeypatc
     from http.client import HTTPResponse
     from types import SimpleNamespace
 
-    from ergora.training.runtime import tracking
+    from ergora.experiments import tracking
 
     class InvalidChunkConnection:
         def __init__(self, *args, **kwargs):
@@ -141,7 +141,7 @@ def test_training_tracking_observation_refuses_invalid_chunked_effect(monkeypatc
 
 
 def test_training_tracking_observation_refuses_partial_metric_history(monkeypatch):
-    from ergora.training.runtime import tracking
+    from ergora.experiments import tracking
 
     def paged_history(endpoint, *, query):
         assert endpoint == 'metrics/get-history' and query['max_results'] == 257
@@ -153,7 +153,7 @@ def test_training_tracking_observation_refuses_partial_metric_history(monkeypatc
 
 
 def test_training_tracking_observation_refuses_duplicate_run_identity_before_effects(monkeypatch):
-    from ergora.training.runtime import tracking
+    from ergora.experiments import tracking
 
     run_id, other = 'a' * 32, 'b' * 32
     binding = {'manifest_sha': '1' * 64, 'experiment_id': 'alpha', 'baseline_sha': '2' * 40, 'candidate_sha': '3' * 40}
@@ -184,7 +184,7 @@ def test_training_tracking_observation_refuses_duplicate_run_identity_before_eff
 @pytest.fixture
 def saved_source_subject(tmp_path, request):
     """Declaration-only source data; no archived implementation or executable fixture."""
-    import ergora.training.execution_protocol as protocol
+    import ergora.experiments.execution_records as protocol
 
     member, count = getattr(request, 'param', ('saved/protocol.py', 30))
     names = (list(protocol.GATE_SOURCES) if count == 'current' else
@@ -192,8 +192,9 @@ def saved_source_subject(tmp_path, request):
     raw = (f'PROTOCOL = {protocol.PROTOCOL!r}\nGATE_SOURCES = {tuple(names)!r}\n').encode()
     sources = {name: hashlib.sha256(('saved source data: ' + name).encode()).hexdigest() for name in names}
     sources[member] = hashlib.sha256(raw).hexdigest()
-    descriptor = json.dumps({'protocol_id': native_resources.TRAINING_PROTOCOL,
-        'reference_manifest_sha256': sources['data/reference-manifest.json']}).encode()
+    identity = ({'comparator_sha256': sources['data/training/compare_runs.py']} if count == 'current' else
+                {'reference_manifest_sha256': sources['data/reference-manifest.json']})
+    descriptor = json.dumps({'protocol_id': native_resources.TRAINING_PROTOCOL, **identity}).encode()
     installation = tmp_path / 'absent-original-installation'
     capability = {'protocol': protocol.PROTOCOL, 'admission_protocol': native_resources.TRAINING_PROTOCOL,
         'descriptor_sha256': hashlib.sha256(descriptor).hexdigest(), 'installation': str(installation),
@@ -208,13 +209,14 @@ def saved_source_subject(tmp_path, request):
 
 
 @pytest.mark.parametrize('saved_source_subject', [
-    ('training_execution_protocol.py', 30), ('training/execution_protocol.py', 'current'), ('saved/protocol.py', 30)], indirect=True)
+    ('training_execution_protocol.py', 30), ('experiments/execution_records.py', 'current'), ('saved/protocol.py', 30)], indirect=True)
 def test_saved_source_association_uses_the_exact_subject_and_supplied_raw(saved_source_subject, monkeypatch):
-    import ergora.training.execution_protocol as protocol
+    import ergora.experiments.execution_records as protocol
 
     capability, manifest, raw, descriptor, _ = saved_source_subject
     before = deepcopy((capability, manifest))
-    monkeypatch.setattr(protocol, 'read_raw', lambda *args: pytest.fail('Saved association cannot search current or archived files'))
+    from ergora.experiments import record_store
+    monkeypatch.setattr(record_store, 'read_raw', lambda *args: pytest.fail('Saved association cannot search current or archived files'))
     monkeypatch.setattr(protocol.native_resources, 'validate_installation', lambda *args, **kwargs:
         pytest.fail('Saved association cannot require a current installation'))
     observed = protocol.observe_source_manifest(capability, manifest, raw, descriptor)
@@ -226,14 +228,14 @@ def test_saved_source_association_uses_the_exact_subject_and_supplied_raw(saved_
             protocol._current_capability(capability)
     else:
         # Complete current names still cannot turn synthetic saved bytes into current effects.
-        monkeypatch.setattr(protocol, 'read_raw', lambda *args: b'actual different current bytes')
+        monkeypatch.setattr(record_store, 'read_raw', lambda *args: b'actual different current bytes')
         with pytest.raises(ValueError, match='execution gate source changed'):
             protocol.validate_sources(capability)
 
 
 @pytest.mark.parametrize('missing', ['subject', 'manifest', 'protocol', 'descriptor', 'protocol_ref', 'descriptor_ref', 'subject_ref'])
 def test_saved_source_missing_association_is_visibly_unavailable(saved_source_subject, missing):
-    import ergora.training.execution_protocol as protocol
+    import ergora.experiments.execution_records as protocol
 
     capability, manifest, raw, descriptor, _ = saved_source_subject
     if missing == 'subject':
@@ -254,7 +256,7 @@ def test_saved_source_missing_association_is_visibly_unavailable(saved_source_su
 @pytest.mark.parametrize('fault', ['subject', 'missing_ref_conflict', 'map', 'protocol_bytes', 'descriptor_bytes', 'path', 'size',
                                   'zero_matches', 'multiple_matches', 'protocol_literal', 'member_literal', 'descriptor_binding'])
 def test_saved_source_rejects_conflicts_and_refuses_ambiguous_association(saved_source_subject, fault):
-    import ergora.training.execution_protocol as protocol
+    import ergora.experiments.execution_records as protocol
 
     capability, manifest, raw, descriptor, member = saved_source_subject
     if fault in ('subject', 'missing_ref_conflict'):
@@ -451,7 +453,7 @@ sys.meta_path.insert(0, DenyApplicationImports())
 '''
     guard += f'''import json
 from pathlib import Path
-import ergora.training.runtime.evidence as evidence
+import ergora.experiments.evidence as evidence
 calls_path=Path({str(calls_path)!r})
 def observe(action):
     def call(payload):
@@ -463,7 +465,7 @@ evidence.inspect=observe(evidence.inspect)
 evidence.baseline_reference=observe(evidence.baseline_reference)
 '''
     def guarded(argv, *args, **kwargs):
-        if argv[-1] == 'from ergora.training.runtime.evidence import main;main()':
+        if argv[-1] == 'from ergora.experiments.evidence import main;main()':
             assert '-S' in argv and '-P' in argv
             argv = [*argv[:-1], guard + argv[-1]]
         return original_popen(argv, *args, **kwargs)
@@ -527,7 +529,7 @@ def test_reference_inventory_checks_every_indexed_artifact_without_blocking_on_f
 
 
 def test_inventory_enforces_remaining_capacity_after_stat(tmp_path, monkeypatch):
-    from ergora.training.runtime.evidence import _Inventory
+    from ergora.experiments.evidence import _Inventory
 
     inventory = _Inventory()
     capacity = 64 * 1_048_576
@@ -569,7 +571,7 @@ def test_inventory_enforces_remaining_capacity_after_stat(tmp_path, monkeypatch)
 
 
 def test_inventory_keeps_the_first_file_identity_across_repeated_reads(tmp_path):
-    from ergora.training.runtime.evidence import _Inventory
+    from ergora.experiments.evidence import _Inventory
 
     path = tmp_path / 'original.json'
     raw = b'{"saved":"original"}\n'
@@ -601,8 +603,8 @@ def test_inventory_keeps_the_first_file_identity_across_repeated_reads(tmp_path)
 
 @pytest.mark.parametrize('mutation', ('remove', 'same-raw-inode', 'dangling-link', 'stable'))
 def test_inventory_confirms_initially_present_fence_after_later_files(tmp_path, monkeypatch, mutation):
-    import ergora.training.execution_protocol as protocol
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
+    import ergora.experiments.execution_records as protocol
 
     if mutation == 'dangling-link':
         probe = tmp_path / 'symlink-permission-probe'
@@ -675,7 +677,7 @@ def test_complete_reference_rechecks_same_inode_after_all_artifacts_are_read(arc
     original_popen = subprocess.Popen
     program = f'''import json
 from pathlib import Path
-import ergora.training.runtime.evidence as evidence
+import ergora.experiments.evidence as evidence
 target=Path({str(folder / 'trace.bin')!r})
 marker=Path({str(marker)!r})
 original=evidence._Inventory.confirm
@@ -690,7 +692,7 @@ def exchange_after_inventory(inventory):
 evidence._Inventory.confirm=exchange_after_inventory
 '''
     def invoke(argv, *args, **kwargs):
-        if argv[-1] == 'from ergora.training.runtime.evidence import main;main()':
+        if argv[-1] == 'from ergora.experiments.evidence import main;main()':
             argv = [*argv[:-1], program + argv[-1]]
         return original_popen(argv, *args, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', invoke)
@@ -722,7 +724,7 @@ def test_reference_rechecks_original_and_registration_guards_and_fence_absence(a
     marker = tmp_path / 'actual-reference-guard-change.json'
     program = f'''import hashlib,json
 from pathlib import Path
-import ergora.training.runtime.evidence as evidence
+import ergora.experiments.evidence as evidence
 target=Path({str(target)!r})
 marker=Path({str(marker)!r})
 mutation={mutation!r}
@@ -754,7 +756,7 @@ evidence._Inventory.confirm=change_after_first_reads
 '''
     original_popen = subprocess.Popen
     def inject(argv, *args, **kwargs):
-        if argv[-1] == 'from ergora.training.runtime.evidence import main;main()':
+        if argv[-1] == 'from ergora.experiments.evidence import main;main()':
             assert '-S' in argv and '-P' in argv
             argv = [*argv[:-1], program + argv[-1]]
         return original_popen(argv, *args, **kwargs)
@@ -795,7 +797,7 @@ def test_reference_is_independent_of_mutable_heads_and_registration_formatting(a
                    runtime / 'training/negative-results/alpha.json']
         marker = tmp_path / 'actual-mutable-head-read-guard.txt'
         program = f'''from pathlib import Path
-import ergora.training.materials as materials; import ergora.training.execution_protocol as protocol
+import ergora.experiments.materials as materials; import ergora.experiments.execution_records as protocol
 ignored={{Path(value) for value in {[str(path) for path in ignored]!r}}}
 marker=Path({str(marker)!r})
 original_raw,original_fd=materials.read_raw,protocol._fd
@@ -812,7 +814,7 @@ protocol._fd=checked_fd
 '''
         original_popen = subprocess.Popen
         def inject(argv, *args, **kwargs):
-            if argv[-1] == 'from ergora.training.runtime.evidence import main;main()':
+            if argv[-1] == 'from ergora.experiments.evidence import main;main()':
                 argv = [*argv[:-1], program + argv[-1]]
             return original_popen(argv, *args, **kwargs)
         monkeypatch.setattr(subprocess, 'Popen', inject)
@@ -838,7 +840,7 @@ protocol._fd=checked_fd
 ])
 def test_resource_metric_metadata_types_are_distinct_from_measurements(updates, expected_state):
     """Resource metadata only: no process memory observation or accepted full is synthesized."""
-    from ergora.training.runtime.evidence import _resource_coverage
+    from ergora.experiments.evidence import _resource_coverage
 
     metric = {'metric': 'peak_memory', 'unit': 'bytes', 'aggregation': 'peak',
               'scope': 'whole_runner_process', 'observed': 7, 'limit': 8, **updates}
@@ -866,7 +868,7 @@ def test_no_archive_and_cli_http_share_the_observation(experiments):
     from ergora.interfaces.cli import main
     output = io.StringIO()
     with redirect_stdout(output):
-        assert main(['--home', str(state.root), 'run', 'training', 'evidence', 'demo', 'alpha']) == 0
+        assert main(['--home', str(state.root), 'run', 'experiment', 'evidence', 'demo', 'alpha']) == 0
     assert json.loads(output.getvalue()) == training.evidence(state, 'demo', 'alpha')
     pytest.importorskip('fastapi')
     from fastapi.testclient import TestClient
@@ -893,10 +895,9 @@ def test_no_archive_and_cli_http_share_the_observation(experiments):
         assert 'separate original evidence selection' in conflicting.json()['error']
 
 
-def test_round_index_retains_negative_unknown_and_offline_cli_read(experiments, tmp_path, monkeypatch):
+def test_round_index_retains_negative_unknown_and_offline_read(experiments, tmp_path, monkeypatch):
     pytest.importorskip('temporalio')
-    import ergora.training.rounds as training_rounds
-    from ergora.interfaces.cli import main
+    import ergora.experiments.round_index as training_rounds
 
     state, definition, runtime, _, _ = experiments
     before = {p: p.read_bytes() for root in (runtime, Path(definition['execution']['config_directory']))
@@ -905,12 +906,8 @@ def test_round_index_retains_negative_unknown_and_offline_cli_read(experiments, 
                 'next_bottleneck': 'Unknown; no measured optimization claim'}]}
     source = tmp_path / 'round-request.json'
     source.write_text(json.dumps(request), encoding='utf-8')
-    output = io.StringIO()
     first = tmp_path / 'first'
-    with redirect_stdout(output):
-        assert main(['--home', str(state.root), 'run', 'training', 'rounds-create', 'demo', '--definition', str(source),
-                     '--directory', str(first)]) == 0
-    identity = json.loads(output.getvalue())
+    identity = training_rounds.create(state, 'demo', request, first)
     original = (first / 'rounds.json').read_bytes()
     request['rounds'][0].update(experiment_id='beta', change='Independent pending original experiment')
     second = training_rounds.create(state, 'demo', request, tmp_path / 'second',
@@ -936,17 +933,13 @@ def test_round_index_retains_negative_unknown_and_offline_cli_read(experiments, 
     monkeypatch.setattr(training, 'submission', no_native_observation)
     original_find = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, 'find_spec', lambda name: None if name == 'temporalio' else original_find(name))
-    output = io.StringIO()
-    unused_home = tmp_path / 'unused-control-home'
-    with redirect_stdout(output):
-        assert main(['--home', str(unused_home), 'run', 'training', 'rounds-read', str(tmp_path / 'second'),
-                     '--sha256', second['sha256']]) == 0
-    assert json.loads(output.getvalue())['report'] == report and not unused_home.exists()
+    assert training_rounds.read(tmp_path / 'second', sha256=second['sha256'])['report'] == report
+
 
 
 def test_round_extension_preserves_accepted_prefix_and_failed_result_after_baseline_drift(archive, tmp_path):
     pytest.importorskip('temporalio')
-    import ergora.training.rounds as training_rounds
+    import ergora.experiments.round_index as training_rounds
 
     state, _, runtime, prefix, write, _, _ = archive
     request = {'schema_version': 1, 'rounds': [{'experiment_id': 'alpha', 'change': 'Synthetic accepted evidence',
@@ -985,7 +978,7 @@ def test_round_extension_preserves_accepted_prefix_and_failed_result_after_basel
 
 
 def test_round_index_keeps_lost_start_acknowledgement_without_query_or_approval(prepared, service, tmp_path, monkeypatch):
-    import ergora.training.rounds as training_rounds
+    import ergora.experiments.round_index as training_rounds
 
     state, _, runtime, _, _, digest = prepared
     select, record = service
@@ -1010,7 +1003,7 @@ def test_round_index_keeps_lost_start_acknowledgement_without_query_or_approval(
 
 
 def test_round_content_validates_original_bindings_without_site_packages(experiments, tmp_path):
-    import ergora.training.rounds as training_rounds
+    import ergora.experiments.round_index as training_rounds
 
     created = training_rounds.create(experiments[0], 'demo', {'schema_version': 1, 'rounds': [{
         'experiment_id': 'alpha', 'change': '保留原始观察 🌱',
@@ -1018,7 +1011,7 @@ def test_round_content_validates_original_bindings_without_site_packages(experim
     isolated = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', '''import hashlib,json,sys
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
-from ergora.training.execution_protocol import encode_round_content,round_content_sha,validate_round_content
+from ergora.experiments.execution_records import encode_round_content,round_content_sha,validate_round_content
 raw=Path(sys.argv[2]).read_bytes()
 report=json.loads(raw)
 validate_round_content(report)
@@ -1034,7 +1027,7 @@ except ValueError as error:
     assert 'different projects or revisions' in str(error)
 else:
     raise AssertionError('A self-consistent content hash cannot replace original observation bindings')
-assert not any(name in sys.modules for name in ('yaml','jsonschema','temporalio','dev_platform','ergora.storage.state','ergora.training.application'))
+assert not any(name in sys.modules for name in ('yaml','jsonschema','temporalio','dev_platform','ergora.storage.state','ergora.experiments.service'))
 ''', str(IMPORT_ROOT), str(tmp_path / 'index/rounds.json'), created['sha256']],
         capture_output=True, text=True, encoding='utf-8', timeout=10)
     assert isolated.returncode == 0, isolated.stderr
@@ -1048,9 +1041,9 @@ def cpu_profile_capture(tmp_path, monkeypatch):
     import runpy
     from types import SimpleNamespace
 
-    import ergora.training.configuration as wrapper
-    import ergora.training.materials as materials
-    from ergora.training.execution_protocol import ExecutionRecords
+    import ergora.experiments.configuration as wrapper
+    import ergora.experiments.materials as materials
+    from ergora.experiments.execution_records import ExecutionRecords
 
     policy = {'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
         'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
@@ -1093,7 +1086,7 @@ def cpu_profile_capture(tmp_path, monkeypatch):
 
 
 def test_independent_cpu_profile_captures_are_actual_finite_json_and_fixed_readback(cpu_profile_capture):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     originals = item.capture()
     bundle = evidence.profile_bundle(item.output, item.policy, request={**item.request, '_raw_sha256': hashlib.sha256(item.raw).hexdigest()})
@@ -1117,7 +1110,7 @@ def test_independent_cpu_profile_captures_are_actual_finite_json_and_fixed_readb
 
 @pytest.mark.parametrize('condition,status', [('first-failure', 'not_run'), ('unsupported-tool', 'unavailable'), ('missing-source-operation', 'unavailable')])
 def test_optional_unavailable_or_first_failure_never_opens_profile_window(cpu_profile_capture, condition, status):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     item.policy['required'] = False
     if condition == 'unsupported-tool':
@@ -1131,14 +1124,14 @@ def test_optional_unavailable_or_first_failure_never_opens_profile_window(cpu_pr
     assert not (item.markers / 'profile.jsonl').exists() and not (item.output / 'profile').exists()
     assert evidence.validate_trial_diagnostics(bundle, item.policy)['required_satisfied'] is False
     item.policy['required'] = True
-    bundle['receipt']['policy_sha256'] = __import__('ergora.training.materials', fromlist=['observation_sha256']).observation_sha256(item.policy)
+    bundle['receipt']['policy_sha256'] = __import__('ergora.experiments.materials', fromlist=['observation_sha256']).observation_sha256(item.policy)
     with pytest.raises(ValueError, match='policy differs'):
         evidence.validate_trial_diagnostics(bundle, item.policy)
 
 
 @pytest.mark.parametrize('fault', ['profile-exception', 'profile-timeout'])
 def test_profile_callback_failure_or_subcap_is_never_optional_success(cpu_profile_capture, fault):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     item.context['configurations']['candidate']['fault'] = fault
     item.policy['required'] = False
@@ -1152,7 +1145,7 @@ def test_profile_callback_failure_or_subcap_is_never_optional_success(cpu_profil
 
 
 def test_profile_reader_rejects_tampering_inode_symlink_and_capacity(cpu_profile_capture):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     item.capture()
     bundle = evidence.profile_bundle(item.output, item.policy)
@@ -1180,8 +1173,8 @@ def test_profile_reader_rejects_tampering_inode_symlink_and_capacity(cpu_profile
 
 
 def test_missing_original_baseline_diagnostics_blocks_without_recollection():
-    from ergora.training.materials import validate_profile_policy
-    from ergora.training.runtime.evidence import build_analysis_packet
+    from ergora.experiments.evidence import build_analysis_packet
+    from ergora.experiments.materials import validate_profile_policy
     policy = {'protocol': 'training-profile', 'tool': 'cprofile-json', 'reader': 'cprofile-json',
         'source_operation': 'cpu-diagnostic', 'phases': ['baseline', 'screen'], 'ranks': [0],
         'window': {'unit': 'source_samples', 'work': 1, 'warmup_work': 0}, 'captures': 1,
@@ -1193,7 +1186,7 @@ def test_missing_original_baseline_diagnostics_blocks_without_recollection():
 
 
 def test_required_first_failure_blocks_and_late_capture_is_not_absence(cpu_profile_capture):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     item.capture(first_failure={'check_id': 'finite'})
     bundle = evidence.profile_bundle(item.output, item.policy)
@@ -1210,7 +1203,7 @@ def test_required_first_failure_blocks_and_late_capture_is_not_absence(cpu_profi
 
 
 def test_profile_reader_failure_and_complete_capacity_do_not_become_optional_absence(cpu_profile_capture, monkeypatch):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     item.policy['required'] = False
     item.policy['max_raw_bytes'] = 16
@@ -1229,11 +1222,11 @@ def test_profile_offline_reader_denies_state_sdk_and_historical_source_execution
 from pathlib import Path
 class DenyApplication:
     def find_spec(self,name,*args):
-        if name in ('ergora.storage.state','jsonschema','temporalio','perf_temporal','dev_platform') or name.startswith(('jsonschema.','temporalio.','perf_temporal.','dev_platform.')):
+        if name in ('ergora.storage.state','jsonschema','temporalio','perf_temporal','dev_platform') or name.startswith(('jsonschema.','temporalio.','ergora.training.temporal.','dev_platform.')):
             raise AssertionError('Offline profile reader imported application/native SDK: '+name)
 sys.meta_path.insert(0,DenyApplication())
 sys.path.insert(0,sys.argv[1])
-from ergora.training.runtime.evidence import profile_bundle
+from ergora.experiments.evidence import profile_bundle
 receipt=json.loads((Path(sys.argv[2])/'profile-receipt.json').read_bytes())
 bundle=profile_bundle(Path(sys.argv[2]),receipt['policy'])
 assert bundle['status']=='complete' and len(bundle['raw'])==2
@@ -1244,7 +1237,7 @@ assert bundle['status']=='complete' and len(bundle['raw'])==2
 
 
 def test_later_profile_failure_preserves_actual_prior_capture(cpu_profile_capture):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     original = item.driver['profile']
     def second_fails(*args, selection, **kwargs):
@@ -1263,7 +1256,7 @@ def test_later_profile_failure_preserves_actual_prior_capture(cpu_profile_captur
 
 
 def test_complete_analysis_packet_preserves_large_material_and_rejects_overflow(cpu_profile_capture):
-    import ergora.training.runtime.evidence as evidence
+    import ergora.experiments.evidence as evidence
     item = cpu_profile_capture
     item.capture()
     bundle = evidence.profile_bundle(item.output, item.policy)
@@ -1278,7 +1271,7 @@ def test_complete_analysis_packet_preserves_large_material_and_rejects_overflow(
 
 @pytest.mark.parametrize('actual', ['CPU', 'CUDA', None])
 def test_cpu_profile_admission_consumes_actual_baseline_environment(actual):
-    from ergora.training.runtime.evidence import validate_cpu_applicability
+    from ergora.experiments.evidence import validate_cpu_applicability
     baseline = {'reference_sha256': 'a' * 64, 'reference': {'receipt': {
         'environment': {'observed': {'device': actual, 'ranks': [0], 'layout': 'single-process'},
                         'report_ref': {'path': 'baseline-environment.json', 'sha256': 'b' * 64, 'bytes': 42}},
@@ -1302,7 +1295,7 @@ def test_cpu_profile_admission_consumes_actual_baseline_environment(actual):
         'window': {'unit': 'source_samples', 'work': 13, 'warmup_work': 2}, 'captures': 1,
         'maximum_seconds': 5, 'max_raw_bytes': 1_048_576, 'max_derived_bytes': 65_536, 'required': True}}], indirect=True)
 def test_managed_cpu_wrapper_freezes_one_baseline_and_independent_screen_profiles(search_execution):
-    from ergora.training.runtime.evidence import profile_bundle, validate_cpu_applicability, validate_trial_diagnostics
+    from ergora.experiments.evidence import profile_bundle, validate_cpu_applicability, validate_trial_diagnostics
     item = _prepare_cpu_screens(search_execution, [{'global_batch': 24}, {'global_batch': 48}])
     policy = item['profile_policy']
     baseline = item['reference_saved']
@@ -1361,7 +1354,7 @@ def test_managed_cpu_wrapper_freezes_one_baseline_and_independent_screen_profile
 
 
 def test_original_stop_after_profile_callback_prevents_next_capture_and_receipt(cpu_profile_capture, monkeypatch):
-    import ergora.training.configuration as wrapper
+    import ergora.experiments.configuration as wrapper
     item = cpu_profile_capture
     admitted = wrapper._inputs
     def stop_after_original_callback(request, original):
@@ -1381,7 +1374,7 @@ def test_original_stop_after_profile_callback_prevents_next_capture_and_receipt(
 def test_f1_independent_current_cpu_facts_change_observations_without_reuse_grant(f1_cpu_snapshot, change):
     from copy import deepcopy
 
-    import ergora.training.materials as materials
+    import ergora.experiments.materials as materials
     original_raw, snapshot = f1_cpu_snapshot
     current_raw = deepcopy(original_raw)
     if change == 'model':
@@ -1418,7 +1411,7 @@ def test_f1_independent_current_cpu_facts_change_observations_without_reuse_gran
 def test_f1_cpu_reader_rejects_undeclared_identity_and_hidden_allocation(f1_cpu_snapshot):
     from copy import deepcopy
 
-    import ergora.training.materials as materials
+    import ergora.experiments.materials as materials
     original_raw, snapshot = f1_cpu_snapshot
     saved = snapshot(original_raw)
     saved['identity']['hardware']['architecture'] = 'A changed derived assertion'
@@ -1435,7 +1428,7 @@ def test_f1_cpu_reader_rejects_undeclared_identity_and_hidden_allocation(f1_cpu_
 def test_f1_source_window_binding_and_changes_do_not_backfill_old_facts(f1_cpu_snapshot):
     from copy import deepcopy
 
-    import ergora.training.materials as materials
+    import ergora.experiments.materials as materials
     raw, snapshot = f1_cpu_snapshot
     request = {'binding': {'experiment_id': 'original-screen'}, 'native_request_sha256': 'a' * 64,
         'managed': {'request_sha256': 'b' * 64}, 'execution_phase_id': 'original-phase',
@@ -1470,7 +1463,7 @@ def test_f1_source_window_binding_and_changes_do_not_backfill_old_facts(f1_cpu_s
 
 
 def test_f1_static_os_collection_is_inprocess_and_explicitly_scoped(monkeypatch):
-    import ergora.training.materials as materials
+    import ergora.experiments.materials as materials
     def no_subprocess(*args, **kwargs):
         raise AssertionError('Static CPU identity must not spawn a probe or measurement')
     monkeypatch.setattr(subprocess, 'Popen', no_subprocess)
@@ -1491,8 +1484,8 @@ def test_f1_static_os_collection_is_inprocess_and_explicitly_scoped(monkeypatch)
 def test_f1_reuse_reads_each_original_window_proof_without_current_backfill(f1_cpu_snapshot, monkeypatch):
     from copy import deepcopy
 
-    import ergora.training.materials as materials
-    from ergora.training.runtime.evidence import cpu_reuse_identity
+    import ergora.experiments.materials as materials
+    from ergora.experiments.evidence import cpu_reuse_identity
     raw, snapshot = f1_cpu_snapshot
     def live_read_forbidden():
         raise AssertionError('An original CPU proof reader must never backfill current host facts')
@@ -1540,7 +1533,7 @@ def test_f1_reuse_reads_each_original_window_proof_without_current_backfill(f1_c
 def test_f1_cpuset_only_namespace_does_not_authenticate_full_ancestry(f1_cpu_snapshot):
     from copy import deepcopy
 
-    import ergora.training.materials as materials
+    import ergora.experiments.materials as materials
     raw, snapshot = f1_cpu_snapshot
     cropped = deepcopy(raw)
     cropped['cgroup_membership'] = '0::/\n'
@@ -1561,7 +1554,7 @@ def positive_mock_fd_snapshot(f1_cpu_snapshot):
     import stat
     from copy import deepcopy
 
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     original, snapshot = f1_cpu_snapshot
     raw = deepcopy(original)
     # Saved Linux dev_t values: major zero, minors 25 (cgroup), 4 (nsfs), 5 (proc).
@@ -1612,7 +1605,7 @@ def positive_mock_fd_snapshot(f1_cpu_snapshot):
 def test_positive_mock_fd_proof_excludes_pid_provenance_from_stable_identity(positive_mock_fd_snapshot):
     from copy import deepcopy
 
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     raw, snapshot, subject_raw = positive_mock_fd_snapshot
     first = snapshot(deepcopy(raw))
     changed = deepcopy(raw)
@@ -1631,7 +1624,7 @@ def test_positive_mock_fd_proof_excludes_pid_provenance_from_stable_identity(pos
 def test_positive_initial_root_omits_nonroot_cgroup_type(positive_mock_fd_snapshot):
     from copy import deepcopy
 
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     raw, snapshot, _ = positive_mock_fd_snapshot
     raw = deepcopy(raw)
     for key in ('ancestors', 'ancestors_after'):
@@ -1641,7 +1634,7 @@ def test_positive_initial_root_omits_nonroot_cgroup_type(positive_mock_fd_snapsh
 
 
 def test_positive_saved_linux_device_numbers_preserve_mount_binding_and_bounds(positive_mock_fd_snapshot):
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     original, snapshot, _ = positive_mock_fd_snapshot
     def saved(device, numbers):
         raw = deepcopy(original)
@@ -1682,7 +1675,7 @@ def test_positive_saved_linux_device_numbers_preserve_mount_binding_and_bounds(p
 def test_positive_mock_fd_reader_refuses_incomplete_or_wrong_subject_facts(positive_mock_fd_snapshot, corruption):
     from copy import deepcopy
 
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     raw, snapshot, _ = positive_mock_fd_snapshot
     raw = deepcopy(raw)
     proof = raw['allocation_provenance']
@@ -1709,7 +1702,7 @@ def test_positive_mock_fd_reader_refuses_incomplete_or_wrong_subject_facts(posit
 def test_positive_window_qualifies_both_original_endpoints(positive_mock_fd_snapshot, change):
     from copy import deepcopy
 
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     raw, snapshot, _ = positive_mock_fd_snapshot
     before = snapshot(deepcopy(raw))
     moved = deepcopy(raw)
@@ -1738,7 +1731,7 @@ def test_positive_endpoint_reopens_current_path_instead_of_pinned_old_nodes():
     """Pure fake kernfs: same membership text, deleted old leaf held open, new leaf."""
     import stat
 
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     current = {'/': 1, '/job': 2, '/job/worker': 3}
     opened_paths = []
     def opened(path, flags, parent=None):
@@ -1770,7 +1763,7 @@ def test_positive_proc_files_bind_actual_kernel_mount_before_read(monkeypatch, o
     import threading
     from types import SimpleNamespace
 
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     entries, positions, next_fd = {}, {}, [10000]
     proc_dev, group_dev = os.makedev(0, 5), os.makedev(0, 25)
     def stat_line(pid, ticks):

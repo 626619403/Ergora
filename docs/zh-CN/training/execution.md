@@ -6,12 +6,12 @@
 
 ## 在控制台查看原实验
 
-先按照[项目登记](../projects/registration.md)中的说明使用 `project register` 登记已有 Git 项目，选择 `training-optimization`，并指定原生参考安装、配置和执行状态目录。已有原实验保留各自目录和身份，无需导入第二套实验数据库。基础安装下的列表与详情查询无需运行中的 Temporal、MLflow 或 GPU。请先配置[当前原生源码](prepare-experiments.md#准备版本化原生源码)；在线状态查询和显式执行使用本页各自的独立操作。
+先按照[项目登记](../projects/registration.md)中的说明使用 `project register` 登记已有 Git 项目，选择 `training-optimization`，并指定原生参考安装、配置和执行状态目录。已有原实验保留各自目录和身份，无需导入第二套实验数据库。基础安装下的列表与详情查询无需运行中的 Temporal、MLflow 或 GPU。请先配置[当前原生源码](prepare-experiments.md#准备训练安装目录)；在线状态查询和显式执行使用本页各自的独立操作。
 
 ```bash
-ergora run training list my-project --limit 20
-ergora run training list my-project --limit 20 --after CURSOR_FROM_PREVIOUS_PAGE
-ergora run training show my-project EXPERIMENT_ID
+ergora run experiment list my-project --limit 20
+ergora run experiment list my-project --limit 20 --after CURSOR_FROM_PREVIOUS_PAGE
+ergora run experiment show my-project EXPERIMENT_ID
 ```
 
 在控制台打开“训练实验”页面，可查看当前基线、分页原实验、完整清单/spec、当前 runner 与冻结的 job 请求、执行结果、门禁报告摘要、取消围栏、负结果以及已有 MLflow run ID。完整原件附带文件 SHA；当前基线不匹配会显式标出。该页面也会列出本项目的已有 Forge 候选记录；原生候选操作仍位于工作流设计器的训练模板中。
@@ -27,8 +27,8 @@ CLI、页面和 `GET /api/projects/{project}/training[/{experiment_id}]` 共享�
 在运行 Ergora 的环境中安装 `temporal` extra（从仓库安装时执行 `python -m pip install ".[web,temporal]"`），再参照完整参考手册启动同一套原生 Temporal 服务和训练控制 Worker。已有实验无需重新提交；连接配置跟随已登记的参考安装。
 
 ```bash
-ergora run training status my-project EXPERIMENT_ID --timeout 20
-ergora run training status my-project EXPERIMENT_ID --run-id ORIGINAL_RUN_ID
+ergora run experiment status my-project EXPERIMENT_ID --timeout 20
+ergora run experiment status my-project EXPERIMENT_ID --run-id ORIGINAL_RUN_ID
 ```
 
 在页面选中某个实验，然后点击“查询原运行状态”。`GET /api/projects/{project}/training/{experiment_id}/status` 语义相同，支持可选 `run_id` 和 1–60 秒 `timeout`。不存在自动轮询。查询会先检查原清单/spec 和仓库归属，再检查原工作流首个历史事件中的完整 Experiment 输入，并锁定实际 `run_id` 读取原 Status 或 Outcome。SDK 与新使用的原生源码必须匹配受支持版本。
@@ -37,15 +37,15 @@ ergora run training status my-project EXPERIMENT_ID --run-id ORIGINAL_RUN_ID
 
 ### 按原 ID 提交已准备实验并核对
 
-先使用原 `init / runner-add / prepare` 冻结真实实验，并启动同一套原生 Temporal 与训练控制 Worker。`ergora run training show` 会返回当前 `project_revision` 和 `experiment.binding.manifest_sha`。核对完整原清单与可信 runner 后，按精确身份提交：
+先使用原 `init / runner-add / prepare` 冻结真实实验，并启动同一套原生 Temporal 与训练控制 Worker。`ergora run experiment show` 会返回当前 `project_revision` 和 `experiment.binding.manifest_sha`。核对完整原清单与可信 runner 后，按精确身份提交：
 
 ```bash
-ergora run training submission my-project EXPERIMENT_ID
-ergora run training check-start my-project EXPERIMENT_ID --manifest-sha256 EXACT_MANIFEST_SHA256
-ergora run training start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256
-ergora run training submission my-project EXPERIMENT_ID
+ergora run experiment submission my-project EXPERIMENT_ID
+ergora run experiment check-start my-project EXPERIMENT_ID --manifest-sha256 EXACT_MANIFEST_SHA256
+ergora run experiment start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256
+ergora run experiment submission my-project EXPERIMENT_ID
 # 已有意图：使用上一步返回的完整 intent_sha256
-ergora run training resume-start my-project EXPERIMENT_ID --revision REVISION --intent-sha256 ORIGINAL_INTENT_SHA256
+ergora run experiment resume-start my-project EXPERIMENT_ID --revision REVISION --intent-sha256 ORIGINAL_INTENT_SHA256
 ```
 
 `check-start` 只读复用原 Linux/WSL2 启动前检查，核验当前基线、runner/时长限制、Git 根与完整提交、比较器以及原 job/围栏记录。它不需要 Temporal SDK/服务或密钥，不写提交意图，也不启动训练。当不存在原意图且本地检查通过时，返回 `ready_for_new_start=true` 且退出码为 0；若已存在 `prepared / unknown / submitted / rejected` 意图，则返回 `false`、退出码 1，`submission` 保留原状态且 `observation` 为 `null`，不会重新准入或重发。错误 SHA 或原准入失败走错误退出码 2。该检查既不是预留也不是执行授权，也不能证明服务端不存在旧运行；后续真正 `start` 仍会按原身份查询服务并重做原检查。
@@ -66,17 +66,17 @@ CLI `start`/`resume-start` 仅在状态为 `submitted` 时退出码为 0；`prep
 
 遇到回复丢失、超时或进程中断后，先读取 `submission`。不要更换实验 ID、重复 `prepare` 或直接调用原 `start` 绕过记录。尝试之后的核对始终遵循该意图的原规格；后续基线或 runner 变更不会将其重新解释为新的发送许可。输入/memo 冲突、历史缺失和 RPC 错误都会保持 `unknown` 并显式失败。如果登记或执行目录发生变更，请通过[原登记上下文恢复](#在原登记上下文中恢复)显式选择原已发布记录，切勿将旧记录搬移到新目录强行认领。
 
-提交仅将原控制工作流加入队列。实际 runner 通过下方托管 `execute` 或旧的 `agentflow training run-local EXPERIMENT_ID --confirm-manifest-sha ...` 显式执行。原证据 SHA 批准与集成工单仍走原训练协议；`ergora run development` 仅管理开发任务。
+提交将原始控制工作流入队。确认受管执行时核对原请求，采纳结果时按确切证据摘要批准。
 
 ### 显式托管执行与离线停止观察
 
-使用[当前原生源码](prepare-experiments.md#准备版本化原生源码)、其独立的完整依赖以及可信 Linux 容器。请先为[独立配置的当前安装](../install/linux.md)完成显式可信执行配置；冻结的原安装器或源码准备回执本身不构成该环境。此配置允许同用户下的 Agent 访问当前用户文件，不在 Agent 之间提供操作系统级隔离。启动原 `temporal`、`training-budget-worker` 及所需 `mlflow` 服务。在单独完成[原预算授权与启动](controllers.md#启动本地训练预算并恢复原授权)后，等待原运行进入 `QUEUED` 且同一 job 的 `request.json` 生成。owner 在创建时冻结当前 `ergora-training-execution` 能力、完整源码与上下文。源码缺失或漂移会拒绝执行；不能重新采样源码，也不能通过重启或续期 owner 来接管。
+使用[当前原生源码](prepare-experiments.md#准备训练安装目录)、其独立的完整依赖以及可信 Linux 容器。请先为[独立配置的当前安装](../install/linux.md)完成显式可信执行配置；冻结的原安装器或源码准备回执本身不构成该环境。此配置允许同用户下的 Agent 访问当前用户文件，不在 Agent 之间提供操作系统级隔离。启动原 `temporal`、`training-budget-worker` 及所需 `mlflow` 服务。在单独完成[原预算授权与启动](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/zh-CN/training/controllers.md#启动本地训练预算并恢复原授权)后，等待原运行进入 `QUEUED` 且同一 job 的 `request.json` 生成。owner 在创建时冻结当前 `ergora-training-execution` 能力、完整源码与上下文。源码缺失或漂移会拒绝执行；不能重新采样源码，也不能通过重启或续期 owner 来接管。
 
 ```bash
-ergora run training execute my-project trial-a --revision REVISION \
+ergora run experiment execute my-project trial-a --revision REVISION \
   --intent-sha256 EXACT_START_INTENT_SHA256 --run-id EXACT_ORIGINAL_RUN_ID \
   --request-sha256 EXACT_NATIVE_REQUEST_BYTES_SHA256 --confirm
-ergora run training execution my-project trial-a
+ergora run experiment execution my-project trial-a
 ```
 
 `run-id` 和启动意图 SHA 来自原 `submission`。请求 SHA 是已登记原生状态下 `training/jobs/trial-a/request.json` 的完整文件字节 SHA，可用 `sha256sum` 获取；清单 SHA 或规范内容 SHA 不能替代它。该命令会核验同一运行的完整初始历史/memo、同一 job 状态、当前原源码与剩余计算时间，然后保存一次显式请求。`requested` 仅表示该请求已保存。普通 `start`、`status`、`resume-start`、`execution` 以及 Worker 重启绝不会创建该请求。
@@ -94,11 +94,11 @@ ergora run training execution my-project trial-a
 | `execution_success=null` | 停止观察既不评判训练、质量、收益，也不代表采用；须另行读取原结果、门禁与批准记录。 |
 | `current_sources` | 当前原生安装与门禁是否仍然匹配；独立于历史读取，不产生事后执行授权。 |
 
-`execution` 使用随包提供的独立标准库读取器，不需要 Temporal SDK/服务、GPU，也不要求所选原生安装仍然存在。它仅读取已有原链路并确认同一原件的持久性，不创建任何记录，也不修改文件内容。同步失败保持 `unknown`，稍后可再次观察同一批原件。当前源码检查有独立限制；安装丢失或升级漂移会单独显示。该读取器既不选择也不执行候选。有限控制器需要[单独显式授权](controllers.md#启动本地训练预算并恢复原授权)。真实训练质量与性能仍需走原证据流程；算子专家仍位于提案路径中。
+`execution` 使用随包提供的独立标准库读取器，不需要 Temporal SDK/服务、GPU，也不要求所选原生安装仍然存在。它仅读取已有原链路并确认同一原件的持久性，不创建任何记录，也不修改文件内容。同步失败保持 `unknown`，稍后可再次观察同一批原件。当前源码检查有独立限制；安装丢失或升级漂移会单独显示。该读取器既不选择也不执行候选。有限控制器需要[单独显式授权](https://github.com/inferiorMouse/Ergora/blob/24188dbd/docs/zh-CN/training/controllers.md#启动本地训练预算并恢复原授权)。真实训练质量与性能仍需走原证据流程；算子专家仍位于提案路径中。
 
 ### 观察托管运行的本地 GPU 租约
 
-对于配置了[经审阅本地 GPU 选择](prepare-experiments.md#预览与登记可信-runner)的 runner，继续使用同一命令 `ergora run training execution PROJECT EXPERIMENT_ID`。托管 runner 会在向池请求准入前先保存精确资源请求与租约绑定。`local_gpu_lease` 字段将池证据与原托管尝试的原始 SHA-256 匹配。它可以直接读取处于打开状态的原 owner（不请求也不调和租约），也可以在后继会话接管后从原已关闭日志中恢复已接受的回执。
+对于配置了[经审阅本地 GPU 选择](prepare-experiments.md#预览与登记可信-runner)的 runner，继续使用同一命令 `ergora run experiment execution PROJECT EXPERIMENT_ID`。托管 runner 会在向池请求准入前先保存精确资源请求与租约绑定。`local_gpu_lease` 字段将池证据与原托管尝试的原始 SHA-256 匹配。它可以直接读取处于打开状态的原 owner（不请求也不调和租约），也可以在后继会话接管后从原已关闭日志中恢复已接受的回执。
 
 | 资源观察状态 | 含义 |
 | --- | --- |
@@ -128,7 +128,7 @@ ergora ops gpu-pool inspect --config POOL_CONFIG --session-id ORIGINAL_SESSION_I
 当原 `start` 停留在 `prepared`/`unknown` 且没有完整可取消的 `run_id`，或实验已准备但尚未提交时，可确认其原本地围栏。该操作需要 Linux/WSL2、`temporal` extra 以及未漂移的原登记，不要求运行中的 Temporal 服务，不读密钥，也不启动 runner：
 
 ```bash
-ergora run training fence-start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256 --confirm
+ergora run experiment fence-start my-project EXPERIMENT_ID --revision REVISION --manifest-sha256 EXACT_MANIFEST_SHA256 --confirm
 ```
 
 确认前请先检查 `training submission` 和原清单。若存在启动意图，请使用其完整清单 SHA；同名当前 spec 的修改不会重新绑定它。若不存在启动意图，则通过原准备记录校验身份，不会伪造启动意图。`--confirm` 授权为所选实验写入原本地围栏：阻止新的本地 job、可能向 runner/归档暴露取消状态，并阻止尚未创建的发布工单。已有工单保留不变；该命令不处理其他已完成实验的人工发布。这不是可逆暂停；请勿删除围栏或更换实验 ID 来绕过原记录。
@@ -142,12 +142,12 @@ ergora run training fence-start my-project EXPERIMENT_ID --revision REVISION --m
 请先确认 `training submission` 返回 `submitted` 及完整的原 `run_id`。未知启动必须先按上文完成恢复。实际取消和原执行器观察需要 Linux/WSL2、`temporal` extra 以及同一原服务与训练控制 Worker。取消请求使用稳定 ID；失败后请保留该 ID 并继续查询或恢复同一请求。
 
 ```bash
-ergora run training cancellation my-project EXPERIMENT_ID stop-one
-ergora run training cancel my-project EXPERIMENT_ID stop-one --revision REVISION --run-id ORIGINAL_RUN_ID --reason '停止本次实验'
-ergora run training cancellation my-project EXPERIMENT_ID stop-one
+ergora run experiment cancellation my-project EXPERIMENT_ID stop-one
+ergora run experiment cancel my-project EXPERIMENT_ID stop-one --revision REVISION --run-id ORIGINAL_RUN_ID --reason '停止本次实验'
+ergora run experiment cancellation my-project EXPERIMENT_ID stop-one
 # 使用取消记录中的原 intent_sha256；不要使用 start 的意图 SHA
-ergora run training resume-cancel my-project EXPERIMENT_ID stop-one --revision REVISION --intent-sha256 ORIGINAL_CANCEL_INTENT_SHA256
-ergora run training stop-status my-project EXPERIMENT_ID --timeout 20
+ergora run experiment resume-cancel my-project EXPERIMENT_ID stop-one --revision REVISION --intent-sha256 ORIGINAL_CANCEL_INTENT_SHA256
+ergora run experiment stop-status my-project EXPERIMENT_ID --timeout 20
 ```
 
 页面会先读取原提交回执。输入请求 ID 并点击“读取本地取消记录”。首次取消需提供完整原 `run_id` 与原因；已有意图需提供原取消意图 SHA。取消和“读取停止事实”均为显式操作，不自动轮询。即使当前清单、基线、runner 或 spec 缺失，已有提交和取消记录仍可基于冻结原输入恢复。详情读取失败不会隐藏这些操作。
@@ -178,14 +178,14 @@ HTTP 共享同一入口：`GET .../training/{experiment}/cancellations/{request_
 ergora project show my-project
 ERGORA_ORIGINAL_OPERATION=REPLACE_WITH_ORIGINAL_32_HEX_OPERATION_ID
 ERGORA_REGISTRATION_INTENT=REPLACE_WITH_ORIGINAL_64_HEX_INTENT_SHA256
-ergora run training submission my-project EXPERIMENT_ID \
+ergora run experiment submission my-project EXPERIMENT_ID \
   --original-registration "$ERGORA_ORIGINAL_OPERATION" \
   --registration-intent-sha256 "$ERGORA_REGISTRATION_INTENT" --confirm
-ergora run training resume-start my-project EXPERIMENT_ID \
+ergora run experiment resume-start my-project EXPERIMENT_ID \
   --revision CURRENT_REVISION --intent-sha256 ORIGINAL_START_INTENT_SHA256 \
   --original-registration "$ERGORA_ORIGINAL_OPERATION" \
   --registration-intent-sha256 "$ERGORA_REGISTRATION_INTENT" --confirm
-ergora run training cancel my-project EXPERIMENT_ID stop-original \
+ergora run experiment cancel my-project EXPERIMENT_ID stop-original \
   --revision CURRENT_REVISION --run-id ORIGINAL_RUN_ID --reason '停止原运行' \
   --original-registration "$ERGORA_ORIGINAL_OPERATION" \
   --registration-intent-sha256 "$ERGORA_REGISTRATION_INTENT" --confirm

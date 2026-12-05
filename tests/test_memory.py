@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from queue import Queue
 
 import pytest
@@ -669,25 +668,21 @@ def test_reme_protocol_sync_filters_scope_and_propagates_deletion(memories, monk
 
 @pytest.fixture
 def memory_retrospective(memories, tmp_path):
-    from fixtures.workflow_support import make_evidence, text_evidence
+    from fixtures.workflow_support import make_evidence, readonly_proposal_manifest, text_evidence
 
-    import ergora.definitions.workflows as workflows
-    import ergora.development.handoff as handoff
+    import ergora.evidence.handoff as handoff
 
     index, blobs = text_evidence(make_evidence(), ['A failed source observation; cost was not recorded.\r\n'])
     index['project'] = 'alpha'
     packet = tmp_path / 'source.zip'
     collected = handoff.create(index, lambda artifact: blobs[artifact['sha256']], packet)
-    installed = workflows.install_preset(memories, 'memory-retrospective')
-    root = workflows.get(memories, installed['root']['id'], installed['root']['version'])['definition']
-    manifest = workflows.prepare_manifest(memories.root, root['id'], root['version'],
-        {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}, tmp_path / 'manifest')
+    manifest = readonly_proposal_manifest(memories, tmp_path / 'manifest')
     record = memory.save(memories, 'alpha', '保留原始限定和完整项目知识。\r\n' * 500,
                          {'uri': 'manual:project', 'revision': 'r1'}, expires_at='2099-01-01T00:00:00Z')
     return memories, packet, record, {
         'packet_sha256': collected['sha256'], 'memory_id': record['id'], 'revision': record['revision'],
         'objective': 'Preserve original uncertainty in useful future project knowledge.',
-        'manifest': Path(manifest['path']), 'instance': 'root/propose', 'destination': tmp_path / 'input',
+        'manifest': manifest, 'instance': 'root/propose', 'destination': tmp_path / 'input',
         'max_prompt_bytes': 300000}
 
 
@@ -767,7 +762,7 @@ def test_memory_retrospective_exports_full_offline_text_for_original_save_and_re
 
 @pytest.mark.parametrize('change', ['revision', 'deleted', 'expired'])
 def test_memory_retrospective_observes_current_validity_after_source_io(memory_retrospective, monkeypatch, change):
-    import ergora.development.handoff as handoff
+    import ergora.evidence.handoff as handoff
     import ergora.improvement.retrospectives as retrospectives
 
     state, packet, record, options = memory_retrospective

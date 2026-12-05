@@ -14,7 +14,7 @@ import pytest
 from fixtures.agents_support import create_agent_project
 from fixtures.workflow_support import canonical, sha, text_evidence
 
-import ergora.development.handoff as handoff
+import ergora.evidence.handoff as handoff
 import ergora.interfaces.cli as cli
 from ergora.autopilot import experiment_cards
 from ergora.autopilot import handoff as autopilot_handoff
@@ -158,49 +158,6 @@ def collect(evidence, tmp_path):
     path = tmp_path / 'handoff.zip'
     result = handoff.create(index, lambda artifact: binary, path)
     return path, result
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Budgeted native preparation requires Linux/WSL2')
-def test_complete_current_admission_roundtrips_in_portable_evidence(evidence, registration, tmp_path):
-    """A real frozen admission survives the existing portable packet format."""
-    from fixtures.presets_support import _publish_selected_moe
-
-    import ergora.configuration.registrations as registrations
-    import ergora.development.application as tasks
-    from ergora.development import envelopes as task_envelopes
-
-    state, project = registration
-    example, published = _publish_selected_moe(state)
-    definition = json.loads((example / 'task.example.json').read_bytes())
-    definition['starting_sha'] = subprocess.check_output(
-        ['git', '-C', project['repo'], 'rev-parse', 'HEAD'], text=True).strip()
-    definition['issue_id'] = '1'
-    definition['composition'].update(manifest=published['manifest']['path'], manifest_digest=published['manifest']['digest'])
-    project['allowed_paths'] = definition['input']['allowed_paths']
-    registrations.register(state, project, 0)
-    assert tasks.prepare(state, 'demo', definition, 1)['status'] == 'prepared'
-    preview = tasks.preview(state, 'demo', definition, 1)
-    document = preview['files']['task.spec.json']
-    assert 1_048_576 < len(canonical(document)) < task_envelopes.WIRE_LIMIT
-    index, binary = evidence
-    spec = document['legacy_spec']
-    index.update(task_id=definition['task_id'], workflow_id='dev-task/' + definition['task_id'],
-        request_sha256=spec['request_sha256'], profile_sha256=spec['profile_sha256'],
-        temporal_status='FAILED', original_outcome=None, original_outcome_sha256=None)
-    selection = preview['files']['agent-bindings.json']
-    index['contract'].update(spec=spec, spec_sha256=sha(spec), original_input=document,
-        original_input_sha256=sha(document), creation_sha256=preview['preview_sha256'],
-        agent_bindings=selection, agent_bindings_sha256=sha(selection))
-    index['jobs'][0]['outcome_reference_state'] = 'not_recorded'
-    path, receipt = collect((index, binary), tmp_path)
-    assert handoff.verify(path, sha256=receipt['sha256'])['status'] == 'verified'
-    selected = handoff.evidence(path, sha256=receipt['sha256'])
-    assert selected['index'] == index and len(canonical(selected)) > 1_048_576
-    invalid = deepcopy(index)
-    invalid['contract']['original_input']['sha256'] = '0' * 64
-    with pytest.raises(ValueError, match='digest mismatch'):
-        handoff.create(invalid, lambda artifact: binary, tmp_path / 'invalid-family.zip')
-    assert not (tmp_path / 'invalid-family.zip').exists()
 
 
 def rewrite(path, change):
@@ -553,7 +510,7 @@ class NoControlDependencies(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in ('jsonschema', 'rpds'):
             raise ImportError('Control dependencies are unavailable in this native interpreter')
 sys.meta_path.insert(0, NoControlDependencies())
-import ergora.development.handoff as handoff
+import ergora.evidence.handoff as handoff
 data = json.load(sys.stdin)
 result = handoff.create(data['index'], lambda artifact: bytes.fromhex(data['bytes']), Path(sys.argv[1]))
 assert 'jsonschema' not in sys.modules and 'rpds' not in sys.modules
@@ -588,3 +545,42 @@ def test_links_and_fifo_are_rejected_before_opening(evidence, tmp_path, monkeypa
     for selected in (link, fifo):
         with pytest.raises(ValueError, match='regular file'):
             handoff.verify(selected)
+
+
+def test_original_method_approval_requires_the_same_unrevoked_owner_receipt(tmp_path):
+    from types import SimpleNamespace
+
+    from ergora.evidence.original_jobs import _method_approval
+
+    spec = {'request': {'task_id': 'task', 'input': {'work_units': [{'id': 'unit'}]}},
+            'request_sha256': 'a' * 64, 'profile_sha256': 'b' * 64}
+    document = {'legacy_spec': spec, 'sha256': 'c' * 64}
+    plan_receipt = {'job_id': 'plan-job'}
+    plan_sha = sha(plan_receipt)
+    method = {'schema_version': 1, 'kind': 'plan-method-addendum', 'task_id': 'task', 'run_id': 'run',
+              'request_sha256': spec['request_sha256'], 'admission_sha256': document['sha256'],
+              'original_plan_sha256': plan_sha, 'methods': {'unit': 'Check the declared configuration'}}
+    composite = sha({'kind': 'plan-approval-with-method-addendum', 'original_plan_sha256': plan_sha,
+                     'method_addendum_sha256': sha(method)})
+    owner = {'schema_version': 1, 'kind': 'plan-approval', 'task_id': 'task',
+             'request_sha256': spec['request_sha256'], 'profile_sha256': spec['profile_sha256'],
+             'plan_sha256': composite, 'decision': 'approve', 'principal_type': 'human', 'role': 'owner',
+             'revoked': False, 'actor_id': 'operator', 'method_addendum': method}
+    proof = {'method_addendum': method, 'approval_plan_sha256': composite, 'actor_id': 'operator',
+             'approval_sha256': sha(owner), 'receipt_id': 'owner-receipt'}
+    contexts = {'work': {'stage': 'work:unit', 'unit': {'approval_plan_sha256': composite},
+                         'approved_plan': {'approval': proof, 'receipt': plan_receipt, 'plan_sha256': plan_sha}}}
+    folder = tmp_path / 'approvals'
+    folder.mkdir()
+    path = folder / 'owner-receipt.json'
+    path.write_text(json.dumps(owner))
+    args = (contexts, [{'stage': 'plan', 'receipt_state': 'SUCCEEDED', 'receipt_sha256': plan_sha}],
+            {'status': 'REVIEW_READY', 'plan_sha256': plan_sha, 'plan_approval': proof}, document,
+            SimpleNamespace(path=lambda group, name: tmp_path / group / name), 'run')
+    assert _method_approval(*args)['method_approval']['owner_receipt_sha256'] == sha(owner)
+    path.write_text(json.dumps({**owner, 'revoked': True}))
+    with pytest.raises(ValueError, match='Owner receipt'):
+        _method_approval(*args)
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        _method_approval(*args)

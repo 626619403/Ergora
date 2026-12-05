@@ -32,12 +32,12 @@
 
 ### `prepare-from-manifest` 因提示词字节上限失败
 
-- **现象**：未指定 `--max-prompt-bytes` 或设为 `32768` 时，`ergora workflow prepare-from-manifest` 拒绝 `root/flow/map`。
-- **原因**：`ergora-training-proposal@4.2.19`（提交 `8077f920`）会继承根指令、两份内置 Skill 与 `task.json`，总大小约 `40` KiB（实测为 `40997` 字节）。
+- **现象**：叶节点的完整编译输入超过 `--max-prompt-bytes` 上限，`prepare-from-manifest` 失败。
+- **原因**：编译后的输入计入全部祖先及叶节点资源和完整任务正文。
 - **修复**：显式传入 `--max-prompt-bytes 65536`：
 
 ```bash
-ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/flow/map \
+ergora workflow prepare-from-manifest "$MANIFEST_PATH" root/map \
   --task "$WORK_DIR/task.json" --directory "$WORK_DIR/flow-input" --max-prompt-bytes 65536
 ```
 
@@ -93,6 +93,4 @@ ergora ui keymap --reset
 
 ## 5. Windows 与 WSL2 边界
 
-- **现象**：在原生 Windows 上执行正式六阶段 Linux 流程、`gpu-pool` 或 `deepseek-harness` 失败。
-- **原因**：原生 Windows 支持 CLI、本地 Web 控制台、项目注册与静态组合校验；内置 v2.2 参考执行栈与 Linux GPU/命名空间保护需要 Linux 或 WSL2 环境。
-- **修复**：在 WSL2 或 Linux 主机中运行完整执行流水线，并为原生 Windows 与 WSL2 分别保留独立的 `$ERGORA_HOME` 目录与虚拟环境。交接核验规则请参阅 [安装（Windows）](../install/windows.md)。
+Windows 原生 CLI 支持本地控制台、项目登记和静态组合校验。Linux GPU 租约及任务 MCP 需要 Linux 内核能力。请在 Linux 或 WSL2 的独立虚拟环境和控制目录中运行这些操作。[Windows 安装](../install/windows.md)

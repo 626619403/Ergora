@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "ergora-specialist-fanout",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Parallel four-domain readonly screening fanout over kernels/compile, MoE/comm, parallel/memory, and pipeline/schedule.",
   "resources": [
     {
       "id": "ergora-specialist-fanout-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "90b7bbe04f82f27e65f7e6f35c45c20126b68e9bee0cc63400b39aff91f8d5d3"
+      "sha256": "8a6e66714fefa07cd4e5b134a04b3f0ab972f0c25a8f019a5f5057da801fce10"
     }
   ],
   "permissions": {
@@ -42,8 +42,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-domain-kernels-compile-analyst",
-        "version": "1.0.0",
-        "digest": "d94899d9511f4dfcc30d02c16c9dfac39861f6f6738f64bf023e98f18b5c17c7"
+        "version": "1.0.1",
+        "digest": "dec923bf2007fa530e7dc826bc2b9f53a139d07bf6be30182ab90875a89b9bcc"
       },
       "role": "kernel-tuner",
       "depends_on": [],
@@ -74,8 +74,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-domain-moe-comm-analyst",
-        "version": "1.0.0",
-        "digest": "37cd1f26e04387d5adc2da2322655202888f7d0c89f4b86f17df4d044623c70e"
+        "version": "1.0.1",
+        "digest": "b1a09fb708e1ee7de34e9dcad11c7f2b26ed406bc54b26a615591a3aa59bb7b9"
       },
       "role": "performance-analyst",
       "depends_on": [],
@@ -106,8 +106,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-domain-parallel-memory-analyst",
-        "version": "1.0.0",
-        "digest": "3f3f5e8f24251c95414ad1f4f01223a0e643cce46782400c5ee12667e41f1f9f"
+        "version": "1.0.1",
+        "digest": "2ceabed2b608c8462cf1379c2dc421aeb382809eeb7f1596052c537673cd6d9b"
       },
       "role": "performance-analyst",
       "depends_on": [],
@@ -138,8 +138,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-domain-pipeline-schedule-analyst",
-        "version": "1.0.0",
-        "digest": "e3bf0838fd27be331b8849e7413f72f4b7d218fdbe776331518690812bc92c96"
+        "version": "1.0.1",
+        "digest": "08f6700969fa507440d339e008ea85d3432dfe650746ea49670d2ebcf13ca74c"
       },
       "role": "performance-analyst",
       "depends_on": [],

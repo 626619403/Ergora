@@ -11,13 +11,13 @@ from pathlib import Path
 
 import pytest
 from fixtures.document_corrections_support import (
-    author_manifest,
     consent,
     git,
     make_document_project,
     prepare,
     proposal,
 )
+from fixtures.workflow_support import readonly_proposal_manifest
 
 from ergora.agents import runs
 from ergora.configuration import projects
@@ -64,7 +64,7 @@ print('{}')
     user_text = b'Unrelated user edits are preserved.\n'
     (repo / 'docs/guide.md').write_bytes(user_text)
     original_index, original_head = git(repo, 'ls-files', '--stage'), git(repo, 'rev-parse', 'HEAD')
-    manifest = author_manifest(state, tmp_path / 'manifest')
+    manifest = readonly_proposal_manifest(state, tmp_path / 'manifest')
     correction = tmp_path / 'correction.txt'
     correction.write_bytes(b'Verify the current contract; keep this as a reusable project lesson.')
     assert cli.main(['--home', str(state.root), 'run', 'retrospective', 'prepare-document', 'demo',

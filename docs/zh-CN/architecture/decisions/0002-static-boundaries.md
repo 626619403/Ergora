@@ -2,7 +2,7 @@
 
 [English](../../../architecture/decisions/0002-static-boundaries.md) · 简体中文 · [文档索引](../../../README.zh-CN.md)
 
-日期：2026-11-02（现已由 [ADR 0008](0008-subpackage-topology-and-write-ownership-gates.md) 取代，后者规定当前的 13 子包拓扑、包级环路棘轮、Ruff/Pyright 门禁以及 AST 写所有权门禁）。本 ADR 保留最初的静态边界决策；当前所有者与检查项参见[源码所有权地图](../module-map.md)与[组件变更协议](../component-change-protocols.md)。
+日期：2026-11-02（现已由 [ADR 0008](0008-subpackage-topology-and-write-ownership-gates.md) 取代，后者规定当时的子包拓扑、包级环路棘轮、Ruff/Pyright 门禁以及 AST 写所有权门禁）。本 ADR 保留最初的静态边界决策；当前所有者与检查项参见[源码所有权地图](../module-map.md)与[组件变更协议](../component-change-protocols.md)。
 
 ## 问题与选型
 

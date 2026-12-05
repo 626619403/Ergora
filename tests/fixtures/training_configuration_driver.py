@@ -164,7 +164,7 @@ def describe(context):
             'last-material-fence', 'last-material-deadline'):
         import sys
 
-        import ergora.training.execution_protocol as protocol
+        import ergora.experiments.execution_records as protocol
 
         wrapper = sys.modules['__main__']
         source_bytes, chain = wrapper._source_bytes, wrapper._chain
@@ -189,8 +189,8 @@ def describe(context):
             elif fault in ('last-source-fence', 'last-material-fence'):
                 import asyncio
 
-                from agent_platform import training
-                from perf_temporal.models import Job
+                from ergora.experiments import runner as training
+                from ergora.experiments.temporal.models import Job
 
                 record = json.loads((Path(request['output']).parent / 'request.json').read_bytes())
                 asyncio.run(training.create_adapter().cancel_job_group(
@@ -223,7 +223,7 @@ def describe(context):
 
         wrapper._chain = record_rejection
         if context['configurations']['candidate']['fault'].startswith('last-material'):
-            import ergora.training.materials as training_materials
+            import ergora.experiments.materials as training_materials
 
             original_read = training_materials.read_raw
             def final_material(path, *args, **kwargs):
@@ -483,8 +483,11 @@ def run(context, request, output):
         write(output / 'baseline-environment.json', {'environment': context['environment']})
     write(output / 'comparison-input.json', comparison)
     # This is the original comparator; the original native executor alone archives the bundle.
-    import compare_runs
-    report = compare_runs.compare(comparison, digest((output / 'comparison-input.json').read_bytes()))
+    import runpy
+
+    from ergora.configuration.installation import RESOURCE_DIRECTORY
+    compare = runpy.run_path(str(RESOURCE_DIRECTORY / "compare_runs.py"))["compare"]
+    report = compare(comparison, digest((output / 'comparison-input.json').read_bytes()))
     write(output / 'comparison-report.json', report)
     binding = {'candidate_commit': manifest['candidate_commit'], 'manifest_sha256': digest(manifest_raw),
                'validation_contract_sha256': manifest['validation_contract_sha256']}
@@ -635,15 +638,15 @@ def baseline_reference_read(context, request, reference):
                 if current['fault'].endswith('fence'):
                     import asyncio
 
-                    from agent_platform import training
-                    from perf_temporal.models import Job
+                    from ergora.experiments import runner as training
+                    from ergora.experiments.temporal.models import Job
                     record = json.loads((Path(request['output']).parent / 'request.json').read_bytes())
                     asyncio.run(training.create_adapter().cancel_job_group(
                         Job(training.binding_from(record['experiment']['binding']), record['job_id'])))
                 else:
                     from datetime import timedelta
 
-                    import ergora.training.execution_protocol as protocol
+                    import ergora.experiments.execution_records as protocol
                     clock, policy = request['context']['authorization']['clock'], request['context']['policy']
                     original_clock, original_datetime = protocol.budget_clock._clock, protocol.budget_clock.datetime
                     _, ticks = original_clock()
@@ -662,11 +665,13 @@ def baseline_reference_read(context, request, reference):
             return result
         os.fsync = stop_after_read_sync
     if current['fault'] == 'reference-current-coverage-extension':
-        import ergora.training.execution_protocol as protocol
+        from ergora.experiments import record_fields as protocol
+        from ergora.experiments import record_store
         name = 'interfaces/web.py'
         assert name not in protocol.GATE_SOURCES and (PACKAGE_ROOT / name).is_file()
         before = list(protocol.GATE_SOURCES)
         protocol.GATE_SOURCES = (*protocol.GATE_SOURCES, name)
+        record_store.GATE_SOURCES = protocol.GATE_SOURCES
         marker(current['fault'], {'identity': context['identity'], 'before': before,
                                   'after': list(protocol.GATE_SOURCES), 'managed': request['managed']})
     return {'scheme': 'fixture-integer-reference-projection-v1',

@@ -1,25 +1,14 @@
 """Installed tool operations shared by standalone graph execution and its catalog."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from copy import deepcopy
-from dataclasses import dataclass
 
+from ergora.agents import job_tool
 from ergora.configuration import catalog
 from ergora.development.review import hotspot_tool
+from ergora.experiments import selection_tool
+from ergora.graph.kernel import WorkflowTool
 from ergora.improvement import kernel
-
-
-@dataclass(frozen=True)
-class WorkflowTool:
-    provider: str
-    node: dict
-    prepare: Callable[..., dict]
-    run: Callable[..., dict]
-    result: Callable[..., dict]
-    observe: Callable[..., dict]
-    terminal_statuses: tuple[str, ...]
-    result_status: str
-    observation_field: str = "result_evidence"
 
 
 def operation_identity(project: str, revision: int, intent: dict, operation_id: str) -> dict:
@@ -38,6 +27,9 @@ def _build_tool_registry(tools: Iterable[WorkflowTool]) -> dict[str, WorkflowToo
 
 _TOOLS = _build_tool_registry(
     (
+        selection_tool.TOOL,
+        job_tool.registration("local"),
+        job_tool.registration("k8s"),
         WorkflowTool("forgekernel", catalog.COMPONENTS["forgekernel"]["workflow_nodes"][0],
                      kernel.candidate_request, kernel.run_candidate, kernel.candidate_output,
                      kernel.observe_candidate, terminal_statuses=("native_finished", "native_failed", "outcome_unknown"),

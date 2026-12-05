@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from fixtures.workflow_support import EXAMPLES, child, definition, leaf, ref, write_bundle
 
 pytest.importorskip('fastapi')
 pytest.importorskip('httpx')
@@ -37,7 +38,6 @@ def test_empty_global_library_imports_all_presets_and_shares_exact_cli_versions(
     assert client.get('/api/workflow-definitions').json() == []
     listed = client.get('/api/composition/presets').json()
     assert listed == workflows.presets()
-    assert [preset['id'] for preset in listed if 'starter' in preset] == ['large-change']
     for preset in listed:
         path = f"/api/composition/presets/{preset['id']}/install"
         response = client.post(path, json={})
@@ -46,8 +46,6 @@ def test_empty_global_library_imports_all_presets_and_shares_exact_cli_versions(
         assert imported['execution_authorized'] is False
         assert client.post(path, json={}).json() == imported
         root = imported['root']
-        if 'starter' in preset:
-            assert preset['starter'] in imported['workflows'] and preset['starter'] != root
         detail = client.get(f"/api/workflow-definitions/{root['id']}/{root['version']}").json()
         assert detail == workflows.get(state, root['id'], root['version'], material=True)
         assert detail['digest'] == root['digest']
@@ -64,7 +62,7 @@ def test_empty_global_library_imports_all_presets_and_shares_exact_cli_versions(
 
 def test_http_preview_preserves_full_ancestors_and_leaves_permission_failure_with_owner(library_console):
     client, state = library_console
-    root = client.post('/api/composition/presets/large-change/install', json={}).json()['root']
+    root = client.post('/api/composition/presets/engineering-review-orthogonal/install', json={}).json()['root']
     definition = workflows.get(state, root['id'], root['version'])['definition']
     grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
     payload = {'id': root['id'], 'version': root['version'], 'grant': grant}
@@ -84,9 +82,16 @@ def test_http_preview_attaches_route_facts_outside_the_pinned_graph(library_cons
     repository.mkdir()
     subprocess.run(['git', 'init', str(repository)], check=True, capture_output=True)
     project = projects.create(state, 'demo', repository)
-    root = client.post('/api/composition/presets/large-change/install', json={}).json()['root']
-    definition = workflows.get(state, root['id'], root['version'])['definition']
-    grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
+    agent = agent_definitions.import_bundle(state, EXAMPLES / 'agents/validation-implementer')
+    writer = {**leaf('edit', ref(agent, 'agent')), 'role': 'implementer'}
+    writer['permissions']['write'] = ['workspace']
+    work = definition('workspace-edit', [writer])
+    work['permissions']['write'] = ['workspace']
+    nested = workflows.import_bundle(state, write_bundle(tmp_path / 'work', work))
+    outer = definition('nested-workspace-edit', [child('work', ref(nested, 'workflow'))])
+    outer['permissions']['write'] = ['workspace']
+    root = workflows.import_bundle(state, write_bundle(tmp_path / 'outer', outer))['definition']
+    grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
     payload = {'id': root['id'], 'version': root['version'], 'grant': grant}
     original = client.post('/api/composition/preview', json=payload).json()
     route = {'route': 'standalone-graph', 'project': 'demo', 'revision': project['revision']}
@@ -104,14 +109,14 @@ def test_http_preview_attaches_route_facts_outside_the_pinned_graph(library_cons
     assert admission['preview_sha256'] == original['preview_sha256']
     assert admission['runtime_status'] == 'not_queried' and admission['execution_started_by_operation'] is False
     assert admission['capability']['status'] == 'blocked'
-    assert admission['capability']['instance'].startswith('root/development/work/')
+    assert admission['capability']['instance'] == 'root/work/edit'
     assert admission['capability']['reason'] == 'Standalone workflow requires a read-only leaf'
     assert not (state.root / 'runs').exists()
 
 
 def test_manifest_handoff_shares_cli_identity_and_reads_without_live_library(library_console, tmp_path, capsys, monkeypatch):
     client, state = library_console
-    root = client.post('/api/composition/presets/repository-governance/install', json={}).json()['root']
+    root = client.post('/api/composition/presets/engineering-review-orthogonal/install', json={}).json()['root']
     definition = workflows.get(state, root['id'], root['version'])['definition']
     grant = {'schema_version': 1, 'permissions': definition['permissions'], 'limits': definition['limits']}
     payload = {'id': root['id'], 'version': root['version'], 'grant': grant}
@@ -148,7 +153,7 @@ def test_manifest_handoff_shares_cli_identity_and_reads_without_live_library(lib
 
 def test_historical_http_details_remain_readable_when_current_backend_admission_changes(library_console, monkeypatch):
     client, state = library_console
-    imported = client.post('/api/composition/presets/repository-governance/install', json={}).json()
+    imported = client.post('/api/composition/presets/engineering-review-orthogonal/install', json={}).json()
     root, agent = imported['root'], imported['agents'][0]
     workflow_before = client.get(f"/api/workflow-definitions/{root['id']}/{root['version']}").json()
     agent_before = client.get(f"/api/agent-definitions/{agent['id']}/{agent['version']}").json()
@@ -194,7 +199,7 @@ def test_historical_http_details_remain_readable_when_current_backend_admission_
 @pytest.mark.parametrize('kind,command', [('agent', ['workflow', 'agents']), ('workflow', ['workflow'])])
 def test_revision_http_and_cli_share_candidate_identity_and_keep_base(library_console, tmp_path, capsys, kind, command):
     client, state = library_console
-    preset = client.post('/api/composition/presets/repository-governance/install', json={}).json()
+    preset = client.post('/api/composition/presets/engineering-review-orthogonal/install', json={}).json()
     reference = preset['agents'][0] if kind == 'agent' else preset['root']
     base_url = f"/api/{kind}-definitions/{reference['id']}/{reference['version']}"
     original = client.get(base_url).json()
@@ -222,16 +227,14 @@ def test_revision_http_and_cli_share_candidate_identity_and_keep_base(library_co
 def test_save_edited_graph_as_an_independent_workflow(library_console):
     client, state = library_console
     base = client.post('/api/composition/presets/training-flow-map/install', json={}).json()['root']
-    delivery = client.post('/api/composition/presets/large-change/install', json={}).json()
-    inventory = next(ref for ref in delivery['workflows'] if ref['id'] == 'ergora-development-inventory')
+    review = client.post('/api/composition/presets/engineering-review-orthogonal/install', json={}).json()['root']
     base_url = f"/api/workflow-definitions/{base['id']}/{base['version']}"
     original = client.get(base_url).json()
     draft = deepcopy(original['definition'])
     draft.update(id='independent-flow-map', version='1.0.0')
     first, gather = draft['nodes']
-    first['depends_on'] = ['inventory']
-    draft['nodes'].insert(0, {'id': 'inventory', 'ref': inventory, 'depends_on': [],
-                              'inputs': {'task': {'input': 'task'}}})
+    first['depends_on'] = ['review']
+    draft['nodes'].insert(0, child('review', review))
     second = {**deepcopy(first), 'id': 'check', 'depends_on': [first['id']]}
     gather['depends_on'] = [second['id']]
     draft['nodes'].insert(-1, second)
@@ -254,8 +257,8 @@ def test_save_edited_graph_as_an_independent_workflow(library_console):
     graph = preview.json()
     assert graph['root']['digest'] == published.json()['digest']
     assert {node['path']: node['depends_on'] for node in graph['instances'] if node['parent'] == 'root'} == {
-        'root/inventory': [], 'root/map': ['root/inventory'], 'root/check': ['root/map'], 'root/gather': ['root/check']}
-    assert next(node['ref'] for node in graph['instances'] if node['path'] == 'root/inventory') == inventory
+        'root/review': [], 'root/map': ['root/review'], 'root/check': ['root/map'], 'root/gather': ['root/check']}
+    assert next(node['ref'] for node in graph['instances'] if node['path'] == 'root/review') == review
     saved = client.post('/api/composition/manifests', json={**preview_payload, 'preview_sha256': graph['preview_sha256']})
     assert saved.status_code == 200, saved.text
     assert saved.json()['manifest']['root'] == graph['root']
@@ -266,7 +269,7 @@ def test_save_edited_graph_as_an_independent_workflow(library_console):
 def test_resource_revision_cli_http_roundtrip_preserves_complete_tree(library_console, tmp_path, capsys, kind, command):
     client, state = library_console
     module = agent_definitions if kind == 'agent' else workflows
-    installed = workflows.install_preset(state, 'repository-governance')
+    installed = workflows.install_preset(state, 'engineering-review-orthogonal')
     reference = installed['agents'][0] if kind == 'agent' else installed['root']
     source = tmp_path / 'base-package'
     module.export(state, reference['id'], reference['version'], source)
@@ -352,7 +355,7 @@ def test_resource_revision_cli_http_roundtrip_preserves_complete_tree(library_co
     module.export(state, reference['id'], '1.0.11', exported)
     assert inventory_tree(exported)[2] == preview['candidate']['directories']
     other = State(tmp_path / 'other')
-    workflows.install_preset(other, 'repository-governance')
+    workflows.install_preset(other, 'engineering-review-orthogonal')
     assert module.import_bundle(other, exported)['digest'] == preview['digest']
     assert inventory_tree(Path(module.get(other, reference['id'], '1.0.11')['path']))[2] == preview['candidate']['directories']
     read_url = f"/api/{kind}-definitions/{reference['id']}/1.0.11/files/read"

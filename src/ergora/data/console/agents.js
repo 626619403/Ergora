@@ -122,7 +122,7 @@ export function agentDialog(data, base, refresh, origin = null) {
     panel("Correction suggestions", preference
       ? `${preference.enabled ? "Enabled" : "Disabled"} · ${preference.source === "default" ? "project default" : "explicit project setting"}. Availability is reported by each original native turn.`
       : "Preference is unavailable in this project configuration.",
-      node("p", {}, "New eligible plain-text native sessions can suggest an exact change to the existing project AGENTS.md. Template and six-stage modes use the explicit manual document-correction workflow. This preference changes the project revision and requires a new session. Native workspace permissions still apply; suggestions do not isolate file writes."),
+      node("p", {}, "New eligible plain-text native sessions can suggest an exact change to the existing project AGENTS.md. Template-based runs use the explicit manual document-correction workflow. This preference changes the project revision and requires a new session. Native workspace permissions still apply; suggestions do not isolate file writes."),
       preferenceForm, preferenceResult), unresolved, observationResult,
     panel("项目历史会话", "选择原会话后输入任务说明继续。角色、模型、权限和材料沿首次冻结；变更配置需要新建会话。", row(read, next), listing, detail),
     node("details", {}, node("summary", {}, "新建会话或单次 Agent 调用"),

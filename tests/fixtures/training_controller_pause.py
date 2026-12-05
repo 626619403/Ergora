@@ -14,11 +14,11 @@ def pause():
 
 
 def install():
-    import ergora.training.execution_protocol as protocol
+    import ergora.experiments.execution_records as protocol
 
     boundary = os.environ['ERGORA_TEST_TRAINING_CONTROLLER_PAUSE']
     if boundary == 'executor-lock':
-        from agent_platform import training_executor
+        from ergora.experiments import job_executor as training_executor
 
         process = training_executor.process
         def locked_process(folder, *, admit, **kwargs):
@@ -30,7 +30,7 @@ def install():
     else:
         fault = os.environ.get('ERGORA_TEST_NATIVE_BOUNDARY_FAULT')
         if fault == 'parent-work':
-            from ergora.training.runtime import evidence
+            from ergora.experiments import evidence
 
             read_raw = protocol.read_raw
             validate_context = evidence.validate_context

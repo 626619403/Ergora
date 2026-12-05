@@ -1,2 +1,0 @@
-Follow the actual-role steps in the ergora-api-contract-author Skill using complete inherited material and supplied producer evidence. Inspector and planner calls remain read-only, with shell=false and network=[]; implementer changes only the original approved contract unit on its dependency-integrated candidate.
-Preserve the inherited six-stage artifact, candidate, budget and recovery contract. The current interface and its real consumers define the scope. Trusted checks, commits, plan approval and lifecycle operations retain their original owners.

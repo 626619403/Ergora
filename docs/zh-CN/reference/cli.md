@@ -2,25 +2,25 @@
 
 [English](../../reference/cli.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-本页汇总 Ergora `v0.2.0` 及 UI 扩展中的全部命令分组。运行 `ergora <分组> --help` 或 `ergora <分组> <子命令> --help` 可查看当前已安装二进制的完整参数。
+可通过安装版本的解析器查看具体操作，例如 `ergora workflow run --help`。
 
 ## 1. 全局参数与输出契约
 
 每次调用 `ergora` 均可在子命令之前传入以下顶层参数：
 
 ```bash
-ergora [--version] [--home HOME] <command> [args...]
+ergora --help
 ```
 
 - `--version`：打印当前已安装包版本（`0.2.0`）并以退出码 `0` 结束。
 - `--home HOME`：仅为本次命令覆盖 `ERGORA_HOME`（默认 `~/.local/share/ergora`）。
 
-命令各级都可以使用唯一前缀。例如 `ergora wo temp l` 会执行 `ergora workflow templates list`。当前缀匹配多个命令时，Ergora 会列出候选。
+使用 `ergora --help` 查看命令列表，再查看所选分组的帮助。
 
 输出与退出码规则：
 
 1. **非 TTY 洁净输出**：当标准输出不是 TTY 时，`ergora` 输出零条 ANSI 转义序列。
-2. **结构化 JSON 回执**：面向机器解析的命令向 stdout 输出单个合法 JSON 对象，并将诊断信息写入 stderr。
+2. **结构化 JSON 回执**：面向机器解析的命令向 stdout 输出一个 JSON 值，并将诊断信息写入 stderr。
 3. **显式退出码**：
    - `0`：命令执行完成（注意 `ergora run graph leaf` 等只读回查命令即使在被检查的历史运行为 `run.status: "failed"` 时仍返回 `0`）。
    - `2`：用法错误、非 TTY 下直接运行无参数的 `ergora` 或静态校验不通过。
@@ -33,7 +33,6 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora doctor` | 检查 Python 版本、状态目录、已注册项目与可选扩展就绪度 | `--json` |
 | `ergora ui status` | 显示当前项目摘要、运行数量与活动主题 | `--project`、`--json` |
 | `ergora ui resume` | 列出指定项目的近期交互会话 | `--project`、`--json` |
-| `ergora ops reference verify` | 离线校验内置 v2.2 参考归档（`283` 个文件） | — |
 | `ergora tools list` | 列出内置 Agent 与支撑组件定义 | — |
 | `ergora tools profiles` | 查看安装配置档配方（`control`、`development`、`research`） | — |
 | `ergora tools routing-profiles` | 列出五套内置多提供商路由预设与模型目录 | — |
@@ -62,7 +61,8 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora ui theme import-gif` | 将本地 GIF 转换为 `$ERGORA_HOME` 中的本地动画包 | `--scene`、`--id`、`--title`、`--cols`、`--max-frames`、`--fps` |
 | `ergora ui pet catalog` | 列出精选的 `awesome-codex-pet` 宠物目录 | `--theme`、`--json` |
 | `ergora ui pet install` | 通过精选目录标识或本地 `pet.json` 目录安装本地宠物包 | `target`、`--from-dir`、`--slug`、`--cols`、`--timeout` |
-| `ergora ui pet list` / `preview` | 列出已安装的本地动画包或预览指定动画包 | `--id`、`--scene`、`--color`、`--json` |
+| `ergora ui pet list` | 列出本地动画包 | `--json` |
+| `ergora ui pet preview` | 预览一个动画 | `--id`, `--scene`, `--color`, `--json` |
 
 交互用法请参阅 [交互式 TUI、控制台快捷键与主题](../operations/tui-and-themes.md)。
 
@@ -71,14 +71,17 @@ ergora [--version] [--home HOME] <command> [args...]
 | 命令 | 用途 | 关键参数 |
 |---|---|---|
 | `ergora project add` | 将本地 Git 仓库注册为 Ergora 项目 | `--repo` |
-| `ergora project list` / `show` | 列出项目或查看当前修订号与工具绑定 | 项目 ID |
+| `ergora project list` | 列出项目 | — |
+| `ergora project show` | 查看绑定与修订 | PROJECT |
 | `ergora project bind` | 为指定项目修订号保存类型化工具或工单来源绑定 | `--binding`、`--revision` |
 | `ergora project role-bindings` | 查看项目逐角色后端、模型与推理强度矩阵 | `--template` |
 | `ergora project bind-roles` | 按修订号与预览摘要原子预览或应用多角色绑定 | `--profile`、`--template`、`--set`、`--tool-model`、`--tool-effort`、`--revision`、`--dry-run`、`--preview-sha256` |
 | `ergora project issue show` | 以只读上下文方式读取单条 GitHub 或 GitLab 工单 | 项目 ID、工单编号 |
 | `ergora project issue capture` | 保存一条不可变的内容寻址工单快照 | `--revision` |
-| `ergora project issue snapshots` / `snapshot` | 列出已保存快照或按 SHA-256 读取单条快照 | `--limit`、`--after` |
-| `ergora project issue link-task` / `links` | 将已保存的工单快照显式关联到开发任务 | `--creation-sha256`、`--revision`、`--reason` |
+| `ergora project issue snapshots` | 分页查看已保存的快照 | `--limit`, `--after` |
+| `ergora project issue snapshot` | 读取已保存快照 | PROJECT SHA256 |
+| `ergora project issue link-task` | 将快照关联到任务 | `--creation-sha256`, `--revision`, `--reason` |
+| `ergora project issue links` | 分页读取已存关联 | `--snapshot`, `--task`, `--limit`, `--after` |
 
 详见 [注册项目](../projects/registration.md) 与 [项目工单](../projects/issues.md)。
 
@@ -89,14 +92,12 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora workflow autopilot` | 通过可复用配置档、可插拔 `auto`/`human` 节点检查点与模板监管者自动运行工作流 | `profile`、`start`、`advance`、`status`、`events`、`runs`、`decide`、`stop`、`checkpoint`、`chat`、`handoff` |
 | `ergora workflow autopilot init` | 将起始 YAML 写到标准输出，或创建配置文件 | `--workflow PRESET`、`--out FILE` |
 | `ergora workflow agents list` | 列出已保存的 Agent 定义 | `--role`、`--specialty` |
-| `ergora workflow templates list` | 列出内置模板（`repository-governance`、`large-change`、`training-optimization`） | — |
-| `ergora workflow templates copy` | 将指定模板包及 `agent-contract.json` 复制到目标目录 | 模板 ID、目标目录 |
-| `ergora workflow templates agents` | 查看某模板所需的角色能力要求 | 模板 ID |
 | `ergora workflow presets` | 列出内置工作流组合预设 | — |
 | `ergora workflow lock` | 为随包预设或已安装工作流写入精确的包摘要与授权 | `--preset PRESET` 或 `ID VERSION --grant FILE`，`-o LOCKFILE` |
 | `ergora workflow sync` | 核验锁文件并离线安装缺少的包 | `LOCKFILE`、`--source MANIFEST_DIR_OR_ZIP`，`--check` 仅核验 |
 | `ergora workflow install-preset` | 导入预设工作流及其版本化专家 Agent | 预设 ID |
-| `ergora workflow list` / `show` | 列出或查看已保存的工作流组合定义 | `--material` |
+| `ergora workflow list` | 列出工作流定义 | — |
+| `ergora workflow show` | 查看一个版本 | `--material` |
 | `ergora workflow preview` | 在授权上限下展开图结构与权限（输出 `preview_sha256`） | `--grant`、`--admission` |
 | `ergora workflow freeze-manifest` | 基于 `--preview-sha256` 冻结不可变静态清单 | `--grant`、`--preview-sha256` |
 | `ergora workflow verify-manifest` | 离线校验冻结清单的内容摘要 | 清单路径 |
@@ -105,24 +106,26 @@ ergora [--version] [--home HOME] <command> [args...]
 | `ergora workflow check-input` | 对项目与叶节点输入执行静态准入检查 | `--input-digest`、`--mode`、`--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config` |
 | `ergora workflow run-input` | 在严格只读策略下调用单个已准入叶节点 | `--input-digest`、`--mode`、`--original-evidence RUN_ID INPUT_SHA256 RESULT_SHA256`、`--backend`、`--model`、`--effort`、`--use-project-bindings`、`--routing-profile`、`--allow-provider-switch`、`--backend-reason`、`--codex-config`、`--inactivity-timeout`、`--timeout` |
 | `ergora run graph leaf` | 按运行 ID 离线核查原始输入、提示词与结果回执 | `--max-result-bytes` |
-| `ergora workflow revise` / `plan-revisions` | 修订版本化定义并评估下游影响 | `--base-digest`、`--document`、`--check`、`--impact` |
+| `ergora workflow revise` | 检查或发布修订 | `--base-digest`, `--document`, `--check`, `--impact` |
+| `ergora workflow plan-revisions` | 查看修订计划 | SELECTION |
 
 Autopilot 的 `start`、`advance`、`status` 与 `decide` 默认输出 JSON。在 JSON 模式下可用 `--compact` 省略大段内联文本，也可用 `--format human` 查看摘要。`stop` 与各个 `handoff` 子命令也接受 `--format json` 和 `--format human`。`chat` 默认输出便于阅读的文本，使用 `--format json` 可取得结构化回复。
 
 详见 [新手入门指南](../getting-started.md) 与 [单叶调用与回查](../definitions/workflows/leaf-calls.md)。
 
-## 6. 开发任务、Agent、训练与活动编排
+## 6. 图、作业与登记实验
+
+使用 `ergora workflow run` 或 `ergora workflow autopilot start` 分派图，两者共用有界执行内核。作业节点通过工作流请求选择获准的 `local` 或 `k8s` 运行器。查看 `ergora run graph receipts --help` 了解原始回执。Autopilot 状态提供资源测量。[回执字段](contracts.md)
 
 | 命令分组 | 主要子命令 | 用途 |
 |---|---|---|
-| `ergora run development` | `prepare`、`preview`、`create`、`creation`、`start`、`status`、`approve`、`cancel`、`export` | 预览、创建、执行并恢复正式六阶段开发任务 |
+| `ergora run candidate-check` | `authorize`, `status`, `stop`, `worker` | 授权已导出候选的固定检查、读取原始回执或停止原始作业。 |
 | `ergora run agent` | `run`、`sessions`、`session`、`continuation-receipt`、`continue`、`stop`、`runs`、`output` | 按项目绑定调用后端（`--prompt FILE`），查看 Agent 运行与会话 |
-| `ergora run training` | `baseline-preview`、`init-baseline`、`runner-preview`、`register-runner`、`prepare`、`start`、`execute`、`cancel`、`stop-status` | 管理版本化基线、可信运行器、配对实验与有限控制器 |
-| `ergora tools native forgekernel` | `plan`、`prepare`、`list`、`run`、`status` | 运行有界本地内核优化活动（`ForgeKernel`） |
+| `ergora run experiment` | `baseline-preview`、`init-baseline`、`runner-preview`、`register-runner`、`prepare`、`start`、`execute`、`cancel`、`stop-status` | 管理版本化基线、可信运行器、配对实验与有限控制器 |
+| `ergora tools native forgekernel --help` | `plan`、`prepare`、`list`、`run`、`status` | 运行有界本地内核优化活动（`ForgeKernel`） |
 | `ergora ops gpu-pool` | `inspect`、`request`、`cancel`、`release`、`reconcile`、`close` | 管理带子进程收割保护的显式本地 GPU 租约 |
-| `ergora run campaign` | `preview`、`create`、`status`、`observe-check`、`record-acceptance`、`publish-acceptance`、`receive-notice`、`rollover`、`stop`、`worker` | 运行基于 Temporal 的持久多任务活动与固定检查目标 |
 
-详见 [训练总览](../training/overview.md)、[开发任务](../development/tasks.md) 与 [持久活动编排](../improvement/campaigns.md)。
+参阅[实验指南](../training/overview.md)、[登记候选检查](../development/run-and-recover.md)及[图决策](../improvement/campaigns.md)。
 
 ## 7. 审查、交接、记忆、Skill 与研究
 

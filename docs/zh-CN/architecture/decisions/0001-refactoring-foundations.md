@@ -2,7 +2,7 @@
 
 [English](../../../architecture/decisions/0001-refactoring-foundations.md) · 简体中文 · [文档索引](../../../README.zh-CN.md)
 
-日期：2026-11-01。本 ADR 记录基础重构阶段确立的约束；当前实现请参见[当前架构](../current.md)、[迁移契约](../state-migrations.md)与[原生参考边界](../reference-boundary.md)。
+日期：2026-11-01。本 ADR 记录基础重构阶段确立的约束；当前实现请参见[当前架构](../current.md)、[迁移契约](../state-migrations.md)与[当前架构](../current.md)。
 
 实现核查（2026-11-02）：基础重构各阶段已按本决策完成。当前所有者、保留/移除项与兼容退出条件见[当前架构](../current.md)。下文保留决策当时的动机与约束；静态边界选择与依赖防护见 [ADR 0002](0002-static-boundaries.md)。实际验收以各自交付记录为准。
 

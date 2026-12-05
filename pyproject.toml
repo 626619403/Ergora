@@ -36,7 +36,15 @@ exclude = ["ergora.data*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-ergora = ["data/**/*", "data/**/.*"]
+ergora = [
+    "data/*.json",
+    "data/console/**/*",
+    "data/design-profiles/**/*",
+    "data/drivers/**/*",
+    "data/presets/**/*", "data/presets/**/.*",
+    "data/schemas/**/*",
+    "data/training/**/*",
+]
 
 [tool.setuptools.exclude-package-data]
 ergora = ["**/__pycache__/*", "**/*.pyc", "**/*.pyo"]
@@ -81,10 +89,4 @@ pythonPlatform = "Linux"
 typeCheckingMode = "basic"
 include = ["src/ergora", "tests"]
 exclude = ["src/ergora/data", ".ergora", "build", "dist"]
-extraPaths = [
-    "src",
-    "src/ergora/data/reference/platform/local",
-    "src/ergora/data/reference/platform/upstream",
-    "src/ergora/data/reference/platform/upstream/platform",
-    "src/ergora/data/reference/platform/upstream/temporal",
-]
+extraPaths = ["src"]

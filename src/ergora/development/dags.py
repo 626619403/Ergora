@@ -1,34 +1,9 @@
-"""Bounded review dependencies and port projections from the original static graph.
-
-This module computes data. Temporal still schedules jobs, and the original
-executor and receipt owners establish runtime authority and artifact identity.
-"""
+"""Review dependencies and input port projections for a frozen workflow graph."""
 
 import json
 from graphlib import CycleError, TopologicalSorter
-from pathlib import PurePosixPath
 
-from ergora.definitions.graph_contracts import (
-    FIXED_CHECK_REVIEW as FIXED_CHECK_REVIEW,
-)
-from ergora.definitions.graph_contracts import (
-    fixed_check_review as fixed_check_review,
-)
-from ergora.development.route_errors import RouteBlocked
-
-
-def require_formal_nodes(graph: dict) -> None:
-    for node in graph['instances']:
-        if 'completion' in node:
-            raise RouteBlocked(node['path'], 'Standalone workflow completion policies are unsupported for formal execution')
-        if node['kind'] in ('verify-evidence', 'verify-fixed-check'):
-            raise RouteBlocked(node['path'], 'Candidate verification evidence reads require standalone graph execution')
-        if node['kind'] == 'choose-agent':
-            raise RouteBlocked(node['path'], 'Conditional Agent selection requires standalone graph execution')
-        if node['kind'] == 'tool':
-            raise RouteBlocked(node['path'], 'Third-party tool nodes require standalone graph execution')
-        if any('fields' in binding for binding in node.get('inputs', {}).values()):
-            raise RouteBlocked(node['path'], 'Named-field input bindings require standalone graph execution')
+from ergora.definitions.graph_contracts import RouteBlocked
 
 
 def require_root_task(instances: dict, leaf: dict) -> None:
@@ -47,79 +22,13 @@ def require_root_task(instances: dict, leaf: dict) -> None:
         node = instances[node['parent']]
 
 
-def preparation_members(graph: dict, selection: dict) -> dict:
-    """Project two role-pure stages; the existing runtime owns their calls."""
-    if (not isinstance(selection, dict) or selection.get('protocol') != 'preparation-dag'
-            or selection.get('mode') not in ('text-only', 'task-mcp')):
-        raise ValueError('Invalid preparation DAG selection')
-    paths = selection.get('repository_paths')
-    if (not isinstance(paths, list) or not 1 <= len(paths) <= 128
-            or any(not isinstance(name, str) or not name or len(name) > 4096
-                   or name != PurePosixPath(name).as_posix() or PurePosixPath(name).is_absolute()
-                   or '..' in PurePosixPath(name).parts or any(char in name for char in ('\\', ':', '\0', '\n', '\r'))
-                   for name in paths) or len(set(paths)) != len(paths)):
-        raise ValueError('Preparation requires distinct canonical relative repository paths')
-    groups, selected = {}, set()
-    for stage, role in (('inventory', 'inspector'), ('plan', 'planner')):
-        group = selection.get(stage)
-        if (not isinstance(group, dict) or set(group) != {'instance', 'coordinator'}
-                or any(not isinstance(value, str) for value in group.values())):
-            raise ValueError('Preparation requires a stage subtree and coordinator')
-        dag = StageDAG(graph, group['instance'], role=role)
-        coordinator = group['coordinator']
-        if (coordinator not in dag.members or selected & dag.members.keys()
-                or set(dag.predecessors[coordinator]) != dag.members.keys() - {coordinator}
-                or set(dag.input_ports(coordinator)['sources']) != dag.members.keys() - {coordinator}):
-            raise RouteBlocked(coordinator, 'Preparation coordinator must consume every other member of its disjoint stage')
-        if dag.terminal_sources() != dag.members.keys():
-            raise RouteBlocked(group['instance'], 'Preparation terminal all-join must carry every member and its coordinator')
-        for leaf in dag.members.values():
-            for name in paths:
-                wanted = 'workspace' if name == '.' else 'workspace/' + name
-                if not any(wanted == prefix or wanted.startswith(prefix + '/') for prefix in leaf['permissions']['read']):
-                    raise RouteBlocked(leaf['path'], 'Preparation repository paths exceed the leaf read ceiling: ' + name)
-            dag.input_ports(leaf['path'])
-        selected.update(dag.members)
-        groups[stage] = {'dag': dag, 'coordinator': coordinator}
-    return groups
-
-
-def preparation_stages(preparation: dict) -> dict:
-    """Derive finite stage IDs from the same frozen groups and member table."""
-    if (not isinstance(preparation, dict) or preparation.get('protocol') != 'preparation-dag'
-            or not isinstance(preparation.get('members'), dict)):
-        raise ValueError('Preparation stage IDs require frozen DAG members')
-    stages, selected = {}, set()
-    for stage in ('inventory', 'plan'):
-        group = preparation.get(stage)
-        if (not isinstance(group, dict) or set(group) != {'instance', 'coordinator'}
-                or any(not isinstance(value, str) or not value for value in group.values())):
-            raise ValueError('Preparation requires a stage subtree and coordinator')
-        members = {path for path in preparation['members']
-                   if isinstance(path, str) and path.startswith(group['instance'] + '/')}
-        if group['coordinator'] not in members or selected & members:
-            raise ValueError('Preparation stage IDs require disjoint groups with their coordinator')
-        for path in sorted(members):
-            stages[stage if path == group['coordinator'] else stage + ':' + path] = path
-        selected.update(members)
-    if selected != preparation['members'].keys():
-        raise ValueError('Preparation stage IDs must cover exactly the frozen members')
-    return stages
-
-
-class StageDAG:
+class ReviewDAG:
     """Derive one selected subtree without persisting a second execution graph."""
 
-    def __init__(self, graph: dict, selected: str, *, role='reviewer', external=None):
+    def __init__(self, graph: dict, selected: str):
         self._instances = {item['path']: item for item in graph['instances']}
         self._selected = selected
         self._aliases = {}
-        self._external = external
-        kinds = {'reviewer': 'review-result', 'implementer': 'work-result',
-                 'inspector': 'inventory-result', 'planner': 'plan-result'}
-        if role not in kinds:
-            raise ValueError('Unsupported stage DAG role: ' + role)
-        self._result_kind = kinds[role]
         if selected not in self._instances:
             raise RouteBlocked(selected, 'Unknown selected stage subtree')
         root = self._instances[selected]
@@ -130,14 +39,11 @@ class StageDAG:
         if not self.members:
             raise RouteBlocked(selected, 'Review DAG requires reviewer leaves')
         for leaf in self.members.values():
-            if leaf['role'] != role:
+            if leaf['role'] != 'reviewer':
                 raise RouteBlocked(leaf['path'], 'Stage DAG leaf has the wrong role')
-            if role in ('reviewer', 'inspector', 'planner') and (leaf['permissions']['write']
+            if (leaf['permissions']['write']
                     or leaf['permissions']['shell'] or leaf['permissions']['network']):
                 raise RouteBlocked(leaf['path'], 'Stage DAG requires read-only leaves without shell or network')
-            if role == 'implementer' and (not leaf['permissions']['write']
-                    or not leaf['permissions']['shell'] or leaf['permissions']['network']):
-                raise RouteBlocked(leaf['path'], 'Work DAG requires writable shell-enabled leaves without network origins')
         scopes = {}
         for leaf in self.members.values():
             for scope in leaf['concurrency_scopes']:
@@ -149,13 +55,10 @@ class StageDAG:
         node, port = root, 'task'
         while True:
             origin = node['inputs'][port]
-            if set(node['depends_on']) - ({external._selected} if external else set()):
+            if node['depends_on']:
                 raise RouteBlocked(node['path'], 'Selected review DAG cannot depend on unexecuted external nodes')
             if 'input' not in origin:
-                address = self._resolve(node['path'], port, 'input')
-                if external is None or address != external.terminal:
-                    raise RouteBlocked(node['path'], 'Stage input must project the selected work terminal or root task')
-                break
+                raise RouteBlocked(node['path'], 'Review input must project the root task')
             port = origin['input']
             if node['parent'] is None:
                 if port != 'task':
@@ -200,8 +103,6 @@ class StageDAG:
 
     def _inside(self, path):
         if path != self._selected and not path.startswith(self._selected + '/'):
-            if self._external is not None:
-                return self._external._inside(path)
             raise ValueError('Review DAG port or dependency refers outside the selected subtree')
         if path not in self._instances:
             raise ValueError('Review DAG refers to an unknown instance')
@@ -256,7 +157,7 @@ class StageDAG:
         """
         leaf = self.members[member]
         bindings = {port: self._resolve(member, port, 'input') for port in leaf['inputs']}
-        allowed = set(self.predecessors[member]) | (set(self._external.members) if self._external else set())
+        allowed = set(self.predecessors[member])
         return self._port_table(bindings, allowed)
 
     def terminal_sources(self) -> set:
@@ -282,8 +183,7 @@ class StageDAG:
                 path, port = address.rsplit('#', 1)
                 node = self._inside(path)
                 if node['kind'] == 'agent':
-                    external = self._external is not None and path in self._external.members
-                    value = {'kind': 'work-result' if external else self._result_kind, 'instance': path}
+                    value = {'kind': 'review-result', 'instance': path}
                     sources.add(path)
                 else:
                     outputs = {dependency: {name: self._resolve(dependency, name, 'output')
@@ -298,62 +198,3 @@ class StageDAG:
         if not sources <= allowed:
             raise ValueError('Review DAG input requires an unfinished review producer')
         return {'bindings': bindings, 'values': dict(sorted(values.items())), 'sources': sorted(sources)}
-
-
-class ReviewDAG(StageDAG):
-    """The unchanged v4 read-only, root-task-only stage contract."""
-
-
-class WorkDelivery:
-    """Project the original units onto two disjoint stages, never schedule them."""
-
-    def __init__(self, graph: dict, execution: dict, review_instance: str, units: list[dict] | None, *, preparation=None):
-        if (not isinstance(units, list) or not units
-                or any(not isinstance(unit, dict) or not isinstance(unit.get('id'), str)
-                       or any(not isinstance(unit.get(key), list) or any(not isinstance(value, str) for value in unit[key])
-                              for key in ('depends_on', 'paths')) for unit in units)):
-            raise RouteBlocked(execution['instance'], 'Work delivery requires original work units with IDs, dependencies and paths')
-        self.work = StageDAG(graph, execution['instance'], role='implementer')
-        self.review = StageDAG(graph, review_instance, external=self.work)
-        self.preparation = preparation_members(graph, preparation) if preparation is not None else {}
-        work_paths, review_paths = set(self.work.members), set(self.review.members)
-        preparation_paths = {path for group in self.preparation.values() for path in group['dag'].members}
-        agents = {item['path'] for item in graph['instances'] if item['kind'] == 'agent'}
-        selected = work_paths | review_paths | preparation_paths
-        conflicts = (work_paths & review_paths) | (preparation_paths & (work_paths | review_paths)) | (selected ^ agents)
-        if conflicts:
-            raise RouteBlocked(min(conflicts), 'Work and review must cover exactly all Agent leaves without overlap')
-        self.assignments = execution['assignments']
-        original = {unit['id']: unit for unit in units}
-        if preparation is not None:
-            for unit in units:
-                for name in unit['paths']:
-                    if not any(prefix in ('.', name) or name.startswith(prefix + '/')
-                               for prefix in preparation['repository_paths']):
-                        raise RouteBlocked(execution['instance'], 'Preparation repository paths must cover the original work unit paths: ' + name)
-        if (set(self.assignments) != original.keys() or set(self.assignments.values()) != work_paths
-                or len(self.assignments) != len(work_paths)):
-            raise RouteBlocked(execution['instance'], 'Work assignments require exactly one distinct implementer instance per original unit')
-        self.units = {path: identity for identity, path in self.assignments.items()}
-        try:
-            order = tuple(TopologicalSorter({key: set(unit['depends_on']) for key, unit in original.items()}).static_order())
-        except CycleError as error:
-            raise ValueError('Original work units contain a cycle') from error
-        predecessors = {}
-        for key in order:
-            if key not in original:
-                raise RouteBlocked(execution['instance'], 'Original unit refers to an unknown dependency: ' + key)
-            predecessors[key] = set(original[key]['depends_on'])
-            for parent in original[key]['depends_on']:
-                predecessors[key].update(predecessors[parent])
-            path = self.assignments[key]
-            if {self.assignments[parent] for parent in predecessors[key]} != set(self.work.predecessors[path]):
-                raise RouteBlocked(path, 'Static work order differs from original work-unit transitive dependencies')
-            permissions = self.work.members[path]['permissions']
-            for name in original[key]['paths']:
-                wanted = 'workspace/' + name
-                if not any(wanted == prefix or wanted.startswith(prefix + '/') for prefix in permissions['write']):
-                    raise RouteBlocked(path, 'Complete original unit paths exceed its effective Agent write ceiling: ' + key)
-            self.work.input_ports(path)
-        for path in self.review.members:
-            self.review.input_ports(path)

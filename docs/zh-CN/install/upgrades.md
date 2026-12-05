@@ -24,7 +24,7 @@ ergora ops state verify-backup "$HOME/ergora-backups/snapshot-001"
 
 在新机器上从相同分支或固定提交重新安装，并按目标平台准备 Python、Git、Agent 认证与可选服务。为源码、应用、控制目录与业务 Git 分别选用持久路径：安装路径通过 `ERGORA_INSTALL_ROOT`/`ERGORA_BIN_DIR` 配置，运行数据通过 `ERGORA_HOME` 或全局 `--home` 独立指定。若新环境仅需控制平面，则不必部署完整参考栈。
 
-新项目可沿[内置开发模板旅程](../development/templates.md)重新登记真实仓库路径、选择后端、导入精确 preset 并准备授权与完整 manifest。相同定义包保留其版本与内容摘要；项目修订、含绝对路径的配置及调用输入归属当前新环境。请分享完整定义包及其精确依赖，页面下载的预览 JSON 不能替代完整 manifest。凭据通过工具登录或外部环境变量重新提供，配置中仅保存变量名。
+新项目可沿[快速上手](../getting-started.md)重新登记真实仓库路径、选择后端、导入精确 preset 并准备授权与完整 manifest。相同定义包保留其版本与内容摘要；项目修订、含绝对路径的配置及调用输入归属当前新环境。请分享完整定义包及其精确依赖，页面下载的预览 JSON 不能替代完整 manifest。凭据通过工具登录或外部环境变量重新提供，配置中仅保存变量名。
 
 若需续接历史正式任务，按[联合备份与恢复](../operations/backup-recovery.md)在同平台原绝对路径恢复控制目录、外部 CONFIG/STATE、兼容应用、Temporal 数据库与业务 Git/worktree，再核对原任务/运行、候选、批准与外部作业。`state backup` 仅覆盖控制目录，新建项目或重新登记无法恢复原运行身份。本地匹配应用与状态的回退验收也不证明跨机器恢复活动工作流。Windows 与 WSL2 须分别安装，切勿在活跃写入期间共享 SQLite 数据库或互拷 venv。
 

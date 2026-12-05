@@ -9,8 +9,7 @@ const dist = join(here, 'dist');
 await mkdir(dist, { recursive: true });
 const schemas = {};
 for (const kind of ['repository-governance', 'large-change']) {
-  const schema = JSON.parse(await readFile(join(source, 'src/ergora/data/reference/platform/templates', kind, 'input.schema.json'), 'utf8'));
-  schemas[kind] = schema.properties.input;
+  schemas[kind] = JSON.parse(await readFile(join(here, kind + '.schema.json'), 'utf8'));
 }
 await writeFile(join(dist, 'schemas.json'), JSON.stringify(schemas));
 const html = await readFile(join(here, 'index.html'), 'utf8');

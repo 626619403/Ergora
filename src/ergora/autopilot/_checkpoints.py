@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ergora.autopilot import _events, _receipts, _store, profiles
+from ergora.autopilot import _events, _receipts, _store, experiment_cards, profiles
 from ergora.autopilot._types import (
     ClockFn,
     EventCallback,
@@ -16,6 +16,7 @@ from ergora.autopilot._types import (
     current_epoch,
     format_epoch,
 )
+from ergora.graph.loop import LoopNode
 from ergora.storage.assets import canonical_sha256
 from ergora.storage.state import now
 
@@ -252,6 +253,8 @@ def begin_next_round(
         "completed_at": now(),
         "node_states": {k: dict(v) for k, v in run["node_states"].items()},
     }
+    if "loop_feedback" in run:
+        history_entry["loop_feedback"] = run["loop_feedback"]
     if run.get("advisory_blocker_handoffs"):
         history_entry["advisory_blocker_handoffs"] = [dict(item) for item in run["advisory_blocker_handoffs"]]
     run["round_history"].append(history_entry)
@@ -269,6 +272,44 @@ def _round_started_details(run: dict[str, Any], source: str, note: str) -> dict[
     return {"round": run["round"], "max_rounds": run["config"]["budget"]["max_rounds"], "source": source, "note": note}
 
 
+def finalize_stopped(
+    run_dir: Path,
+    run: dict[str, Any],
+    reason: str,
+    *,
+    extra_event: dict[str, Any] | None = None,
+    on_event: EventCallback | None = None,
+) -> dict[str, Any]:
+    run["status"] = "stopped"
+    run["stop_reason"] = reason
+    run["pending_decision"] = None
+    _store.set_in_flight_leaves(run, [])
+    run["finished_at"] = now()
+    event_data: dict[str, Any] = {"run_id": run["run_id"], "round": run["round"], "reason": reason}
+    if extra_event:
+        event_data.update(extra_event)
+    _events.append_event(run_dir, "run_stopped", event_data, on_event=on_event)
+    return _store.save_run_state(run_dir, run)
+
+
+def _round_decision(ctx, run, leaves, report, rejected):
+    if _receipt_failure(report):
+        return "unverified", ""
+    rule = run["config"].get("loop", {})
+    loop = LoopNode(run["config"]["budget"]["max_rounds"], **{k: v for k, v in rule.items() if k != "feedback_node"})
+    if not rule:
+        return loop.decide(run["round"], stopped=False, repeat=rejected), ""
+    leaf = next(item for item in leaves if item["path"] == rule["feedback_node"])
+    custom = _store.live_runner_outcome(ctx, run, leaf["path"])
+    response = (custom.response_excerpt if custom else
+                _receipts.response_text(_receipts.verify_leaf(ctx.state, run, leaf).document))
+    feedback, carried = loop.feedback(response, experiment_cards.format_experiment_cards)
+    decision = loop.decide(run["round"], stopped=False, repeat=True, metrics=feedback["metrics"])
+    run["loop_feedback"] = {"round": run["round"], **feedback}
+    run["loop_stop_reason"] = decision
+    return decision, carried
+
+
 def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> dict[str, Any]:
     """Persist a new auto-revision round or the final acceptance state."""
     leaves = _store.bind_frozen_review_requirements(ctx.run_dir, run, complete=True)
@@ -276,9 +317,20 @@ def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> dict[str, Any
     report = build_acceptance_report(ctx, run, leaves, evidence_trust=evidence_trust)
     rejected = {row["node"] for row in report["review_verdicts"]
                 if row["review_requirement"] == "required" and row["verdict"] == "request-changes"}
-    if rejected and not _receipt_failure(report) and run["round"] < run["config"]["budget"]["max_rounds"]:
+    stop = _store.read_stop_reason(ctx.run_dir, run)
+    if stop is not None:
+        return finalize_stopped(ctx.run_dir, run, stop, on_event=ctx.on_event)
+    try:
+        decision, carried = _round_decision(ctx, run, leaves, report, bool(rejected))
+    except (ValueError, RecursionError) as error:
+        run.update(status="failed", stop_reason=f"Invalid loop feedback: {error}", finished_at=now())
+        _events.append_event(ctx.run_dir, "run_failed", {"reason": run["stop_reason"]}, on_event=ctx.on_event)
+        return _store.save_run_state(ctx.run_dir, run)
+    rule = run["config"].get("loop")
+    if decision == "continue":
         notes = "; ".join(f"{row['short_node']}: {row['summary']}" for row in report["leaf_results"] if row["short_node"] in rejected)
-        details = begin_next_round(run, source="independent-reviewer", note=notes)
+        details = begin_next_round(run, source="loop-feedback" if rule else "independent-reviewer",
+                                   note=carried if rule else notes)
         persisted = _store.save_run_state(ctx.run_dir, run)
         _events.append_event(ctx.run_dir, "round_started", details, on_event=ctx.on_event)
         return persisted
@@ -391,8 +443,8 @@ def pause_at_leaf(
     if kind == "workspace_handoff_required":
         summary = (
             f"Leaf {leaf['short_path']} (role={leaf['role']}) requests workspace write/shell/network permissions "
-            "beyond read-only Autopilot execution. Run it through formal development authorization (`ergora run development ...`) "
-            "or stop this Autopilot run."
+            "beyond read-only Autopilot execution. Abort this run and obtain authorization through the project's "
+            "development workflow before executing that leaf."
         )
         options = ["abort"]
     elif phase == "before":
@@ -651,7 +703,7 @@ def _apply_transition(ctx: ExecContext, run: dict, request: DecisionRequest) -> 
         run["finished_at"] = now()
         return "run_aborted", {"reason": run["stop_reason"], "round": run["round"]}
     if run["pending_decision"]["kind"] == "workspace_handoff_required":
-        raise ValueError("Leaf requires formal workspace authorization; abort autopilot or execute via ergora run development")
+        raise ValueError("Abort this Autopilot run. The leaf requires formal workspace authorization through the project's development workflow.")
     if final:
         return apply_final_decision(ctx, run, request, leaves)
     return apply_node_decision(ctx, run, request)

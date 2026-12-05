@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import sys
 from contextlib import suppress
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,15 +12,11 @@ from threading import Lock, Thread
 from types import SimpleNamespace
 from urllib.parse import quote, unquote
 
-import pytest
-
-import ergora.agents.invocation as agents
 import ergora.configuration.projects as projects
-import ergora.configuration.registrations as registrations
-import ergora.development.application as tasks
 import ergora.issues.application as issues
 import ergora.issues.backends as issue_backends
 import ergora.issues.writebacks as issue_writebacks
+from ergora.storage import candidate_exports as tasks
 from ergora.storage.state import State
 
 
@@ -120,87 +114,6 @@ def bind(source, provider: str, *, token_env: str | None = None) -> dict:
         binding["token_env"] = token_env
     projects.bind(source.state, "demo", "tracker", binding, source.state.project("demo")["revision"])
     return binding
-
-
-def make_issue_creation(source, budget_creation, tmp_path: Path, request):
-    if sys.platform != "linux":
-        pytest.skip("Source work-unit publication requires the Linux/WSL2 workspace execution contract")
-    _, registered, definition = budget_creation
-    state = State(tmp_path / "formal-issue-control")
-    registered["execution"] = {
-        **registered["execution"],
-        "config_directory": str(tmp_path / "issue-config"),
-        "state_directory": str(tmp_path / "issue-runtime"),
-    }
-    provider = getattr(request, "param", "github")
-    registered["tracker"] = {"kind": provider, "project": "team/repo" if provider == "github" else "team/sub/repo"}
-    registrations.register(state, registered, 0)
-    source.state = state
-    bind(source, provider)
-    source.raw = json.dumps(native(provider, "完整工单正文\nKeep permissions unchanged.")).encode()
-    saved = issues.capture(state, "demo", "7", 2)["snapshot"]
-    definition.update(task_id="issue-task", issue_id="7", source={"snapshot_sha256": saved["sha256"]})
-    return source, registered, definition, saved
-
-
-def prepared_preview(state: State, definition: dict, revision: int) -> dict:
-    prepared = tasks.prepare(state, "demo", definition, revision)
-    assert prepared["status"] == "prepared"
-    return tasks.preview(state, "demo", definition, revision)
-
-
-def publish_prepared(state: State, definition: dict, revision: int, preview: dict) -> dict:
-    return tasks.create(
-        state,
-        "demo",
-        definition,
-        revision,
-        preview["preview_sha256"],
-        prepare_sha256=preview["prepare_sha256"],
-    )
-
-
-def make_source_submission(issue_creation, monkeypatch):
-    pytest.importorskip("temporalio")
-    source, registered, definition, _ = issue_creation
-    state = source.state
-    execution = registered["execution"]
-    config = Path(execution["config_directory"])
-    (config / "claude").symlink_to(sys.executable)
-    monkeypatch.setenv("PATH", os.pathsep.join((str(config), "/usr/bin", "/bin")))
-    preparation = definition["composition"]["preparation"]
-    definition["composition"]["backend_overrides"][preparation["inventory"]["coordinator"]] = {
-        "binding": {"tool": "claude-code"},
-        "reason": "Select a distinct inventory executable for preflight",
-    }
-    binding = {
-        "tool": "command",
-        "argv": [sys.executable, "-c", "pass"],
-        "protocol": "stage-json",
-        "capabilities": agents.GENERAL_CAPABILITIES,
-    }
-    for role in ("inspector", "planner", "implementer", "reviewer"):
-        projects.bind(
-            state,
-            "demo",
-            role,
-            {**binding, "argv": ["unselected-missing-program"]},
-            state.project("demo")["revision"],
-        )
-    interpreter = Path(execution["installation"]) / ".venv"
-    if not interpreter.exists():
-        interpreter.symlink_to(sys.prefix, target_is_directory=True)
-    program = config / "selected-codex"
-    program.symlink_to(sys.executable)
-    (config / "platform.json").write_text(
-        json.dumps({"execution_enabled": True, "codex_bin": str(program)}),
-        encoding="utf-8",
-    )
-    (config / "codex.toml").write_text('model = "local-program-probe-only"\n', encoding="utf-8")
-    revision = state.project("demo")["revision"]
-    preview = prepared_preview(state, definition, revision)
-    created = publish_prepared(state, definition, revision, preview)
-    return state, registered, definition, created
 
 
 def issue_comment(service, provider: str, body: str = "Pinned candidate", **changes) -> dict:

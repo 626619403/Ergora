@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-domain-pipeline-schedule-analyst",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Screen recipe/model construction, cross-submodule execution scheduling, host synchronization overhead, and DataLoader pipelines.",
   "roles": [
     "performance-analyst",
@@ -23,13 +23,19 @@
       "id": "ergora-domain-pipeline-schedule-analyst-instructions",
       "kind": "instructions",
       "path": "instructions.md",
-      "sha256": "84360cb7814374069b240b06cced4f34749aafaf20e8781f8dd5e6b00818eab8"
+      "sha256": "22c77ebce44f7028da52d85d27ab5ae3484d8b65858d77bcbe2ec011bc543017"
+    },
+    {
+      "id": "ergora-optimization-evidence-skill",
+      "kind": "skill",
+      "path": "skills/ergora-optimization-evidence",
+      "digest": "81e1155d252cf4c330339b538d8acc9722e18d90965b1c4b33ff572e7f7721f5"
     },
     {
       "id": "ergora-domain-pipeline-schedule-analyst-skill",
       "kind": "skill",
       "path": "skills/ergora-domain-pipeline-schedule-analyst",
-      "digest": "8d313cea60aabf9dd147d55a2fa97e69b82757f916263da64ed874bf3ef545a0"
+      "digest": "72b00e881210e916fa18d64a0d698d5b03fc93798ad25efc8fd6ce897d36d918"
     }
   ],
   "invocation_minimum": {

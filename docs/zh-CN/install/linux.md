@@ -2,9 +2,9 @@
 
 [English](../../install/linux.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-Ergora `0.2.0` 为 Linux 和 Windows 提供本地 CLI 与图形控制平面，同时保留 v2.2 的完整六阶段 Linux 参考发行。你可以先独立使用控制平面，再按需接入项目工具、工单、服务与实验环境。PowerShell 安装、Agent 与 WSL2 支持见[Windows 安装指南](windows.md)；已实现能力与实际验收范围见[当前计划](../PLAN.md)；三套 GitHub Actions 工作流（`portability.yml`、`quality-gates.yml` 与独立的 `campaign-temporal.yml`）见[测试与 CI 维护](../architecture/testing.md)。
+Ergora 提供 CLI 和本地控制台。安装控制平面后，再配置项目需要的工具与服务。[Windows 安装](windows.md) · [当前范围](../PLAN.md)
 
-首次选择模板时，可沿[内置开发模板旅程](../development/templates.md)完成专家组合、逐实例后端选择、页面创建、按原 ID 恢复与训练提案，再回到本指南查阅具体命令。
+按[入门指南](../getting-started.md)安装预设并冻结选定的工作流。
 
 若已有本地候选，可直接从[审查材料包](../review/materials.md)起步：无需登记项目或登录模型，即可冻结完整 Git 对象、原需求、显式调用方与祖先规则；也可用 `review collect` 通过只读访问绑定明确的 GitHub/GitLab 来源，再离线核验包。自动领域审查与远端发表反馈分别独立实施。
 
@@ -41,7 +41,7 @@ python3 -m venv .venv
 |Profile|已安装的 SDK|额外准备|
 |---|---|---|
 |`control`|Web 控制台|所选 Agent CLI 与认证；本地项目可先使用 SQLite 与手动操作|
-|`development`|Web、Temporal|完整六阶段需要 Linux/WSL2 参考运行时、服务与 Agent|
+|`development`|Web、Temporal|为实验及图工作进程安装 SDK|
 |`research`|Web、Temporal、GEPA|评价器、提案器与所选资料/实验服务；按任务需要另装 GPU 工具|
 
 安装后运行 `ergora tools profiles` 查看同源配方（本地 API：`GET /api/installation-profiles`）。该描述仅是安装配方，实际状态需另行通过 `ergora tools check PROJECT` 与任务验收核查。安装 profile 不会启动服务、登录模型或运行训练；SDK 已安装不证明服务连通、工具已认证或结果已验证。
@@ -62,19 +62,10 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$HOME/.local/share/ergora-tools/wheels" \
 
 安装器继续通过 pip 读取本地源码与缓存。若缺少兼容 wheel 或构建依赖，pip 会显式报错，补齐缓存后重试即可。离线缓存不包含外部 Agent、参考服务二进制、系统包或模型，须按各自指南另行准备。Windows 同样使用 pip 的 `PIP_NO_INDEX`/`PIP_FIND_LINKS` 环境变量及对应的 Windows wheel。
 
-## 准备正式参考运行时
-
-控制平面安装器不会部署完整原生执行栈。当前执行需要单独部署的安装目录，其本地/上游源码须匹配当前包的校验合同，并已安装所需 Python/SDK/工具依赖且初始化配置与状态。项目登记、受信任容器接受度以及实际服务/后端可用性均属于独立前置条件。
-
-当前受支持的源码准备命令为：
+## 准备训练安装目录
 
 ```bash
-ergora ops reference prepare-training --directory "$HOME/ergora-native/current-source" \
-  --protocol training-executor-admission
+ergora run experiment prepare-installation ./training-runtime
 ```
 
-该命令物化一份新的当前训练原生源码树与描述符，校验其完整源码身份，并明确报告 `dependencies_installed: false`、`runtime_started: false` 与 `execution_authorized: false`。它不会建立完整原生环境、初始化所有配置/服务，也不安装全部引导前置依赖。Ergora CLI 未提供通用的当前原生自动部署命令，仅完成源码准备并不构成可运行安装。缺失或不匹配的前置条件会在实际准入检查中显式失败，不会回退到旧源码。
-
-请在完成所选当前安装部署后再执行[配置正式参考执行](../agents/configuration.md#配置正式参考执行)。[项目登记](../projects/registration.md)、[显式服务管理](../operations/services.md)与任务准入各自校验自身真实前置条件。控制平面安装成功或资源核验通过均不认证运行环境、账号认证、模型执行或进程停止。
-
-继续阅读：[配置与认证 Agent](../agents/configuration.md) · [登记项目](../projects/registration.md)。
+将返回的目录登记为训练安装目录。比较器及其描述文件随目录原子发布，训练运行器使用该目录中的 `.venv`。服务和运行器依赖由操作人员按所选配置提供。[实验准备](../training/prepare-experiments.md) · [项目登记](../projects/registration.md)

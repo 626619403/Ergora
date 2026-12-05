@@ -14,12 +14,11 @@ from fixtures.registrations_support import make_training_runtime_installation
 
 import ergora.configuration.projects as projects
 import ergora.configuration.registrations as registrations
-import ergora.native.resources as native_resources
+import ergora.experiments.service as training
 import ergora.runtime.processes as processes
-import ergora.training.application as training
 from ergora._paths import IMPORT_ROOT, PACKAGE_ROOT
+from ergora.experiments.materials import validate_preparation_intent
 from ergora.storage.state import State
-from ergora.training.materials import validate_preparation_intent
 
 
 @pytest.fixture(scope='module')
@@ -201,7 +200,7 @@ def test_cli_http_use_exact_plan_and_recover_after_actual_lost_success_reply(pre
     source.write_text(json.dumps(draft))
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'experiment-preview', 'demo', '--experiment', str(source), '--runner', 'trusted'])
+        code = main(['--home', str(state.root), 'run', 'experiment', 'experiment-preview', 'demo', '--experiment', str(source), '--runner', 'trusted'])
     preview = json.loads(output.getvalue())
     assert code == 0
     headers = {'Origin': 'http://127.0.0.1', 'X-Ergora-Request': '1'}
@@ -225,7 +224,7 @@ def test_cli_http_use_exact_plan_and_recover_after_actual_lost_success_reply(pre
     assert observed['status'] == 'prepared'
     output = io.StringIO()
     with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'resume-prepare', 'demo', 'gamma',
+        code = main(['--home', str(state.root), 'run', 'experiment', 'resume-prepare', 'demo', 'gamma',
                      '--revision', str(preview['project_revision']), '--intent-sha256', observed['intent_sha256']])
     assert code == 0 and json.loads(output.getvalue())['status'] == 'prepared'
     assert all(path.read_bytes() == raw for path, raw in saved.items())
@@ -276,7 +275,7 @@ def test_original_intent_is_confirmed_before_any_native_output_and_equal_visible
 @pytest.fixture
 def positive_cpu_records(tmp_path):
     """Pure C/B/I/A data, not an actual operator acceptance or budget birth."""
-    import ergora.training.materials as materials
+    import ergora.experiments.materials as materials
     runner = {'schema_version': 2, 'runner_template_id': 'cpu', 'project': 'demo', 'repo': '/original/project',
         'command': ['/original/python', '{configuration_driver}', '{configuration_request}'], 'timeout_seconds': 20,
         'configuration_readback': {'protocol': 'training-configuration-driver',
@@ -285,7 +284,7 @@ def positive_cpu_records(tmp_path):
     contract = {'schema_version': 1, 'kind': 'training-cpu-execution-contract', 'operation': 'cpu-diagnostic',
         'implementation': {'source': {**runner['configuration_readback']['source'], 'entrypoint_sha256': '3' * 64},
             'driver_protocol': 'training-configuration-driver', 'observation_scheme': 'original-stdlib-cpu-v1',
-            'runner_sha256': materials.observation_sha256(runner), 'wrapper_entry': 'ergora.training.configuration:main',
+            'runner_sha256': materials.observation_sha256(runner), 'wrapper_entry': 'ergora.experiments.configuration:main',
             'core_sources_sha256': '4' * 64}, 'conformance': dict(materials.CPU_CONFORMANCE),
         'input_domain': {'type': 'object', 'properties': {'batch': {'type': 'integer', 'minimum': 1, 'maximum': 96},
             'strategy': {'type': 'string', 'enum': ['loop', 'closed-form']}},
@@ -352,8 +351,8 @@ def test_cpu_contract_domain_binding_and_old_data_never_synthesize_acceptance(po
 
 def test_cpu_contract_original_admission_reader_without_state_or_sdk(positive_cpu_records, tmp_path):
     materials, runner, contract, manifest, raw, body, intent, admission = positive_cpu_records
-    from ergora.training.materials import cpu_preparation_observation
-    from ergora.training.runtime.evidence import read_cpu_preparation_admission
+    from ergora.experiments.evidence import read_cpu_preparation_admission
+    from ergora.experiments.materials import cpu_preparation_observation
     root = tmp_path / 'native-original'
     for relative, value in (('training/manifests/cpu-original.json', raw),
         ('ergora/training-preparations/cpu-original.intent.json', materials.observation_bytes(intent) + b'\n'),
@@ -381,12 +380,11 @@ def test_cpu_process_cold_import_uses_original_core_under_native_environment(pos
     import subprocess
     import venv
 
-    from ergora.training.configuration import cpu_contract_sources
+    from ergora.experiments.configuration import cpu_contract_sources
     materials, runner, original, old_manifest, old_raw, old_body, old_intent, _ = positive_cpu_records
     runner = deepcopy(runner)
     runner['command'][0] = str(tmp_path / 'bare-native-python/bin/python')
     source = PACKAGE_ROOT
-    native = native_resources.ROOT / 'platform'
     state = tmp_path / 'state'
     installed = tmp_path / 'original-native'
     installed.mkdir()
@@ -497,11 +495,12 @@ def test_cpu_process_cold_import_uses_original_core_under_native_environment(pos
     venv.EnvBuilder(with_pip=False).create(bare)
     program = '''import importlib.util,json,sys
 from pathlib import Path
-from agent_platform import core,process_job
-from agent_platform.sandbox import Sandbox
+from ergora.execution import registered as core
+from ergora.experiments import process_monitor as process_job
+from ergora.execution.sandbox import Sandbox
 actual=Sandbox().env['PYTHONPATH']
-assert sys.argv[1] not in actual.split(':')
-assert importlib.util.find_spec('ergora') is None
+assert actual == sys.argv[1]
+assert 'ergora.experiments.configuration' not in sys.modules
 core.ROOT=Path(sys.argv[2])
 command=[sys.executable,sys.argv[3],sys.argv[4]]
 output=Path(sys.argv[5])
@@ -522,7 +521,7 @@ if sys.argv[6] not in ('None','bounded-reads'):
   fence=None,timeout=1,model=None,protocol=None,policy=None)
  (folder/'request.json').write_text(json.dumps(process_request))
  process_job.snapshot=lambda path:('fixed','','fixed')
- process_job.child_environment=lambda model:{}
+ process_job.child_environment=lambda:{}
  def no_spawn(*args,**kwargs): raise AssertionError('Typed original CPU request reached Popen')
  process_job.subprocess.Popen=no_spawn
  process_job.run(folder)
@@ -535,13 +534,13 @@ assert 'ergora.storage.state' not in sys.modules
 print(json.dumps({'helper':module.__file__,'native_environment':actual,'scope':'cold import only; no helper/process/window execution'}))
 '''
     environment = {**os.environ, 'AGENTFLOW_STATE_DIR': str(state), 'AGENTFLOW_CONFIG_DIR': str(tmp_path / 'config'),
-        'PYTHONPATH': os.pathsep.join(str(native / name) for name in ('local','upstream/platform','upstream/temporal','upstream'))}
+        'PYTHONPATH': str(source.parent)}
     result = subprocess.run([str(bare / 'bin/python'), '-P', '-c', program, str(source.parent), str(installed),
-        str(source / 'training/configuration.py'), str(state / 'training/jobs/cpu-original/configuration-request.json'), str(output), str(corruption)],
+        str(source / 'experiments/configuration.py'), str(state / 'training/jobs/cpu-original/configuration-request.json'), str(output), str(corruption)],
         cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=2 if corruption == 'fifo-configuration' else 15)
     assert result.returncode == 0, result.stderr
     if corruption in (None, 'bounded-reads'):
-        assert json.loads(result.stdout)['helper'] == str(source / 'training/configuration.py')
+        assert json.loads(result.stdout)['helper'] == str(source / 'experiments/configuration.py')
     elif corruption in ('original-no-c-managed', 'original-no-c-unmanaged', 'unbudgeted-app-start'):
         assert json.loads(result.stdout)['ordinary'] is True
     else:
@@ -552,9 +551,8 @@ def test_cpu_process_last_admission_follows_environment_io_and_denies_spawn(tmp_
     """Real process_job control, synthetic source ports, zero Popen/workload calls."""
     import importlib
     from types import SimpleNamespace
-    monkeypatch.syspath_prepend(str(native_resources.ROOT / 'platform/local'))
-    job = importlib.import_module('agent_platform.process_job')
-    import ergora.training.configuration as configuration
+    job = importlib.import_module('ergora.experiments.process_monitor')
+    import ergora.experiments.configuration as configuration
     state, output, checkout = tmp_path / 'state', tmp_path / 'output', tmp_path / 'checkout'
     folder = state / 'processes/last-admission-only'
     folder.mkdir(parents=True)
@@ -567,7 +565,7 @@ def test_cpu_process_last_admission_follows_environment_io_and_denies_spawn(tmp_
     monkeypatch.setattr(job, 'STATE', state)
     monkeypatch.setattr(job, 'snapshot', lambda path: ('fixed', '', 'fixed'))
     calls = []
-    def environment(model):
+    def environment():
         fence.write_text('{}')
         calls.append('environment-io-complete')
         return {}
@@ -589,8 +587,8 @@ def test_cpu_process_last_admission_follows_environment_io_and_denies_spawn(tmp_
 
 
 def test_cpu_contract_visible_acceptance_requires_original_durable_confirmation(positive_cpu_records, tmp_path, monkeypatch):
-    import ergora.training.materials as materials
-    from ergora.training.runtime.evidence import read_cpu_preparation_admission
+    import ergora.experiments.materials as materials
+    from ergora.experiments.evidence import read_cpu_preparation_admission
     _, runner, _, manifest, raw, _, intent, admission = positive_cpu_records
     root = tmp_path / 'native-original'
     records = {'training/manifests/cpu-original.json': raw,
@@ -620,7 +618,7 @@ def test_cpu_contract_visible_acceptance_requires_original_durable_confirmation(
 
 
 def test_cpu_contract_present_null_and_large_confirmation_bounds_are_explicit(positive_cpu_records):
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     for value in (None, False, {}, 'claimed-cpu'):
         with pytest.raises(ValueError):
             m.cpu_contract({'execution': {'operation': 'full-verify', 'cpu_contract': value}})
@@ -649,13 +647,13 @@ def test_cpu_contract_present_null_and_large_confirmation_bounds_are_explicit(po
 
 def test_cpu_contract_archived_materials_read_without_original_host_refs(positive_cpu_records, tmp_path, monkeypatch):
     """Mock original actor graph, no real budget/worker/window; archive reader join."""
-    import ergora.training.execution_protocol as protocol
-    import ergora.training.materials as m
-    from ergora.training.materials import cpu_preparation_observation
-    from ergora.training.runtime.evidence import cpu_contract_evidence
+    import ergora.experiments.execution_records as protocol
+    import ergora.experiments.materials as m
+    from ergora.experiments.evidence import cpu_contract_evidence
+    from ergora.experiments.materials import cpu_preparation_observation
     _, runner, contract, manifest, manifest_raw, body, intent, admission = positive_cpu_records
     contract, body = deepcopy(contract), deepcopy(body)
-    core_sources = {'training/configuration.py': '7' * 64}
+    core_sources = {'experiments/configuration.py': '7' * 64}
     contract['implementation']['core_sources_sha256'] = m.observation_sha256(core_sources)
     contract['sha256'] = m.observation_sha256({key: value for key, value in contract.items() if key != 'sha256'})
     manifest = {**manifest, 'execution': {'operation': 'full-verify', 'cpu_contract': contract}}
@@ -722,7 +720,7 @@ def test_cpu_contract_archived_materials_read_without_original_host_refs(positiv
     write('cpu-wrapper-prepared-context.json', frame('wrapper', 70, 60))
     write('cpu-core-sources.json', {'package_directory': package, 'sources': core_sources, 'contract_sha256': contract['sha256']})
     write('cpu-contract-configuration-request.json', request)
-    command = [runner['command'][0], package + '/training/configuration.py', str(original_job / 'configuration-request.json')]
+    command = [runner['command'][0], package + '/experiments/configuration.py', str(original_job / 'configuration-request.json')]
     process_records = {'request': write('cpu-process-request.json', {'output': request['output'], 'command': command}),
         'started': write('cpu-process-started.json', {'monitor_pid': 50, 'command': command}),
         'pid': write('cpu-process-pid.json', {'pid': 60})}
@@ -765,7 +763,7 @@ def test_cpu_contract_data_reader_denies_state_sdk_imports(positive_cpu_records,
     import os
     import subprocess
     _, runner, _, manifest, raw, _, intent, admission = positive_cpu_records
-    import ergora.training.materials as m
+    import ergora.experiments.materials as m
     root = tmp_path / 'native-original'
     for name, original in (('training/manifests/cpu-original.json', raw),
         ('ergora/training-preparations/cpu-original.intent.json', m.observation_bytes(intent) + b'\n'),
@@ -778,11 +776,11 @@ def test_cpu_contract_data_reader_denies_state_sdk_imports(positive_cpu_records,
 from pathlib import Path
 class Deny:
  def find_spec(self,name,*args):
-  if name in ('ergora.storage.state','jsonschema','temporalio','perf_temporal','dev_platform') or name.startswith(('jsonschema.','temporalio.','perf_temporal.','dev_platform.')):
+  if name in ('ergora.storage.state','jsonschema','temporalio','perf_temporal','dev_platform') or name.startswith(('jsonschema.','temporalio.','ergora.training.temporal.','dev_platform.')):
    raise AssertionError('Pure original CPU reader imported forbidden application/SDK: '+name)
 sys.meta_path.insert(0,Deny())
 sys.path.insert(0,sys.argv[1])
-from ergora.training.runtime.evidence import read_cpu_preparation_admission
+from ergora.experiments.evidence import read_cpu_preparation_admission
 payload=json.load(sys.stdin)
 value=read_cpu_preparation_admission(Path(sys.argv[2]),'cpu-original',payload['manifest'],payload['runner'])
 assert value['contract_sha256']==payload['manifest']['execution']['cpu_contract']['sha256']
@@ -795,8 +793,8 @@ assert value['intent_sha256']!=value['preview_sha256']
 
 
 def test_cpu_reuse_missing_core_subject_is_explicitly_unsupported(tmp_path, monkeypatch):
-    import ergora.training.runtime.evidence as evidence
-    from ergora.training.materials import observation_bytes
+    import ergora.experiments.evidence as evidence
+    from ergora.experiments.materials import observation_bytes
     envelope = {'contract_sha256': 'a' * 64, 'intent_ref': {'path': 'original-intent'},
                 'admission_ref': {'path': 'original-admission'}}
     proof = {'contract_sha256': envelope['contract_sha256'],
@@ -812,7 +810,8 @@ def test_cpu_reuse_missing_core_subject_is_explicitly_unsupported(tmp_path, monk
         'cpu_materials': {'output': str(tmp_path), 'request': {}, 'manifest': {}},
         'result': {'workload': {'scope': {'core_cpu_execution': proof}},
             'windows': [{'provenance': {'run_id': 'screen-run', 'window_id': 'screen-window'}}]}}
-    monkeypatch.setattr(evidence, 'cpu_contract_evidence', lambda *a, **kw: envelope)
+    from ergora.experiments import profile_evidence
+    monkeypatch.setattr(profile_evidence, 'cpu_contract_evidence', lambda *a, **kw: envelope)
     with pytest.raises(ValueError, match='original core-owned CPU window subject proof is unavailable'):
         evidence.cpu_reuse_identity(baseline, screen)
 
@@ -820,10 +819,8 @@ def test_cpu_reuse_missing_core_subject_is_explicitly_unsupported(tmp_path, monk
 def test_cpu_full_approval_without_profile_uses_original_job_runner(positive_cpu_records, tmp_path, monkeypatch):
     import importlib
     from types import SimpleNamespace
-    for part in ('local', 'upstream/platform', 'upstream/temporal', 'upstream'):
-        monkeypatch.syspath_prepend(str(native_resources.ROOT / 'platform' / part))
-    native = importlib.import_module('agent_platform.training')
-    client = importlib.import_module('perf_temporal.client')
+    native = importlib.import_module('ergora.experiments.runner')
+    client = importlib.import_module('ergora.experiments.temporal.client')
     _, runner, _, manifest, raw, _, _, _ = positive_cpu_records
     directory = tmp_path / 'training'
     (directory / 'manifests').mkdir(parents=True)
@@ -839,7 +836,7 @@ def test_cpu_full_approval_without_profile_uses_original_job_runner(positive_cpu
         raise RuntimeError('Original normal approval phase reached; no effect')
     monkeypatch.setattr(native.asyncio, 'run', stop_at_phase)
     with pytest.raises(RuntimeError, match='Original normal approval phase reached'):
-        native.cli(['approve', 'cpu-original', '--evidence-sha', 'e' * 64])
+        native.approve('cpu-original', 'e' * 64)
     assert len(calls) == 1 and not (directory / 'approvals').exists()
 
 
@@ -847,8 +844,7 @@ def test_cpu_full_approval_without_profile_uses_original_job_runner(positive_cpu
 def test_cpu_bootstrap_descriptor_reader_bounds_and_confirms_original_route(tmp_path, monkeypatch, change):
     import importlib
     import os
-    monkeypatch.syspath_prepend(str(native_resources.ROOT / 'platform/local'))
-    job = importlib.import_module('agent_platform.process_job')
+    job = importlib.import_module('ergora.experiments.process_monitor')
     parent = tmp_path / 'original'
     parent.mkdir()
     path = parent / 'material.raw'
@@ -905,8 +901,9 @@ def test_unbudgeted_actual_app_start_reaches_native_full_ordinary_boundary(prepa
     assert json.loads(record.read_bytes())['starts'] == 1
     program = '''import json,sys
 from pathlib import Path
-from agent_platform import process_job,training,training_executor
-from agent_platform.sandbox import Sandbox
+from ergora.experiments import process_monitor as process_job
+from ergora.experiments import runner as training, job_executor as training_executor
+from ergora.execution.sandbox import Sandbox
 # Availability is a controlled test port; this checks ordinary routing, not OS isolation.
 Sandbox.probe=lambda self:{'available':True}
 original_popen=process_job.subprocess.Popen
@@ -918,7 +915,7 @@ class Reaped:
  def __enter__(self):return self
  def __exit__(self,*args):return False
 def controlled_popen(argv,*args,**kwargs):
- if len(argv)>3 and argv[1:3]==['-m','agent_platform.process_job']:
+ if len(argv)>3 and argv[1:3]==['-m','ergora.experiments.process_monitor']:
   launchers.append(argv)
   process_job.run(Path(argv[-1]))
   return Reaped()
@@ -928,7 +925,7 @@ def controlled_popen(argv,*args,**kwargs):
  return original_popen(argv,*args,**kwargs)
 process_job.subprocess.Popen=controlled_popen
 training_executor.track=lambda *a,**kw:(_ for _ in ()).throw(AssertionError('No tracking/model/service effect is allowed'))
-result=training.cli(['run-local','alpha','--confirm-manifest-sha',sys.argv[1]])
+result=training_executor.run_local('alpha', sys.argv[1])
 assert len(launchers)==1 and len(boundaries)==1,(launchers,boundaries,result)
 job=training.TRAINING/'jobs/alpha'
 original=json.loads((job/'request.json').read_text())
@@ -940,11 +937,10 @@ assert not (process_job.STATE/'processes/af-perf-alpha-run/pid.json').exists()
 print(json.dumps({'ordinary_business_boundary':len(boundaries),'source_launcher_reaped':len(launchers),
  'workload_popen':0,'binding':result['binding'],'native_state':result['state']}))
 '''
-    installation_path = Path(definition['execution']['installation'])
     source = IMPORT_ROOT
     environment = {**os.environ, 'AGENTFLOW_STATE_DIR': str(runtime),
         'AGENTFLOW_CONFIG_DIR': definition['execution']['config_directory'],
-        'PYTHONPATH': os.pathsep.join([str(source), *(str(installation_path / part) for part in ('local', 'upstream/platform', 'upstream/temporal', 'upstream'))]),
+        'PYTHONPATH': str(source),
         'PYTHONDONTWRITEBYTECODE': '1'}
     result = subprocess.run([sys.executable, '-B', '-P', '-c', program, digest], cwd=tmp_path,
         env=environment, capture_output=True, text=True, timeout=20)

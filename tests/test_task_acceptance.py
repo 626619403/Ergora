@@ -10,8 +10,10 @@ from typing import Any
 
 import pytest
 
-from ergora.campaigns import records
-from ergora.campaigns.task_acceptance import (
+from ergora.configuration.validation import StrictValidator
+from ergora.definitions.skills import metadata as skill_metadata
+from ergora.graph import acceptance_contracts as records
+from ergora.graph.task_acceptance import (
     CONTRACT_SCHEMA,
     DECISION_COMMAND_SCHEMA,
     EVIDENCE_REF_SCHEMA,
@@ -26,8 +28,6 @@ from ergora.campaigns.task_acceptance import (
     validate_decision_command,
     validate_task_contract,
 )
-from ergora.configuration.validation import StrictValidator
-from ergora.definitions.skills import metadata as skill_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES_DIR = ROOT / "tests" / "fixtures" / "task_acceptance_cases"

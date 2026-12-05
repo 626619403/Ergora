@@ -12,7 +12,7 @@ import ergora.agents.invocation as agents
 import ergora.configuration.bindings as bindings
 import ergora.configuration.catalog as components
 import ergora.configuration.projects as projects
-import ergora.native.resources as native_resources
+import ergora.configuration.role_contracts as native_resources
 import ergora.operations.tools as tools
 from ergora._paths import PACKAGE_ROOT
 from ergora.storage.state import State
@@ -144,7 +144,7 @@ def test_added_command_component_runs_template_without_vendor_branches(tmp_path)
     program = '''
 import json, sys
 from pathlib import Path
-import ergora.native.resources as native_resources
+import ergora.configuration.role_contracts as native_resources
 import ergora.configuration.projects as projects
 import ergora.operations.tools as tools
 import ergora.agents.runs as agent_runs
@@ -185,8 +185,8 @@ class AbsentSDKs(importlib.abc.MetaPathFinder):
             raise ImportError('optional SDK deliberately unavailable')
 sys.meta_path.insert(0, AbsentSDKs())
 from ergora.interfaces.cli import main
-raise SystemExit(main(['--home', sys.argv[1], 'workflow', 'templates', 'list']))
+raise SystemExit(main(['--home', sys.argv[1], 'workflow', 'presets']))
 '''
     result = subprocess.run([sys.executable, "-c", program, str(tmp_path / "data")], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
-    assert set(json.loads(result.stdout)["templates"]) == {"repository-governance", "large-change", "training-optimization"}
+    assert "training-flow-map" in {recipe["id"] for recipe in json.loads(result.stdout)}

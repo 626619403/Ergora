@@ -10,8 +10,8 @@ from typing import Any
 
 import ergora.configuration.bindings as layer_bindings
 import ergora.configuration.projects as projects
-import ergora.native.resources as native_resources
 from ergora.configuration import catalog as components
+from ergora.configuration import role_contracts
 from ergora.storage.state import State
 
 _NON_EXECUTION_ROLES: tuple[str, ...] = (
@@ -199,8 +199,8 @@ def routing_profiles() -> dict[str, Any]:
 
 def _template_role_index() -> dict[str, list[str]]:
     membership: dict[str, list[str]] = {role: [] for role in _ALL_AGENT_ROLES}
-    for kind in native_resources.TEMPLATES:
-        contract = native_resources.agent_contract(kind)
+    for kind in role_contracts.TEMPLATES:
+        contract = role_contracts.agent_contract(kind)
         for role in contract["agents"]:
             if role in membership:
                 membership[role].append(kind)
@@ -211,9 +211,9 @@ def template_roles(template: str | None = None) -> tuple[str, ...]:
     """Return ordered agent roles belonging to a workflow template, or all agent roles."""
     if template is None:
         return _ALL_AGENT_ROLES
-    if template not in native_resources.TEMPLATES:
-        raise ValueError(f"Unknown template: {template}; choices: {native_resources.TEMPLATES}")
-    contract_roles = set(native_resources.agent_contract(template)["agents"])
+    if template not in role_contracts.TEMPLATES:
+        raise ValueError(f"Unknown template: {template}; choices: {role_contracts.TEMPLATES}")
+    contract_roles = set(role_contracts.agent_contract(template)["agents"])
     return tuple(role for role in _ALL_AGENT_ROLES if role in contract_roles)
 
 
@@ -330,7 +330,7 @@ def role_matrix(state: State, project_id: str, *, template: str | None = None) -
         "schema_version": 1,
         "project": {key: project[key] for key in ("id", "repo", "revision")},
         "template": template,
-        "templates": list(native_resources.TEMPLATES),
+        "templates": list(role_contracts.TEMPLATES),
         "roles": rows,
         "profiles": deepcopy(list(_RAW_PROFILES)),
         "model_catalog": deepcopy(MODEL_CATALOG),

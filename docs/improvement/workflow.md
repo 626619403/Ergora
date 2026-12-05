@@ -2,7 +2,7 @@
 
 English · [简体中文](../zh-CN/improvement/workflow.md) · [Documentation](../README.md)
 
-Ergora separates retrospective outputs into three independent candidates: project memory, a standard Skill, and a workflow version. You can adopt any one of them. Candidate generation, model review, and export do not adopt anything automatically; each output retains its own original record, and formal tasks explicitly select and freeze them again.
+Ergora separates retrospective outputs into three independent candidates: project memory, a standard Skill, and a workflow version. You can adopt any one of them. Candidate generation, model review, and export do not adopt anything automatically; each output retains its own original record, and Development Tasks explicitly select and freeze them again.
 
 Before starting, prepare the environment using [installation and configuration](../install/linux.md#choose-an-installation-profile), register your project, and configure the backend you will actually use. `my-project` in the commands is the project ID; relative file paths are relative to the directory running the CLI. Web paths refer to directories readable by the machine hosting the console.
 
@@ -14,7 +14,7 @@ flowchart TD
     D --> E[Skill: fix a trusted evaluation suite, evaluate both sides, explicitly adopt]
     D --> F[Memory: verify text, sources, and expiry; explicitly save]
     D --> G[Workflow: import a new version, preview permissions, save the exact manifest]
-    E --> H[Explicitly select current materials for a new formal task]
+    E --> H[Explicitly select current materials for a new Development Task]
     F --> H
     G --> H
     H --> I[Prepare, preview, and create; freeze all ancestor materials]
@@ -50,37 +50,6 @@ ergora project skill adopt my-project --baseline-run BASELINE_RUN --candidate-ru
 
 **Workflow:** Explicitly import the complete directory in “Agent and composition library”, close the receipt window, click “Refresh definition library”, select the exact ID / version in the receipt, then preview and save the complete manifest. Import checks dependencies and rejects missing child definitions; when sharing a single root directory, separately provide and import its exact dependencies. Importing a new version does not change an old manifest or select or run it automatically.
 
-## Freeze a new task and recover later
+## Freeze the next input
 
-On Linux / WSL2, use [formal task material selection](../development/preparation.md#select-project-memories-and-active-skills-for-a-formal-task): a composed task definition (`schema_version: 1`) explicitly adds optional `context` to the native six-stage composition configuration. The following shows only that field; merge it into your complete configured task definition.
-
-```json
-{
-  "context": {
-    "root_version": "1.0.2",
-    "memories": [{"id": "MEMORY_ID", "revision": 2}],
-    "skills": [{"name": "my-skill", "digest": "CURRENT_ADOPTED_DIGEST", "revision": 2}]
-  }
-}
-```
-
-`composition.manifest` and `manifest_digest` identify the explicitly selected complete workflow; `root_version` is a new root version derived for these materials and must differ from its baseline root version. Memory revisions and Skill digests / head revisions must be exact, currently valid and active selections; the initially imported Skill baseline can also be selected, which does not mean an improvement has been measured. Relevant instances must deliver Skill attachments using `task-mcp` / `workspace-task-mcp`. Materials from every parent template accumulate in child instances; selecting materials does not expand parent permissions, and insufficient capacity rejects the complete preparation.
-
-```bash
-ergora run development prepare my-project --definition ./task.json --revision PROJECT_REVISION
-ergora run development preview my-project --definition ./task.json --revision PROJECT_REVISION
-ergora run development create my-project --definition ./task.json --revision PROJECT_REVISION --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
-ergora run development show my-project TASK_ID
-```
-
-In “Formal tasks”, select the created record and expand “Frozen project materials and derived root provenance” to see the original memory text, sources, expiry, and exact Skill identity. This section reads the task archive, not the currently active materials.
-
-These steps create a frozen contract. Separately [submit the original run](../development/run-and-recover.md#submit-formal-tasks-and-recover-unknown-results), then [read and explicitly approve its plan](../development/design-and-approval.md#approve-an-exact-plan-and-recover-delivery) when it awaits that decision. A created task carries its original complete materials; later corrections, expiry, deletion, Skill rollback, or new workflow versions do not replace them during execution. Skill attachments are retained in the frozen package, and memory text preserves its original Unicode and newlines using JSON escaping in the context JSON.
-
-If sources change after preparation but before the first creation, the old selection is rejected. Read the original creation record first; if no intent has been saved, explicitly select current materials and prepare again under a new task ID. With a pending intent, recover using the original ID / intent SHA; do not recompile the original task with current materials or reset its budget. An unknown response also requires reading the original record first and using the separate [creation / submission recovery](../development/tasks.md#formal-task-sequence-and-recovery) procedures; do not infer execution from page notifications.
-
-To withdraw an improvement, use `skill rollback` with a reason for a previously active Skill version; memory `restore` appends historical text as a new revision; for workflows, select an old exact manifest for new tasks. Their revision rules are independent; reread current selections after each operation. Do not interpret synthetic scorers, model approve decisions, or successful imports as proof of real quality, training performance, or external resource availability.
-
-Backend configuration and actual mode admission follow [Agent configuration](../agents/configuration.md) and [backend selection](../agents/backends.md). Static selection, authentication and an actual accepted task remain separate checks.
-
-Continue: [Generate source-bound retrospective candidates](retrospectives.md) · [Evaluate and adopt Skill candidates](skills-and-evaluation.md) · [Prepare a task's frozen composition](../development/preparation.md).
+Choose the approved resource versions when preparing a new workflow. Preview under the project's grant, freeze that preview and verify the resulting manifest. Recover earlier runs from their original manifests and receipts. [Composition guide](../definitions/workflows/compose.md)

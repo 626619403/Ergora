@@ -99,4 +99,4 @@ ergora project memory shared publish ./reviewed-case.md --library "$case_library
 
 The first publication initializes `cases/` in the selected directory. Start a new case at revision 1 and use `--expected-revision 0`. For a correction or withdrawal, keep the same ID, advance the draft by one revision, and provide the current revision as `--expected-revision`. Use status `verified`, `unresolved` or `withdrawn`. One locked publisher exposes each complete revision as `cases/ID/REVISION/case.md`. If publication is interrupted, check the current revision and digest before retrying. Preserve the complete shared library directory in an offline backup while publication is stopped, separately from any `ERGORA_HOME` backup.
 
-Continue with [Carry a retrospective into the next task](workflow.md) or [Prepare a task's frozen composition](../development/preparation.md).
+Continue with [Carry a retrospective into the next task](workflow.md) or [workflow composition](../definitions/workflows/compose.md).

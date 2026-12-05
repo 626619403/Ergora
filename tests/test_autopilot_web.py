@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fixtures.autopilot_support import install_training_dag
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
@@ -50,6 +51,7 @@ def autopilot_console(tmp_path: Path, supported_headless_preflight):
     state = State(tmp_path / "home")
     projects.create(state, "demo", repo)
     projects.create(state, "other", repo)
+    install_training_dag(state, tmp_path / "workflows")
     headers = {"Origin": "http://127.0.0.1:8977", "X-Ergora-Request": "1"}
     with TestClient(create_app(state.root), base_url="http://127.0.0.1:8977", headers=headers) as client:
         yield client, state, repo
@@ -62,7 +64,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
 
     yaml_text = (
         "project: demo\n"
-        "workflow: training-optimization\n"
+        "workflow: test-training-dag\n"
         "goal: Profile step latency\n"
         "human_gates:\n"
         "  - kernel/assess\n"
@@ -77,7 +79,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
     assert body["name"] == "train-opt"
     assert body["config"]["project"] == "demo"
     assert body["config"]["checkpoints"]["kernel/assess"] == {"mode": "human", "when": "before"}
-    assert "workflow: training-optimization" in body["yaml"]
+    assert "workflow: test-training-dag" in body["yaml"]
 
     # Overwrite guard -> 409
     conflict = client.post(
@@ -89,7 +91,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
     # Save via structured config dict and JSON text
     created_dict = client.post(
         "/api/autopilot/profiles",
-        json={"name": "dict-prof", "config": {"project": "demo", "workflow": "training-optimization"}},
+        json={"name": "dict-prof", "config": {"project": "demo", "workflow": "test-training-dag"}},
     )
     assert created_dict.status_code == 200, created_dict.text
 
@@ -97,7 +99,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
         "/api/autopilot/profiles",
         json={
             "name": "json-prof",
-            "content": json.dumps({"project": "other", "workflow": "training-optimization"}),
+            "content": json.dumps({"project": "other", "workflow": "test-training-dag"}),
             "format": "json",
         },
     )
@@ -139,7 +141,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
             "name": "secret-prof",
             "config": {
                 "project": "demo",
-                "workflow": "training-optimization",
+                "workflow": "test-training-dag",
                 "inputs": {"extra": {"api_key": "nope"}},
             },
         },
@@ -152,7 +154,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
         json={
             "name": "both",
             "content": yaml_text,
-            "config": {"project": "demo", "workflow": "training-optimization"},
+            "config": {"project": "demo", "workflow": "test-training-dag"},
         },
     )
     assert both_sources.status_code == 400
@@ -161,14 +163,14 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
     assert (
         client.post(
             "/api/autopilot/profiles",
-            json={"name": "extra-bad", "config": {"project": "demo", "workflow": "training-optimization"}, "rogue": 1},
+            json={"name": "extra-bad", "config": {"project": "demo", "workflow": "test-training-dag"}, "rogue": 1},
         ).status_code
         == 422
     )
     assert (
         client.post(
             "/api/autopilot/profiles",
-            json={"name": "non-strict", "config": {"project": "demo", "workflow": "training-optimization"}, "overwrite": "yes"},
+            json={"name": "non-strict", "config": {"project": "demo", "workflow": "test-training-dag"}, "overwrite": "yes"},
         ).status_code
         == 422
     )
@@ -177,7 +179,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
     for bad_name in ("../evil", "..", ".hidden", "sub/name"):
         res_post = client.post(
             "/api/autopilot/profiles",
-            json={"name": bad_name, "config": {"project": "demo", "workflow": "training-optimization"}},
+            json={"name": bad_name, "config": {"project": "demo", "workflow": "test-training-dag"}},
         )
         assert res_post.status_code == 400, (bad_name, res_post.text)
 
@@ -189,7 +191,7 @@ def test_autopilot_profile_crud_validation_and_path_traversal(autopilot_console)
 
 def test_invalid_yaml_boolean_is_a_profile_validation_error(autopilot_console):
     client, _, _ = autopilot_console
-    content = "project: demo\nworkflow: training-optimization\nauto_accept: !!bool typo\n"
+    content = "project: demo\nworkflow: test-training-dag\nauto_accept: !!bool typo\n"
     with pytest.raises(ValueError, match="Invalid Autopilot config YAML"):
         profiles.parse_config_bytes(content.encode(), ".yaml")
     response = client.post("/api/autopilot/profiles", json={"name": "invalid", "format": "yaml", "content": content})
@@ -204,7 +206,7 @@ def test_autopilot_run_lifecycle_events_checkpoint_and_stop(autopilot_console):
         "/api/autopilot/profiles",
         json={
             "name": "opt-run",
-            "config": {"project": "demo", "workflow": "training-optimization", "goal": "Baseline profile"},
+            "config": {"project": "demo", "workflow": "test-training-dag", "goal": "Baseline profile"},
         },
     )
     assert save.status_code == 200
@@ -222,7 +224,7 @@ def test_autopilot_run_lifecycle_events_checkpoint_and_stop(autopilot_console):
     inline_started = client.post(
         "/api/autopilot/runs",
         json={
-            "content": "project: other\nworkflow: training-optimization\ngoal: Inline run\n",
+            "content": "project: other\nworkflow: test-training-dag\ngoal: Inline run\n",
             "format": "yaml",
         },
     )
@@ -289,7 +291,7 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
     paused = client.post(
         "/api/autopilot/runs",
         json={
-            "config": {"project": "demo", "workflow": "training-optimization", "goal": "Verify checkpoint CAS"},
+            "config": {"project": "demo", "workflow": "test-training-dag", "goal": "Verify checkpoint CAS"},
             "human_gates": ["flow/map"],
             "advance": True,
         },
@@ -337,7 +339,7 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
     deferred = client.post(
         "/api/autopilot/runs",
         json={
-            "config": {"project": "demo", "workflow": "training-optimization", "goal": "Deferred advance"},
+            "config": {"project": "demo", "workflow": "test-training-dag", "goal": "Deferred advance"},
             "human_gates": ["flow/map"],
             "advance": False,
         },
@@ -375,7 +377,7 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
     monkeypatch.setattr(invocation, "invoke", record_result)
     accept_run = engine.start_run(
         state,
-        raw_config={"project": "demo", "workflow": "optimization-low-precision", "goal": "Final acceptance test"},
+        raw_config={"project": "demo", "workflow": "engineering-review-orthogonal", "goal": "Final acceptance test"},
     )
     assert accept_run["status"] == "awaiting_acceptance"
 
@@ -399,7 +401,7 @@ def test_autopilot_checkpoint_decision_card_cas_and_acceptance(autopilot_console
 def test_status_reads_overdue_checkpoint_without_settling(autopilot_console, monkeypatch, capsys, owner_receipts, settle):
     client, state, _ = autopilot_console
     created = client.post("/api/autopilot/runs", json={
-        "config": {"project": "demo", "workflow": "training-optimization", "goal": "Review the flow map"},
+        "config": {"project": "demo", "workflow": "test-training-dag", "goal": "Review the flow map"},
         "human_gates": ["flow/map"], "checkpoint_ttl_seconds": 60, "advance": True,
         "owner_receipts": owner_receipts,
     })
@@ -450,7 +452,7 @@ def test_autopilot_decision_records_selected_carryover_blockers(autopilot_consol
     blocker = {"producer_leaf": "flow/map", "attempt": 1, "round": 1, "blocker": "Missing baseline",
                "suggested_direction": "Measure the baseline", "evidence_ref": "baseline.log"}
     started = client.post("/api/autopilot/runs", json={
-        "config": {"project": "demo", "workflow": "training-optimization", "goal": "Review the baseline",
+        "config": {"project": "demo", "workflow": "test-training-dag", "goal": "Review the baseline",
                    "inputs": {"carryover_blockers": [blocker]}},
         "human_gates": ["flow/map"], "advance": True,
     })
@@ -473,7 +475,7 @@ def test_autopilot_supervisor_chat_and_sessions_round_trip(autopilot_console):
         "/api/autopilot/profiles",
         json={
             "name": "sup-prof",
-            "config": {"project": "demo", "workflow": "training-optimization", "human_gates": ["flow/map"]},
+            "config": {"project": "demo", "workflow": "test-training-dag", "human_gates": ["flow/map"]},
         },
     )
     started = client.post(
@@ -535,7 +537,7 @@ def test_autopilot_supervisor_chat_and_sessions_round_trip(autopilot_console):
 def test_autopilot_cli_and_supervisor_status_summarize_recorded_handoffs(autopilot_console, monkeypatch, capsys):
     client, state, _repo = autopilot_console
     started = client.post("/api/autopilot/runs", json={
-        "config": {"project": "demo", "workflow": "training-optimization", "goal": "Check status"},
+        "config": {"project": "demo", "workflow": "test-training-dag", "goal": "Check status"},
         "advance": False,
     })
     assert started.status_code == 200, started.text
@@ -587,7 +589,7 @@ def test_autopilot_events_hardening_conflicts_and_whitespace_chat_no_orphan(auto
     created = client.post(
         "/api/autopilot/runs",
         json={
-            "config": {"project": "demo", "workflow": "training-optimization", "goal": "Events hardening"},
+            "config": {"project": "demo", "workflow": "test-training-dag", "goal": "Events hardening"},
             "human_gates": ["flow/map"],
             "checkpoint_ttl_seconds": 30,
             "advance": True,
@@ -748,7 +750,7 @@ def test_autopilot_http_security_csrf_origin_and_auth_token(autopilot_console, t
     # Prepare one profile and one paused run for mutating endpoint security probes
     client.post(
         "/api/autopilot/profiles",
-        json={"name": "sec-prof", "config": {"project": "demo", "workflow": "training-optimization"}},
+        json={"name": "sec-prof", "config": {"project": "demo", "workflow": "test-training-dag"}},
     )
     started = client.post(
         "/api/autopilot/runs",
@@ -758,7 +760,7 @@ def test_autopilot_http_security_csrf_origin_and_auth_token(autopilot_console, t
     run_id = started.json()["run_id"]
 
     mutating_requests = [
-        ("POST", "/api/autopilot/profiles", {"name": "x", "config": {"project": "demo", "workflow": "training-optimization"}}),
+        ("POST", "/api/autopilot/profiles", {"name": "x", "config": {"project": "demo", "workflow": "test-training-dag"}}),
         ("DELETE", "/api/autopilot/profiles/sec-prof", None),
         ("POST", "/api/autopilot/runs", {"profile": "sec-prof", "goal": "x"}),
         ("POST", f"/api/autopilot/runs/{run_id}/advance", {}),
@@ -977,7 +979,7 @@ const sampleRun = {{
   run_id: 'abcdef0123456789',
   project: 'demo',
   profile_name: 'opt',
-  workflow: {{ id: 'training-opt', version: '1.0.0', preset: 'training-optimization' }},
+  workflow: {{ id: 'training-opt', version: '1.0.0', preset: 'test-training-dag' }},
   status: 'awaiting_decision',
   round: 1,
   config: {{
@@ -1040,7 +1042,7 @@ const secondSession = {{
     {{ timestamp: '2026-01-01T00:00:02Z', role: 'supervisor', intent: 'help', text: 'Second session transcript' }},
   ],
 }};
-let profilesList = [{{ name: 'opt', project: 'demo', workflow: 'training-optimization', mode: 'text-only', default_gate: 'auto', human_checkpoints: ['flow/map'] }}];
+let profilesList = [{{ name: 'opt', project: 'demo', workflow: 'test-training-dag', mode: 'text-only', default_gate: 'auto', human_checkpoints: ['flow/map'] }}];
 let delaySecondRunResolve = null;
 let delaySecondSessionResolve = null;
 let delayChatResolve = null;
@@ -1066,8 +1068,8 @@ globalThis.fetch = async (url, options = {{}}) => {{
       json: async () => ({{
         schema_version: 1,
         runs: [
-          {{ run_id: currentRun.run_id, project: 'demo', workflow: 'training-optimization', status: currentRun.status, round: 1, pending_node: currentRun.pending_decision?.short_node || null }},
-          {{ run_id: secondRun.run_id, project: 'demo', workflow: 'training-optimization', status: secondRun.status, round: 1, pending_node: null }},
+          {{ run_id: currentRun.run_id, project: 'demo', workflow: 'test-training-dag', status: currentRun.status, round: 1, pending_node: currentRun.pending_decision?.short_node || null }},
+          {{ run_id: secondRun.run_id, project: 'demo', workflow: 'test-training-dag', status: secondRun.status, round: 1, pending_node: null }},
         ],
       }}),
     }};
@@ -1164,6 +1166,8 @@ mountView();
 await new Promise((r) => setTimeout(r, 20));
 
 const root = mainEl.querySelector('[data-autopilot-root]');
+await root.querySelector('[data-launch-mode="inline"]').dispatch('click');
+const starterYaml = root.querySelector('[data-autopilot-config-text]').value;
 const xssImgCount = root.querySelectorAll('img').length;
 const xssScriptCount = root.querySelectorAll('script').length;
 const hasLiteralXssText = root.textContent.includes('<img src=x onerror=alert(2)>') && root.textContent.includes('<script>bad()</script>');
@@ -1263,6 +1267,7 @@ await new Promise((r) => setTimeout(r, 15));
 const staleSessionClearedOnError = !postRemountRoot.querySelector('[data-autopilot-transcript]').textContent.includes('Second session transcript');
 
 console.log(JSON.stringify({{
+  starterYaml,
   xssImgCount,
   xssScriptCount,
   hasLiteralXssText,
@@ -1298,6 +1303,9 @@ console.log(JSON.stringify({{
     )
     assert proc.returncode == 0, f"Node test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     res = json.loads([line for line in proc.stdout.splitlines() if line.strip()][-1])
+    assert profiles.parse_config_bytes(res["starterYaml"].encode(), ".yaml")["workflow"] == (
+        "training-optimization-specialists"
+    )
     assert res["xssImgCount"] == 0
     assert res["xssScriptCount"] == 0
     assert res["hasLiteralXssText"] is True
@@ -1466,7 +1474,7 @@ globalThis.document = {{
 const runWithAdmission = {{
   run_id: '1111222233334444',
   project: 'demo',
-  workflow: {{ id: 'training-opt', version: '1.0.0', preset: 'training-optimization' }},
+  workflow: {{ id: 'training-opt', version: '1.0.0', preset: 'test-training-dag' }},
   status: 'running',
   round: 1,
   config: {{
@@ -1557,8 +1565,8 @@ globalThis.fetch = async (url, options = {{}}) => {{
       json: async () => ({{
         schema_version: 1,
         runs: [
-          {{ run_id: runWithAdmission.run_id, project: 'demo', workflow: 'training-optimization', status: 'running', round: 1, pending_node: null }},
-          {{ run_id: legacyRun.run_id, project: 'demo', workflow: 'training-optimization', status: 'running', round: 1, pending_node: null }},
+          {{ run_id: runWithAdmission.run_id, project: 'demo', workflow: 'test-training-dag', status: 'running', round: 1, pending_node: null }},
+          {{ run_id: legacyRun.run_id, project: 'demo', workflow: 'test-training-dag', status: 'running', round: 1, pending_node: null }},
         ],
       }}),
     }};
@@ -1715,9 +1723,10 @@ console.log(JSON.stringify({{
     assert all(req.startswith("GET ") for req in res["fetchedUrls"])
 
 
-@pytest.mark.skipif(NODE_BIN is None, reason="Node.js is required to execute console JS Wave-7 admission/blocker tests")
+@pytest.mark.skipif(NODE_BIN is None, reason="Node.js is required to exercise console admission and blocker rendering")
 def test_w7_console_renders_coverage_excerpts_flowmap_trust_and_advisory_blockers():
-    """Verify Wave-7 read-only rendering of coverage, source_excerpts, flow_map_requirements, evidence_trust, and advisory blockers."""
+    """Verify read-only rendering of coverage, source_excerpts, flow_map_requirements, evidence_trust, and advisory blockers."""
+    assert NODE_BIN is not None
     console_uri = CONSOLE_DIR.resolve().as_uri()
     script = f"""
 class FakeNode {{

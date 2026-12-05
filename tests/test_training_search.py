@@ -2,7 +2,6 @@
 
 import importlib
 import importlib.util
-import io
 import json
 import os
 import signal
@@ -10,7 +9,6 @@ import stat
 import subprocess
 import sys
 import zipfile
-from contextlib import redirect_stdout
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
@@ -18,8 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 from fixtures.registrations_support import make_training_runtime_installation
-from fixtures.task_runtime_support import export_candidate_task as export_candidate
-from fixtures.task_runtime_support import make_export_task
 from fixtures.training_cycle_support import (
     assert_budget_process_stopped,
 )
@@ -32,40 +28,19 @@ from fixtures.training_search_support import (
     _sha,
 )
 
-import ergora
 import ergora.configuration.projects as projects
-import ergora.development.application as tasks
-import ergora.development.handoff as handoff
+import ergora.evidence.handoff as handoff
+import ergora.experiments.search_space as training_search
+import ergora.experiments.service as training
 import ergora.runtime.processes as processes
-import ergora.training.application as training
-import ergora.training.search as training_search
 from ergora._paths import IMPORT_ROOT
+from ergora.storage import candidate_exports as tasks
 from ergora.storage.state import State
 
 
 @pytest.fixture(scope='module')
 def installation(tmp_path_factory):
     return make_training_runtime_installation(tmp_path_factory)
-
-
-@pytest.fixture
-def export_task(creation_project, native_client, request, installation, tmp_path):
-    """Give the existing formal export fixture its declared SDK in its own venv."""
-    temporalio = pytest.importorskip('temporalio')
-    interpreter = Path(installation) / '.venv/bin/python'
-    site = Path(temporalio.__file__).parent.parent
-    location = subprocess.run([str(interpreter), '-P', '-c',
-        'import sysconfig;print(sysconfig.get_path("purelib"))'], capture_output=True, text=True, check=True, timeout=10)
-    path = Path(location.stdout.strip()) / 'ergora-test-sdk.pth'
-    path.write_text(str(site) + '\n')
-    observed = subprocess.run([str(interpreter), '-P', '-c',
-        'import json,temporalio,ergora;print(json.dumps({"temporalio":temporalio.__file__,"sdk_version":temporalio.__version__,"ergora":ergora.__file__}))'],
-        capture_output=True, text=True, check=True, timeout=10)
-    imports = json.loads(observed.stdout)
-    assert Path(imports['ergora']).resolve() == Path(ergora.__file__).with_name('__init__.py').resolve()
-    (tmp_path / 'native-sdk-reuse.json').write_text(json.dumps({
-        'pth': str(path), 'content': path.read_text(), 'imports': imports}, indent=2) + '\n')
-    return make_export_task(creation_project, native_client, request)
 
 
 def _files(*roots):
@@ -84,7 +59,7 @@ def interrupt_publication(monkeypatch):
 
     def select(ident=None, boundary=None, observe=None):
         def invoke(argv, *args, **kwargs):
-            if argv[-1] == 'from ergora.training.runtime.preparation import main;main()':
+            if argv[-1] == 'from ergora.experiments.preparation import main;main()':
                 payload = json.loads(kwargs['stdin'])
                 if payload['operation'] == 'prepare' and observe is not None:
                     observe(payload)
@@ -145,37 +120,6 @@ def test_trailing_newlines_are_rejected_before_reading_a_project_or_native_state
     assert reads == []
 
 
-def test_cli_passes_exact_confirmation_and_directory_to_the_search_owner(tmp_path, search_request, monkeypatch):
-    from ergora.interfaces.cli import main
-
-    source = tmp_path / 'request.json'
-    source.write_text(json.dumps(search_request), encoding='utf-8')
-    home, directory = tmp_path / 'control', tmp_path / 'search materials'
-    calls = []
-    def preview(state, project, request):
-        calls.append(('preview', state.root, project, request))
-        return {'transport': 'preview'}
-    def prepare(state, project, request, revision, digest, destination):
-        calls.append(('prepare', state.root, project, request, revision, digest, Path(destination)))
-        return {'transport': 'prepare'}
-    def read(destination, *, sha256=None):
-        calls.append(('read', Path(destination), sha256))
-        return {'transport': 'read'}
-    monkeypatch.setattr(training_search, 'preview', preview)
-    monkeypatch.setattr(training_search, 'prepare', prepare)
-    monkeypatch.setattr(training_search, 'read', read)
-    for operation, args in (
-            ('preview', ['search-preview', 'demo', '--request', str(source)]),
-            ('prepare', ['search-prepare', 'demo', '--request', str(source), '--revision', '7',
-                         '--preview-sha256', 'a' * 64, '--directory', str(directory)]),
-            ('read', ['search-read', str(directory), '--sha256', 'b' * 64])):
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(['--home', str(home), 'run', 'training', *args])
-        assert code == 0 and json.loads(output.getvalue()) == {'transport': operation}
-    assert calls == [('preview', home, 'demo', search_request),
-                     ('prepare', home, 'demo', search_request, 7, 'a' * 64, directory),
-                     ('read', directory, 'b' * 64)]
 
 
 def test_ordered_and_seeded_choices_use_declared_order_without_changing_sources(search_input):
@@ -366,11 +310,6 @@ def test_two_batch_configurations_prepare_real_native_bindings_and_read_offline(
     assert observed['plan'] == plan and observed['sha256'] == _sha((directory / 'search.json').read_bytes())
     assert observed['coverage']['configuration_execution'] == 'requires-original-managed-execution'
     assert observed['coverage']['runtime_status'] == 'not_queried'
-    from ergora.interfaces.cli import main
-    output = io.StringIO()
-    with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'search-read', str(directory), '--sha256', result['sha256']])
-    assert code == 0 and json.loads(output.getvalue()) == observed
     # A fresh interpreter also reads the same packet when all SDK imports are unavailable.
     program = '''import importlib.abc,json,sys
 class NoSDK(importlib.abc.MetaPathFinder):
@@ -378,7 +317,7 @@ class NoSDK(importlib.abc.MetaPathFinder):
         if fullname == 'ergora.storage.state' or fullname == 'temporalio' or fullname.startswith('temporalio.'):
             raise ModuleNotFoundError('SDK unavailable in the offline reader')
 sys.meta_path.insert(0, NoSDK())
-from ergora.training.search import read
+from ergora.experiments.search_space import read
 print(json.dumps(read(sys.argv[1],sha256=sys.argv[2]),ensure_ascii=False))
 '''
     offline = subprocess.run([sys.executable, '-c', program, str(directory), result['sha256']],
@@ -389,8 +328,7 @@ print(json.dumps(read(sys.argv[1],sha256=sys.argv[2]),ensure_ascii=False))
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Create an original search packet on Linux before offline readback')
-def test_windows_prepare_rejects_an_existing_packet_but_cli_can_read_it(search_input, tmp_path, monkeypatch, capsys):
-    from ergora.interfaces.cli import main
+def test_windows_prepare_rejects_an_existing_packet_but_offline_reader_verifies_it(search_input, tmp_path, monkeypatch, capsys):
 
     state, _, runtime, _, request = search_input
     directory = tmp_path / 'original-search'
@@ -403,13 +341,9 @@ def test_windows_prepare_rejects_an_existing_packet_but_cli_can_read_it(search_i
     monkeypatch.setattr(training_search, 'sys', SimpleNamespace(platform='win32'))
     for flag in ('O_DIRECTORY', 'O_NOFOLLOW', 'O_NONBLOCK'):
         monkeypatch.delattr(os, flag, raising=False)
-    prefix = ['--home', str(state.root), 'run', 'training']
-    assert main([*prefix, 'search-prepare', 'demo', '--request', str(source),
-                 '--revision', str(checked['project_revision']), '--preview-sha256', checked['preview_sha256'],
-                 '--directory', str(directory)]) == 2
-    assert 'requires Linux' in capsys.readouterr().err
-    assert main([*prefix, 'search-read', str(directory), '--sha256', prepared['sha256']]) == 0
-    observed = json.loads(capsys.readouterr().out)
+    with pytest.raises(ValueError, match='requires Linux'):
+        training_search.prepare(state, 'demo', request, checked['project_revision'], checked['preview_sha256'], directory)
+    observed = training_search.read(directory, sha256=prepared['sha256'])
     assert observed['sha256'] == prepared['sha256'] and observed['plan'] == checked['plan']
     assert _files(runtime, directory) == saved
 
@@ -417,9 +351,10 @@ def test_windows_prepare_rejects_an_existing_packet_but_cli_can_read_it(search_i
 @pytest.mark.skipif(sys.platform != 'linux' or importlib.util.find_spec('temporalio') is None,
                     reason='Original native source export requires Linux/WSL2 and the Temporal SDK')
 def test_completed_original_six_stage_export_binds_source_without_another_export(
-        export_task, export_client, search_request, configuration_source, tmp_path, monkeypatch):
-    state, definition, _, _ = export_task
-    exported = export_candidate(export_task)
+        registration, search_request, configuration_source, tmp_path, monkeypatch):
+    from fixtures.candidate_archive import save_export
+    state, definition = registration
+    exported = save_export(state, definition)
     assert exported['status'] == 'exported'
     created = tasks.creation(state, 'demo', 'new-task')
     original = tasks.show(state, 'demo', 'new-task')
@@ -457,9 +392,7 @@ def test_completed_original_six_stage_export_binds_source_without_another_export
     before = _files(runtime, config)
     def no_new_source_effect(*args, **kwargs):
         pytest.fail('Search preparation attempted another source export or service inspection')
-    monkeypatch.setattr(tasks, 'export', no_new_source_effect)
     monkeypatch.setattr(tasks, 'inspect_export', no_new_source_effect)
-    monkeypatch.setattr(tasks, 'exported_source_candidate', no_new_source_effect)
     preview = training_search.preview(state, 'demo', search_request)
     source = preview['plan']['candidate_source']
     assert source['kind'] == 'exported_six_stage'
@@ -536,7 +469,7 @@ def test_actual_lost_native_reply_and_prepared_repeat_keep_one_original_intent(s
     lost = []
     def lose_success(argv, *args, **kwargs):
         result = original(argv, *args, **kwargs)
-        if argv[-1] == 'from ergora.training.runtime.preparation import main;main()':
+        if argv[-1] == 'from ergora.experiments.preparation import main;main()':
             payload = json.loads(kwargs['stdin'])
             if payload['operation'] == 'prepare' and payload['experiment_id'].endswith('-' + stage) and not lost:
                 assert result['status'] == 'succeeded'
@@ -702,21 +635,19 @@ def test_revision_source_drift_and_packet_corruption_preserve_partial_originals(
 
 
 def _assert_screen_is_not_full(item, result):
-    installation = Path(item['definition']['execution']['installation'])
     environment = {**os.environ, 'AGENTFLOW_CONFIG_DIR': item['definition']['execution']['config_directory'],
         'AGENTFLOW_STATE_DIR': item['definition']['execution']['state_directory'],
-        'PYTHONPATH': os.pathsep.join(map(str, (IMPORT_ROOT,
-            installation / 'local', installation / 'upstream/platform', installation / 'upstream/temporal', installation / 'upstream')))}
+        'PYTHONPATH': str(IMPORT_ROOT)}
     program = '''import asyncio,hashlib,json,sys
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
-from agent_platform import training
-from agent_platform.core import Blocked
-from perf_temporal.adapter import ContractViolation
-from perf_temporal.client import load_experiment
-from perf_temporal.models import GateDecision,ReleaseContext,ReleaseRequest
+from ergora.experiments import runner as training
+from ergora.execution.registered import Blocked
+from ergora.experiments.temporal.adapter import ContractViolation
+from ergora.experiments.temporal.client import load_experiment
+from ergora.experiments.temporal.models import GateDecision,ReleaseContext,ReleaseRequest
 experiment=load_experiment(str(training.TRAINING/'specs'/ (sys.argv[1]+'.json')))
 path=training.TRAINING/'jobs'/sys.argv[1]/'result.json'
 original=path.read_bytes()
@@ -743,7 +674,7 @@ async def run():
                     raise AssertionError('screen reached a full consumer')
         path.write_bytes(original)
         if json.loads(original)['state']=='SCREEN_COMPLETED':
-            from ergora.training.runtime.evidence import _screen_data
+            from ergora.experiments.evidence import _screen_data
             output=path.parent/'run-output'
             report=json.loads((output/'screen-result.json').read_bytes())
             original_data=json.loads((output/'screen-source-report.json').read_bytes())
@@ -789,7 +720,7 @@ print(json.dumps(asyncio.run(run())))
 @pytest.mark.parametrize('search_execution', [{'baseline_reference_support': True, 'screen_support': True}], indirect=True)
 def test_typed_screen_runs_only_two_candidate_windows_against_the_original_cpu_reference(search_execution):
     item = _prepare_cpu_screens(search_execution, [{'global_batch': 24}, {'global_batch': 48}])
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     selection = {'schema_version': 2, 'execution_scope': 'ordered-selected-native-once',
                  'budget': item['request']['budget'], 'candidates': [
@@ -1108,7 +1039,7 @@ def test_baseline_reference_is_consumed_by_two_complete_independent_cpu_runs(sea
 from pathlib import Path
 from types import SimpleNamespace
 from ergora._paths import PACKAGE_ROOT
-import ergora.training.execution_protocol as protocol
+import ergora.experiments.execution_records as protocol
 name='interfaces/web.py'
 assert name not in protocol.GATE_SOURCES and (PACKAGE_ROOT / name).is_file()
 before=list(protocol.GATE_SOURCES)
@@ -1118,7 +1049,7 @@ Path({str(extension_marker)!r}).write_text(json.dumps({{'before':before,'after':
     original_reader = subprocess.Popen
     extended_readers = []
     def extend_current_coverage(argv, *args, **kwargs):
-        if argv[-1] == 'from ergora.training.runtime.evidence import main;main()':
+        if argv[-1] == 'from ergora.experiments.evidence import main;main()':
             extended_readers.append(argv)
             argv = [*argv[:-1], extension + argv[-1]]
         return original_reader(argv, *args, **kwargs)
@@ -1745,7 +1676,7 @@ def test_preparation_reads_all_original_declared_outputs_and_rejects_audit_ancho
     # producer's required inventory/plan bodies from the analysis materials.
     request['preparation_materials']['artifacts']['inventory']['name'] = 'behavior-baseline'
     request['preparation_materials']['artifacts']['plan']['name'] = 'rollback-plan'
-    materials, raw = training_search._capture_materials(None, {'id': 'demo'}, request)
+    materials, raw = training_search._capture_materials(State(tmp_path / "control"), {'id': 'demo'}, request)
     expected = {(job['job_id'], name) for job in index['jobs']
                 for name in profile['artifacts_by_stage'][job['stage']]}
     assert {(item['job_id'], item['artifact']['name']) for item in materials['artifacts']} == expected
@@ -1755,14 +1686,14 @@ def test_preparation_reads_all_original_declared_outputs_and_rejects_audit_ancho
         invalid = deepcopy(request)
         invalid['preparation_materials']['artifacts'][role]['name'] = 'audit'
         with pytest.raises(ValueError, match='outside its original declared outputs'):
-            training_search._capture_materials(None, {'id': 'demo'}, invalid)
+            training_search._capture_materials(State(tmp_path / "control"), {'id': 'demo'}, invalid)
 
 
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 @pytest.mark.parametrize('search_execution', [{'baseline_reference_support': True, 'screen_support': True,
     'profile_support': True, 'profile_policy': _profile_policy()}], indirect=True)
 def test_original_baseline_profile_is_frozen_once_and_two_screens_use_separate_actual_windows(search_execution, monkeypatch):
-    from ergora.training.runtime.evidence import profile_bundle, validate_trial_diagnostics
+    from ergora.experiments.evidence import profile_bundle, validate_trial_diagnostics
 
     item = _prepare_cpu_screens(search_execution, [{'global_batch': 24}, {'global_batch': 48}])
     policy = item['profile_policy']
@@ -1803,7 +1734,7 @@ def test_original_baseline_profile_is_frozen_once_and_two_screens_use_separate_a
     # Current search/cycle preparation consumes the same original accepted reference;
     # no controller birth, model slot or full execution is granted by preparation.
     import ergora.definitions.workflows as workflows
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     request = deepcopy(item['request'])
     request['search_id'] = 'profile-bound-search'
     request['experiment_template']['baseline_reference'] = item['reference_selector']
@@ -1814,15 +1745,15 @@ def test_original_baseline_profile_is_frozen_once_and_two_screens_use_separate_a
     directory = item['tmp_path'] / 'current-search-input'
     prepared = _prepare(item['state'], request, preview, directory)
     assert len(prepared['experiments']) == 2 * len(preview['plan']['choices'])
-    installed = workflows.install_preset(item['state'], 'optimization-profiling')
-    selected = installed['root']
+    installed = workflows.install_preset(item['state'], 'training-optimization-specialists')
+    selected, = (workflow for workflow in installed['workflows'] if workflow['id'] == 'ergora-specialist-probe')
     root = workflows.get(item['state'], selected['id'], selected['version'])['definition']
     grant = {'schema_version': 1, 'permissions': root['permissions'], 'limits': root['limits']}
     manifest = workflows.prepare_manifest(item['state'].root, root['id'], root['version'], grant,
                                          item['tmp_path'] / 'analyst-manifest')
     frozen = workflows.inspect_manifest(Path(manifest['path']), material=True)
     leaf = next(instance for instance in frozen['composition']['instances']
-                if instance.get('ref', {}).get('id') == 'ergora-performance-analyst')
+                if instance.get('ref', {}).get('id') == 'ergora-runtime-probe-analyst')
     choices = preview['plan']['choices']
     definition = {'schema_version': 2, 'execution_scope': 'bounded-screen-profile-skip',
         'candidates': [{'experiment_id': choice['stages']['screen']['experiment_id'],
@@ -1842,19 +1773,20 @@ def test_original_baseline_profile_is_frozen_once_and_two_screens_use_separate_a
     assert saved['plan']['search']['preparation_materials']['index']['project'] == 'demo'
     assert (destination / 'search/search.json').read_bytes() == (directory / 'search.json').read_bytes()
     assert (destination / 'search/materials/preparation.zip').read_bytes() == (directory / 'materials/preparation.zip').read_bytes()
-    assert saved['plan']['analyst']['definition_id'] == 'ergora-performance-analyst'
+    assert saved['plan']['analyst']['definition_id'] == 'ergora-runtime-probe-analyst'
     assert saved['plan']['analyst']['composition'] == frozen['composition']
     assert not (item['state'].root / 'training-cycles/demo/bounded/authorization.json').exists()
     assert [json.loads(line)['phase'] for line in (item['markers'] / 'profile.jsonl').read_text().splitlines()] == [
         'baseline', 'screen', 'screen']
     # Birth and static intent preparation use the real source authenticator.
     # Only its original task-evidence service port is substituted by this fixture.
-    task_query = tasks.evidence
+    from ergora.evidence import original_jobs
+    task_query = original_jobs.authenticate_index
     proofs = []
-    def original_task_evidence(selected_state, project_id, task_id, *, run_id, **options):
-        proofs.append((selected_state.root, project_id, task_id, run_id))
-        return task_query(selected_state, project_id, task_id, run_id=run_id, **options)
-    monkeypatch.setattr(tasks, 'evidence', original_task_evidence)
+    def original_task_evidence(project, home, index):
+        proofs.append((home, project['id'], index['task_id'], index['run_id']))
+        return task_query(project, home, index)
+    monkeypatch.setattr(original_jobs, 'authenticate_index', original_task_evidence)
     cycle_id = 'profile-bound-ready'
     authorization_path = item['state'].root / ('training-cycles/demo/' + cycle_id + '/authorization.json')
     jobs_before = {path.name for path in (item['runtime'] / 'training/jobs').iterdir()}
@@ -1919,7 +1851,7 @@ def test_original_baseline_profile_is_frozen_once_and_two_screens_use_separate_a
 
 
 def _cpu_contract_declaration():
-    from ergora.training.materials import CPU_CONFORMANCE
+    from ergora.experiments.materials import CPU_CONFORMANCE
     return {'kind': 'training-cpu-execution-declaration', 'operation': 'cpu-diagnostic',
         'conformance': dict(CPU_CONFORMANCE), 'input_domain': {'type': 'object', 'additionalProperties': False,
             'required': ['global_batch', 'microbatch', 'strategy'], 'properties': {
@@ -1930,8 +1862,8 @@ def _cpu_contract_declaration():
 
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 def test_cpu_contract_original_native_preparation_acceptance_without_clock_or_source_callback(search_execution):
-    import ergora.training.materials as materials
-    from ergora.training.runtime.evidence import read_cpu_preparation_admission
+    import ergora.experiments.materials as materials
+    from ergora.experiments.evidence import read_cpu_preparation_admission
     item = search_execution
     stage = deepcopy(item['preview']['plan']['choices'][0]['stages']['full']['native_request'])
     stage['experiment'].pop('baseline_reference', None)
@@ -1961,7 +1893,7 @@ def test_cpu_contract_original_native_preparation_acceptance_without_clock_or_so
 
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 def test_cpu_contract_search_preparation_binds_both_stages_without_clock(search_execution, tmp_path):
-    from ergora.training.runtime.evidence import read_cpu_preparation_admission
+    from ergora.experiments.evidence import read_cpu_preparation_admission
     item = search_execution
     request = deepcopy(item['request'])
     request.update(search_id='typed-search-original', cpu_execution_contract=_cpu_contract_declaration())
@@ -1987,7 +1919,7 @@ def test_cpu_contract_search_preparation_binds_both_stages_without_clock(search_
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 @pytest.mark.parametrize('failure', ['cpu-admission-link', 'cpu-admission-file', 'cpu-admission-parent', 'cpu-admission-root'])
 def test_cpu_contract_acceptance_partial_durability_recovers_same_original_intent(search_execution, stop_after, failure):
-    from ergora.training.materials import validate_preparation_intent
+    from ergora.experiments.materials import validate_preparation_intent
     item = search_execution
     stage = deepcopy(item['preview']['plan']['choices'][0]['stages']['full']['native_request'])
     stage['experiment'].pop('baseline_reference', None)
@@ -2018,7 +1950,7 @@ def test_cpu_contract_acceptance_partial_durability_recovers_same_original_inten
 
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 def test_cpu_contract_missing_acceptance_cannot_fill_after_unknown_auth_namespace(search_execution, stop_after):
-    from ergora.training.materials import validate_preparation_intent
+    from ergora.experiments.materials import validate_preparation_intent
     item = search_execution
     stage = deepcopy(item['preview']['plan']['choices'][0]['stages']['full']['native_request'])
     stage['experiment'].pop('baseline_reference', None)

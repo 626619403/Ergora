@@ -64,7 +64,7 @@ The locator binds the original `task_id`, `run_id`, `event_id`, `candidate_sha` 
 
 A Workflow `choose-agent` node takes its `source` from the `result` of its sole dependency, a sibling analyzer Agent. Declare one to eight distinct sibling Agent IDs in `branches`, in order. Each branch depends directly on the selector and can use unconditional inputs. Each analyzer supplies one selector, and each branch belongs to one selector. The original analyzer reply includes required `artifacts.route`, a string enum of those local IDs plus the reserved `none` for an explicit no-follow-up decision. The existing Agent runner validates and saves the original result. A missing or invalid route fails the graph before any branch dispatch.
 
-The selector's `result` contains the chosen local ID or `none`, for example `{"choice":"structure"}`. Use an all-join to depend on a conditional branch or expose its output. The join maps each skipped branch's full instance path to `{"status":"skipped"}` and each executed branch's path to its usual `{"result":...}` wrapper. A conditional branch cannot feed another branch or act as another selector’s analyzer. Formal task admission rejects `choose-agent`. [Define and run a conditional workflow](compose.md#choose-a-follow-up-agent)
+The selector returns the chosen local ID or `none` in its `result`. An all-join waits for the selected path and records skipped branches.
 
 Each `run.json` entry in `route_decisions` binds the selector decision to the analyzer's exact source instance, original run ID, input digest and result digest. It records eligible and skipped full instance paths in declaration order and the chosen path or null. Use the saved analyzer run ID with `ergora run graph leaf` to read the original input and reply.
 
@@ -83,121 +83,6 @@ ergora workflow prepare-manifest review-requirements 1.0.0 --grant examples/comp
 
 First import the structure reviewer and test-value reviewer from the beginning of this guide. Preview displays each leaf's declaration on `composition-preview` (`schema_version: 1`), and complete bundles/backups preserve the original identity.
 
-Formal development supports this composition; see [freeze a review composition](../../development/preparation.md#freeze-a-review-composition-for-a-formal-task). It must contain at least one required reviewer, and every required and advisory branch must finish. The selected output must point to an explicit all-join covering every member, including a single reviewer. Only after checking the same candidate, independent sessions, complete artifacts and actual model opinions does the trusted runner allow an advisory `request-changes` into the join with its original findings. Its original receipt remains `FAILED`, and the join records responsibility and opinion. Required requests for changes, runtime failure, missing output, timeout, contract violations and unconfirmed cleanup still block progress. Independent `run-input` calls only the selected leaf; it neither aggregates the workflow nor produces formal approval.
+Formal development supports this composition; see [workflow composition](compose.md). It must contain at least one required reviewer, and every required and advisory branch must finish. The selected output must point to an explicit all-join covering every member, including a single reviewer. Only after checking the same candidate, independent sessions, complete artifacts and actual model opinions does the trusted runner allow an advisory `request-changes` into the join with its original findings. Its original receipt remains `FAILED`, and the join records responsibility and opinion. Required requests for changes, runtime failure, missing output, timeout, contract violations and unconfirmed cleanup still block progress. Independent `run-input` calls only the selected leaf; it neither aggregates the workflow nor produces formal approval.
 
-## Data ports for formal read-only review
-
-[serial-review](../../../examples/composition/serial-review/workflow.json) reuses three independent subtemplates: structure review finishes first, then correctness and test-value reviews run in parallel, followed by explicit all-join. After importing the specialists and three subtemplates at the beginning of this guide:
-
-```bash
-ergora workflow import examples/composition/serial-review
-ergora workflow prepare-manifest serial-review 1.0.0 --grant examples/composition/preview-grant.json --directory ./serial-review-manifest
-ergora workflow verify-manifest ./serial-review-manifest
-```
-
-Embed `serial-review` under the selected native six-stage instance. In a [composed formal task](../../development/preparation.md#prepare-under-a-single-budget-authorization), set `review_protocol` to `dag` and select the full manifest and the review subtree's instance path. Review follows integration and verification of the original candidate.
-
-The structural parent determines ancestor resources and permissions; `depends_on` controls order alone, and `inputs/outputs` select data sources. Reviews connected only by control dependencies still enter the final aggregate but do not automatically become downstream prompts or Skills. A nested Workflow publishes named outputs only after all its nodes finish and may have multiple outputs. The selected review subtree has one terminal output; its projection chain must end at explicit all-join, and the transitive closure of completion dependencies must cover every reviewer, including serial upstream reviewers.
-
-Each input uses `bindings` to map to `task` or a stable `<instance_path>#<port>`; the `values` table stores unique values. A join value references all named outputs of each direct dependency, and repeated template instances retain distinct paths. In the actual model input, `review_inputs.results` provides original stages, receipts and digests, and the complete declared stage artifacts and trusted opinions for all bound review sources. Original request/context/receipt/claim, candidate and actual read SHA are checked before invocation. Advisory request-changes can flow downstream with their FAILED originals retained; runtime failures cannot supply valid port values.
-
-Dynamic ports and complete predecessor bodies are inlined into the actual prompt. Task-mcp still exposes only this leaf's and its structural ancestors' fixed resources, without automatically opening siblings' or predecessors' host files. Ancestor materials and declared predecessor results count toward the 1,000,000-byte complete prompt limit. A shared table avoids expanding the same join value repeatedly. The executor refuses oversized inputs. Original runtime owners retain cross-member session isolation, ancestor concurrency limits, cancellation, unknown-result reconciliation and history recovery.
-
-## Specialist writers and original work units
-
-[specialist-work](../../../examples/composition/specialist-work/workflow.json) assigns implementation and validation to two independent specialist definitions, passing original artifacts from the former to the latter after completion; [specialist-delivery](../../../examples/composition/specialist-delivery/workflow.json) connects the work join to three parallel reviews. These reuse the original six stages: inventory, plan and owner approval happen once, followed by the original work units, integrate, trusted verify and review.
-
-Import the three reviewer specialists and subtemplates from the beginning of this guide, then the implementation specialists and new compositions:
-
-```bash
-ergora workflow agents import examples/agents/kernel-implementer
-ergora workflow agents import examples/agents/validation-implementer
-ergora workflow import examples/composition/specialist-work
-ergora workflow import examples/composition/specialist-delivery
-ergora workflow prepare-manifest specialist-delivery 1.0.0 --grant examples/composition/preview-grant.json --directory ./specialist-delivery-manifest
-ergora workflow verify-manifest ./specialist-delivery-manifest
-```
-
-Use a composed task definition (`schema_version: 1`) and select the work and review subtrees under the native instance. The paths below apply when the selected native instance is the manifest root.
-
-```json
-{
-  "review_protocol": "dag",
-  "review_instance": "root/review",
-  "mode": "task-mcp",
-  "execution": {
-    "protocol": "work-units",
-    "instance": "root/work",
-    "assignments": {
-      "implementation": "root/work/implementation",
-      "validation": "root/work/validation"
-    },
-    "mode": "workspace-task-mcp"
-  }
-}
-```
-
-Retain the actual `manifest` path and `manifest_digest`. Keys in `assignments` must correspond one-to-one to the original `input.work_units[].id`; this example's validation unit must depend on implementation. Each selected work leaf maps to one unit; reuse a specialist through distinct instance paths. The static graph and original units must have identical transitive ordering. Preparation, work and review must be disjoint and together cover every Agent in the graph. The work subtree also needs an explicit nonempty all-join covering every leaf. Missing members or an additional execution order are refused.
-
-`backend_overrides` selects backends, models and reasons separately for all actual writers and reviewers. The initial workspace mode supports Codex on Linux/WSL2 and requires explicitly selecting `{"tool":"codex","sandbox":"current-container"}` for every writer; the outer project must also confirm the current container through [trusted execution configuration](../../agents/formal-execution.md#optional-formal-six-stage-execution-bridge). Example Agent definitions retain ordinary Codex bindings; isolation requirements are not lowered automatically without this explicit choice. The new workspace mode does not support Claude/arbitrary commands/mini-swe-agent and refuses them before execution; their existing modes remain unchanged. Review can select another backend; `prefer-distinct` requires an explicit fallback reason for the same backend. Diversity compares all actual writers rather than the project's default implementer.
-
-Work inherits and narrows the complete permission chain; every path in each original unit must fall wholly within its effective write scope (logical prefix `workspace/`). The Executor still owns independent checkouts, dependency-commit merging, path gates, deterministic checks, cancellation fences and trusted commits. Agents cannot commit or move HEAD; invalid results do not reach successors. Every writer simultaneously obeys original unit concurrency, executor capacity and all structural ancestor limits.
-
-`work-units` is the work-unit contract inside a composed formal task admission (`schema_version: 1`). The worker uses `.composition` and the executor uses `requests-composition`. `ergora workflow check-input` / `run-input` is the independent read-only leaf interface. The writable executor uses Git and scope gates within the registered Linux/WSL2 container. Native workspace tools retain the operating-system access of their execution environment.
-
-Actual work input contains all ancestor instructions, context, Skill bodies/attachment entry points and the approved plan. `stage-artifacts` passes every declared stage artifact and trusted check/opinion: the profile's `artifacts_by_stage`, work's trusted `test-results`, verify's trusted `check-results`, every checks reference in the receipt, and review's trusted `composition-review-decision`. These bodies are fully inlined; model summaries are not the artifacts promised by this contract. Complete originals such as logs, previous prompts and MCP audits remain in original receipt indexes, `task evidence` and offline handoff, without recursively copying them again as downstream results. Retaining an index does not establish that downstream models read the complete audit.
-
-`work_inputs.results` stores the union of port sources and direct work dependencies by instance path; `dependencies` maps unit IDs to instance paths. Each source is delivered once. Control dependencies without bound data ports still deliver their declared artifacts/trusted checks; control edges add no ancestor Skills. Review still receives the original plan/verification and bound sources.
-
-Original request/context/admission, actual binding/session, claim, formal-call/invocation/selection, every byte of receipt artifacts and Git ancestry are checked. Verification includes original audit artifacts referenced by the producer receipt. Work ports are not review opinions, and trusted readers still validate review opinions. Integrate/verify, the final candidate and original approved plan remain mandatory before review. Each job references the complete saved admission and its original manifest and resources. The complete-input ceiling stays at 1,000,000 bytes; genuinely oversized declared artifacts or ancestor materials are refused before invocation without truncation.
-
-Original attempt/monitor/unknown and cancellation-recovery rules remain. Recovery after the original call and commit finish but before receipt publication reuses the same job/context and monitor artifacts. If HEAD has changed, verify the complete invocation evidence saved by the original Executor after its first HEAD gate; missing or mismatched evidence is refused and requires reconciliation. Without reliable external results, retain unknown status rather than redispatching a writer or changing IDs. After a run, use `agent runs` and formal `task evidence` to read original calls/artifacts, and export offline handoff for the original task.
-
-## Complete inventory and planning materials
-
-Use a composed [task definition (`schema_version: 1`)](../../../src/ergora/data/schemas/task-definition.json), producing a composed formal task admission envelope (`schema_version: 1`, `kind: "composition-task-admission"`). Inventory and plan each select a readonly workflow subtree and a canonical coordinator. The original six-stage owner runs ready experts within the frozen ancestor concurrency limits, passes complete predecessor originals to the coordinator, waits for owner approval of the canonical plan, and retains trusted checks, candidate identity and cleanup.
-
-After the specialist-work and parallel-review dependencies, import the preparation Agent, both current groups, their wrapper and native parent:
-
-```bash
-ergora workflow agents import examples/composition/agents/development-preparer
-ergora workflow import examples/composition/preparation-inventory
-ergora workflow import examples/composition/preparation-plan
-ergora workflow import examples/composition/preparation-guide
-ergora workflow import examples/composition/prepared-delivery
-ergora workflow import examples/composition/native-development
-ergora workflow prepare-manifest native-development 1.1.0 --grant examples/composition/preview-grant.json --directory ./native-development-manifest
-```
-
-The complete composed task definition includes `budget`, original work/review selections and a single native invocation. Its preparation selection is:
-
-```json
-{
-  "native": {"protocol": "six-stage", "instance": "root/development"},
-  "preparation": {
-    "protocol": "preparation-dag",
-    "inventory": {"instance": "root/development/preparation/inventory", "coordinator": "root/development/preparation/inventory/coordinator"},
-    "plan": {"instance": "root/development/preparation/plan", "coordinator": "root/development/preparation/plan/coordinator"},
-    "mode": "task-mcp",
-    "repository_paths": ["src"]
-  }
-}
-```
-
-These are fields inside `composition`. Every inventory leaf explicitly selects role `inspector`; every plan leaf selects `planner`. The coordinator consumes every other member, and a terminal all-join covers the entire group. A one-member group uses the same shape. Multi-role Agent references declare their actual role; backend overrides address actual leaf paths and must satisfy the definition's model floor. Preparation, work and review together cover every Agent leaf exactly once.
-
-To select different specialists, start with the actual installed definition receipts and revise inventory and plan first. In each group, `expert-results` explicitly joins every selected expert; coordinator depends on and consumes its complete result; `done` explicitly joins every expert and coordinator, with the group result pointing to `done`. For a cross-end change, inventory selects contract/server/client/validation independently; plan starts contract and validation independently, and server/client wait for the complete contract port. The original Executor still supplies canonical inventory to every planner; inventory and plan retain independent root-task inputs in the preparation wrapper. Validation obligations and interface proposals must be reconciled by the coordinator before owner approval.
-
-Publish the revised preparation references next, then the selected delivery's preparation reference, and finally its sole native parent reference. At each level use exact version/digest values returned by the preceding publication, preserve unchanged resources, permission ceilings and work/review references, and use unoccupied task-revision versions. Preview and freeze the final native parent, and save all actual base/publication and manifest receipts. [The executable example](../../../examples/composition/development-specialists/publish.py) uses the standard `definitions.workflows.revise` and `freeze_manifest` APIs for this sequence; its task demonstrates sole ownership of shared contract fixtures, separate server/client paths, and integration depending on both. The same sequence can select governance-specific experts or a one-member preparation group. Such selection creates immutable task revisions, without changing the frozen graph during execution.
-
-`repository_paths` contains relative prefixes from the original starting commit and covers every work-unit path. `['.']` selects the entire repository. Include required build/model configuration; the trusted reader includes applicable ancestor `AGENTS.md`. Every file remains within each leaf's read ceiling. Binary/special Git objects and oversized complete material fail visibly. Skills, instructions and context accumulate along the structural ancestor chain without granting shell, network or experiment permission.
-
-Non-coordinator inventory specialists use supplied source and existing evidence. Only the inventory coordinator runs the original trusted baseline commands and publishes canonical behavior-baseline. Every planner receives the same canonical inventory. Stage ports retain complete strict UTF-8 output bytes and their original request, receipt, claim/session, selected backend and invocation identities; the trusted `preparation-sources` artifact binds all members. The original plan reader verifies and presents those originals before approval. Work and final review consume that same approved plan; model prose cannot replace the trusted source table.
-
-Required non-inlined Skill attachments use task-MCP's original complete-read coverage checks. Complete inlined bodies need no duplicate read. Coverage proves byte delivery, not model understanding. The complete context/prompt ceiling remains 1,000,000 bytes, with the original plan-material item limit; overflow rejects before the successor model.
-
-Run [budgeted prepare → preview → dual-digest create](../../development/preparation.md#prepare-under-a-single-budget-authorization), then the original start/approval/cancellation/recovery operations. The one birth clock covers compilation, queues, human waiting, every finite member slot and cleanup. Current workers consume `.composition` / `requests-composition`. Optional issue sources and selected project context stay on this same composed `schema_version: 1` contract. Existing frozen records retain their original identities; this installation does not execute retired historical input formats. Finish, cancel or reconcile them with their original installation before upgrading.
-
-The [formal selected-MoE example](../../../examples/composition/optimization-selected-moe/README.md) fixes source/profile/topic inventory experts, experiment/topic/kernel planning and four final reviews in one 18-leaf native tree. Its common policy snapshot is inherited from one development ancestor. The nineteen independent topic presets retain their explicit readonly proposal interface; selecting a topic root does not automatically execute training.
-
-Continue: [Inherited resources, permissions and static budgets](permissions.md) · [Prepare a task's frozen composition](../../development/preparation.md).
+Earlier Development Task contracts and their candidate-bound evidence remain with the [original executor documentation](https://github.com/inferiorMouse/Ergora/blob/1dc652ec/docs/definitions/workflows/contracts.md).

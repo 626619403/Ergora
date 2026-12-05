@@ -11,7 +11,6 @@ import pytest
 
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflows
-import ergora.native.resources as native_resources
 from ergora.storage.state import State
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
@@ -88,6 +87,18 @@ def imported(base: tuple[State, dict, Path], document: dict, text: str | None = 
     state, _, directory = base
     source = write_bundle(directory / (document["id"] + "-" + document["version"]), document, text)
     return workflows.import_bundle(state, source)
+
+
+def readonly_proposal_manifest(state: State, directory: Path) -> Path:
+    agent = agent_definitions.import_bundle(state, EXAMPLES / "agents/validation-implementer")
+    proposer = {**leaf("propose", ref(agent, "agent")), "role": "implementer"}
+    workflow = definition("local-proposal", [proposer])
+    source = write_bundle(
+        directory.parent / "proposal-workflow", workflow, "Review the complete frozen request before proposing a change.\n"
+    )
+    workflows.import_bundle(state, source)
+    manifest = workflows.prepare_manifest(state.root, workflow["id"], workflow["version"], grant(), directory)
+    return Path(manifest["path"])
 
 
 def canonical(value) -> bytes:
@@ -202,7 +213,6 @@ def make_converter(monkeypatch):
     from temporalio.api.common.v1 import Payload  # pyright: ignore[reportMissingImports]
     from temporalio.converter import DataConverter, PayloadCodec  # pyright: ignore[reportMissingImports]
 
-    monkeypatch.syspath_prepend(str(native_resources.ROOT / "platform/upstream/platform"))
 
     class Codec(PayloadCodec):
         async def encode(self, payloads):

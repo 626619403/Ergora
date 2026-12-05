@@ -60,7 +60,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 ### 沿完整依赖链发布资源修订
 
-以治理组合的结构审查者为例，依赖发布顺序为：Agent `ergora-structure-reviewer` → `ergora-structure-review` → `ergora-delivery-review` → `ergora-governance-delivery` → 根 `ergora-governance-template@1.1.11`。大型变更使用相同内层定义并经 `ergora-large-change-delivery` → 根 `ergora-large-change-template@1.1.12`；训练提案的测量链为 Agent `ergora-measurement-reviewer` → `ergora-measurement-review` → `ergora-training-proposal`。每一层都必须使用依赖发布回执中的精确版本与摘要更新父引用。
+训练专家提案的测量审查链为 Agent `ergora-measurement-reviewer` → `ergora-specialist-measurement-review` → 根 `ergora-training-specialist-proposal`。每一层都使用发布回执中的准确版本与摘要更新父引用。
 
 1. 从旧根先保存完整 manifest 与所需叶输入，保留原版本作为对照。各层添加材料时保留既有 `resources`；Skill 须包含入口文件、全部引用文件及必要空目录，普通未声明附件也可留在包内。
 2. 从 Agent 起步，逐一提高改动包的版本并按上述资源预览、显式接受、检查与发布流程操作。在父级将 `nodes[].ref` 更新为刚发布子级的完整 `kind/id/version/digest`，再发布父级，最后发布根。检查会拒绝未发布依赖或摘要不匹配；切勿编造预测摘要或修改旧索引。
@@ -74,12 +74,6 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 发布已编辑的 Agent 与 Workflow 定义后，运行 `ergora workflow plan-revisions selection.json`。文件使用 `schema_version: 1`：`roots` 填入与影响预览相同的精确引用与授权，`replacements` 为每个已编辑定义提供精确 `base` 与 `published` 引用，`versions` 为每个受影响父级提供精确 Workflow `base` 与显式下一 `version`。
 
 计划校验完整父级草稿及带授权的所选根，按依赖顺序为每个父级返回一次原引用、完整新正文与已检查候选摘要。计划只读且不预留版本。按列表顺序保存各项 `definition` 并调用既有 `ergora workflow revise` 发布；在使用父级草稿前核对实际发布摘要与候选摘要。正文、回执或授权变动后须基于目标精确输入重新生成计划。
-
-### 重新生成内置优化提案
-
-在源码 checkout 中，可通过[提案生成脚本](../../../../scripts/generate-optimization-proposals.py)编辑共享图或调整各方向声明的专家、角色、指令摘要与版本。18 个通用图与低精度图共用同一构建器，低精度图在测量前增加 kernel 评估；每个提案保留各自的 `instructions.md`。
-
-运行 `python scripts/generate-optimization-proposals.py` 校验目录、指令摘要与精确 `workflow.json` 字节。若进行有计划的修订，先为每个受影响提案提升版本号，再运行 `python scripts/generate-optimization-proposals.py --write`。检查生成差异，并按[沿完整依赖链发布资源修订](#沿完整依赖链发布资源修订)发布并更新下游引用。
 
 ### 联合修订父子权限
 
@@ -102,7 +96,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 工作流库保存在 State 的 `workflow-definitions/index.json` 与 `objects/<digest>/`，独立于 Agent 库但共享 `definition_bundles` 代码，沿用既有 `ERGORA_HOME`、`--home` 与平台默认目录，不新增数据库表。`export` 仅导出当前包；分享完整组合须按依赖顺序分享并导入每个引用包，单个根包并非自包含发行。
 
-既有[完整离线备份](../../install/upgrades.md#升级与持久数据)同时保存两个定义库。校验同时检查索引、对象以及递归工作流引用、资源、图与静态合同；恢复仍要求原平台、原 State 路径与停止所有写入者，库损坏绝不会自动覆盖为新证据。使用[组合任务准备流程](../../development/preparation.md#在单次预算授权下完成准备)冻结正式组合，在完整 manifest 中选择原生实例、[审查端口](contracts.md#正式只读审查的数据端口)与[原工作单元](contracts.md#专长写者与原工作单元)。正式批准与候选证据保留原所有者。列表中标注的 `runtime_supported` 仅表示静态形状支持，不证明后端或服务可用。
+既有[完整离线备份](../../install/upgrades.md#升级与持久数据)同时保存两个定义库。校验同时检查索引、对象以及递归工作流引用、资源、图与静态合同；恢复仍要求原平台、原 State 路径与停止所有写入者，库损坏绝不会自动覆盖为新证据。使用[工作流组合](compose.md)冻结正式组合，在完整 manifest 中选择原生实例、[审查端口](https://github.com/inferiorMouse/Ergora/blob/1dc652ec/docs/zh-CN/definitions/workflows/contracts.md#正式只读审查的数据端口)与[原工作单元](https://github.com/inferiorMouse/Ergora/blob/1dc652ec/docs/zh-CN/definitions/workflows/contracts.md#专长写者与原工作单元)。正式批准与候选证据保留原所有者。列表中标注的 `runtime_supported` 仅表示静态形状支持，不证明后端或服务可用。
 
 历史 `show`/`list`/`export` 与备份/恢复不要求引用后端仍留在当前目录中，仍会检查完整静态结构与内容。新的 `import`（包括重复导入相同内容）与 `preview` 额外校验每份 Agent 定义的当前角色/后端合同，不会因先前导入过而跳过准入。单包 `check` 仅校验本地图与资源而不访问依赖库。历史可读性与当前可用性的区别见[历史资产与当前准入](../agents.md#历史资产与当前准入)。
 
@@ -114,9 +108,9 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 
 按“应用字段文本”或应用 JSON/YAML → “检查定义候选” → “发布新定义版本”推进。三份编辑缓冲、原文同步确认、有界历史、恢复与下载规则与[在控制台编辑专长 Agent](../agents.md#在控制台编辑专长-agent)一致。页面不提供跨库事务：先发布 Agent/子工作流，再更新发布父级，最后发布新根。父级失败不会撤销已发布子版本、改变旧根或影响在途任务。
 
-创建新模板时，在库中选择“新建模板”并选定精确起点图（默认预选内置六阶段开发图，也可选择其他内置图或任意已保存工作流），填写目标 ID 与版本即可打开独立草稿；再次选择同一起点与目标可继续该草稿。若要将已编辑的图另存为不同模板 ID，选择“设置另存目标”，检查候选后再选“另存为模板”发布。打开精确已保存版本即可预览或冻结完整 manifest。CLI 使用 `ergora workflow revise`，在草稿中填入目标 `id`/`version`，并以原 ID、版本与摘要为基准。图保存复用定义库；正式任务创建会独立检查所选执行路由。
+创建新模板时，在库中选择“新建模板”并选定精确起点图（可用预设或已保存的准确工作流），填写目标 ID 与版本即可打开独立草稿；再次选择同一起点与目标可继续该草稿。若要将已编辑的图另存为不同模板 ID，选择“设置另存目标”，检查候选后再选“另存为模板”发布。打开精确已保存版本即可预览或冻结完整 manifest。CLI 使用 `ergora workflow revise`，在草稿中填入目标 `id`/`version`，并以原 ID、版本与摘要为基准。图保存复用定义库；正式任务创建会独立检查所选执行路由。
 
-按需为图添加每个可复用步骤的精确已发布子工作流（例如源码分析图可将 `ergora-development-inventory` 作为前驱并保留自身分析与汇合）。执行路由会校验最终图；候选集成、可信检查与批准继续遵循各自正式执行合同。
+按需为图添加每个可复用步骤的精确已发布子工作流（例如源码分析图可将已发布的盘点工作流作为前驱并保留自身分析与汇合）。执行路由会校验最终图；候选集成、可信检查与批准继续遵循各自正式执行合同。
 
 定义库页面不持有项目授权，保存根权限不构成批准；发布后须用显式授权预览并冻结任务。正式任务交接的实现范围见下方[查看已发布的嵌套关系图](#查看已发布的嵌套关系图)。
 
@@ -140,7 +134,7 @@ ergora workflow file kernel-delivery 1.0.0 instructions.md --base-digest BASE_DI
 4. 在“两个已发布组合的精确比较”中查看新增、删除、变更、相同实例计数及逐路径结果。点击完整路径可逐字段比较权限、职责、后端、预算、依赖、具名端口等事实，并展开两份完整原实例读取全部资源、来源与装配提示；表格按钮支持键盘操作。
 5. 分别下载前后预览 JSON 以留存完整原件。比较既不发布定义、不应用草稿，也不改变编辑基准；切换根或控制目录会清空当前比较。变更目标或授权须重新显式比较，迟到响应不会恢复旧结果。
 
-对象键顺序不产生差异，数组保留顺序，不因重排权限/依赖声明而推断等价。比较按完整实例路径配对并保留同一精确 Agent/工作流的每个重复实例；改名显示为旧路径删除与新路径新增，不猜测重命名。资源内容身份/顺序、来源/声明与装配提示身份分别展示；仅来源定义版本号变化就可能改变提示摘要与字节用量，不能据此认定 Skill 正文变更。摘要仅反映原预览中的编译事实；请打开精确定义核验 Agent 描述/专长等非预览字段。正式执行交接及其支持合同见[在正式任务页面选择组合](compose.md#在正式任务页面选择组合)。
+对象键顺序不产生差异，数组保留顺序，不因重排权限/依赖声明而推断等价。比较按完整实例路径配对并保留同一精确 Agent/工作流的每个重复实例；改名显示为旧路径删除与新路径新增，不猜测重命名。资源内容身份/顺序、来源/声明与装配提示身份分别展示；仅来源定义版本号变化就可能改变提示摘要与字节用量，不能据此认定 Skill 正文变更。摘要仅反映原预览中的编译事实；请打开精确定义核验 Agent 描述/专长等非预览字段。正式执行交接及其支持合同见[工作流组合](compose.md)。
 
 ## 在页面修订工作流资源
 

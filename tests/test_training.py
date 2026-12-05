@@ -11,7 +11,7 @@ import pytest
 from fixtures.registrations_support import make_training_observation_installation
 
 import ergora.configuration.registrations as registrations
-import ergora.training.application as training
+import ergora.experiments.service as training
 
 
 @pytest.fixture(scope='module')
@@ -125,7 +125,7 @@ def test_repository_ownership_requires_current_runner_or_original_request(experi
 
 
 def test_read_limits_and_symlinks_are_enforced(experiments):
-    from ergora.training.materials import read_raw
+    from ergora.experiments.materials import read_raw
 
     state, _, runtime, prefix, _ = experiments
     original = prefix / 'experiments/alpha/manifest.json'
@@ -164,7 +164,7 @@ def test_cli_http_and_application_share_the_same_offline_observation(experiments
                                       training.inspect(state, 'demo', 'alpha'))]:
             response = client.get(path)
             assert response.status_code == 200 and response.json() == expected
-            cli = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(state.root), 'run', 'training', *args],
+            cli = subprocess.run([sys.executable, '-m', 'ergora', '--home', str(state.root), 'run', 'experiment', *args],
                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
             assert cli.returncode == 0, cli.stderr
             assert json.loads(cli.stdout) == expected

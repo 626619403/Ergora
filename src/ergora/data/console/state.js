@@ -9,4 +9,3 @@ export const app = {
 };
 export const bindingFor = (data, layer) =>
   data.configuration.layers[layer].binding;
-export const stages = ["inventory", "plan", "work", "integrate", "verify", "review"];

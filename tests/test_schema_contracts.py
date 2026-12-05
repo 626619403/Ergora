@@ -11,8 +11,8 @@ from referencing import Registry, Resource
 import ergora.agents.invocation as agents
 import ergora.configuration.bindings as bindings
 import ergora.configuration.projects as projects
+import ergora.experiments.search_space as training_search
 import ergora.improvement.evaluation as evaluation
-import ergora.training.search as training_search
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.storage.state import State

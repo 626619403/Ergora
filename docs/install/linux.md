@@ -2,9 +2,9 @@
 
 English · [简体中文](../zh-CN/install/linux.md) · [Documentation](../README.md)
 
-Ergora `0.2.0` provides a local CLI and graphical control plane for Linux and Windows, while retaining the complete six-stage Linux reference distribution from v2.2. You can use the control plane on its own first, then connect project tools, issues, services and experiment environments as needed. See the [Windows guide](windows.md) for PowerShell installation, Agents and WSL2 support. See [Plan and progress](../PLAN.md) for implemented capabilities and the scope actually accepted, and [Testing and CI](../architecture/testing.md) for the three GitHub Actions workflows (`portability.yml`, `quality-gates.yml`, and independent `campaign-temporal.yml`).
+Ergora provides the CLI and local console. Install the control plane, then configure the tools and services your project needs. [Windows installation](windows.md) · [Current scope](../PLAN.md)
 
-When choosing a template for the first time, follow the [three-template getting-started journey](../development/templates.md) to assemble specialists, choose a backend for each instance, create through the v6 page, recover with the original ID and prepare training proposals. Then return to this guide for specific commands.
+Follow the [getting started guide](../getting-started.md) to install a preset and freeze the selected workflow.
 
 If you already have a local candidate, you can start with an [exact PR/MR review package](../review/materials.md): freeze complete Git objects, original requirements, explicit callers and ancestor rules without registering a project or logging into a model. You can also use `review collect` to bind an explicit GitHub/GitLab source through read-only access, then verify the package offline. Automatic domain review and posting feedback remotely are implemented separately.
 
@@ -41,7 +41,7 @@ The default profile is `control`. From the source directory, run `bash scripts/i
 |Profile|Installed SDKs|Additional setup|
 |---|---|---|
 |`control`|Web console|The selected Agent CLI and authentication; local projects can start with SQLite and manual operations|
-|`development`|Web, Temporal|The complete six-stage flow requires the Linux/WSL2 reference runtime, services and Agents|
+|`development`|Web, Temporal|Install the SDK for experiment and graph workers|
 |`research`|Web, Temporal, GEPA|Evaluators, proposers and selected source/experiment services; install GPU tools for the task as needed|
 
 After installation, run `ergora tools profiles` to view recipes from the same source; the local API is `GET /api/installation-profiles`. These descriptions are installation recipes. Check `ergora tools check PROJECT` and task acceptance separately for actual status. Installation profiles do not start services, log into models or run training. An installed SDK does not establish service connectivity, tool authentication or validated results.
@@ -62,19 +62,10 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$HOME/.local/share/ergora-tools/wheels" \
 
 The installer still uses pip to read the local source and cache. If a compatible wheel or build dependency is missing, pip fails visibly; complete the cache and retry. The offline cache does not include external Agents, reference-service binaries, system packages or models; prepare them separately according to their instructions. Windows also uses pip's `PIP_NO_INDEX`/`PIP_FIND_LINKS` environment variables and wheels built for Windows.
 
-## Prepare the formal reference runtime
-
-The control-plane installer does not provision the full native execution stack. Current execution needs a separately provisioned installation whose local/upstream sources match the current package's validation contract, with its selected Python/SDK/tool dependencies and configuration/state initialized. Registration, trusted-container acceptance and actual service/backend availability remain separate prerequisites.
-
-The supported current source-preparation command is:
+## Prepare a training installation
 
 ```bash
-ergora ops reference prepare-training --directory "$HOME/ergora-native/current-source" \
-  --protocol training-executor-admission
+ergora run experiment prepare-installation ./training-runtime
 ```
 
-This materializes a new current training-native source tree and descriptor, verifies its complete source identity, and reports `dependencies_installed: false`, `runtime_started: false` and `execution_authorized: false`. It does not create a complete native environment, initialize all configuration/services or install every bootstrap prerequisite. The Ergora CLI exposes no general current-native provisioning command; source preparation alone is not a runnable installation. Missing or mismatched prerequisites fail the actual admission checks rather than falling back to older sources.
-
-Use [current native model configuration](../agents/configuration.md#configure-formal-reference-execution) only after the selected current installation is provisioned. [Project registration](../projects/registration.md), [selected service control](../operations/services.md) and task admission check their own real prerequisites. A successful control-plane install or resource verification does not certify that environment, authentication, model execution or process stopping.
-
-Continue: [Configure and authenticate Agents](../agents/configuration.md) · [Register a project](../projects/registration.md).
+Register the returned directory as the training installation. The command publishes the comparator and its descriptor together. The runner uses a separately provisioned `.venv` in that directory. Provision its selected services and dependencies before execution. [Prepare experiments](../training/prepare-experiments.md) · [Register a project](../projects/registration.md)

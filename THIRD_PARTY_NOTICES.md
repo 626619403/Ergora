@@ -13,20 +13,13 @@ distributed under the MIT license. Copyright 2016–2025 The Cytoscape Consortiu
 The original header is retained, and the complete license is in
 [CYTOSCAPE-LICENSE.txt](src/ergora/data/console/vendor/CYTOSCAPE-LICENSE.txt).
 
-## Reference runtime bundle
+## Training and check sources
 
-`src/ergora/data/reference/` ships the packaged reference runtime scripts,
-templates, and documentation. [reference-manifest.json](src/ergora/data/reference-manifest.json)
-records each file's SHA-256 and the source archive SHA-256; `ergora reference
-verify` checks that identity. The project does not assign a new license to
-material whose original license has not been established.
-
-The reference installers download external tools rather than including their
-installed distributions. Versions and download identities are recorded in
-[BUNDLE-MANIFEST.json](src/ergora/data/reference/BUNDLE-MANIFEST.json), the
-reference dependency locks, and the bootstrap scripts. Each external project
-retains its own license. Source provenance is not a claim that the reference
-bundle has a single blanket open-source license.
+The training comparator, archive logic, experiment adapter, Temporal experiment
+workflow and process monitor derive from the previous reference distribution.
+Its original file inventory and source archive are recorded in revision
+`7f691a2a`. These sources retain their original provenance and license status.
+The Temporal CLI used for integration tests is pinned in [the CI declaration](scripts/ci/temporal-cli.json).
 
 ## Optional dependencies and tools
 

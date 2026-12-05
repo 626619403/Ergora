@@ -17,11 +17,10 @@ import subprocess
 import sys
 import time
 
-import ergora.agents.stage_driver as stage_driver
 from ergora.runtime import processes
 
 root, boundary = Path(sys.argv[1]), sys.argv[2]
-signal.signal(signal.SIGTERM, stage_driver._cancel)
+signal.signal(signal.SIGTERM, lambda *_: processes.cancel_supervised())
 ready, late = root / "ready", root / "late"
 child = (
     "import signal,time;from pathlib import Path;"

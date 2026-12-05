@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fixtures.autopilot_support import install_training_dag
 
 import ergora.definitions.workflows as workflow_definitions
 from ergora.agents import invocation, native_sources
@@ -51,6 +52,7 @@ def _make_project(tmp_path: Path, project_id: str = "demo-proj") -> tuple[State,
     (repo / "src").mkdir()
     (repo / "src" / "trainer.py").write_text("def step():\n    return 1\n", encoding="utf-8")
     projects.create(state, project_id, repo)
+    install_training_dag(state, tmp_path / "workflows")
     return state, repo
 
 
@@ -123,7 +125,7 @@ def _training_run_config(
     *,
     auto_accept: bool = False,
     extra: dict[str, Any] | None = None,
-    workflow: str = "training-optimization",
+    workflow: str = "test-training-dag",
 ) -> dict[str, Any]:
     merged_extra: dict[str, Any] = {
         "baseline": {"raw_sha256": _DEMO_BASELINE_SHA},
@@ -158,7 +160,7 @@ def _run_accepted_proposal(
     *,
     auto_accept: bool = False,
     extra: dict[str, Any] | None = None,
-    workflow: str = "training-optimization",
+    workflow: str = "test-training-dag",
 ) -> dict[str, Any]:
     run = engine.start_run(
         state,
@@ -566,7 +568,7 @@ def test_export_training_and_development_handoffs_from_accepted_runs(
     assert payload["execution_authorized"] is False
     assert payload["experiment_draft_scaffold"]["contract_approved"] is False
     assert payload["experiment_draft_scaffold"]["execution"] == {"operation": "full-verify"}
-    assert any("ergora run training" in gate for gate in payload["required_operator_gates"])
+    assert any("ergora run experiment" in gate for gate in payload["required_operator_gates"])
 
     stored_path = Path(ho_train["path"])
     exported_path = Path(ho_train["exported_path"])
@@ -608,7 +610,9 @@ def test_export_training_and_development_handoffs_from_accepted_runs(
     assert ho_dev["payload"]["stage_receipts"]["planning"]
     assert ho_dev["payload"]["stage_receipts"]["contract"]
     assert ho_dev["payload"]["stage_receipts"]["review"]
-    assert any("ergora run development" in gate for gate in ho_dev["payload"]["required_operator_gates"])
+    gates = ho_dev["payload"]["required_operator_gates"]
+    assert any("prepare_sha256" in gate and "preview_sha256" in gate for gate in gates)
+    assert all("ergora run development" not in gate for gate in gates)
 
     with pytest.raises(ValueError, match="Unsupported handoff kind"):
         handoff.export_execution_handoff(state, dev_run["run_id"], kind="arbitrary-shell")
@@ -725,7 +729,7 @@ def test_export_rejects_manifest_tamper_leaf_substitution_and_verdict_forgery(
         state,
         raw_config={
             "project": "demo-proj",
-            "workflow": "optimization-low-precision",
+            "workflow": "ergora-specialist-measurement-review",
             "goal": "In-memory runner only",
             "auto_accept": True,
         },
@@ -1234,6 +1238,34 @@ def test_evidence_packet_verification_and_fail_closed_security_guards(
         handoff.attach_execution_evidence(state, run["run_id"], ho["handoff_id"], {"bad": True})  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("reader", ["evidence-file", "packet", "handoff", "verified-evidence"])
+def test_retained_handoff_path_must_still_identify_the_opened_file(tmp_path, monkeypatch, reader):
+    path = tmp_path / "source.json"
+    replacement = tmp_path / "replacement.json"
+    path.write_bytes(b"{}")
+    replacement.write_bytes(path.read_bytes())
+
+    def read_then_replace(path, **options):
+        result = assets.read_regular_with_stat(path, **options)
+        replacement.replace(path)
+        return result
+
+    monkeypatch.setattr(handoff, "read_regular_with_stat", read_then_replace)
+    if reader == "verified-evidence":
+        verified = handoff._verify_referenced_evidence_file({
+            "path": str(path), "bytes": 2, "sha256": hashlib.sha256(b"{}").hexdigest(),
+        })
+        assert not verified["verified"] and "identity changed after read" in verified["error"]
+        return
+    with pytest.raises(ValueError, match="identity changed after read"):
+        if reader == "evidence-file":
+            handoff._hash_evidence_files([path], tmp_path)
+        elif reader == "handoff":
+            handoff._read_handoff_record(path, "run", "handoff")
+        else:
+            handoff._load_evidence_packet_json(path)
+
+
 def test_historical_specialist_handoff_uses_exact_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     preset = "training-optimization-specialists"
     catalog = workflow_definitions.presets_by_id()
@@ -1274,11 +1306,27 @@ def test_historical_specialist_handoff_uses_exact_coverage(tmp_path: Path, monke
     with pytest.raises(ValueError, match="differs from the frozen workflow root"):
         handoff._declared_skipped_leaf_paths(run_for(wrong_digest), agents, wrong_digest)
     with pytest.raises(ValueError, match="differs from the frozen workflow root"):
-        handoff._declared_skipped_leaf_paths(run_for(original, "training-optimization"), agents, original)
+        handoff._declared_skipped_leaf_paths(run_for(original, "training-flow-map"), agents, original)
     wrong_skip = run_for(original)
     wrong_skip["admission"]["coverage"]["skipped_leaf_paths"] = ["root/measurement/review"]
     with pytest.raises(ValueError, match="invalid skipped specialist leaf"):
         handoff._declared_skipped_leaf_paths(wrong_skip, agents, original)
+
+    archived = run_for(original)
+    projection = archived["admission"]["coverage"]
+    del projection["skipped_leaf_paths"]
+    assert handoff._declared_skipped_leaf_paths(archived, agents, original) == skipped
+    optional = sorted(path for path in agents if path.startswith("root/specialists/"))
+    for declared, error in (
+        ("invalid", "malformed skipped_leaf_paths"),
+        ([{}], "invalid skipped specialist leaf"),
+        ([optional[0]] * 2, "duplicate skipped specialist leaf"),
+        (optional, "fewer active specialists than authoritative minimum"),
+        ([], "contradicts config.specialist_groups"),
+    ):
+        projection["skipped_leaf_paths"] = declared
+        with pytest.raises(ValueError, match=error):
+            handoff._declared_skipped_leaf_paths(archived, agents, original)
 
     changed_catalog = workflow_definitions._preset_catalog()
     changed_catalog[preset]["coverage"]["min_specialists"] = 2
@@ -1300,7 +1348,7 @@ def test_historical_specialist_handoff_uses_exact_coverage(tmp_path: Path, monke
         handoff._declared_skipped_leaf_paths(one_group_run(current), agents, current)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends for Wave-7 trust & subset handoff tests")
+@pytest.mark.skipif(os.name == "nt", reason="Trust and subset handoffs use POSIX executable stub backends")
 def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1371,7 +1419,7 @@ def test_w7_p3_evidence_trust_tiers_legacy_packet_and_specialist_subset_handoff(
                     "measured_adoption_eligible": True,
                 },
             ),
-            "workflow": "optimization-low-precision",
+            "workflow": "ergora-specialist-measurement-review",
         },
         options=engine.StartOptions(evidence_files=(raw_ev,)),
     )
@@ -1459,7 +1507,7 @@ def test_w7_handoff_security_probes_4a_4b_4c_and_non_vacuous_reviewer(
         state,
         raw_config={
             **_training_run_config(auto_accept=True, extra={"review_stage": "measured-adoption"}),
-            "workflow": "optimization-low-precision",
+            "workflow": "ergora-specialist-measurement-review",
         },
         options=engine.StartOptions(evidence_files=(raw_ev,)),
     )
@@ -1607,8 +1655,8 @@ def test_handoff_rejects_ineligible_specialist_selections(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="invalid skipped specialist leaf"):
         handoff.export_execution_handoff(state, sub_rid, kind="training-experiment")
 
-    # Probe 4C: 5-leaf general training-optimization run forging specialist-fanout + skipping root/measurement/review
-    general = _run_accepted_proposal(state, auto_accept=True, workflow="training-optimization")
+    # Probe 4C: 5-leaf custom run forging specialist-fanout + skipping root/measurement/review
+    general = _run_accepted_proposal(state, auto_accept=True, workflow="test-training-dag")
     gen_rid = general["run_id"]
     gen_state_path = state.root / "autopilot" / "runs" / gen_rid / "state.json"
     gen_orig = gen_state_path.read_bytes()
@@ -1622,7 +1670,7 @@ def test_handoff_rejects_ineligible_specialist_selections(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="skipped specialist leaf"):
         handoff.export_execution_handoff(state, gen_rid, kind="training-experiment")
 
-    # Probe 4C hardened: also forge config.specialist_groups and workflow.preset on the 5-leaf generic-base run
+    # Probe 4C hardened: also forge config.specialist_groups and workflow.preset on the 5-leaf custom run
     gen_state_path.write_bytes(gen_orig)
 
     def _forge_fanout_with_config(doc: dict[str, Any]) -> None:
@@ -1707,7 +1755,7 @@ def test_handoff_cross_checks_frozen_task_trust_and_skipped_upstream_evidence(
                 auto_accept=True,
                 extra={"review_stage": "measured-adoption", "note": "line1\u2028line2"},
             ),
-            "workflow": "optimization-low-precision",
+            "workflow": "ergora-specialist-measurement-review",
         },
         options=engine.StartOptions(evidence_files=(ev_file,)),
     )
@@ -2176,7 +2224,7 @@ def test_owner_start_rejects_unsupported_selection_before_run_allocation(tmp_pat
     config = _specialist_handoff_config()
     config["auto_accept"] = False
     if invalid == "groups":
-        config["workflow"] = "training-optimization"
+        config["workflow"] = "test-training-dag"
     elif invalid == "mode":
         config["mode"] = "task-mcp"
     elif invalid == "auto":
@@ -2205,7 +2253,7 @@ def test_owner_run_reconciles_original_result_and_stops_after_clock_domain_chang
     admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
     run_id = admitted["run_id"]
     run_dir, _ = _store.load_run_state(state, run_id)
-    ctx = engine._ExecContext(state, run_dir)
+    ctx = _types.ExecContext(state, run_dir)
     _, tickets = _scheduler.next_batch_under_state_lock(ctx, run_id)
     ticket, = tickets
     outcome, _ = _dispatch.execute_dispatch_unlocked(ctx, ticket)
@@ -2677,7 +2725,7 @@ def test_owner_run_preserves_committed_backfill_when_presentation_write_fails(tm
     admitted = _start_owner_run(state, tmp_path, capsys, auto_advance=False)
     run_id = admitted["run_id"]
     run_dir, run = _store.load_run_state(state, run_id)
-    ctx = engine._ExecContext(state, run_dir)
+    ctx = _types.ExecContext(state, run_dir)
 
     def interrupt_view(*_args):
         raise OSError("owner presentation write interrupted")
@@ -2818,7 +2866,7 @@ def test_historical_owner_run_preserves_admitted_reviewer_leaves(tmp_path, monke
 
     def historical_opening(*args):
         run = initial_run(*args)
-        del run["render_policy"]
+        del run["render_policy"], run["resource_meter"]
         return run
 
     def historical_leaves(composition):
@@ -2850,6 +2898,10 @@ def test_historical_owner_run_preserves_admitted_reviewer_leaves(tmp_path, monke
     artifact = handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")
     assert artifact["acceptance"]["all_reviews_approved"]
     assert artifact["owner_head_sha256"]
+    assert "resource_meter" not in accepted
+    assert engine.inspect_run(state, run["run_id"])["resource_meter"]["completed_leaves"] == len(run["leaves"])
+    assert handoff.inspect_handoff(state, run["run_id"], artifact["handoff_id"]) == artifact
+    assert [entry["handoff_id"] for entry in handoff.list_handoffs(state, run["run_id"])] == [artifact["handoff_id"]]
 
 
 @pytest.mark.parametrize("invalid", ["node", "phase", "decision_id", "gate"])
@@ -3097,7 +3149,7 @@ def test_owner_opening_binds_render_policy_before_dispatch(tmp_path, monkeypatch
     run_dir = _store.run_dir(state, run["run_id"])
     _, steps = _owner_receipts.history(run_dir / "owner-receipts")
     opening, = steps
-    assert opening["original"]["render_policy"] == run["render_policy"] == workflow_definitions.RENDER_POLICY_V2
+    assert opening["original"]["render_policy"] == run["render_policy"] == workflow_definitions.RENDER_POLICY_V3
     del run["render_policy"]
     with pytest.raises(ValueError, match="original admitted scope"):
         _store.save_run_state(run_dir, run)
@@ -3137,12 +3189,16 @@ def test_handoff_binds_scoped_evidence_to_original_attempt(tmp_path, monkeypatch
             await session.initialize()
             await session.list_tools()
             listing = await session.call_tool("list", {"path": "operator-evidence"})
-            rows = json.loads(listing.content[0].text)["files"]
+            listing_text = listing.content[0]
+            assert listing_text.type == "text"
+            rows = json.loads(listing_text.text)["files"]
             delivered = []
             for row in rows:
                 assert not row["inlined_in_prompt"]
                 page = await session.call_tool("read", {"path": row["uri"]})
-                delivered.append(json.loads(page.content[0].text)["content"])
+                page_text = page.content[0]
+                assert page_text.type == "text"
+                delivered.append(json.loads(page_text.text)["content"])
             assert delivered == ["before", "after", "before"]
 
     def model(*args, task_mcp, **kwargs):
@@ -3303,7 +3359,7 @@ def test_committed_revision_repairs_before_auto_advance(owner_at_final_gate, mon
         raise OSError("interrupted before advance")
 
     with monkeypatch.context() as crash:
-        crash.setattr(engine, "_drive_run", interrupted)
+        crash.setattr(_scheduler, "drive_run", interrupted)
         with pytest.raises(OSError, match="interrupted before advance"):
             engine.decide_run(state, run_id, "revise", options)
     committed = engine.inspect_run(state, run_id)
@@ -3452,17 +3508,18 @@ def test_writable_workflow_rejected_before_owner_allocation(tmp_path):
 
 @pytest.mark.parametrize("error", [ValueError("reservation conflict"), OSError("storage unavailable")])
 @pytest.mark.parametrize("backfill", [False, True])
-def test_scheduler_propagates_infrastructure_failure(monkeypatch, error, backfill):
+def test_scheduler_propagates_infrastructure_failure(tmp_path, monkeypatch, error, backfill):
     def fail_prepare(*args, **kwargs):
         raise error
 
     monkeypatch.setattr(_dispatch, "prepare_tickets_locked", fail_prepare)
+    context = _types.ExecContext(State(tmp_path / "home"), tmp_path / "run")
     candidates = [{"path": "root/probe"}]
     with pytest.raises(type(error)) as raised:
         if backfill:
-            _scheduler._prepare_backfill_tickets_locked(None, {}, candidates, 0.0)
+            _scheduler._prepare_backfill_tickets_locked(context, {}, candidates, 0.0)
         else:
-            _scheduler._prepare_wave_tickets_locked(None, {}, "run", candidates)
+            _scheduler._prepare_wave_tickets_locked(context, {}, "run", candidates)
     assert raised.value is error
 
 
@@ -3636,7 +3693,7 @@ def test_native_provenance_at_acceptance_and_handoff(tmp_path, monkeypatch, fiel
     if not scoped:
         monkeypatch.setattr(engine, "_build_initial_run_doc", archived_opening)
     paused = engine.start_run(state, raw_config=_training_run_config(workflow=workflow))
-    assert paused.get("render_policy") == (2 if scoped else None) and "owner_clock" not in paused
+    assert paused.get("render_policy") == (workflow_definitions.RENDER_POLICY_V3 if scoped else None) and "owner_clock" not in paused
     run_id = paused["run_id"]
     agent_id = paused["node_states"]["root/review"]["last_run_id"]
     original = native_sources.record(state, paused["project"], agent_id)

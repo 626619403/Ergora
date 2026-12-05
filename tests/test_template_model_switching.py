@@ -658,7 +658,7 @@ def test_composition_input_project_bindings_and_provider_switch_audit(tmp_path, 
 @pytest.mark.skipif(sys.platform != "linux", reason="Antigravity headless invocation requires Linux")
 def test_standalone_graph_supports_routing_profile_and_leaf_overrides(tmp_path, monkeypatch):
     state, _ = _init_project(tmp_path)
-    installed = workflows.install_preset(state, "engineering-review")
+    installed = workflows.install_preset(state, "engineering-review-orthogonal")
     root = workflows.get(state, installed["root"]["id"], installed["root"]["version"])["definition"]
     grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
     manifest = workflows.prepare_manifest(state.root, root["id"], root["version"], grant, tmp_path / "manifest")
@@ -925,15 +925,15 @@ def test_tui_backend_and_model_commands(tmp_path):
 
 
 def test_all_builtin_routing_profiles_satisfy_every_bundled_template_leaf_minimum(tmp_path):
-    """DEFECT-BENCH-01/03: every built-in profile must satisfy every bundled preset leaf floor."""
+    """Every built-in profile must satisfy the applicable invocation floors."""
     state, _ = _init_project(tmp_path)
     profiles = model_routing.routing_profiles()["profiles"]
     assert len(profiles) == 5
 
     checked_leaves = 0
     seen_roles: set[str] = set()
-    for preset_name in ("repository-governance", "large-change", "training-optimization", "refactoring"):
-        installed = workflows.install_preset(state, preset_name)
+    for preset in workflows.presets():
+        installed = workflows.install_preset(state, preset["id"])
         root = installed["root"]
         shown = workflows.get(state, root["id"], root["version"], material=False)
         defn = shown["definition"]
@@ -956,14 +956,12 @@ def test_all_builtin_routing_profiles_satisfy_every_bundled_template_leaf_minimu
                     and minimum.get("tool") == "antigravity-cli"
                 ):
                     components.validate_agent_minimum(binding, minimum, allow_provider_switch=False)
-    assert checked_leaves >= 30
+    assert checked_leaves == 14
     assert seen_roles == {
         "experiment-planner",
         "implementer",
-        "inspector",
         "kernel-tuner",
         "performance-analyst",
-        "planner",
         "reviewer",
     }
 
@@ -1155,55 +1153,6 @@ def test_legacy_inherited_implementer_sandbox_never_leaks_to_readonly_roles_and_
     assert agy_preview["resolved_bindings"]["implementer"]["executable"] == "/opt/agy/bin/agy"
     for ro_role in readonly_roles:
         assert "executable" not in agy_preview["resolved_bindings"][ro_role], ro_role
-
-
-def test_stage_driver_strict_bool_allow_provider_switch_propagation(tmp_path, monkeypatch):
-    """P2-2/P2-4: stage_driver passes allow_provider_switch=True strictly for boolean True, never truthy non-bools."""
-    import ergora.agents.stage_driver as stage_driver
-
-    seen_flags: list[bool] = []
-
-    def fake_run_input(*_args, **kwargs):
-        seen_flags.append(kwargs["allow_provider_switch"])
-        return {"status": "succeeded", "provider_switch_authorized": kwargs["allow_provider_switch"]}
-
-    monkeypatch.setattr(agent_runs, "run_input", fake_run_input)
-    creds = tmp_path / "creds.json"
-    codex_cfg = tmp_path / "codex.toml"
-    codex_cfg.write_text("", encoding="utf-8")
-
-    cases: list[tuple[dict[str, object], bool]] = [
-        ({}, False),
-        ({"allow_provider_switch": False}, False),
-        ({"allow_provider_switch": "true"}, False),
-        ({"allow_provider_switch": 1}, False),
-        ({"allow_provider_switch": True}, True),
-    ]
-    for idx, (extra, expected) in enumerate(cases):
-        req_path = tmp_path / f"req-{idx}.json"
-        out_dir = tmp_path / f"out-{idx}"
-        req_doc = {
-            "credentials": str(creds),
-            "codex_config": str(codex_cfg),
-            "schema": {"type": "object"},
-            "binding": {"tool": "codex", "model": "gpt-6.2-sol", "reasoning_effort": "xhigh"},
-            "timeout": 30,
-            "output": str(out_dir),
-            "composition": {
-                "home": str(tmp_path / "home"),
-                "project": "demo",
-                "input": str(tmp_path / "input"),
-                "backend_reason": "Explicit task-mcp switch",
-                "mode": "task-mcp",
-                **extra,
-            },
-        }
-        req_path.write_text(json.dumps(req_doc), encoding="utf-8")
-        monkeypatch.setattr(sys, "argv", ["stage_driver.py", str(req_path)])
-        assert stage_driver.main() == 0
-        assert seen_flags[-1] is expected
-        saved = json.loads((out_dir / "invocation.json").read_text(encoding="utf-8"))
-        assert saved["provider_switch_authorized"] is expected
 
 
 def test_antigravity_fixed_effort_family_table_and_cross_provider_floor_capping():
@@ -1735,7 +1684,7 @@ def test_single_source_antigravity_fixed_tier_validation_for_bindings_and_autopi
     review_only_cfg = autopilot_profiles.normalize_config(
         {
             "project": "demo",
-            "workflow": "ergora-measurement-review",
+            "workflow": "engineering-review-orthogonal",
             "routing": {
                 "routing_profile": "all-gemini",
                 "effort": "low",
@@ -1743,7 +1692,7 @@ def test_single_source_antigravity_fixed_tier_validation_for_bindings_and_autopi
             },
         }
     )
-    assert review_only_cfg["workflow"] == "ergora-measurement-review"
+    assert review_only_cfg["workflow"] == "engineering-review-orthogonal"
     assert review_only_cfg["routing"]["routing_profile"] == "all-gemini"
     assert review_only_cfg["routing"]["effort"] == "low"
     assert review_only_cfg["routing"]["review_effort"] == "xhigh"

@@ -10,8 +10,6 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
-from perf_temporal import client as native
-from perf_temporal import connection
 from temporalio.api.common.v1 import Payloads, WorkflowExecution, WorkflowType
 from temporalio.api.history.v1 import History, HistoryEvent, WorkflowExecutionStartedEventAttributes
 from temporalio.api.workflow.v1 import WorkflowExecutionInfo
@@ -28,8 +26,10 @@ from temporalio.converter import DataConverter
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from ergora.experiments.submission import main
+from ergora.experiments.temporal import client as native
+from ergora.experiments.temporal import connection
 from ergora.storage.state import file_lock
-from ergora.training.runtime.submission import main
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -51,7 +51,7 @@ if (os.environ.get('ERGORA_TEST_TRAINING_CONTROLLER_PAUSE') == 'submission-attem
         and 'mode' not in payload):
     from training_controller_pause import pause
 
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     synchronized = training_cycles._sync_directory
     def pause_attempt(directory):
@@ -95,13 +95,13 @@ class Service:
         if scenario in ('held-start', 'held-start-existing'):
             from dataclasses import asdict
 
-            from agent_platform.core import Blocked
-            from agent_platform.training import create_adapter
-            from perf_temporal.models import Binding, Experiment
+            from ergora.execution.registered import Blocked
+            from ergora.experiments.runner import create_adapter
+            from ergora.experiments.temporal.models import Binding, Experiment
 
             spec = (await converter.decode(request.input.payloads, [dict]))[0]
             if os.environ.get('ERGORA_TEST_TRAINING_CONTROLLER'):
-                from ergora.training.runtime.worker import create_adapter
+                from ergora.experiments.worker import create_adapter
             experiment = Experiment(**{**spec, 'binding': Binding(**spec['binding'])})
             adapter = create_adapter()
             manifest = await adapter.read_manifest(experiment.manifest_uri)
@@ -164,7 +164,7 @@ class Service:
     async def query_workflow(self, request, **kwargs):
         from dataclasses import asdict
 
-        from perf_temporal.models import Binding, Status
+        from ergora.experiments.temporal.models import Binding, Status
 
         assert request.execution.run_id == run_id
         original = StartWorkflowExecutionRequest.FromString(base64.b64decode(record['request']))
@@ -181,7 +181,7 @@ async def connect():
 
 connection.connect = native.connect = connect
 if scenario in ('fence-observed-receipt', 'fence-observed-rejection') and payload['operation'] == 'fence':
-    from ergora.training.runtime.submission import _Submission
+    from ergora.experiments.submission import _Submission
 
     original_status = _Submission.status
 
@@ -204,9 +204,9 @@ def install_budget_fixture():
     fixture = Path(__file__).with_name('training_budget_client.py')
 
     def launch(argv, *args, **kwargs):
-        if argv[-1] in ('from ergora.training.runtime.worker import budget_main;budget_main()',
-                       'from ergora.training.runtime.submission import cycle_root_main;cycle_root_main()'):
-            light_root = argv[-1] == 'from ergora.training.runtime.submission import cycle_root_main;cycle_root_main()'
+        if argv[-1] in ('from ergora.experiments.worker import budget_main;budget_main()',
+                       'from ergora.experiments.submission import cycle_root_main;cycle_root_main()'):
+            light_root = argv[-1] == 'from ergora.experiments.submission import cycle_root_main;cycle_root_main()'
             argv = [*argv[:-1], f'import runpy;runpy.run_path({str(fixture)!r},run_name="__main__",'
                     f'init_globals={{"light_root":{light_root!r}}})']
         return original(argv, *args, **kwargs)
@@ -220,7 +220,7 @@ if __name__ == '__main__':
         if os.environ.get('ERGORA_TEST_TRAINING_WRITER_LOCK'):
             import time
 
-            from ergora.training.runtime.execution import Execution
+            from ergora.experiments.execution import Execution
 
             current = Execution.current
             def held_current(active, context, chain):
@@ -230,7 +230,7 @@ if __name__ == '__main__':
                     while not storage.with_suffix('.writer-release').exists():
                         time.sleep(.02)
             Execution.current = held_current
-        from ergora.training.runtime.worker import execution_main
+        from ergora.experiments.worker import execution_main
 
         execution_main()
     else:

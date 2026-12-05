@@ -16,6 +16,7 @@ import ergora.development.review.sources as review_sources
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
 from ergora.definitions.bundles import parse_json, read_json
+from ergora.definitions.graph_contracts import fixed_check_review
 from ergora.development import dags as review_dags
 from ergora.storage.assets import publish_directory
 from ergora.storage.state import State
@@ -66,7 +67,7 @@ def _review_leaf(composition: dict, instance: str, packet: dict, *, role: str = 
     if permissions["write"] or permissions["shell"] or permissions["network"]:
         raise ValueError("Source-bound review requires a read-only leaf without shell or network")
     if gated:
-        fixed = review_dags.fixed_check_review(composition)
+        fixed = fixed_check_review(composition)
         if fixed is None or fixed[1]['path'] != instance:
             raise ValueError("Select the fixed-check graph's original gated review leaf")
     else:
@@ -90,7 +91,7 @@ def prepare_graph_task(source: Path, *, source_sha256: str, manifest: Path, mani
     """Prepare just the original root task data for a fixed-check review graph."""
     material, packet = _material(source, 'local', source_sha256)
     frozen = _manifest(manifest, manifest_digest)
-    fixed = review_dags.fixed_check_review(frozen['composition'])
+    fixed = fixed_check_review(frozen['composition'])
     if fixed is None:
         raise ValueError("Select a fixed-check review graph manifest")
     instance = fixed[1]['path']

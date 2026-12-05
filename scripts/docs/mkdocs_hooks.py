@@ -273,13 +273,13 @@ def on_config(config: Any) -> Any:
 
 @event_priority(100)
 def on_files(files: Any, config: Any) -> Any:
-    """Exclude standalone README.zh-CN.md and internal coordination/delivery records."""
+    """Exclude the duplicate home source and private coordination pages."""
     del config
     to_remove = [
         f
         for f in files
         if str(f.src_uri).replace("\\", "/") == "README.zh-CN.md"
-        or str(f.src_uri).replace("\\", "/").startswith(("coordination/", "delivery/"))
+        or str(f.src_uri).replace("\\", "/").startswith("coordination/")
     ]
     for item in to_remove:
         files.remove(item)

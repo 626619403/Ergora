@@ -9,13 +9,12 @@ from copy import deepcopy
 from pathlib import Path
 
 import ergora.configuration.projects as projects
-import ergora.native.registration as native_registration
-import ergora.native.resources as native_resources
 from ergora._paths import DATA_ROOT
 from ergora.configuration import catalog as components
+from ergora.configuration import registration_files, role_contracts, verification
 from ergora.configuration import validation as contracts
-from ergora.configuration import verification
 from ergora.configuration.bindings import validate_agent_binding, validate_binding
+from ergora.configuration.installation import validate_installation
 from ergora.storage import assets
 from ergora.storage.assets import canonical_sha256, is_link, parse_json, read_regular_bytes, write_atomic_bytes
 from ergora.storage.git import offline_git_command
@@ -118,7 +117,7 @@ def _current(state: State, project_id: str) -> dict | None:
 
 def publication_files(project: dict, definition: dict, control_home: str | Path, digest: str) -> dict:
     """Project a registration's four native documents without reading or publishing."""
-    marker, scope, policy, config = native_registration.registration_paths(project["id"])
+    marker, scope, policy, config = registration_files.registration_paths(project["id"])
     return {
         marker: {"schema_version": 1, "id": project["id"], "control_home": str(control_home), "definition_sha256": digest},
         scope: definition["scope_policy"],
@@ -184,7 +183,7 @@ def published_project(control_home: str | Path, project_id: str, operation_id: s
             if not path.is_absolute() or path.resolve() != path or path.is_relative_to(project['repo']):
                 raise ValueError("Original execution must retain its registered canonical paths outside the repository")
         expected = publication_files(project, definition, root, digest)
-        policy_path = native_registration.registration_paths(project_id)[2]
+        policy_path = registration_files.registration_paths(project_id)[2]
         policy = registration['files'][policy_path]
         normalized = {**registration['files'], policy_path: {**policy, 'allowed_task_types': sorted(policy['allowed_task_types'])}}
         if normalized != expected:
@@ -237,7 +236,7 @@ def _prepare(state: State, definition: dict, before: dict | None) -> dict:
         selected.pop(key, None)
     selected["templates"] = sorted(selected["templates"])
     for template in selected["templates"]:
-        contract = native_resources.agent_contract(template)
+        contract = role_contracts.agent_contract(template)
         for role in contract["agents"]:
             binding = components.resolve_binding(project, role)["binding"]
             validate_agent_binding(role, binding, formal=template != "training-optimization")
@@ -253,7 +252,7 @@ def _prepare(state: State, definition: dict, before: dict | None) -> dict:
         raise ValueError("GitHub tracker requires owner/repository")
     execution = _execution_directories(selected["execution"], Path(project["repo"]))
     selected["execution"] = execution
-    native_resources.validate_installation(Path(execution["installation"]))
+    validate_installation(Path(execution["installation"]))
     if 'trusted_checks' in selected:
         verification.validate_checks(selected['trusted_checks'], installation=Path(execution['installation']), live=True)
     command, env = offline_git_command(project["repo"], "rev-parse", "--verify",
@@ -262,12 +261,12 @@ def _prepare(state: State, definition: dict, before: dict | None) -> dict:
     if result.returncode:
         raise ValueError("Registration requires an existing committed baseline")
     selected["base_sha"] = result.stdout.strip()
-    observed = native_registration.registration_io(execution, project["id"], paths=selected["allowed_paths"], scope=selected["scope_policy"])
+    observed = registration_files.registration_io(execution, project["id"], paths=selected["allowed_paths"], scope=selected["scope_policy"])
     if ('design_policy' in selected or 'trusted_checks' in selected) and any(value is not None for value in observed['files'].values()):
         raise ValueError('Design policy or fixed verification requires a first unified registration without existing native projections; '
                          'native registration migration is not supported')
     digest = _sha({"id": project["id"], "repo": project["repo"], "definition": selected})
-    marker = native_registration.registration_paths(project["id"])[0]
+    marker = registration_files.registration_paths(project["id"])[0]
     files = publication_files(project, selected, state.root, digest)
     if 'trusted_checks' in selected:
         for value in files.values():
@@ -365,13 +364,13 @@ def _finish(state: State, project: dict) -> dict:
             or record["after"]["id"] != project["id"] or record["after"]["repo"] != project["repo"]):
         raise ValueError("Project does not match its saved recovery intent")
     execution = registration["definition"]["execution"]
-    native_resources.validate_installation(Path(execution["installation"]))
+    validate_installation(Path(execution["installation"]))
     if 'trusted_checks' in registration['definition']:
         verification.validate_checks(registration['definition']['trusted_checks'],
             installation=Path(execution['installation']), live=True)
     source_sha256 = {path: item["source_sha256"] for path, item in record["source"].get("files", {}).items()
                      if item["operation"] == "adopt"}
-    native_registration.registration_io(execution, project["id"], files=registration["files"], publish=True,
+    registration_files.registration_io(execution, project["id"], files=registration["files"], publish=True,
                               source_sha256=source_sha256)
     with state.connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -400,11 +399,11 @@ def register(state: State, definition: dict, expected_revision: int) -> dict:
         if _current(state, project["id"]) != before:
             raise ValueError("Project revision changed; reload before registering")
         if 'design_policy' in registration['definition'] or 'trusted_checks' in registration['definition']:
-            existing = native_registration.registration_io(registration['definition']['execution'], project['id'])
+            existing = registration_files.registration_io(registration['definition']['execution'], project['id'])
             if any(value is not None for value in existing['files'].values()):
                 raise ValueError('Design policy or fixed verification requires a first unified registration without existing native projections')
-        observed = native_registration.registration_io(registration["definition"]["execution"], project["id"], files=registration["files"])
-        marker = native_registration.registration_paths(project["id"])[0]
+        observed = registration_files.registration_io(registration["definition"]["execution"], project["id"], files=registration["files"])
+        marker = registration_files.registration_paths(project["id"])[0]
         if observed["files"][marker] is None and any(value is not None for value in observed["files"].values()):
             raise ValueError("Legacy reference registration detected; preview and explicitly import it")
         _reserve(state, record, encoded)
@@ -436,8 +435,8 @@ def _import_plan(state: State, specification: dict, expected_revision: int) -> t
         raise ValueError("Project registration is pending; resume its existing operation")
     repo = Path(specification["repo"]).expanduser().resolve()
     execution = _execution_directories(specification["execution"], repo)
-    observed = native_registration.registration_io(execution, specification["id"])
-    marker, scope_path, policy_path, project_path = native_registration.registration_paths(specification["id"])
+    observed = registration_files.registration_io(execution, specification["id"])
+    marker, scope_path, policy_path, project_path = registration_files.registration_paths(specification["id"])
     if observed["files"][marker] is not None:
         raise ValueError("Reference registration already has a control owner; use its status/resume instead of importing")
     if observed["files"][project_path] is None or observed["files"][scope_path] is None:
@@ -457,11 +456,11 @@ def _import_plan(state: State, specification: dict, expected_revision: int) -> t
         policy = existing_policy["document"]
         contracts.validate(policy, {"type": "object", "additionalProperties": False, "required": ["allowed_task_types"],
             "properties": {"allowed_task_types": {"type": "array", "uniqueItems": True,
-                "items": {"enum": [t for t in native_resources.TEMPLATES if t != "training-optimization"]}}}}, "Legacy execution policy")
+                "items": {"enum": [t for t in role_contracts.TEMPLATES if t != "training-optimization"]}}}}, "Legacy execution policy")
         if set(policy["allowed_task_types"]) != set(registration["files"][policy_path]["allowed_task_types"]):
             raise ValueError("Selected templates conflict with the legacy execution policy")
         registration["files"][policy_path] = policy
-    native_registration.registration_io(execution, project["id"], files=registration["files"])
+    registration_files.registration_io(execution, project["id"], files=registration["files"])
     current = {key: before[key] for key in ("id", "repo", "bindings")} if before else {}
     if before and "registration" in before:
         current["definition"] = before["registration"]["definition"]
@@ -519,7 +518,7 @@ def status(state: State, project_id: str) -> dict:
     effective_requirements = None
     if 'design_policy' in registration['definition'] or 'trusted_checks' in registration['definition']:
         effective_requirements = _validate_saved(project)
-    observed = native_registration.registration_io(registration["definition"]["execution"], project_id)
+    observed = registration_files.registration_io(registration["definition"]["execution"], project_id)
     files = {path: "missing" if observed["files"][path] is None else
              "matches" if _sha(observed["files"][path]["document"]) == _sha(value) else "differs"
              for path, value in registration["files"].items()}

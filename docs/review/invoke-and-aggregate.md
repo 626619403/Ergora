@@ -22,30 +22,28 @@ Set scope before selecting/freezing reviewers. Once a formal review graph is sel
 
 ## Hand off to domain or specialist review leaves
 
-For general engineering review, install `engineering-review`: it retains the three default structure / correctness / test-value branches, with performance, resource lifecycle, dependencies, security, or measurement explicitly selected from original requirements and diff before freezing. Selection records selected / not-applicable / blocked with factual reasons; it does not run everything automatically. See the [PR selection example](../../examples/composition/pr-review-selected/README.md) for a complete five-leaf revision, read-only grant, per-leaf invocation, and exact report list. Performance reuses the existing expert with a minimum effort of max; other reviewers require at least gpt-6.2-sol/high. Use actually supported task-mcp for Skill attachments; text-only does not provide complete attachment access.
+Install `engineering-review-orthogonal` for four reviews of the same candidate covering architecture, code quality, correctness and test quality. For pretraining or posttraining, attach the relevant Skill to a [custom reviewer](training.md). Each leaf inherits the expertise, complete materials and permissions of its frozen composition.
 
-First install `pretraining-review` or `posttraining-review` using the [domain review manual](training.md), and prepare the selected complete manifest and explicit grant. Import custom review compositions through the [definition manual](../definitions/workflows/compose.md), without modifying Python. Each leaf's expertise, ancestor Skills, context, MCP declarations, and progressively narrowed permissions come from this frozen composition; choose backends per leaf at invocation time.
-
-This example uses a local packet and the pretraining root `ergora-pretraining-review@1.1.10`. `review-grant.json` should contain the selected root's `permissions` and `limits`; see [composition sharing](../definitions/workflows/compose.md#save-and-share-a-complete-composition) for its format. Take `MANIFEST_DIGEST` from the prepare-manifest receipt's `digest`, and `PACKET_SHA256` from the original material receipt; verify both explicitly.
+This example prepares `root/correctness` from a local packet. Write `review-grant.json` from the selected root's permissions and limits. See [complete-manifest sharing](../definitions/workflows/compose.md#save-and-share-a-complete-composition). Take `MANIFEST_DIGEST` from the manifest receipt and `PACKET_SHA256` from the original material receipt.
 
 ```bash
-ergora workflow install-preset pretraining-review
-ergora workflow prepare-manifest ergora-pretraining-review 1.1.10 \
-  --grant ./review-grant.json --directory ./reviews/pretraining-manifest
+ergora workflow install-preset engineering-review-orthogonal
+ergora workflow prepare-manifest ergora-orthogonal-review 1.0.2 \
+  --grant ./review-grant.json --directory ./reviews/engineering-manifest
 
 ergora run review prepare-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
-  --instance root/domain/review --max-prompt-bytes 1000000 \
-  --directory ./reviews/domain-input > ./input-receipt.json
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
+  --instance root/correctness --max-prompt-bytes 1000000 \
+  --directory ./reviews/correctness-input > ./input-receipt.json
 
 ergora run review verify-input ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
   --manifest-digest MANIFEST_DIGEST \
-  --input ./reviews/domain-input --input-digest INPUT_DIGEST
+  --input ./reviews/correctness-input --input-digest INPUT_DIGEST
 ```
 
-For external PRs / MRs, replace the material directory with the entire external source directory and use `--source-kind external --source-sha256 SOURCE_SHA256`, retaining the complete observation and its internal source packet. The post-training root is `ergora-posttraining-review@1.1.10`, with the same domain path `root/domain/review`; general leaves in both roots are `root/general/structure/review`, `root/general/correctness/review`, and `root/general/test-value/review`. One prepare operation prepares only the selected leaf and does not run other branches or all-join.
+For external PRs / MRs, replace the material directory with the entire external source directory and use `--source-kind external --source-sha256 SOURCE_SHA256`, retaining the complete observation and its internal source packet. Each operation prepares only the selected leaf.
 
 The new directory is a complete composition input in the original format. `task.txt` contains original requirements, all source / explicit context / ancestor standards / checks, external observations, and selected source and manifest identities; `prompt.txt` adds complete ancestor template materials. Take `input_digest` from the new receipt; the complete prompt (including JSON encoding and materials) is limited to 1,000,000B, and `--max-prompt-bytes` can set a smaller limit. Exceeding the limit fails visibly without truncating materials. Leaves requiring unrun predecessors, possessing write / shell / network permissions, or lacking permission to read any source file in the packet are also rejected.
 
@@ -54,10 +52,10 @@ The new directory is a complete composition input in the original format. `task.
 For actual invocation, first register a project and configure an available backend using [single-leaf invocation](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf), then run the original `ergora workflow check-input` / `run-input`. For example, registered project `demo` can explicitly select Codex:
 
 ```bash
-ergora workflow check-input demo ./reviews/domain-input \
+ergora workflow check-input demo ./reviews/correctness-input \
   --mode text-only \
   --backend codex --backend-reason "Operator selected an available review backend"
-ergora workflow run-input demo ./reviews/domain-input \
+ergora workflow run-input demo ./reviews/correctness-input \
   --mode text-only \
   --backend codex --backend-reason "Operator selected an available review backend" --timeout 240
 ```
@@ -68,14 +66,14 @@ After invocation, use `ergora run graph leaf demo RUN_ID > ./original-run.json` 
 
 ## Aggregate a complete multi-branch review
 
-Using the same source packet and manifest, perform prepare / check / run-input above separately for each required leaf. Put exact run IDs from original receipts into `review-runs.json`; both pretraining and post-training roots can use these four paths:
+Invoke each required leaf against the same packet and manifest. Record the exact original run IDs in `review-runs.json`:
 
 ```json
 {
-  "root/domain/review": "DOMAIN_RUN_ID",
-  "root/general/structure/review": "STRUCTURE_RUN_ID",
-  "root/general/correctness/review": "CORRECTNESS_RUN_ID",
-  "root/general/test-value/review": "TEST_VALUE_RUN_ID"
+  "root/correctness": "CORRECTNESS_RUN_ID",
+  "root/architecture": "ARCHITECTURE_RUN_ID",
+  "root/code-quality": "CODE_QUALITY_RUN_ID",
+  "root/test-quality": "TEST_QUALITY_RUN_ID"
 }
 ```
 
@@ -84,12 +82,12 @@ Then generate complete JSON, or Markdown from the same observation:
 ```bash
 ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json > ./review-report.json
 
 ergora run review report demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
   --runs ./review-runs.json --format markdown > ./review-report.md
 ```
 
@@ -97,7 +95,7 @@ For external PRs / MRs, likewise select the entire source directory, `--source-k
 
 `coverage` separately reports expected, selected, verified, and completed; complete requires verifiable evidence for every expected leaf with original status succeeded. Overall approve requires complete coverage and approve from every leaf; any request-changes is retained and makes a complete report request-changes. Missing selections, unknown runs, failed / running runs, wrong sources, or damaged originals make the overall result incomplete; `request_changes` still lists verified dissenting branches, and complete replies and errors remain in branches. Unknown instances or duplicate run mappings are rejected directly; one run cannot fill multiple expert positions.
 
-The coordinator must also read every reviewer's complete response, recording the original tool decision / coverage separately from whether the textual contract is complete: input identity / coverage, current stage/goal and necessary requirements/standards scope, evidence gaps, deferred criteria with reasons, and follow-up tasks. Pretraining / post-training domain and general branches inherit the shared contract from their respective outer roots. Mark missing items explicitly as contract gaps and require completion; a nonempty schema, approve decision, or successful process cannot imply all necessary current-stage obligations are covered, and original tool decisions remain unchanged. Follow-up proposals may arrive in batches or while the prior batch is queued / running; the supervisor records them as explicit subsequent tasks with dependencies / resources / acceptance criteria, preserving the current frozen graph / slots, original clock / balance / cleanup reserve. Unknown results are reconciled only against the original job / run, without resending. Unexecuted proposals have no job ID; the [two-batch handoff example](../../examples/composition/pr-review-selected/supervisor-handoff.example.md) provides no queue backend or execution authorization.
+The coordinator must also read every reviewer's complete response, recording the original tool decision / coverage separately from whether the textual contract is complete: input identity / coverage, current stage/goal and necessary requirements/standards scope, evidence gaps, deferred criteria with reasons, and follow-up tasks. Mark missing items explicitly as contract gaps and require completion; a nonempty schema, approve decision, or successful process cannot imply all necessary current-stage obligations are covered, and original tool decisions remain unchanged. Follow-up proposals may arrive in batches or while the prior batch is queued / running; the supervisor records them as explicit subsequent tasks with dependencies / resources / acceptance criteria, preserving the current frozen graph / slots, original clock / balance / cleanup reserve. Unknown results are reconciled only against the original job / run, without resending. Unexecuted proposals have no job ID; the [two-batch handoff example](../../examples/composition/pr-review-selected/supervisor-handoff.example.md) provides no queue backend or execution authorization.
 
 The report returns exit0 when it successfully returns an observation; scripts must check `coverage.complete`, `decision`, and original branch statuses. Each result defaults to at most 8,388,608B; explicitly increase `--max-result-bytes` to reread larger results. Over-limit branches become unverifiable, never truncated. Regeneration only reads original runs: it does not fill missing leaves, resend failed / unknown calls, write to platforms, or grant formal approval; formal six-stage tasks still use the original runtime. Markdown contains every verified reply and the complete JSON observation; preserve the project's existing source access scope when sharing.
 
@@ -137,7 +135,7 @@ Use `ergora run graph leaf` to obtain the original result SHA256 and complete `r
 
 ```json
 {
-  "instance": "root/domain/review",
+  "instance": "root/correctness",
   "run_id": "ORIGINAL_RUN_ID",
   "result_sha256": "ORIGINAL_RESULT_SHA256",
   "response_span": [25, 100]
@@ -147,7 +145,7 @@ Use `ergora run graph leaf` to obtain the original result SHA256 and complete `r
 ```bash
 ergora run review prepare-finding demo ./reviews/candidate-01 \
   --source-kind local --source-sha256 PACKET_SHA256 \
-  --manifest ./reviews/pretraining-manifest --manifest-digest MANIFEST_DIGEST \
+  --manifest ./reviews/engineering-manifest --manifest-digest MANIFEST_DIGEST \
   --finding ./finding.json --validator-manifest ./reviews/validator-manifest \
   --validator-manifest-digest VALIDATOR_MANIFEST_DIGEST --max-prompt-bytes 1000000 \
   --directory ./reviews/finding-input

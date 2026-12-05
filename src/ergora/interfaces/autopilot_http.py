@@ -14,9 +14,6 @@ from ergora.autopilot import engine, profiles, supervisor
 from ergora.interfaces.http_models import Payload
 from ergora.storage.state import State
 
-_NOT_FOUND_RE = re.compile(
-    r"^(?:Unknown Autopilot profile:|Unknown Autopilot run:|Unknown Supervisor session:) "
-)
 _CONFLICT_RE = re.compile(
     r"^(?:"
     r"Stale or duplicate decision_id\b"
@@ -58,6 +55,7 @@ class StartRunPayload(AutopilotPayload):
     wall_seconds: int | None = Field(default=None, ge=10, le=86_400)
     max_rounds: int | None = Field(default=None, ge=1, le=20)
     checkpoint_ttl_seconds: int | None = Field(default=None, ge=1, le=604_800)
+    allowed_tools: list[str] = Field(default_factory=list, max_length=128)
     owner_receipts: bool = False
     advance: bool = False
 
@@ -94,7 +92,7 @@ class SupervisorChatPayload(AutopilotPayload):
 
 def _map_value_error(error: ValueError) -> JSONResponse:
     message = str(error)
-    if _NOT_FOUND_RE.match(message):
+    if isinstance(error, engine.AutopilotNotFoundError):
         return JSONResponse({"error": message}, status_code=404)
     if _CONFLICT_RE.match(message):
         return JSONResponse({"error": message}, status_code=409)
@@ -158,6 +156,7 @@ def _start_run_action(state: State, body: StartRunPayload) -> dict[str, Any]:
         wall_seconds=body.wall_seconds,
         max_rounds=body.max_rounds,
         checkpoint_ttl_seconds=body.checkpoint_ttl_seconds,
+        allowed_tools=tuple(body.allowed_tools),
         owner_receipts=body.owner_receipts,
         auto_advance=body.advance,
     )

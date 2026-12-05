@@ -5,29 +5,19 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from pathlib import Path
 
 import pytest
-from fixtures.development_support import _replace_native_main, _root
-from fixtures.issues_support import (
-    configure_labels,
-    configure_remote,
-)
 from fixtures.issues_support import (
     issue_comment as comment,
 )
-from fixtures.review_support import configure_review
-from fixtures.task_runtime_support import export_git as git
 
 import ergora.configuration.projects as projects
-import ergora.development.application as tasks
 import ergora.interfaces.cli as cli
 import ergora.issues.application as issues
 import ergora.issues.backends as issue_backends
 import ergora.issues.writebacks as issue_writebacks
 import ergora.operations.backups as backups
-from ergora.development.envelopes import identity
-from ergora.development.inputs import execution_input
+from ergora.storage.assets import canonical_sha256 as identity
 from ergora.storage.state import State
 
 
@@ -255,107 +245,6 @@ def test_cli_and_protected_http_share_the_same_saved_intent(candidate, capsys):
         observed = client.post(base + '/observe', json={'comment_id': '71'}, headers=headers)
         assert observed.status_code == 200 and observed.json()['latest_observation']['document']['matching_ids'] == [71]
     assert len([call for call in candidate.calls if call['method'] == 'POST']) == 1
-
-
-@pytest.mark.parametrize('writer,issue_creation', [('github', 'github'), ('gitlab', 'gitlab')], indirect=True)
-def test_published_issue_export_is_consumed_by_a_fresh_cli(source_submission, native_client, writer, monkeypatch):
-    """Only the Temporal SDK port is controlled; task owners, Git and CLI are real."""
-    pytest.importorskip('fastapi')
-    state, registered, definition, created = source_submission
-    task_id, revision = definition['task_id'], state.project('demo')['revision']
-    started = tasks.start(state, 'demo', task_id, revision, created['intent_sha256'])
-    root = _root(source_submission)
-    workspace = root / 'workspaces' / task_id / 'repo.git'
-    workspace.parent.mkdir(parents=True)
-    git(root, 'clone', '--bare', registered['repo'], str(workspace))
-    base = git(workspace, 'rev-parse', 'HEAD')
-    tree = git(workspace, 'mktree', stdin='')
-    candidate_sha = git(workspace, 'commit-tree', tree, '-p', base, stdin='Exported fixture candidate\n')
-    envelope = json.loads((root / 'sdk-fixture/server.json').read_text())['spec']
-    spec = execution_input(envelope).spec
-    outcome = {'status': 'REVIEW_READY', 'task_id': task_id, 'task_type': definition['task_type'],
-        'request_sha256': spec['request_sha256'], 'profile_sha256': spec['profile_sha256'],
-        'base_sha': base, 'candidate_sha': candidate_sha}
-    (root / 'sdk-fixture/outcome.json').write_text(json.dumps(outcome))
-    original = subprocess.run
-    fixture = (Path(__file__).parent / 'fixtures/task_export_client.py').read_text(encoding='utf-8')
-
-    def invoke(argv, **kwargs):
-        return original(_replace_native_main(argv, 'export', fixture), **kwargs)
-
-    monkeypatch.setattr(subprocess, 'run', invoke)
-    exported = tasks.export(state, 'demo', task_id, revision, run_id=started['run_id'],
-                            candidate_sha=candidate_sha, branch='agent/__source-candidate__', confirm=True)
-    assert exported['status'] == 'exported' and exported['lease_released'] is True
-    assert git(Path(registered['repo']), 'rev-parse', exported['branch']) == candidate_sha
-    command = [sys.executable, '-m', 'ergora', '--home', str(state.root), 'project', 'issue']
-
-    def run(*args):
-        process = subprocess.run([*command, *args], check=True, capture_output=True, text=True)
-        return json.loads(process.stdout)
-
-    prepared = run('writeback-prepare', 'demo', task_id, '--revision', str(revision),
-                   '--run-id', started['run_id'], '--candidate-sha', candidate_sha)
-    assert '__source-candidate__' not in prepared['intent']['body']
-    assert '\\u005f\\u005fsource' in prepared['intent']['body']
-    assert prepared['intent']['source']['snapshot_sha256'] == envelope['issue_source']['sha256']
-    assert prepared['intent']['task']['creation_sha256'] == created['intent_sha256']
-    assert prepared['intent']['task']['export_intent_sha256'] == exported['intent_sha256']
-    digest = prepared['intent_sha256']
-    sent = run('writeback-send', 'demo', digest, '--revision', str(revision), '--confirm')
-    assert sent['status'] == 'acknowledged' and candidate_sha in writer.notes[0]['body']
-    calls = len(writer.calls)
-    assert run('writeback-send', 'demo', digest, '--revision', str(revision), '--confirm') == sent
-    assert run('writeback-status', 'demo', digest) == sent and len(writer.calls) == calls
-    assert tasks.export_status(state, 'demo', task_id) == exported
-
-    if writer.provider == 'github':
-        configure_labels(writer)
-        label = run('writeback-label-prepare', 'demo', task_id, '--revision', str(revision),
-                    '--run-id', started['run_id'], '--candidate-sha', candidate_sha, '--label-name', writer.label_name)
-        assert label['intent']['source'] == prepared['intent']['source'] and label['intent']['task'] == prepared['intent']['task']
-        labelled = run('writeback-send', 'demo', label['intent_sha256'], '--revision', str(revision), '--confirm')
-        assert labelled['status'] == 'acknowledged' and len(writer.label_mutations) == 1
-        calls = len(writer.calls)
-        assert run('writeback-status', 'demo', digest) == sent
-        assert run('writeback-send', 'demo', label['intent_sha256'], '--revision', str(revision), '--confirm') == labelled
-        assert len(writer.calls) == calls and tasks.export_status(state, 'demo', task_id) == exported
-
-    from fixtures.development_support import _calls, _files
-
-    configure_remote(writer, candidate_sha, base, exported['branch'], 'release/稳定')
-    before = _files(root), _files(Path(registered['repo'])), _calls(source_submission)
-    calls = len(writer.calls)
-    observed = run('candidate-observe', 'demo', task_id, '--revision', str(revision),
-                   '--run-id', started['run_id'], '--candidate-sha', candidate_sha, '--base-branch', 'release/稳定')
-    assert all(observed['comparisons'].values())
-    assert observed['task'] == prepared['intent']['task']
-    assert observed['local']['base_sha'] == base and observed['local']['export'] == exported
-    assert (_files(root), _files(Path(registered['repo'])), _calls(source_submission)) == before
-    assert [call['method'] for call in writer.calls[calls:]] == ['GET'] * 3
-    assert tasks.export_status(state, 'demo', task_id) == exported
-
-    configure_review(writer)
-    calls = len(writer.calls)
-    associated = run('review-link', 'demo', task_id, '--revision', str(revision),
-        '--run-id', started['run_id'], '--candidate-sha', candidate_sha, '--base-branch', 'release/稳定',
-        '--review-number', '11', '--reason', 'Explicit native source candidate review context')
-    record = associated['record']
-    assert associated['fresh_observations'] and not associated['already_saved']
-    assert record['payload']['task'] == prepared['intent']['task']
-    assert record['payload']['snapshot_sha256'] == envelope['issue_source']['sha256']
-    assert [call['method'] for call in writer.calls[calls:]] == ['GET'] * 5
-    monkeypatch.delenv('ERGORA_FIXTURE_ISSUE_TOKEN')
-    assert run('review-link-show', 'demo', record['sha256']) == record
-    from fastapi.testclient import TestClient
-
-    from ergora.interfaces.web import create_app
-    with TestClient(create_app(state.root), base_url='http://127.0.0.1') as client:
-        response = client.get('/api/projects/demo/candidate-review-links/' + record['sha256'])
-        assert response.status_code == 200 and response.json() == record
-    assert run('writeback-status', 'demo', digest) == sent
-    assert (_files(root), _files(Path(registered['repo'])), _calls(source_submission)) == before
-    assert len(writer.calls) == calls + 5 and tasks.export_status(state, 'demo', task_id) == exported
 
 
 def test_native_comment_identity_and_fixed_authentication_context(writer, monkeypatch):

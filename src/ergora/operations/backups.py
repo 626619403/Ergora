@@ -234,8 +234,8 @@ def recovery_scope(root: Path, project_id: str, *, task_id: str | None = None,
                    expected: Path | None = None) -> dict:
     """Observe one registered local stack while its execution writers are stopped."""
     from ergora.configuration import registrations
-    from ergora.development import native
     from ergora.operations import services
+    from ergora.storage.candidate_exports import CandidateRecords
     from ergora.storage.git import GitMaterials
 
     if sys.platform != "linux":
@@ -298,9 +298,7 @@ def recovery_scope(root: Path, project_id: str, *, task_id: str | None = None,
 
     submission = None
     if task_id is not None:
-        original = native.task_submission(project, control_home, "status", {"task_id": task_id}, timeout=20)
-        submission = {key: original[key] for key in ("task_id", "workflow_id", "run_id", "status",
-                      "creation_sha256", "intent_sha256", "attempt_sha256", "result_sha256", "rejection_sha256")}
+        submission = CandidateRecords(project, control_home, task_id).submission_status()
     inventory = {"schema_version": 1, "scope": "registered-project-local-recovery",
                  "project": {"id": project_id, "revision": project["revision"], **publication},
                  "roots": roots, "temporal": temporal, "git": git_paths, "submission": submission}

@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { node, button, pre, panel, empty, table, row } from "./ui.js";
 
-export function trainingEvidencePanel(base, id, selected, platform, openTasks) {
+export function trainingEvidencePanel(base, id, selected, platform) {
   const path = `${base}/training/${encodeURIComponent(id)}`;
   const evidenceBody = node("div", { "aria-live": "polite" });
   const approvalBody = node("div", { "aria-live": "polite" });
@@ -109,9 +109,7 @@ export function trainingEvidencePanel(base, id, selected, platform, openTasks) {
       if (observed.archive) showArtifacts(observed, request);
       if (observed.integration_ticket) {
         evidenceBody.append(panel("原集成复验票据", "原 owner 创建的本地票据；尚不表示真实集成复验或采用。",
-          pre(observed.integration_ticket),
-          node("p", {}, "到正式任务页手动绑定原候选与 evidence，完成独立集成复验。不会自动创建任务、合并或采用。"),
-          button("前往正式任务页", () => { if (selected() && !sending) openTasks(); })));
+          pre(observed.integration_ticket)));
       }
       showApproval();
       if (sending) for (const control of view.querySelectorAll("button, input, select")) control.disabled = true;

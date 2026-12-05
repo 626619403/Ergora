@@ -219,5 +219,4 @@ def doctor(state: State, project_id: str, *, project: dict | None = None,
     return {"schema_version": 1, "project": project_id, "project_revision": project["revision"],
             "configuration_sha256": configuration["sha256"], "checks": checks,
             "probe": {"requested": probe, "active_budget_seconds": timeout,
-                      "scope": "local version/credential status and TCP only; no model, service protocol or task acceptance"},
-            "reference_runtime": "default agentflow unchanged; opt in with ergora ops reference executor for new tasks" if sys.platform == "linux" else "Formal reference execution requires Linux; use WSL2"}
+                      "scope": "local version/credential status and TCP only; no model, service protocol or task acceptance"}}

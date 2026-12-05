@@ -140,10 +140,10 @@ def test_committed_terminal_demo_svgs_are_safe_non_overlapping_and_accurate():
     gates_svg = (DEMOS_DIR / "gates-and-contracts.svg").read_text(encoding="utf-8")
     assert "ADMIT_CANDIDATE" not in gates_svg
     assert "--baseline" not in gates_svg
-    assert "perfctl.py --root ./state gate exp-01 --bundle ./evidence.json" in gates_svg
+    assert "ergora.experiments.perfctl --root ./state archive exp-01 --bundle ./evidence.json" in gates_svg
     assert "ELIGIBLE_FOR_HUMAN_REVIEW" in gates_svg
     assert "promotion_approved:" in gates_svg and "false" in gates_svg
-    assert "runtime_started:" in gates_svg and "PASS" in gates_svg
+    assert "workflow verify-manifest" in gates_svg and "execution_authorized: false" in gates_svg
 
     routing_svg = (DEMOS_DIR / "role-model-routing.svg").read_text(encoding="utf-8")
     assert "hybrid-gemini-codex" in routing_svg

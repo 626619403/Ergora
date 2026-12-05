@@ -8,7 +8,7 @@
 
 将下方 `CONTROL` 设为原数据主目录的实际绝对路径，运行 `ergora --home "$CONTROL" project show PROJECT`，记录项目修订、仓库以及 `registration.definition.execution` 中的 `installation`、`config_directory` 与 `state_directory`。共享同一执行栈的所有项目必须一并纳入；另行记录 Ergora 源码/版本、Python/依赖版本、工具版本与可用认证方式。凭据须私密管理，切勿进入 Git 或公开报告。
 
-使用 `ergora --home "$CONTROL" run development status PROJECT TASK --run-id ORIGINAL_RUN` 逐一检查原任务/运行；`ergora --home "$CONTROL" run development external-status PROJECT TASK --run-id ORIGINAL_RUN` 仅接受已闭合的原运行，用于排查未决外部作业。对于运行中或未知任务，保留原意图并走取消与恢复流程；外部查询失败不证明作业已停。停止服务既不释放租约，也不证明外部作业已结束；请保留 `CANCEL_UNCONFIRMED` 与 unknown，必要时按[取消与对账指南](../development/run-and-recover.md#请求取消与恢复未知投递)处理。先停止控制台、研究 Worker、训练任务及其他所有写入者，再通过[显式服务管理](services.md#显式服务管理)仅停止本次备份覆盖的服务栈。
+停止写入方之前，检查原始图回执与实验执行记录，并记下结果未知的操作。
 
 将下列变量替换为实际登记的绝对路径。本例假设各目录互不重叠；多项目或多栈须列出全部目录并去除重叠。备份目录必须位于这些目录之外，且不得放在会被自动清理的临时存储中。
 
@@ -81,6 +81,6 @@ ergora --home "$CONTROL" ops state recovery-scope PROJECT --task ORIGINAL_TASK -
 
 启动较旧备份前，先检查 Temporal 命名空间留存策略：服务端依据恢复库中的原时间戳计算留存期，启动时可能清理超期的已关闭历史。请保留离线备份及必要的历史导出；在恢复栈上启动 Worker 之前，先在隔离副本上使用兼容服务端与能保留所选运行的留存设置演练历史读取。
 
-先运行 `ergora --home "$CONTROL" ops services start PROJECT temporal --revision N` 启动 Temporal，再使用同一控制目录显式启动所需 Worker 与其他服务，并查询每项原任务/运行。以相同项目、任务、修订与创建 SHA 重复原 `ergora --home "$CONTROL" run development start ...` 应通过既有提交记录返回同一原运行，而非创建新任务；先对账未确认外部状态再执行进一步操作。恢复不会改写原结果、候选、批准或 claim。全部核对通过后再开放写入者，切勿同时运行保留的旧栈与恢复栈。
+仅重启所选运行需要的登记服务。继续工作前再次检查原始回执。
 
 原生 Windows 控制目录可使用[Windows 升级与备份命令](../install/windows.md#升级备份与卸载)。本页的 GNU tar / Supervisor 全栈配方适用于 Linux/WSL2；远端 Temporal、MLflow、ReMe、工单系统及变更路径的迁移各有独立恢复流程与验收要求。从控制库显式重建 ReMe 检索投影见[升级与持久数据](../install/upgrades.md#升级与持久数据)。

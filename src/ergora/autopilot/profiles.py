@@ -12,6 +12,7 @@ from typing import Any
 
 import yaml
 
+from ergora.autopilot._types import AutopilotNotFoundError
 from ergora.configuration import catalog
 from ergora.configuration import validation as contracts
 from ergora.configuration.document_yaml import load_document_yaml
@@ -87,6 +88,7 @@ _DISALLOWED_KEY_SEGMENT_RE = re.compile(
 )
 
 _TOP_LEVEL_KEYS = frozenset({
+    "loop",
     "schema_version",
     "name",
     "description",
@@ -184,7 +186,7 @@ def validate_checkpoint_target(target: str) -> str:
     return target
 
 
-def _looks_like_credential_key(key: str) -> bool:
+def looks_like_credential_key(key: str) -> bool:
     split = _ACRONYM_BOUNDARY_RE.sub(r"\1_\2", key.strip())
     camel = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", split)
     norm = _NON_ALNUM_RE.sub("_", camel.lower()).strip("_")
@@ -199,7 +201,7 @@ def _validate_mapping_children(mapping: dict[Any, Any], path: str, pending: list
     for key, child in mapping.items():
         if not isinstance(key, str):
             raise ValueError(f"{path} keys must be strings")
-        if path != "config.routing.node_overrides" and _looks_like_credential_key(key):
+        if path != "config.routing.node_overrides" and looks_like_credential_key(key):
             raise ValueError(
                 f"Autopilot configs must not embed secret or credential fields: {path}.{key}"
             )
@@ -733,6 +735,15 @@ def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict
         "checkpoints": checkpoints,
         "inputs": inputs,
     }
+    if "loop" in raw:
+        from ergora.graph.loop import LoopNode
+
+        rule = raw["loop"]
+        if not isinstance(rule, dict) or rule.keys() != {"feedback_node", "metric", "comparison", "target"}:
+            raise ValueError("Loop requires feedback_node, metric, comparison and target")
+        validate_checkpoint_target(rule["feedback_node"])
+        LoopNode(result["budget"]["max_rounds"], rule["metric"], rule["comparison"], rule["target"])
+        result["loop"] = dict(rule)
     if specialist_groups is not None:
         result["specialist_groups"] = specialist_groups
     return result
@@ -846,7 +857,7 @@ def load_profile(state: State, name: str) -> dict[str, Any]:
     safe_name = validate_profile_name(name)
     path = _profile_path(state, safe_name, create_dir=False)
     if not path.exists() and not path.is_symlink():
-        raise ValueError(f"Unknown Autopilot profile: {safe_name}")
+        raise AutopilotNotFoundError(f"Unknown Autopilot profile: {safe_name}")
     return _read_profile_record(path, safe_name)
 
 
@@ -884,17 +895,17 @@ def delete_profile(state: State, name: str) -> dict[str, Any]:
     safe_name = validate_profile_name(name)
     directory = _profiles_dir(state, create=False)
     if not directory.exists():
-        raise ValueError(f"Unknown Autopilot profile: {safe_name}")
+        raise AutopilotNotFoundError(f"Unknown Autopilot profile: {safe_name}")
     target = _profile_path(state, safe_name, create_dir=False)
     with file_lock(directory / ".profiles.lock"):
         if not target.exists() and not target.is_symlink():
-            raise ValueError(f"Unknown Autopilot profile: {safe_name}")
+            raise AutopilotNotFoundError(f"Unknown Autopilot profile: {safe_name}")
         if is_link(target):
             raise ValueError(f"Refusing symlink profile path: {safe_name}")
         try:
             target.unlink()
         except FileNotFoundError:
-            raise ValueError(f"Unknown Autopilot profile: {safe_name}") from None
+            raise AutopilotNotFoundError(f"Unknown Autopilot profile: {safe_name}") from None
     return {"deleted": True, "name": safe_name}
 
 
@@ -920,6 +931,8 @@ def export_profile_yaml(profile: dict[str, Any]) -> str:
     clean["default_gate"] = normalized["default_gate"]
     clean["auto_accept"] = normalized["auto_accept"]
     clean["budget"] = normalized["budget"]
+    if "loop" in normalized:
+        clean["loop"] = normalized["loop"]
     routing = {k: v for k, v in normalized["routing"].items() if v not in (None, False)}
     if routing:
         clean["routing"] = routing

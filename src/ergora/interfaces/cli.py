@@ -10,7 +10,6 @@ import stat
 import sys
 from contextlib import suppress
 from pathlib import Path
-from threading import current_thread, main_thread
 from typing import Any, cast
 
 import ergora.agents.backends as agent_backends
@@ -24,8 +23,7 @@ import ergora.definitions.bundles as definition_bundles
 import ergora.definitions.packages as workflow_packages
 import ergora.definitions.skills as skill_assets
 import ergora.definitions.workflows as workflow_definitions
-import ergora.development.application as tasks
-import ergora.development.native as development_native
+import ergora.experiments.service as training
 import ergora.improvement.evaluation as evaluation
 import ergora.improvement.kernel as kernel
 import ergora.improvement.memory as memory
@@ -37,14 +35,13 @@ import ergora.interfaces.cluster_cli as cluster_cli
 import ergora.interfaces.ui_cli as ui_cli
 import ergora.issues.application as issues
 import ergora.issues.writebacks as issue_writebacks
-import ergora.native.compiler as native_compiler
-import ergora.native.resources as native_resources
 import ergora.operations.services as services
 import ergora.operations.tools as tools
-import ergora.training.application as training
 from ergora import __version__
+from ergora.agents import check_operations
+from ergora.configuration import role_contracts
 from ergora.configuration import validation as contracts
-from ergora.development import plan_methods
+from ergora.configuration.installation import prepare_training
 from ergora.interfaces.command_completion import CommandCompletionError, resolve_command_argv
 from ergora.storage.state import State, resolve_home
 
@@ -279,63 +276,6 @@ def _register_web_parser(commands) -> None:
     web.add_argument("--port", type=int, default=8977)
 
 
-def _register_reference_parser(commands) -> None:
-    legacy = commands.add_parser("reference", help="Inspect the reference runtime and prepare training source")
-    legacy.add_argument("operation", choices=["info", "verify", "executor", "prepare-training"])
-    legacy.add_argument("--installation", type=Path, help="Existing v2.2 reference installation (executor only)")
-    legacy.add_argument("--request", type=Path, help="Execute one envelope instead of watching the reference queue")
-    legacy.add_argument("--project", help="Use a unified project's saved execution directories")
-    legacy.add_argument("--protocol", choices=native_resources.TRAINING_PROTOCOLS, help="Exact native source protocol (prepare-training only)")
-    legacy.add_argument("--directory", type=Path, help="New native source directory (prepare-training only)")
-
-
-def _register_templates_parser(commands) -> None:
-    templates = commands.add_parser("templates", help="List or copy workflow templates")
-    templates.set_defaults(command="templates")
-    operations = templates.add_subparsers(dest="operation", required=True)
-    operations.add_parser("list")
-    copy = operations.add_parser("copy")
-    copy.add_argument("kind", choices=native_resources.TEMPLATES)
-    copy.add_argument("destination", type=Path)
-    contract = operations.add_parser("agents")
-    contract.add_argument("kind", choices=native_resources.TEMPLATES)
-
-
-def _register_compiler_parsers(operations) -> None:
-    for name, flags in (
-        ("compile", ("task", "package", "policy", "binding", "out")),
-        ("convert-request", ("request", "out-dir")),
-        ("validate", ()),
-        ("export-request", ("compiled", "out")),
-    ):
-        operation = operations.add_parser(name, help={
-            "compile": "Compile a portable task contract",
-            "convert-request": "Convert a portable request",
-            "validate": "Validate a compiled portable contract",
-            "export-request": "Export a request from a compiled contract",
-        }[name])
-        operation.set_defaults(command="compiler", compiler_flags=flags)
-        for flag in flags:
-            operation.add_argument("--" + flag, required=True)
-        if name == "compile":
-            operation.add_argument("--spec-out")
-        elif name == "convert-request":
-            operation.add_argument("--project-id")
-        elif name == "validate":
-            operation.add_argument("compiled")
-
-
-def _handle_compiler(args) -> int:
-    arguments = [args.operation]
-    for flag in (*args.compiler_flags, "spec-out", "project-id"):
-        value = getattr(args, flag.replace("-", "_"), None)
-        if value is not None:
-            arguments += ["--" + flag, value]
-    if args.operation == "validate":
-        arguments.append(args.compiled)
-    return native_compiler.workflow(arguments)
-
-
 def _add_original_evidence_argument(parser, help_text: str) -> None:
     parser.add_argument("--original-evidence", action="append", nargs=3, default=[],
                         metavar=("RUN_ID", "INPUT_SHA256", "RESULT_SHA256"), help=help_text)
@@ -427,6 +367,15 @@ def _register_composition_execution_parsers(operations) -> None:
 def _register_graph_history_parser(commands) -> None:
     graph = commands.add_parser("graph", help="Inspect or recover a workflow run")
     operations = graph.add_subparsers(dest="operation", required=True, metavar="ACTION")
+    receipts = operations.add_parser("receipts", help="Inspect original task graph receipts and their pinned history")
+    receipts.add_argument("project")
+    receipts.add_argument("selection")
+    receipts.add_argument("--online", action="store_true", help="Authenticate the original Temporal execution and history")
+    notice = operations.add_parser("recheck-notice", help="Authenticate a signed hint and reread the selected original job")
+    notice.add_argument("project")
+    notice.add_argument("selection")
+    notice.add_argument("payload", type=Path)
+    notice.add_argument("--signature", required=True)
     resume = operations.add_parser("recover", help="Resume the original recoverable workflow run")
     resume.add_argument("project")
     resume.add_argument("directory", type=Path)
@@ -488,9 +437,7 @@ def _register_composition_parser(commands) -> None:
     workflow.set_defaults(command="workflow")
     operations = workflow.add_subparsers(dest="operation", required=True, metavar="ACTION")
     autopilot_cli.register_autopilot_parser(operations)
-    _register_templates_parser(operations)
     _register_agent_definition_parsers(operations)
-    _register_compiler_parsers(operations)
     _definition_edit_parsers(operations, workflow=True)
     revision_plan = operations.add_parser("plan-revisions", help="Prepare exact parent drafts from published replacements")
     revision_plan.add_argument("selection", type=Path, help="Pinned roots, published replacements and next versions in JSON")
@@ -555,12 +502,12 @@ def _register_project_parser(commands) -> None:
     bind.add_argument("--revision", type=int, required=True)
     role_matrix = operations.add_parser("role-bindings", help="Inspect agent role backend/model matrix and routing profiles")
     role_matrix.add_argument("id")
-    role_matrix.add_argument("--template", choices=native_resources.TEMPLATES,
+    role_matrix.add_argument("--template", choices=role_contracts.TEMPLATES,
                              help="Optional template filter (repository-governance, large-change, training-optimization)")
     bind_roles = operations.add_parser("bind-roles", help="Preview or atomically switch multiple agent role backends and models")
     bind_roles.add_argument("id")
     bind_roles.add_argument("--profile", help="Built-in routing profile (e.g. hybrid-gemini-codex, all-gemini, all-claude, all-codex)")
-    bind_roles.add_argument("--template", choices=native_resources.TEMPLATES,
+    bind_roles.add_argument("--template", choices=role_contracts.TEMPLATES,
                             help="Limit profile or tool overrides to roles used by one template")
     bind_roles.add_argument("--set", dest="role_specs", action="append", default=[], metavar="ROLE=TOOL[:MODEL[:EFFORT]]",
                             help="Explicit per-role override (repeatable)")
@@ -655,228 +602,6 @@ def _register_issue_parser(commands) -> None:
     _register_issue_writeback_parsers(operations)
 
 
-def _register_task_inspection_parsers(operations) -> None:
-    listing = operations.add_parser("list")
-    listing.add_argument("project")
-    listing.add_argument("--limit", type=int, default=50)
-    listing.add_argument("--after", help="Continue using the returned opaque directory cursor")
-    show_task = operations.add_parser("show")
-    show_task.add_argument("project")
-    show_task.add_argument("task_id")
-    status_task = operations.add_parser("status", help="Query original Temporal facts without starting or changing execution")
-    status_task.add_argument("project")
-    status_task.add_argument("task_id")
-    status_task.add_argument("--run-id", help="Pin a previously observed native run ID")
-    status_task.add_argument("--timeout", type=int, default=20)
-    events = operations.add_parser("events", help="Read bounded original-run event metadata without raw payloads")
-    events.add_argument("project")
-    events.add_argument("task_id")
-    events.add_argument("--run-id", required=True)
-    events.add_argument("--limit", type=int, default=20)
-    events.add_argument("--after", help="Continue using the returned original-run event cursor")
-    events.add_argument("--timeout", type=int, default=20)
-    job = operations.add_parser("job", help="Read an original scheduled job's receipt and UTF-8 artifact window")
-    job.add_argument("project")
-    job.add_argument("task_id")
-    job.add_argument("--run-id", required=True)
-    job.add_argument("--event-id", type=int, required=True)
-    job.add_argument("--artifact", help="Select an artifact name from the original job receipt")
-    job.add_argument("--receipt-sha256", help="Pin the receipt observed before reading an artifact")
-    job.add_argument("--offset", type=int, default=0, help="Unicode character offset in the original text")
-    job.add_argument("--limit", type=int, default=8192, help="Maximum Unicode characters in one window (1–16384)")
-    job.add_argument("--timeout", type=int, default=20)
-    check_candidate = operations.add_parser("candidate-check", help="Authorize one independent registered fixed check run")
-    check_candidate.add_argument("project")
-    check_candidate.add_argument("operation_id")
-    check_candidate.add_argument("--request", type=Path, required=True)
-    check_candidate.add_argument("--request-sha256", required=True, help="Digest of the exact confirmed request file")
-    check_candidate.add_argument("--revision", type=int, required=True)
-    check_candidate.add_argument("--confirm", action="store_true")
-    for name in ("candidate-check-status", "candidate-check-stop"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("operation_id")
-        operation.add_argument("--job-sha256", required=name == "candidate-check-stop")
-        if name == "candidate-check-stop":
-            operation.add_argument("--confirm", action="store_true")
-
-
-def _register_task_creation_parsers(operations) -> None:
-    for name in ("prepare", "preview", "create"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("--definition", type=Path, required=True)
-        operation.add_argument("--revision", type=int, required=True)
-        if name == "create":
-            operation.add_argument("--preview-sha256", required=True)
-            operation.add_argument("--prepare-sha256", help="Required for a budgeted v5–v7 task's original authorization")
-    amendment = operations.add_parser("preview-amendment", help="Compare a revised successor with the original task and closure evidence")
-    amendment.add_argument("project")
-    amendment.add_argument("task_id")
-    amendment.add_argument("--run-id", required=True)
-    amendment.add_argument("--definition", type=Path, required=True)
-    amendment.add_argument("--revision", type=int, required=True)
-    amendment.add_argument("--change", required=True)
-    amendment.add_argument("--timeout", type=int, default=20)
-    for name in ("preparation", "creation", "resume-create"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("task_id")
-        if name == "resume-create":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--intent-sha256", required=True)
-    for name in ("start", "submission", "resume-start"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("task_id")
-        if name != "submission":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--timeout", type=int, default=20)
-            operation.add_argument("--creation-sha256" if name == "start" else "--intent-sha256", required=True)
-    plan = operations.add_parser("plan", help="Read bounded materials for an exact pending plan without approving it")
-    plan.add_argument("project")
-    plan.add_argument("task_id")
-    plan.add_argument("--run-id", required=True)
-    plan.add_argument("--plan-sha256", required=True)
-    plan.add_argument("--method-addendum", type=Path, help="Preview a JSON map of original work unit IDs to method text")
-    plan.add_argument("--timeout", type=int, default=20)
-
-
-def _register_task_decision_parsers(operations) -> None:
-    design_source = operations.add_parser("design", help="Store/read complete inspection-only design sources; grants no approval")
-    source_operations = design_source.add_subparsers(dest="source_operation", required=True)
-    for name in ("inspect", "publish", "respond", "operation", "resume"):
-        command = source_operations.add_parser(name)
-        command.add_argument("project")
-        command.add_argument("task_id")
-        command.add_argument("--timeout", type=int, default=20)
-        if name in ("inspect", "publish", "respond"):
-            command.add_argument("--run-id", required=True)
-            command.add_argument("--plan-sha256", required=True)
-        if name in ("publish", "respond"):
-            command.add_argument("--operation-id", required=True)
-            command.add_argument("--parent-record-sha256", required=True)
-            command.add_argument("--body-file", type=Path, required=True)
-        if name in ("publish", "respond", "resume"):
-            command.add_argument("--revision", type=int, required=True)
-        if name in ("operation", "resume"):
-            command.add_argument("operation_id")
-        if name == "resume":
-            command.add_argument("--intent-sha256", required=True)
-    approving = operations.add_parser("approve", help="Record an explicit owner decision for the exact native run and plan")
-    approving.add_argument("project")
-    approving.add_argument("task_id")
-    approving.add_argument("--decision-id", required=True)
-    approving.add_argument("--revision", type=int, required=True)
-    approving.add_argument("--run-id", required=True)
-    approving.add_argument("--plan-sha256", required=True)
-    approving.add_argument("--method-addendum", type=Path, help="Approve the exact previewed JSON method map")
-    approving.add_argument("--original-plan-sha256", help="Original Plan receipt digest for a composite approval")
-    approving.add_argument("--confirm", action="store_true", required=True)
-    approving.add_argument("--timeout", type=int, default=20)
-    for name in ("approval", "resume-approve"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("task_id")
-        operation.add_argument("decision_id")
-        if name == "resume-approve":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--intent-sha256", required=True)
-            operation.add_argument("--confirm", action="store_true", required=True)
-            operation.add_argument("--timeout", type=int, default=20)
-
-
-def _register_task_control_parsers(operations) -> None:
-    cancelling = operations.add_parser("cancel", help="Request cooperative cancellation for the original native run")
-    cancelling.add_argument("project")
-    cancelling.add_argument("task_id")
-    cancelling.add_argument("--request-id", required=True)
-    cancelling.add_argument("--revision", type=int, required=True)
-    cancelling.add_argument("--run-id", required=True)
-    cancelling.add_argument("--reason", required=True)
-    cancelling.add_argument("--confirm", action="store_true", required=True)
-    cancelling.add_argument("--timeout", type=int, default=20)
-    for name in ("cancellation", "resume-cancel"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("task_id")
-        operation.add_argument("request_id")
-        if name == "resume-cancel":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--intent-sha256", required=True)
-            operation.add_argument("--confirm", action="store_true", required=True)
-            operation.add_argument("--timeout", type=int, default=20)
-    prioritize = operations.add_parser("prioritize-work", help="Prioritize one pending unit in the original approved work queue")
-    prioritize.add_argument("project")
-    prioritize.add_argument("task_id")
-    prioritize.add_argument("work_unit_id")
-    prioritize.add_argument("--revision", type=int, required=True)
-    prioritize.add_argument("--run-id", required=True)
-    prioritize.add_argument("--plan-sha256", required=True)
-    prioritize.add_argument("--decision-id", required=True)
-    prioritize.add_argument("--confirm", action="store_true", required=True)
-    prioritize.add_argument("--timeout", type=int, default=20)
-    priority_status = operations.add_parser("work-priority", help="Read the original work priority outcome without another send")
-    priority_status.add_argument("project")
-    priority_status.add_argument("task_id")
-    priority_status.add_argument("decision_id")
-    priority_status.add_argument("--run-id", required=True)
-    priority_status.add_argument("--timeout", type=int, default=20)
-    external = operations.add_parser("external-status", help="Inspect a closed original run's external job evidence")
-    external.add_argument("project")
-    external.add_argument("task_id")
-    external.add_argument("--run-id", required=True)
-    external.add_argument("--timeout", type=int, default=20)
-    evidence = operations.add_parser("evidence", help="Index original contracts, published receipts and artifact references")
-    evidence.add_argument("project")
-    evidence.add_argument("task_id")
-    evidence.add_argument("--run-id", required=True)
-    evidence.add_argument("--timeout", type=int, default=20)
-
-
-def _register_task_closure_parsers(operations) -> None:
-    handoff = operations.add_parser("handoff", help="Collect a closed original run's published evidence into a new ZIP")
-    handoff.add_argument("project")
-    handoff.add_argument("task_id")
-    handoff.add_argument("--run-id", required=True)
-    handoff.add_argument("--output", type=Path, required=True)
-    handoff.add_argument("--timeout", type=int, default=20)
-    reconciling = operations.add_parser("reconcile", help="Confirm a closed original run's external cleanup and ingress release")
-    reconciling.add_argument("project")
-    reconciling.add_argument("task_id")
-    reconciling.add_argument("--revision", type=int, required=True)
-    reconciling.add_argument("--run-id", required=True)
-    reconciling.add_argument("--confirm", action="store_true", required=True)
-    reconciling.add_argument("--timeout", type=int, default=20)
-    for name in ("reconciliation", "resume-reconcile"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("task_id")
-        if name == "resume-reconcile":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--intent-sha256", required=True)
-            operation.add_argument("--confirm", action="store_true", required=True)
-            operation.add_argument("--timeout", type=int, default=20)
-    exporting = operations.add_parser("export", help="Export an exact reviewed candidate to a local branch")
-    exporting.add_argument("project")
-    exporting.add_argument("task_id")
-    exporting.add_argument("--revision", type=int, required=True)
-    exporting.add_argument("--run-id", required=True)
-    exporting.add_argument("--candidate-sha", required=True)
-    exporting.add_argument("--branch", required=True)
-    exporting.add_argument("--confirm", action="store_true", required=True)
-    exporting.add_argument("--timeout", type=int, default=20)
-    for name in ("export-status", "resume-export"):
-        operation = operations.add_parser(name)
-        operation.add_argument("project")
-        operation.add_argument("task_id")
-        if name == "resume-export":
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--intent-sha256", required=True)
-            operation.add_argument("--confirm", action="store_true", required=True)
-            operation.add_argument("--timeout", type=int, default=20)
-
-
 def _register_tools_parser(commands) -> None:
     tool = commands.add_parser("tools", help="Discover, check, and manage tools")
     tool.set_defaults(command="tools")
@@ -894,14 +619,28 @@ def _register_tools_parser(commands) -> None:
     doctor.add_argument("--timeout", type=int, default=5, help="Total active probe budget in seconds (1–30)")
 
 
-def _register_task_parser(commands) -> None:
-    task = commands.add_parser("development", help="Manage development runs")
-    operations = task.add_subparsers(dest="operation", required=True)
-    _register_task_inspection_parsers(operations)
-    _register_task_creation_parsers(operations)
-    _register_task_decision_parsers(operations)
-    _register_task_control_parsers(operations)
-    _register_task_closure_parsers(operations)
+def _register_candidate_check_parser(commands) -> None:
+    checks = commands.add_parser("candidate-check", help="Operate independent registered fixed checks")
+    operations = checks.add_subparsers(dest="operation", required=True)
+    check_candidate = operations.add_parser("authorize", help="Authorize one independent registered fixed check run")
+    check_candidate.add_argument("project")
+    check_candidate.add_argument("operation_id")
+    check_candidate.add_argument("--request", type=Path, required=True)
+    check_candidate.add_argument("--request-sha256", required=True, help="Digest of the exact confirmed request file")
+    check_candidate.add_argument("--revision", type=int, required=True)
+    check_candidate.add_argument("--confirm", action="store_true")
+    for name in ("status", "stop"):
+        operation = operations.add_parser(name)
+        operation.add_argument("project")
+        operation.add_argument("operation_id")
+        operation.add_argument("--job-sha256", required=name == "stop")
+        if name == "stop":
+            operation.add_argument("--confirm", action="store_true")
+
+
+    worker = operations.add_parser("worker", help="Process authorized candidate checks for a registered project")
+    worker.add_argument("project")
+    worker.add_argument("--request", type=Path)
 
 
 def _register_services_parser(commands) -> None:
@@ -959,7 +698,7 @@ def _register_agent_parser(commands) -> None:
     run.add_argument("--timeout", type=int, default=300)
     run.add_argument("--skill", action="append", help="Include the current adopted version of this skill")
     run.add_argument("--recall", help="Recall project memories with this query before invoking the tool")
-    run.add_argument("--template", choices=native_resources.TEMPLATES, help="Require the selected template role's structured artifacts (not formal acceptance)")
+    run.add_argument("--template", choices=role_contracts.TEMPLATES, help="Require the selected template role's structured artifacts (not formal acceptance)")
     run.add_argument("--session-intent", help="Save a native session under this stable intent; requires --revision")
     run.add_argument("--revision", type=int, help="Current project revision for a new persistent session")
     run.add_argument("--codex-config", type=Path, help="Trusted native configuration to freeze once when starting a session")
@@ -1003,81 +742,6 @@ def _register_agent_parser(commands) -> None:
     preview.add_argument("--history-offset", type=int, default=0, help="Byte offset returned by the previous history page")
     preview.add_argument("--history-limit", type=int, default=65536, help="UTF-8 byte window, 4–65536 bytes")
     preview.add_argument("--history-revision", help="Observation revision required after the first history page")
-
-
-def _register_training_search_and_round_parsers(operations) -> None:
-    for name in ("search-preview", "search-prepare"):
-        search = operations.add_parser(name, help="Preview or prepare finite configuration candidates; never execute training")
-        search.add_argument("project")
-        search.add_argument("--request", type=Path, required=True)
-        if name == "search-prepare":
-            search.add_argument("--revision", type=int, required=True)
-            search.add_argument("--preview-sha256", required=True)
-            search.add_argument("--directory", type=Path, required=True)
-    reading = operations.add_parser("search-read", help="Verify a saved search preparation offline; never query or execute training")
-    reading.add_argument("directory", type=Path)
-    reading.add_argument("--sha256", help="Pin the saved search.json raw SHA256")
-    rounds = operations.add_parser("rounds-create", help="Freeze selected original experiment observations in a new advisory index")
-    rounds.add_argument("project")
-    rounds.add_argument("--definition", type=Path, required=True)
-    rounds.add_argument("--directory", type=Path, required=True)
-    rounds.add_argument("--previous", type=Path, help="Extend this frozen index without observing its old rounds again")
-    rounds.add_argument("--previous-sha256", help="Required exact SHA256 of the previous index")
-    reading = operations.add_parser("rounds-read", help="Verify and read an index offline; never query, execute or approve")
-    reading.add_argument("directory", type=Path)
-    reading.add_argument("--sha256", help="Pin the expected complete index SHA256")
-    cycle = operations.add_parser("cycle-create", help="Freeze a finite selection and budget policy; never dispatch training")
-    cycle.add_argument("project")
-    cycle.add_argument("--definition", type=Path, required=True)
-    cycle.add_argument("--directory", type=Path, required=True)
-    cycle = operations.add_parser("cycle-read", help="Read a complete saved selection offline; never re-admit or start a budget")
-    cycle.add_argument("directory", type=Path)
-    cycle.add_argument("--sha256", help="Pin the complete saved cycle SHA256")
-
-
-def _register_training_cycle_parsers(operations) -> None:
-    cycle = operations.add_parser("cycle-authorize", help="Start one immutable local training budget, then check admissions; never dispatch")
-    cycle.add_argument("project")
-    cycle.add_argument("cycle_id")
-    cycle.add_argument("--directory", type=Path, required=True, help="Original input directory; retries use the saved complete input")
-    cycle.add_argument("--sha256", required=True, help="Exact complete input SHA256")
-    cycle.add_argument("--revision", type=int, required=True)
-    cycle.add_argument("--confirm", action="store_true", help="Confirm starting the nonrenewable budget before live checks")
-    cycle = operations.add_parser("cycle-authorize-controller", help="Confirm one finite ordered controller and its nonrenewable budget")
-    cycle.add_argument("project")
-    cycle.add_argument("cycle_id")
-    cycle.add_argument("--directory", type=Path, required=True)
-    cycle.add_argument("--sha256", required=True)
-    cycle.add_argument("--revision", type=int, required=True)
-    cycle.add_argument("--confirm", action="store_true")
-    cycle.add_argument("--execute-selected", action="store_true", help="Explicitly consent to executing the exact selected candidates")
-    for action, description in (
-            ('status', 'Read saved parent intent/attempt/receipt without querying or dispatching'),
-            ('prepare', 'Freeze the original parent intent without dispatch'),
-            ('submit', 'Submit the prepared parent once, preserving an uncertain original attempt'),
-            ('reconcile', 'Observe only the original parent after a lost reply; never resend'),
-            ('stop', 'Publish the local stop veto; this does not certify executor subtree termination')):
-        cycle = operations.add_parser('cycle-controller-' + action, help=description)
-        cycle.add_argument('project')
-        cycle.add_argument('cycle_id')
-        cycle.add_argument('--authorization-sha256', required=True)
-        if action == 'prepare':
-            cycle.add_argument('--revision', type=int, required=True)
-        elif action == 'submit':
-            cycle.add_argument('--wait-ready', action='store_true',
-                               help='Wait for original readiness, prepare and submit within the original budget')
-        elif action == 'stop':
-            cycle.add_argument('--reason', required=True)
-    cycle = operations.add_parser("cycle-status", help="Read the original local authorization and deadline; never re-admit or dispatch")
-    cycle.add_argument("project")
-    cycle.add_argument("cycle_id")
-    cycle.add_argument("--authorization-sha256", help="Pin the original authorization canonical SHA256")
-    cycle = operations.add_parser("cycle-start", help="Bind one selected experiment to its original budget and native start")
-    cycle.add_argument("project")
-    cycle.add_argument("cycle_id")
-    cycle.add_argument("experiment_id")
-    cycle.add_argument("--authorization-sha256", required=True)
-    cycle.add_argument("--revision", type=int, required=True)
 
 
 def _register_training_setup_parsers(operations) -> None:
@@ -1224,10 +888,12 @@ def _register_training_lifecycle_parsers(operations) -> None:
 
 
 def _register_training_parser(commands) -> None:
-    experiments = commands.add_parser("training", help="Manage training experiments")
+    experiments = commands.add_parser("experiment", help="Manage registered experiments")
     operations = experiments.add_subparsers(dest="operation", required=True)
-    _register_training_search_and_round_parsers(operations)
-    _register_training_cycle_parsers(operations)
+    worker = operations.add_parser("worker", help="Serve authorized finite experiment selections on their original Temporal queues")
+    worker.add_argument("installation", type=Path)
+    install = operations.add_parser("prepare-installation", help="Prepare a new training installation directory")
+    install.add_argument("directory", type=Path)
     _register_training_setup_parsers(operations)
     _register_training_evidence_parsers(operations)
     _register_training_lifecycle_parsers(operations)
@@ -1349,52 +1015,6 @@ def _register_evaluation_parser(commands) -> None:
             operation.add_argument("candidate_run")
 
 
-def _register_campaign_parser(commands) -> None:
-    campaigns = commands.add_parser("campaign", help="Record a finite local operator plan and read its original Temporal run")
-    operations = campaigns.add_subparsers(dest="operation", required=True)
-    for name, help_text in (
-        ("preview", "Check an exact plan locally before authorizing its start"),
-        ("create", "Confirm an exact plan and start it once, or recover its original start"),
-        ("status", "Read the original local record, optionally checking Temporal"),
-        ("observe-check", "Observe the exact original fixed check for a frozen task"),
-        ("record-acceptance", "Confirm an original acceptance decision as the local Unix operator"),
-        ("publish-acceptance", "Publish a signed acceptance for a fixed check"),
-        ("receive-notice", "Accept one signed GitHub Actions hint for the original fixed check"),
-        ("rollover", "Confirm one opted-in rollover while the original fixed check is pending"),
-        ("stop", "Confirm one stop request against the original campaign run"),
-        ("worker", "Run a foreground Worker on the original campaign queue"),
-        ("worker-service", "Manage one supervised Worker and observe the original queue"),
-    ):
-        operation = operations.add_parser(name, help=help_text)
-        operation.add_argument("project")
-        operation.add_argument("id")
-        if name in ("preview", "create"):
-            operation.add_argument("plan", type=Path)
-            operation.add_argument("--revision", type=int, required=True)
-            operation.add_argument("--plan-sha256", required=True)
-        if name == "observe-check":
-            operation.add_argument("task_id")
-        if name == "record-acceptance":
-            operation.add_argument("decision", type=Path)
-            operation.add_argument("--command-id", required=True)
-        if name == "publish-acceptance":
-            operation.add_argument("payload", type=Path)
-            operation.add_argument("--signature-file", type=Path, required=True)
-        if name == "receive-notice":
-            operation.add_argument("--payload", type=Path, required=True)
-            operation.add_argument("--delivery-id", required=True)
-            operation.add_argument("--signature", required=True)
-        if name in ("create", "stop", "observe-check", "rollover", "record-acceptance"):
-            operation.add_argument("--confirm", action="store_true")
-        if name == "status":
-            operation.add_argument("--online", action="store_true")
-            operation.add_argument("--task-id", help="Also read the exact original fixed-check evidence for this task")
-        if name == "worker-service":
-            operation.add_argument("action", choices=("start", "status", "stop"))
-            operation.add_argument("--confirm", action="store_true")
-            operation.add_argument("--timeout", type=int, default=30)
-
-
 def _register_research_parser(commands) -> None:
     sources = commands.add_parser("research", help="Bounded source snapshots and optional Temporal schedules")
     sources.set_defaults(command="research")
@@ -1456,8 +1076,8 @@ def parser() -> argparse.ArgumentParser:
     _register_project_parser(commands)
     _register_composition_parser(commands)
     _command_group(commands, "run", "Inspect and manage runs", (
-        _register_graph_history_parser, _register_task_parser, _register_training_parser,
-        _register_campaign_parser, _register_agent_parser, _register_review_parser,
+        _register_graph_history_parser, _register_candidate_check_parser, _register_training_parser,
+        _register_agent_parser, _register_review_parser,
         _register_handoff_parser, _register_evaluation_parser, _register_retrospective_parser,
     ))
     _register_tools_parser(commands)
@@ -1465,54 +1085,11 @@ def parser() -> argparse.ArgumentParser:
         _register_web_parser, ui_cli.register_ui_parsers,
     ))
     _command_group(commands, "ops", "Manage services, state, and resources", (
-        _register_state_parser, _register_services_parser, _register_reference_parser, _register_gpu_pool_parser,
+        _register_state_parser, _register_services_parser, _register_gpu_pool_parser,
         cluster_cli.register_cluster_parser,
     ))
     ui_cli.register_doctor_parser(commands)
     return result
-
-
-
-def _method_file(path: Path) -> dict:
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError('Method addendum contains a duplicate work unit ID')
-        return result
-
-    with path.open('rb') as stream:
-        raw = stream.read(2 * plan_methods.METHODS_BYTES + 1)
-    if len(raw) > 2 * plan_methods.METHODS_BYTES:
-        raise ValueError('Method addendum JSON file exceeds 16384 bytes')
-    methods = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique)
-    plan_methods.validate_methods(methods)
-    return methods
-
-
-async def _campaign_check_observation(operation):
-    if (sys.platform != 'linux' or current_thread() is not main_thread()
-            or signal.getsignal(signal.SIGTERM) is None):
-        return await operation
-    loop = asyncio.get_running_loop()
-    task = asyncio.current_task()
-    terminated = False
-
-    def terminate():
-        nonlocal terminated
-        if not terminated:
-            terminated = True
-            if task is not None:
-                task.cancel()
-
-    previous = signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(terminate))
-    try:
-        return await operation
-    except asyncio.CancelledError:
-        if terminated:
-            raise SystemExit(128 + signal.SIGTERM) from None
-        raise
-    finally:
-        signal.signal(signal.SIGTERM, previous)
 
 
 def _emit(output, code: int = 0) -> int:
@@ -1522,82 +1099,6 @@ def _emit(output, code: int = 0) -> int:
 
 def _read_utf8_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
-_CAMPAIGN_DIRECT_EXIT_CHECKS = {
-    "receive-notice": lambda _output: True,
-    "worker-service": lambda output: output["outcome"] in ("confirmed", "observed"),
-    "rollover": lambda output: output.get("rollover", {}).get("status") == "verified",
-    "observe-check": lambda output: output["status"] in ("observed", "waiting_job"),
-    "record-acceptance": lambda output: output["status"] == "recorded",
-    "publish-acceptance": lambda output: output["status"] == "recorded",
-}
-
-
-def _campaign_exit_code(operation: str, output: dict) -> int:
-    direct = _CAMPAIGN_DIRECT_EXIT_CHECKS.get(operation)
-    if direct is not None:
-        return 0 if direct(output) else 1
-    inconsistent_evidence = (
-        output["remote_status"] in ("unavailable", "original_not_found")
-        or output.get("task_observation_history_status") == "contradictory"
-        or output.get("task_evidence", {}).get("correlation") in (
-            "unavailable", "contradictory", "different_observation"
-        )
-    )
-    if inconsistent_evidence:
-        return 1
-    if operation == "stop":
-        receipt = output["stop"]["receipt"]
-        return 0 if receipt is not None and receipt["decision"] == "accepted" else 1
-    closed_unobserved = (
-        output.get("worker_status") in ("closed", "already_closed")
-        and output["workflow_state_status"] != "observed"
-    )
-    return 1 if closed_unobserved else 0
-
-
-def _handle_campaign(args) -> int:
-    from ergora.campaigns import application as campaigns
-    from ergora.campaigns.records import MAX_RECORD_BYTES, operator
-    from ergora.storage.assets import decode_record, read_regular_bytes
-
-    state = State(args.home, read_only=True)
-
-    def _status_op():
-        op = campaigns.status(state, args.project, args.id, online=args.online, task_id=args.task_id)
-        return _campaign_check_observation(op) if args.task_id is not None else op
-
-    def _acceptance_op():
-        decision = decode_record(read_regular_bytes(args.decision, max_bytes=MAX_RECORD_BYTES))
-        actor = f"unix:{operator()['euid']}"
-        return campaigns.record_acceptance(state, args.project, args.id, decision, command_id=args.command_id,
-                                           confirm=args.confirm, authenticated_actor=actor)
-
-    operations = {
-        "create": lambda: campaigns.create(state, args.project, args.id, args.plan, args.revision,
-                                           args.plan_sha256, confirm=args.confirm),
-        "preview": lambda: campaigns.preview(state, args.project, args.id, args.plan, args.revision, args.plan_sha256),
-        "status": _status_op,
-        "rollover": lambda: campaigns.rollover(state, args.project, args.id, confirm=args.confirm),
-        "stop": lambda: campaigns.stop(state, args.project, args.id, confirm=args.confirm),
-        "observe-check": lambda: _campaign_check_observation(
-            campaigns.observe_check(state, args.project, args.id, args.task_id, confirm=args.confirm)),
-        "record-acceptance": _acceptance_op,
-        "publish-acceptance": lambda: campaigns.publish_fixed_check_acceptance(
-            state, args.project, args.id, args.payload, args.signature_file),
-        "receive-notice": lambda: campaigns.receive_notice(state, args.project, args.id, args.payload,
-                                                           args.delivery_id, args.signature),
-        "worker-service": lambda: campaigns.manage_worker(state, args.project, args.id, args.action,
-                                                          confirm=args.confirm, timeout=args.timeout),
-        "worker": lambda: campaigns.worker(state, args.project, args.id),
-    }
-    factory = operations[args.operation]
-    try:
-        output = asyncio.run(factory())
-    except KeyboardInterrupt:
-        return 130
-    return _emit(output, _campaign_exit_code(args.operation, output))
 
 
 def _handle_gpu_pool(args) -> int:
@@ -1693,7 +1194,7 @@ def _handle_review(args) -> int:
 
 
 def _handle_handoff(args) -> int:
-    import ergora.development.handoff as handoff
+    import ergora.evidence.handoff as handoff
 
     output = (handoff.verify(args.path, sha256=args.sha256) if args.operation == "verify" else
               handoff.evidence(args.path, definition_bundles.read_json(args.selection) if args.selection else None,
@@ -1805,30 +1306,6 @@ def _handle_state(args) -> int:
     return _emit(operations[args.operation]())
 
 
-def _handle_reference(args) -> int:
-    if args.operation == "prepare-training":
-        if not args.protocol or args.directory is None:
-            raise ValueError("Source preparation requires --protocol and a new --directory")
-        return _emit(native_resources.prepare_training(args.directory, protocol=args.protocol))
-    if args.operation == "executor":
-        if args.project:
-            if args.installation:
-                raise ValueError("Choose --project or --installation")
-            saved = State(args.home).project(args.project)
-            if "registration" not in saved or saved["registration"]["status"] != "published":
-                raise ValueError("The project needs a published unified registration")
-            execution = saved["registration"]["definition"]["execution"]
-            args.installation = Path(execution["installation"])
-            os.environ.update(AGENTFLOW_CONFIG_DIR=execution["config_directory"],
-                              AGENTFLOW_STATE_DIR=execution["state_directory"])
-        if not args.installation:
-            raise ValueError("The selectable executor requires --installation and an explicitly configured reference runtime")
-        output = development_native.executor(args.installation, State(args.home).root, args.request)
-        return _emit(output, 1 if output and output["state"] != "SUCCEEDED" else 0)
-    output = native_resources.verify() if args.operation == "verify" else native_resources.info()
-    return _emit(output)
-
-
 def _handle_serve(args) -> int:
     try:
         import uvicorn  # pyright: ignore[reportMissingImports]
@@ -1847,15 +1324,6 @@ def _handle_serve(args) -> int:
         access_log=False,
     )
     return 0
-
-
-def _handle_templates(args) -> int:
-    operations = {
-        "list": lambda: {"templates": list(native_resources.TEMPLATES)},
-        "agents": lambda: native_resources.agent_contract(args.kind),
-        "copy": lambda: native_resources.copy_template(args.kind, args.destination),
-    }
-    return _emit(operations[args.operation]())
 
 
 def _project_import_reference(state: State, args):
@@ -1994,152 +1462,20 @@ def _handle_tools(args) -> int:
     return _emit(operations[args.operation]())
 
 
-def _task_design_operation(state: State, args):
-    if args.source_operation == "inspect":
-        return tasks.design(state, args.project, args.task_id, run_id=args.run_id,
-                            plan_sha256=args.plan_sha256, timeout=args.timeout)
-    if args.source_operation in ("publish", "respond"):
-        with args.body_file.open("rb") as stream:
-            raw = stream.read(16 * 1024 * 1024 + 1)
-        if len(raw) > 16 * 1024 * 1024:
-            raise ValueError("Design source body-file exceeds its complete intent boundary")
-        body = json.loads(raw.decode("utf-8-sig"))
-        writer = tasks.publish_design if args.source_operation == "publish" else tasks.record_design_response
-        return writer(state, args.project, args.task_id, args.operation_id, args.revision, body,
-                      parent_record_sha256=args.parent_record_sha256, run_id=args.run_id,
-                      plan_sha256=args.plan_sha256, timeout=args.timeout)
-    if args.source_operation == "operation":
-        return tasks.design_operation(state, args.project, args.task_id, args.operation_id, timeout=args.timeout)
-    return tasks.resume_design_operation(state, args.project, args.task_id, args.operation_id,
-                                         args.revision, args.intent_sha256, timeout=args.timeout)
-
-
-def _task_approve_operation(state: State, args):
-    if args.operation == "resume-approve":
-        return tasks.resume_approve(state, args.project, args.task_id, args.decision_id, args.revision,
-                                    args.intent_sha256, confirm=args.confirm, timeout=args.timeout)
-    options = {}
-    if args.method_addendum or args.original_plan_sha256:
-        options = {
-            "methods": _method_file(args.method_addendum) if args.method_addendum else None,
-            "original_plan_sha256": args.original_plan_sha256,
-        }
-    return tasks.approve(state, args.project, args.task_id, args.decision_id, args.revision,
-                         run_id=args.run_id, plan_sha256=args.plan_sha256, confirm=args.confirm,
-                         timeout=args.timeout, **options)
-
-
-def _handle_task_preview(state: State, args) -> int:
-    definition = _read_utf8_json(args.definition)
-    output = tasks.preview(state, args.project, definition, args.revision)
-    print(json.dumps(output, ensure_ascii=False, indent=2))
-    if output["route_admission"]["status"] == "blocked":
-        return 1
-    if "prepare_sha256" in output:
-        task_id = output["definition"]["task_id"]
-        try:
-            readiness = tasks.preparation_readiness(
-                state, args.project, task_id,
-                prepare_sha256=output["prepare_sha256"], preview_sha256=output["preview_sha256"])
-        except (OSError, ValueError) as error:
-            readiness = {"status": "unconfirmed", "detail": str(error), "next_action": "read_original_preparation"}
-        detail = readiness.get("detail", "")
-        read_creation = readiness["next_action"] == "read_original_creation"
-        owner = "creation" if read_creation else "preparation"
-        print(f"Original {owner} for {task_id}: {readiness['status']}. {detail}".rstrip(), file=sys.stderr)
-        if readiness["next_action"] == "confirm_create":
-            print("Next: review the frozen preview and explicitly run task create with both digests.", file=sys.stderr)
-        else:
-            print(f"Next: task {owner} {args.project} {task_id} in the same control home.", file=sys.stderr)
-    return 0
-
-
-_TASK_EXIT_PREDICATES = {
-    "preview-amendment": lambda out: out["status"] == "ready",
-    "start": lambda out: out["status"] == "submitted",
-    "resume-start": lambda out: out["status"] == "submitted",
-    "reconcile": lambda out: out["status"] == "reconciled",
-    "resume-reconcile": lambda out: out["status"] == "reconciled",
-    "export": lambda out: out["status"] == "exported",
-    "resume-export": lambda out: out["status"] == "exported",
-    "approve": lambda out: out["status"] == "requested",
-    "resume-approve": lambda out: out["status"] == "requested",
-    "prioritize-work": lambda out: out["status"] == "applied",
-    "cancel": lambda out: out["status"] in ("requested", "already_closed"),
-    "resume-cancel": lambda out: out["status"] in ("requested", "already_closed"),
-    "prepare": lambda out: out["status"] == "prepared",
-}
-
-
-def _handle_task(args) -> int:
+def _handle_candidate_check(args) -> int:
     state = State(args.home)
-    if args.operation == "preview":
-        return _handle_task_preview(state, args)
+    if args.operation == "worker":
+        return _emit(check_operations.worker(state, args.project, args.request))
     operations = {
-        "list": lambda: tasks.listing(state, args.project, limit=args.limit, after=args.after),
-        "show": lambda: tasks.show(state, args.project, args.task_id),
-        "status": lambda: tasks.status(state, args.project, args.task_id, run_id=args.run_id, timeout=args.timeout),
-        "events": lambda: tasks.events(state, args.project, args.task_id, run_id=args.run_id,
-                                       limit=args.limit, after=args.after, timeout=args.timeout),
-        "job": lambda: tasks.job(state, args.project, args.task_id, run_id=args.run_id, event_id=args.event_id,
-                                 artifact=args.artifact, receipt_sha256=args.receipt_sha256,
-                                 offset=args.offset, limit=args.limit, timeout=args.timeout),
-        "candidate-check": lambda: tasks.authorize_candidate_check(
+        "authorize": lambda: check_operations.authorize_candidate_check(
             state, args.project, args.operation_id, args.revision,
             args.request, args.request_sha256, confirm=args.confirm),
-        "candidate-check-status": lambda: tasks.candidate_check_status(
+        "status": lambda: check_operations.candidate_check_status(
             state, args.project, args.operation_id, job_sha256=args.job_sha256),
-        "candidate-check-stop": lambda: tasks.stop_candidate_check(
+        "stop": lambda: check_operations.stop_candidate_check(
             state, args.project, args.operation_id, args.job_sha256, confirm=args.confirm),
-        "plan": lambda: tasks.plan(
-            state, args.project, args.task_id, run_id=args.run_id, plan_sha256=args.plan_sha256,
-            timeout=args.timeout, **({"methods": _method_file(args.method_addendum)} if args.method_addendum else {})),
-        "preview-amendment": lambda: tasks.preview_amendment(
-            state, args.project, args.task_id, _read_utf8_json(args.definition), args.revision,
-            run_id=args.run_id, change=args.change, timeout=args.timeout),
-        "design": lambda: _task_design_operation(state, args),
-        "creation": lambda: tasks.creation(state, args.project, args.task_id),
-        "preparation": lambda: tasks.preparation(state, args.project, args.task_id),
-        "resume-create": lambda: tasks.resume_create(state, args.project, args.task_id, args.revision, args.intent_sha256),
-        "submission": lambda: tasks.submission(state, args.project, args.task_id),
-        "start": lambda: tasks.start(state, args.project, args.task_id, args.revision, args.creation_sha256, timeout=args.timeout),
-        "resume-start": lambda: tasks.resume_start(state, args.project, args.task_id, args.revision, args.intent_sha256, timeout=args.timeout),
-        "external-status": lambda: tasks.external_status(state, args.project, args.task_id, run_id=args.run_id, timeout=args.timeout),
-        "evidence": lambda: tasks.evidence(state, args.project, args.task_id, run_id=args.run_id, timeout=args.timeout),
-        "handoff": lambda: tasks.handoff(state, args.project, args.task_id, run_id=args.run_id, output=args.output, timeout=args.timeout),
-        "reconciliation": lambda: tasks.reconciliation(state, args.project, args.task_id),
-        "reconcile": lambda: tasks.reconcile(state, args.project, args.task_id, args.revision,
-                                             run_id=args.run_id, confirm=args.confirm, timeout=args.timeout),
-        "resume-reconcile": lambda: tasks.resume_reconcile(state, args.project, args.task_id, args.revision,
-                                                           args.intent_sha256, confirm=args.confirm, timeout=args.timeout),
-        "export-status": lambda: tasks.export_status(state, args.project, args.task_id),
-        "export": lambda: tasks.export(state, args.project, args.task_id, args.revision,
-                                       run_id=args.run_id, candidate_sha=args.candidate_sha, branch=args.branch,
-                                       confirm=args.confirm, timeout=args.timeout),
-        "resume-export": lambda: tasks.resume_export(state, args.project, args.task_id, args.revision,
-                                                     args.intent_sha256, confirm=args.confirm, timeout=args.timeout),
-        "approval": lambda: tasks.approval(state, args.project, args.task_id, args.decision_id),
-        "approve": lambda: _task_approve_operation(state, args),
-        "resume-approve": lambda: _task_approve_operation(state, args),
-        "cancellation": lambda: tasks.cancellation(state, args.project, args.task_id, args.request_id),
-        "prioritize-work": lambda: tasks.prioritize_work_unit(
-            state, args.project, args.task_id, args.work_unit_id, args.revision,
-            run_id=args.run_id, plan_sha256=args.plan_sha256, decision_id=args.decision_id,
-            confirm=args.confirm, timeout=args.timeout),
-        "work-priority": lambda: tasks.work_priority(state, args.project, args.task_id, args.decision_id,
-                                                     run_id=args.run_id, timeout=args.timeout),
-        "cancel": lambda: tasks.cancel(state, args.project, args.task_id, args.request_id, args.revision,
-                                       run_id=args.run_id, reason=args.reason, confirm=args.confirm, timeout=args.timeout),
-        "resume-cancel": lambda: tasks.resume_cancel(state, args.project, args.task_id, args.request_id, args.revision,
-                                                     args.intent_sha256, confirm=args.confirm, timeout=args.timeout),
-        "prepare": lambda: tasks.prepare(state, args.project, _read_utf8_json(args.definition), args.revision),
-        "create": lambda: tasks.create(state, args.project, _read_utf8_json(args.definition), args.revision,
-                                       args.preview_sha256, prepare_sha256=args.prepare_sha256),
     }
-    output = operations[args.operation]()
-    predicate = _TASK_EXIT_PREDICATES.get(args.operation)
-    code = 0 if predicate is None or predicate(output) else 1
-    return _emit(output, code)
+    return _emit(operations[args.operation]())
 
 
 def _handle_services(args) -> int:
@@ -2284,6 +1620,16 @@ def _composition_inspect_graph(args):
 
 
 def _handle_graph_history(args) -> int:
+    if args.operation in {"receipts", "recheck-notice"}:
+        from ergora.agents.check_operations import candidate_check_status
+        from ergora.graph import history
+        from ergora.graph.receipts import CampaignFiles
+
+        state = State(args.home, read_only=True)
+        if args.operation == "receipts":
+            return _emit(history.inspect(state.root, args.project, args.selection, online=args.online))
+        return _emit(history.recheck_notice(state, CampaignFiles(state.root, args.project, args.selection),
+                                            args.payload, args.signature, candidate_check_status))
     if args.operation == "recover":
         return _handle_composition_graph(args)
     if args.operation == "inspect":
@@ -2407,42 +1753,13 @@ def _training_recovery(args):
     return None
 
 
-def _training_search_operation(args):
-    import ergora.training.search as training_search
-
-    if args.operation == "search-read":
-        return training_search.read(args.directory, sha256=args.sha256)
-    document = training_search.read_request(args.request)
-    if args.operation == "search-preview":
-        return training_search.preview(State(args.home), args.project, document)
-    return training_search.prepare(State(args.home), args.project, document, args.revision,
-                                   args.preview_sha256, args.directory)
-
-
 def _training_setup_document_operation(args):
-    document_path = (args.definition if args.operation in ("rounds-create", "cycle-create") else
-                     args.experiment if args.operation in ("experiment-preview", "prepare") else args.document)
+    document_path = args.experiment if args.operation in ("experiment-preview", "prepare") else args.document
     with document_path.open("rb") as stream:
         raw = stream.read(1_048_577)
     if len(raw) > 1_048_576:
         raise ValueError("Training setup source file exceeds 1 MiB")
-    if args.operation in ("rounds-create", "cycle-create"):
-        cycle_request = args.operation == "cycle-create"
-        document = definition_bundles.parse_json(
-            raw.decode("utf-8-sig"),
-            "training cycle request" if cycle_request else "training round request",
-            finite=cycle_request, bounded=cycle_request)
-    else:
-        document = json.loads(raw)
-    if args.operation == "cycle-create":
-        import ergora.training.cycles as training_cycles
-
-        return training_cycles.create(State(args.home), args.project, document, args.directory)
-    if args.operation == "rounds-create":
-        import ergora.training.rounds as training_rounds
-
-        return training_rounds.create(State(args.home), args.project, document, args.directory,
-                                      previous=args.previous, previous_sha256=args.previous_sha256)
+    document = json.loads(raw)
     if args.operation in ("experiment-preview", "prepare"):
         operation = training.preview_experiment if args.operation == "experiment-preview" else training.prepare_experiment
         confirmation = () if args.operation == "experiment-preview" else (args.revision, args.preview_sha256)
@@ -2458,46 +1775,9 @@ def _training_setup_document_operation(args):
     return operation(State(args.home), args.project, document, *confirmation)
 
 
-def _training_cycle_operation(args):
-    if args.operation == "rounds-read":
-        import ergora.training.rounds as training_rounds
-
-        return training_rounds.read(args.directory, sha256=args.sha256)
-    import ergora.training.cycles as training_cycles
-
-    if args.operation.startswith("cycle-controller-"):
-        action = args.operation.removeprefix("cycle-controller-")
-        selected = ({"expected_revision": args.revision} if action == "prepare" else
-                    {"reason": args.reason} if action == "stop" else {})
-        if action == "submit" and args.wait_ready:
-            selected["wait_ready"] = True
-        return training_cycles.controller(State(args.home), args.project, args.cycle_id,
-                                          args.authorization_sha256, action, **selected)
-    operations = {
-        "cycle-read": lambda: training_cycles.read(args.directory, sha256=args.sha256),
-        "cycle-authorize": lambda: training_cycles.authorize(
-            State(args.home), args.project, args.cycle_id, args.directory,
-            args.sha256, args.revision, confirm=args.confirm),
-        "cycle-authorize-controller": lambda: training_cycles.authorize_controller(
-            State(args.home), args.project, args.cycle_id, args.directory,
-            args.sha256, args.revision, confirm=args.confirm, execute_selected=args.execute_selected),
-        "cycle-status": lambda: training_cycles.status(
-            State(args.home), args.project, args.cycle_id, authorization_sha256=args.authorization_sha256),
-        "cycle-start": lambda: training_cycles.start(
-            State(args.home), args.project, args.cycle_id, args.experiment_id,
-            args.authorization_sha256, args.revision),
-    }
-    return operations[args.operation]()
-
-
-_TRAINING_SEARCH_OPS = frozenset(("search-preview", "search-prepare", "search-read"))
 _TRAINING_SETUP_OPS = frozenset((
     "baseline-preview", "init-baseline", "runner-preview", "register-runner",
-    "experiment-preview", "prepare", "rounds-create", "cycle-create",
-))
-_TRAINING_CYCLE_OPS = frozenset((
-    "cycle-read", "cycle-authorize", "cycle-authorize-controller",
-    "cycle-status", "cycle-start", "rounds-read",
+    "experiment-preview", "prepare",
 ))
 _TRAINING_EXIT_PREDICATES = {
     "check-start": lambda out: bool(out["ready_for_new_start"]),
@@ -2526,13 +1806,16 @@ def _training_evidence_operation(args):
 
 
 def _handle_training(args) -> int:
+    if args.operation == "worker":
+        from ergora.experiments.temporal.selection_worker import cycle_main
+
+        cycle_main(str(args.installation))
+        return 0
+    if args.operation == "prepare-installation":
+        return _emit(prepare_training(args.directory))
     recovery = _training_recovery(args)
-    if args.operation in _TRAINING_SEARCH_OPS:
-        output = _training_search_operation(args)
-    elif args.operation in _TRAINING_SETUP_OPS:
+    if args.operation in _TRAINING_SETUP_OPS:
         output = _training_setup_document_operation(args)
-    elif args.operation in _TRAINING_CYCLE_OPS or args.operation.startswith("cycle-controller-"):
-        output = _training_cycle_operation(args)
     else:
         operations = {
             "preparation": lambda: training.preparation(State(args.home), args.project, args.experiment_id),
@@ -2709,26 +1992,22 @@ _COMMAND_HANDLERS = {
     "autopilot": autopilot_cli.handle_autopilot,
     "cluster": cluster_cli.handle_cluster,
     "remote-github": cluster_cli.handle_remote_github,
-    "campaign": _handle_campaign,
     "gpu-pool": _handle_gpu_pool,
     "review": _handle_review,
     "handoff": _handle_handoff,
     "retrospective": _handle_retrospective,
     "state": _handle_state,
-    "reference": _handle_reference,
     "web": _handle_serve,
-    "templates": _handle_templates,
     "project": _handle_project,
     "issue": _handle_issue,
     "tools": _handle_tools,
-    "development": _handle_task,
+    "candidate-check": _handle_candidate_check,
     "services": _handle_services,
     "workflow": _handle_composition,
-    "compiler": _handle_compiler,
     "graph": _handle_graph_history,
     "agent": _handle_agent,
     "agent-definitions": lambda args: _emit(_handle_agent_definition(args)),
-    "training": _handle_training,
+    "experiment": _handle_training,
     "native-tool": _handle_native_tool,
     "memory": _handle_memory,
     "skill": _handle_skill,

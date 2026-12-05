@@ -14,14 +14,13 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from ergora.agents import backends as agent_backends
-from ergora.agents import native_sources
-from ergora.campaigns.records import PENDING_JOB_STATES, original_check_evidence
+from ergora.agents import check_operations, native_sources
 from ergora.definitions.bundles import parse_json
-from ergora.development import application, verification
+from ergora.execution import verification
 from ergora.runtime import processes
-from ergora.storage.assets import write_atomic_bytes
+from ergora.runtime.fixed_checks import PENDING_JOB_STATES, original_check_evidence
+from ergora.storage.assets import read_raw, write_atomic_bytes
 from ergora.storage.state import file_lock
-from ergora.training.materials import read_raw
 
 _VERSION = 'codex-cli 0.172.0'
 _MAX_WIRE = 32 * 1024 * 1024
@@ -221,7 +220,7 @@ def _save(publish, folder, record, guard):
 
 
 def _observe(state, document, locator, deadline, should_stop):
-    observation = application.candidate_check_status(state, document['project'], locator['operation_id'],
+    observation = check_operations.candidate_check_status(state, document['project'], locator['operation_id'],
         job_sha256=locator['job_sha256'], verify_pending=True, deadline=deadline, stop_requested=should_stop)
     source = {**locator, 'project_revision': document['project_revision'], 'pending': True}
     evidence, job = original_check_evidence({'project': document['project']}, {'source': source}, observation)

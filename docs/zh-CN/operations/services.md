@@ -8,47 +8,23 @@
 
 `credentials_present` 仅表示 CLI/环境中存在凭据，不证明账号、额度或模型可用；`tcp_reachable` 仅证明传输可达，不证明服务协议、授权、命名空间或 Worker 就绪。`not_checked`、`not_confirmed`、超时与预算耗尽均不得视作通过。doctor 不会执行自定义命令；Claude/mini/GEPA/Forge 的认证与真实任务仍需按修复指引显式验收，且 Forge 版本须匹配固定提交。`task_availability: available` 仅表示 SQLite/手动操作等本地前置条件可用，不等于正式六阶段验收。原始探测输出既不返回也不持久化，仅返回版本号或状态。
 
-## 服务停止后的读取与恢复
+## 服务停止后读取记录
 
-完成统一登记与完整执行环境安装后，应将服务运行态与持久回执存在性分开判断。完整正式执行使用 Linux/WSL2；Windows 控制平面与可选工具范围见[选择运行环境](../install/windows.md#选择运行环境)。
-
-|要读取或执行的内容|必需运行的服务|事实边界|
-|---|---|---|
-|原合同及创建/提交/批准/取消/对账/导出记录|无需执行服务|读取持久文件；历史回执不证明当前 Git 分支、外部进程或实时运行状态|
-|已闭合原运行状态/结果、原事件及作业回执/文本材料|Temporal；无需 Worker/Executor|固定原运行与证据摘要；事件/作业读取亦适用于运行中原运行，读取材料另需原可信产物目录可读|
-|闭合运行的证据索引、预算事实与交接包收集|Temporal、已登记完整 Linux/WSL2 运行时及原材料；无需 Worker/Executor|原运行必须已闭合且无后继；对照原合同/回执核验材料；连接失败绝不返回伪装完整的部分索引或交接包|
-|对已保存交接包执行 `handoff verify`|无需在线服务、控制库或 Temporal SDK|基础 Windows/Linux 安装可离线校验包字节与声明身份；来源认证、完整历史与候选复验须另行核验|
-|运行中原运行的阶段/状态查询|Temporal 及能响应 workflow query 的 Worker|`task status` 在 RUNNING 时发起 workflow query；仅 Temporal 在线可能查询失败|
-|继续正式阶段与真实 Agent 调用|Temporal、对应 Worker/Executor 及所选工具认证|投递回执与实际完成分别核查；启动服务不会自动重发未知操作|
-|显式服务启动/退出与日志|完整 Linux/WSL2 参考安装与 Supervisor|统一入口管理该执行目录所属服务栈；共享同一目录的项目共享服务|
-
-关闭浏览器或重启 HTTP 后，重新选择原项目/任务并读取原记录即可恢复；清除浏览器会话选择不会删除后端意图。运行输入可从持久提交记录回填，批准/取消仍须保留原决策/请求 ID。原运行服务不可达时页面显式显示查询失败，本地回执仍可独立读取；切勿把连接失败当作未提交或更换任务 ID 重跑。检查已闭合运行只需显式启动 Temporal；恢复执行前须另核所需 Worker、Executor、工具与原意图状态，步骤见[显式服务管理](#显式服务管理)。
-
-## 旧参考 CLI 与统一入口
-
-统一 `ergora run development` 从已登记参考环境读取 Temporal 配置，旧版 `agentflow task` 从当前 shell 读取连接。连接本机回环开发服务时，旧命令须显式设置：
-
-```bash
-export TEMPORAL_ADDRESS=127.0.0.1:7233
-export TEMPORAL_NAMESPACE=default
-export TEMPORAL_LOCAL_DEV=1
-```
-
-`LOCAL_DEV` 仅适用于回环开发服务；连接其他服务须按其自身认证配置。两个入口的任务归属相互独立，旧任务保留其原配置/STATE 与原 CLI，无法经统一命令隐式接管。Supervisor 管理亦按执行状态目录区分，停止当前共享栈会影响其所有项目。
+本地交接包校验和已保存实验执行记录可离线读取。读取在线 Temporal 历史需要原服务。缺失确认时先按原 ID 观测，再作后续决策。
 
 ## 显式服务管理
 
-在 Linux/WSL2 上，先安装初始化参考运行时并完成[项目登记](../projects/registration.md)。`ergora ops services` 使用已登记执行目录与参考环境中的 Supervisor，无需系统服务权限。一个执行状态目录对应一套共享服务栈，可能服务多个项目，停止会影响该栈全部在途任务。将下方 `--revision 1` 替换为 `project show` 返回的当前修订：
+在 Linux/WSL2 上选择已登记的服务，使用 `ergora project show PROJECT` 返回的当前修订。服务栈归属已登记的执行目录。
 
 ```bash
 ergora ops services status my-project
-ergora ops services start my-project temporal worker --revision 1 --timeout 30
-ergora ops services logs my-project worker --bytes 8192
-ergora ops services stop my-project worker temporal --revision 1 --confirm --timeout 30
+ergora ops services start my-project temporal candidate-check-worker --revision 1 --timeout 30
+ergora ops services logs my-project candidate-check-worker --bytes 8192
+ergora ops services stop my-project candidate-check-worker temporal --revision 1 --confirm --timeout 30
 ergora ops services shutdown my-project --revision 1 --confirm --timeout 30
 ```
 
-可选服务包括 `temporal`、`mlflow`、`worker`、`executor`、`a2a`、`training-worker`、`training-budget-worker` 与 `training-cycle-worker`，仅启动列出项，不会自动补齐依赖或启动研究任务。v7 来源任务可通过 `ergora ops services start my-project temporal worker executor --revision 1 --timeout 30` 显式启动原六阶段服务；旧版 v1–v6 的安装级 doctor 另需本地 A2A 监听，按需显式加入 `a2a`；MLflow 按观测需求单独启动。受管 Executor 复用本控制目录的选择式执行器。Supervisor `RUNNING` 仅代表进程状态，服务协议、Worker/队列、模型与任务各有独立验收。`stop` 与 `shutdown` 必须显式确认，其 1–60 秒控制等待预算自登记预检后起算；`outcome: unconfirmed` 表示操作可能仍在继续，须查状态对账，确认 `STOPPED` 前切勿重启；失败或未确认返回非零 CLI 退出码。
+可选服务为 `temporal`、`mlflow`、`candidate-check-worker`、`training-worker`、`training-budget-worker` 和 `training-cycle-worker`。每个显式启动的服务使用项目登记指定的目录。
 
 首次启动会在执行状态目录下创建 `ergora-services/`，记录控制目录归属、独立 socket 与配置，复制原 Supervisor 程序定义并关闭全部 autostart，原 ini 保持不变。若原 Supervisor socket 已存在则拒绝接管：先用原 `agentflow services stop` 停止并核查原栈后再切入新入口；陈旧 socket/PID 同样须先对账。登记投影漂移或控制目录归属冲突会显式失败；若新 Supervisor 守护进程的临时 Unix socket 路径余量不足以容纳 PID 后缀，请选用更短的持久执行状态目录。软件升级前先 shutdown 受管栈，升级后再以原参数显式重启。
 
@@ -101,7 +77,7 @@ ergora run agent stop my-project SESSION_ID --run EXACT_RUN_ID --intent STOP_INT
 
 如需在 Linux/WSL2 上向新建纯文本审查会话交付一次固定检查结果，选择带只读沙箱的 `codex` 审查者绑定与 Codex CLI `0.172.0`，在 `--codex-config` 中固定授权 provider（`wire_api = "responses"` 且 `requires_openai_auth = false`）。App Server 在全新私有原生主目录启动，通过所选 provider 的环境变量引用接收凭据；内置验证使用受控本地回环 provider。
 
-在同一控制目录下，从 `ergora run development candidate-check-status PROJECT OPERATION_ID` 保存恰好包含 `operation_id`、`request_file_sha256`、`job_sha256` 与 `candidate_sha` 的 JSON 定位器。会话创建前，Ergora 核验原作业仍处于 `queued` 或 `attempted` 且无 STOP 围栏；其通过结果与已确认清理可向原活跃线程与轮次送达一次通知，受会话原截止时间与 STOP 围栏约束，原作业保留其自身执行器与 STOP。见[对已导出候选运行已登记的固定检查](../development/run-and-recover.md#对已导出候选运行已登记的固定检查)。
+在同一控制目录下，从 `ergora run candidate-check status PROJECT OPERATION_ID` 保存恰好包含 `operation_id`、`request_file_sha256`、`job_sha256` 与 `candidate_sha` 的 JSON 定位器。会话创建前，Ergora 核验原作业仍处于 `queued` 或 `attempted` 且无 STOP 围栏；其通过结果与已确认清理可向原活跃线程与轮次送达一次通知，受会话原截止时间与 STOP 围栏约束，原作业保留其自身执行器与 STOP。见[登记候选检查](../development/run-and-recover.md)。
 
 ```bash
 ergora run agent run PROJECT reviewer --prompt FILE --session-intent INTENT \
@@ -127,7 +103,7 @@ ergora project correction-suggestions my-project --enabled false --revision CURR
 
 `POST .../apply` 仅接受 `revision`、`candidate_digest`、`base_sha256`、`scope_sha256` 与 JSON 布尔值 `confirm`，由宿主机解析并校验原预览；`POST .../withdraw` 仅接受非空 `reason`。决定回复丢失后保留提案 ID 并读取轻量原状态，控制台在当前标签页保留待决状态并禁用重发。GET、刷新与状态读取永不准备提案、调用模型、应用变更或修复未知结果。
 
-页面与 CLI 共享持久业务状态；遇修订冲突先刷新再保存。Agent 调用 `succeeded` 不代表正式任务验收或审查批准。默认参考执行器保留原配置；需要角色选择作用于正式任务时须显式启用桥接，详见[选择与调用 Agent 后端](../agents/backends.md)。
+页面与 CLI 共用持久项目状态。修订冲突后先刷新，批准前核对原 Agent 运行与证据。
 
 ## 登录本地控制台
 

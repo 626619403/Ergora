@@ -6,8 +6,10 @@ import ipaddress
 import json
 import re
 import tempfile
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from functools import partial
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, Unpack
@@ -382,40 +384,50 @@ def _preset_catalog() -> dict:
     return catalog["presets"]
 
 
-def _preset_bundles(kind: str, selectors: object, cache: dict[Path, dict]) -> list[dict]:
-    """Resolve ordered catalog selectors to verified, distinct bundle versions."""
-    label = f"Bundled preset {kind} selector"
-    if not isinstance(selectors, list):
-        raise ValueError(f"{label}s must be a list")
-    inspect = agent_definitions.inspect_bundle if kind == "agent" else inspect_bundle
-    manifest = f"{kind}.json"
-    documents, seen = [], set()
-    for selector in selectors:
-        if not isinstance(selector, str) or selector in seen:
-            raise ValueError(f"Invalid or duplicate {label}: {selector!r}")
-        seen.add(selector)
-        identity, explicit, version = selector.partition("@")
-        _cov_id(identity, label)
-        if explicit:
-            _cov_version(version, label)
-        slot = f"{identity}/{version}" if explicit else identity
-        relative = definition_bundles.relative_path(f"{kind}s/{slot}", label)
-        source = _PRESETS / relative
-        if source not in cache:
-            if source.resolve() != _PRESETS.resolve() / relative:
-                raise ValueError(f"{label} cannot follow links: {selector!r}")
-            parent = source.parent if explicit else source
-            if (parent / manifest).exists() and any(
-                _COVERAGE_VERSION_RE.fullmatch(path.parent.name) for path in parent.glob(f"*/{manifest}")
-            ):
-                raise ValueError(f"{label} mixes flat and versioned bundles: {selector!r}")
-            document = inspect(source)
-            definition = document["definition"]
-            if definition["id"] != identity or (explicit and definition["version"] != version):
-                raise ValueError(f"{label} differs from the bundle manifest: {selector!r}")
-            cache[source] = document
-        documents.append(cache[source])
-    return documents
+class _PresetBundles:
+    """Cache verified bundles and keep materialized Skills alive for the operation."""
+
+    def __init__(self, operation: ExitStack):
+        self._operation = operation
+        self._cache: dict[Path, dict] = {}
+        self._shared: dict[str, Path] | None = None
+        self._stage: Path | None = None
+
+    def _destination(self, relative: Path) -> Path:
+        if self._stage is None:
+            temporary = self._operation.enter_context(tempfile.TemporaryDirectory(prefix="ergora-presets-"))
+            self._stage = Path(temporary).resolve()
+        return self._stage / relative
+
+    def _shared_source(self, name: str) -> Path | None:
+        if self._shared is None:
+            self._shared = definition_bundles.shared_skill_sources(_PRESETS / "skills")
+        return self._shared.get(name)
+
+    def resolve(self, kind: str, selectors: object) -> list[dict]:
+        label = f"Bundled preset {kind} selector"
+        if not isinstance(selectors, list):
+            raise ValueError(f"{label}s must be a list")
+        inspect = agent_definitions.inspect_bundle if kind == "agent" else inspect_bundle
+        manifest = f"{kind}.json"
+        documents, seen = [], set()
+        for selector in selectors:
+            if not isinstance(selector, str) or selector in seen:
+                raise ValueError(f"Invalid or duplicate {label}: {selector!r}")
+            seen.add(selector)
+            identity = _cov_id(selector, label)
+            relative = definition_bundles.relative_path(f"{kind}s/{identity}", label)
+            source = _PRESETS / relative
+            if source not in self._cache:
+                materialized = definition_bundles.materialize_shared_skills(
+                    source, manifest, self._shared_source, partial(self._destination, relative),
+                )
+                document = inspect(materialized)
+                if document["definition"]["id"] != identity:
+                    raise ValueError(f"{label} differs from the bundle manifest: {selector!r}")
+                self._cache[source] = document
+            documents.append(self._cache[source])
+        return documents
 
 
 def presets() -> list[dict]:
@@ -423,24 +435,22 @@ def presets() -> list[dict]:
     catalog = _preset_catalog()
     known = set(catalog)
     items: list[dict] = []
-    cache: dict[Path, dict] = {}
-    for identity, entry in catalog.items():
-        _preset_bundles("agent", entry["agents"], cache)
-        _preset_bundles("workflow", entry["workflows"], cache)
-        root, = _preset_bundles("workflow", [entry["root"]], cache)
-        item: dict[str, Any] = {
-            "id": identity,
-            "description": entry["description"],
-            "runtime": entry["runtime"],
-            "root": _reference(root, "workflow"),
-        }
-        if "starter_root" in entry:
-            starter, = _preset_bundles("workflow", [entry["starter_root"]], cache)
-            item["starter"] = _reference(starter, "workflow")
-        if "coverage" in entry:
-            item["coverage"] = _validate_preset_coverage(identity, entry["coverage"], known_presets=known)
-        items.append(item)
-    _catalog_coverage_history({item["id"]: item for item in items}, catalog)
+    with ExitStack() as operation:
+        bundles = _PresetBundles(operation)
+        for identity, entry in catalog.items():
+            bundles.resolve("agent", entry["agents"])
+            bundles.resolve("workflow", entry["workflows"])
+            root, = bundles.resolve("workflow", [entry["root"]])
+            item: dict[str, Any] = {
+                "id": identity,
+                "description": entry["description"],
+                "runtime": entry["runtime"],
+                "root": _reference(root, "workflow"),
+            }
+            if "coverage" in entry:
+                item["coverage"] = _validate_preset_coverage(identity, entry["coverage"], known_presets=known)
+            items.append(item)
+        _catalog_coverage_history({item["id"]: item for item in items}, catalog)
     return items
 
 
@@ -478,12 +488,22 @@ def _coverage_root_identity(root: object) -> tuple[str, str, str]:
 def _historical_coverage_bindings(
     name: str, current_roots: set[tuple[str, str, str]], historical: object, known_presets: set[str],
 ) -> dict[tuple[str, str, str], dict]:
-    if not isinstance(historical, list) or not historical:
+    history = _cov_exact_mapping(historical, frozenset({"bindings", "bodies"}), "Historical preset coverage")
+    entries, bodies = history["bindings"], history["bodies"]
+    if not isinstance(entries, list) or not entries:
         raise ValueError("Historical preset coverage must be a nonempty list of bindings")
+    if not isinstance(bodies, dict) or not bodies:
+        raise ValueError("Historical preset coverage bodies must be a nonempty digest mapping")
+    verified = {}
+    for digest, body in bodies.items():
+        coverage = _validate_preset_coverage(name, body, known_presets=known_presets)
+        if canonical_sha256(coverage) != digest:
+            raise ValueError(f"Preset {name!r} coverage differs from the historical binding")
+        verified[digest] = coverage
     bindings = {}
-    for entry in historical:
-        binding = _cov_exact_mapping(entry, frozenset({"root", "coverage", "coverage_sha256"}),
-                                     "Historical preset coverage")
+    used = set()
+    for entry in entries:
+        binding = _cov_exact_mapping(entry, frozenset({"root", "coverage_sha256"}), "Historical preset coverage")
         root = _cov_exact_mapping(binding["root"], frozenset({"kind", "id", "version", "digest"}),
                                   "Historical preset workflow root")
         if root["kind"] != "workflow":
@@ -493,10 +513,13 @@ def _historical_coverage_bindings(
             raise ValueError(f"Preset {name!r} declares a current workflow root as historical")
         if identity in bindings:
             raise ValueError(f"Preset {name!r} has multiple coverage bindings for the historical root")
-        coverage = _validate_preset_coverage(name, binding["coverage"], known_presets=known_presets)
-        if canonical_sha256(coverage) != binding["coverage_sha256"]:
-            raise ValueError(f"Preset {name!r} coverage differs from the historical binding")
-        bindings[identity] = {"coverage": coverage}
+        digest = binding["coverage_sha256"]
+        if not isinstance(digest, str) or digest not in verified:
+            raise ValueError(f"Preset {name!r} historical binding refers to a missing coverage body")
+        used.add(digest)
+        bindings[identity] = {"coverage": verified[digest]}
+    if used != verified.keys():
+        raise ValueError(f"Preset {name!r} declares an unbound historical coverage body")
     return bindings
 
 
@@ -506,11 +529,12 @@ def _catalog_coverage_history(catalog: dict[str, dict], shipped: dict) -> dict[s
     if not historical:
         return {}
     current_roots = {_coverage_root_identity(item.get("root")) for item in catalog.values()}
-    cache: dict[Path, dict] = {}
-    current_roots.update(
-        _coverage_root_identity(_reference(_preset_bundles("workflow", [entry["root"]], cache)[0], "workflow"))
-        for name, entry in shipped.items() if name not in catalog
-    )
+    if missing := [name for name in shipped if name not in catalog]:
+        with ExitStack() as operation:
+            bundles = _PresetBundles(operation)
+            for name in missing:
+                root, = bundles.resolve("workflow", [shipped[name]["root"]])
+                current_roots.add(_coverage_root_identity(_reference(root, "workflow")))
     known_presets = set(shipped)
     bound_roots: set[tuple[str, str, str]] = set()
     by_preset = {}
@@ -580,16 +604,18 @@ def install_preset(state: State, identity: str) -> dict:
     if identity not in catalog:
         raise ValueError(f"Unknown bundled composition: {identity}")
     entry = catalog[identity]
-    cache: dict[Path, dict] = {}
-    agents = _preset_bundles("agent", entry["agents"], cache)
-    workflows = _preset_bundles("workflow", entry["workflows"], cache)
-    root, = _preset_bundles("workflow", [entry["root"]], cache)
-    if root not in workflows:
-        raise ValueError("Bundled preset workflow root must be a declared workflow")
-    agent_library, workflow_library = agent_definitions.library(state.root), library(state.root)
-    imported_agents = [agent_library.import_bundle(Path(doc["path"]), expected_digest=doc["digest"]) for doc in agents]
-    imported_workflows = [workflow_library.import_bundle(Path(doc["path"]), expected_digest=doc["digest"])
-                          for doc in workflows]
+    with ExitStack() as operation:
+        bundles = _PresetBundles(operation)
+        agents = bundles.resolve("agent", entry["agents"])
+        workflows = bundles.resolve("workflow", entry["workflows"])
+        root, = bundles.resolve("workflow", [entry["root"]])
+        if root not in workflows:
+            raise ValueError("Bundled preset workflow root must be a declared workflow")
+        agent_library, workflow_library = agent_definitions.library(state.root), library(state.root)
+        imported_agents = [agent_library.import_bundle(Path(doc["path"]), expected_digest=doc["digest"])
+                           for doc in agents]
+        imported_workflows = [workflow_library.import_bundle(Path(doc["path"]), expected_digest=doc["digest"])
+                              for doc in workflows]
     return {"id": identity, "runtime": entry["runtime"], "execution_authorized": False,
             "root": _reference(root, "workflow"),
             "agents": [_reference(item, "agent") for item in imported_agents],
@@ -1293,18 +1319,19 @@ class PromptCapacityError(ValueError):
 
 
 RENDER_POLICY_V2 = 2
+RENDER_POLICY_V3 = 3
 LEAF_SCOPE_NOTE = (
     "Leaf scope: Perform only this selected leaf's assigned role and return only its result. "
     "Sibling roles and joins describe the workflow. Use supplied upstream results as evidence.\n"
 )
 
 
-def uses_scoped_rendering(policy: object) -> bool:
+def uses_scoped_rendering(policy: object, *, latest: int = RENDER_POLICY_V2) -> bool:
     if policy is None:
         return False
-    if type(policy) is not int or policy not in (1, RENDER_POLICY_V2):
+    if type(policy) is not int or not 1 <= policy <= latest:
         raise ValueError("Unsupported leaf render policy")
-    return policy == RENDER_POLICY_V2
+    return policy >= RENDER_POLICY_V2
 
 
 def operator_evidence_uri(ordinal: int, digest: str) -> str:
@@ -1383,9 +1410,13 @@ def minimum_readonly_evidence_index(
     return manifest, index_bytes
 
 
-class _RenderOptions(TypedDict, total=False):
+class _MaterialOptions(TypedDict, total=False):
     leaf_scope_note: bool
     operator_evidence: tuple[OperatorEvidence, ...]
+
+
+class _RenderOptions(_MaterialOptions, total=False):
+    shared_task_bytes: int | None
 
 
 class _InputOptions(_RenderOptions, total=False):
@@ -1425,9 +1456,28 @@ def _task_label(selected: dict, document: dict, references: tuple[OriginalEviden
     return label
 
 
+def _prefix_ordered_prompt(selected: dict, label: str, task: bytes, shared_size: int, *, port=False) -> bytes:
+    if type(shared_size) is not int or not (0 < shared_size < len(task) or (port and shared_size == len(task))):
+        raise ValueError("Shared task boundary must lie inside the prepared task")
+    shared = task[:shared_size].decode("utf-8-sig")
+    tail = task[shared_size:].decode("utf-8")
+    root, local = [], []
+    for item in selected["resources"]:
+        inherited = [source for source in item["sources"] if source["instance"] == "root"]
+        if not inherited:
+            local.append(_render_resource(item))
+            continue
+        ids = list(dict.fromkeys(source["resource_id"] for source in inherited))
+        root.append(_render_resource({**item, "ids": ids, "sources": inherited}))
+        if len(inherited) != len(item["sources"]):
+            additional = [source for source in item["sources"] if source["instance"] != "root"]
+            local.append(f"Additional sources for {','.join(ids)}: " + json.dumps(additional, sort_keys=True, ensure_ascii=False))
+    return "\n\n".join([*root, label + "\n" + shared, *local, tail]).encode("utf-8")
+
+
 def compile_input(composition: dict, instance: str, task: bytes, max_prompt_bytes: int, *,
                   input_origin: str = "operator-supplied", original_evidence: tuple[OriginalEvidenceRef, ...] = (),
-                  **rendering: Unpack[_RenderOptions]) -> tuple[dict, bytes]:
+                  shared_task_bytes: int | None = None, **rendering: Unpack[_MaterialOptions]) -> tuple[dict, bytes]:
     """Compile complete leaf prompt bytes without writing or authorizing a call."""
     contracts.validate(max_prompt_bytes, contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"], "Input byte limit")
     contracts.validate(input_origin, contracts.COMPOSITION_INPUT["properties"]["input_origin"], "Input origin")
@@ -1446,7 +1496,13 @@ def compile_input(composition: dict, instance: str, task: bytes, max_prompt_byte
                 "input_origin": input_origin, "task_sha256": hashlib.sha256(task).hexdigest(),
                 "preview_sha256": composition["preview_sha256"], "max_prompt_bytes": max_prompt_bytes}
     label = _render_request(composition, document, **rendering) + _task_label(selected, document, original_evidence)
-    prompt = (selected["prompt"] + "\n\n" + label + "\n" + text).encode("utf-8")
+    if shared_task_bytes is None:
+        prompt = (selected["prompt"] + "\n\n" + label + "\n" + text).encode("utf-8")
+    else:
+        if input_origin == "workflow-port" and shared_task_bytes != len(task):
+            raise ValueError("A workflow-port prefix must bind its complete projected value")
+        document["shared_task_bytes"] = shared_task_bytes
+        prompt = _prefix_ordered_prompt(selected, label, task, shared_task_bytes, port=input_origin == "workflow-port")
     if len(prompt) > max_prompt_bytes:
         raise PromptCapacityError(f"Complete composition prompt exceeds the input byte limit: {len(prompt)} > {max_prompt_bytes}")
     document.update(prompt_sha256=hashlib.sha256(prompt).hexdigest(), prompt_bytes=len(prompt))
@@ -1569,6 +1625,7 @@ def _recompile_input(source: Path, request: dict, composition: dict, files: dict
     evidence = _sealed_evidence(source, request.get("operator_evidence", []), files, required)
     return compile_input(composition, request["instance"], (source / "task.txt").read_bytes(),
                          request["max_prompt_bytes"], input_origin=request["input_origin"], original_evidence=references,
+                         shared_task_bytes=request.get("shared_task_bytes"),
                          leaf_scope_note=request.get("leaf_scope_note", False), operator_evidence=evidence)
 
 

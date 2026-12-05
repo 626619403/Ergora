@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { node, button, pre, panel, row, status, modal, table } from "./ui.js";
-import { app, stages } from "./state.js";
+import { app } from "./state.js";
 import { agentDialog, outputPanels } from "./agents.js";
 
 export function overview(data, base, { refresh, render }) {
@@ -72,37 +72,6 @@ export function overview(data, base, { refresh, render }) {
     node(
       "div",
       { className: "grid-two" },
-      panel(
-        "六阶段协作合同",
-        "沿用固定阶段，工作单元可以按依赖关系并行。",
-        node(
-          "div",
-          { className: "stages" },
-          stages.map((stage, index) =>
-            node(
-              "div",
-              { className: "stage" },
-              node("div", { className: "stage-number" }, `0${index + 1}`),
-              node("strong", {}, stage),
-            ),
-          ),
-        ),
-        node(
-          "div",
-          { className: "stage-note" },
-          "○ 这是协议阶段说明。正式执行和验收状态由参考运行时产生。",
-        ),
-        row(
-          button("查看正式任务", () => {
-            app.tab = "tasks";
-            render();
-          }),
-          button("设计工作单元", () => {
-            app.tab = "workflow";
-            render();
-          }),
-        ),
-      ),
       panel(
         "项目约定",
         null,

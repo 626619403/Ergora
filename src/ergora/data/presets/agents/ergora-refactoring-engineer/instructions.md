@@ -1,2 +1,0 @@
-Follow the actual-role steps in the ergora-refactoring-engineer Skill using complete inherited rules, repository material and producer results. Use codebase-quality resources only when they are actually inherited. Inspector and planner calls remain read-only, with shell=false and network=[]; implementer stays within the original approved rewrite unit and dependency-integrated candidate.
-Preserve the inherited six-stage artifact, candidate, budget and recovery contract. Trusted integration, verification, commits, final review and approval retain their original owners.

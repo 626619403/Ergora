@@ -13,12 +13,11 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent_platform import training as native
-from perf_temporal.client import load_experiment
-
-import ergora.training.execution_protocol as protocol
-import ergora.training.runtime.evidence as execution_evidence
-import ergora.training.runtime.submission as submissions
+import ergora.experiments.evidence as execution_evidence
+import ergora.experiments.execution_records as protocol
+import ergora.experiments.submission as submissions
+from ergora.experiments import runner as native
+from ergora.experiments.temporal.client import load_experiment
 
 payload = json.load(sys.stdin)
 marker = Path(payload['marker'])
@@ -40,7 +39,7 @@ if payload['operation'] == 'native-cli-start':
         hold()
         return SimpleNamespace(returncode=0)
     native.subprocess.run = send
-    native.cli(['start', 'alpha'])
+    native.start('alpha')
 elif payload['operation'] == 'native-approve':
     manifest_path = native.TRAINING / 'manifests/alpha.json'
     manifest = native.read(manifest_path)
@@ -69,14 +68,14 @@ elif payload['operation'] == 'native-approve':
             return SimpleNamespace(phase='AWAITING_RELEASE', binding=experiment.binding, evidence_sha='d' * 64)
     async def connect():
         return SimpleNamespace(get_workflow_handle=lambda wid: Handle())
-    from perf_temporal import connection
+    from ergora.experiments.temporal import connection
     connection.connect = connect
     def release(argv, **options):
         with marker.with_suffix('.calls').open('a') as stream:
             stream.write(argv[3] + '\n')
         return SimpleNamespace(returncode=0)
     native.subprocess.run = release
-    native.cli(['approve', 'alpha', '--evidence-sha', 'd' * 64])
+    native.approve('alpha', 'd' * 64)
 elif payload['operation'] == 'native-executor':
     async def prepared_job():
         adapter = native.create_adapter()
@@ -89,7 +88,7 @@ elif payload['operation'] == 'native-executor':
     decision = protocol.skip_decision_path({'state_directory': str(native.STATE)}, 'alpha')
     decision.parent.mkdir(parents=True, exist_ok=True)
     decision.write_bytes(b'')
-    from agent_platform.training_executor import process
+    from ergora.experiments.job_executor import process
     process(native.job_folder('alpha'))
 elif payload['operation'] == 'native-prepare':
     path = native.TRAINING / 'manifests/alpha.json'
@@ -137,12 +136,14 @@ else:
             pass
     protocol.CycleAdmission = Admission
     protocol.cycle_start_source = lambda value: value
-    protocol.resolve_cycle_snapshot = lambda value: (deepcopy(plan), deepcopy(authorization))
+    from ergora.experiments import execution_context
+    execution_context.resolve_cycle_snapshot = protocol.resolve_cycle_snapshot = lambda value: (deepcopy(plan), deepcopy(authorization))
     protocol.cycle_operation_remaining = lambda value: 60
     execution_evidence.authenticate_cycle_binding = lambda *args: []
     submissions.training_cycles._controller_ready = lambda *args: None
-    submissions.training_cycles._load = lambda *args: (deepcopy(plan), deepcopy(authorization), {})
-    execution_evidence.validate_skip_decision = lambda value, **options: value
+    submissions.training_cycles.read_authorization = lambda *args: (deepcopy(plan), deepcopy(authorization), {})
+    from ergora.experiments import trials
+    trials.validate_skip_decision = execution_evidence.validate_skip_decision = lambda value, **options: value
     def decision(plan, authorization, ordinal, historical, *, absence_sha256, current_context):
         assert current_context is None, 'This lock fixture has no typed CPU execution contract'
         if payload.get('hold_skip'):

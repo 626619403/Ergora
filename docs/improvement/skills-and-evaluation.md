@@ -106,4 +106,4 @@ ergora project skill export my-project ADOPTED_DIGEST ./export/my-skill
 
 `--skill` reads the complete currently adopted version of that name; `--recall` uses the current project memory backend. Run records save the actual skill digest, memory revisions, and prompt digest; archived inputs allow checking their actual consumption. After rollback, the next invocation reads the restored active version. Export chooses a new directory with the same name without overwriting existing project files; maintainers can install it into project `.agents/skills/` following host conventions. These operations change neither the reference six-stage executor nor global host configuration.
 
-Continue: [Carry a retrospective into the next task](workflow.md) · [Prepare a task's frozen composition](../development/preparation.md).
+Continue: [Carry a retrospective into the next task](workflow.md) · [workflow composition](../definitions/workflows/compose.md).

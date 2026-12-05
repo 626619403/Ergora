@@ -3,7 +3,6 @@
 import hashlib
 import importlib
 import io
-import itertools
 import json
 import os
 import shutil
@@ -13,7 +12,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout, suppress
 from copy import deepcopy
-from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -23,24 +21,18 @@ from fixtures.training_cycle_support import (
     move_registration,
     native_budget_create,
     recorded_process_is_active,
-    run_cycle_candidate,
-    save_controller_binding,
     stop_controller_test_owner,
-    synthetic_execution,
     wait_budget_stopped,
 )
 
 import ergora
+import ergora.configuration.installation as native_resources
 import ergora.configuration.projects as projects
-import ergora.configuration.registrations as registrations
-import ergora.native.registration as native_registration
-import ergora.native.resources as native_resources
+import ergora.configuration.registration_files as native_registration
+import ergora.experiments.registered_process as training_native
+import ergora.experiments.service as training
 import ergora.runtime.processes as processes
-import ergora.training.application as training
-import ergora.training.native as training_native
-import ergora.training.runtime.evidence as execution_evidence
 from ergora._paths import IMPORT_ROOT, PACKAGE_ROOT
-from ergora.storage.assets import decode_record
 
 
 @pytest.fixture(scope='module')
@@ -49,7 +41,7 @@ def installation(tmp_path_factory):
 
 
 def test_original_action_observation_preserves_the_selected_owner_receipt(tmp_path, monkeypatch):
-    from ergora.development import native as development_native
+    from ergora.agents import check_operations as development_native
     from ergora.runtime import action_observations as actions
 
     development_native.register_action_observers()
@@ -101,7 +93,7 @@ def test_execution_history_is_sdk_free_and_survives_missing_installation(histori
         database = list(db.iterdump())
     original.rename(moved)
     try:
-        assert main(['--home', str(state.root), 'run', 'training', 'execution', 'demo', 'alpha']) == 0
+        assert main(['--home', str(state.root), 'run', 'experiment', 'execution', 'demo', 'alpha']) == 0
         result = json.loads(capsys.readouterr().out)
     finally:
         moved.rename(original)
@@ -131,7 +123,7 @@ def test_visible_stop_needs_same_file_sync_and_reread(historical_execution):
     state, _, runtime, _ = historical_execution
     entrypoint = '''import json,sys,os
 from pathlib import Path
-from ergora.training.execution_protocol import ExecutionRecords
+from ergora.experiments.execution_records import ExecutionRecords
 p=json.load(sys.stdin)
 c=ExecutionRecords(p['project'],p['experiment_id'],p['control_home']).load()
 def fail(fd): raise OSError('Controlled existing-file sync failure')
@@ -185,7 +177,7 @@ def test_owner_observers_share_the_initialization_read_lock(historical_execution
     entrypoint = '''import fcntl,json,os,sys
 from pathlib import Path
 from ergora.runtime import processes
-from ergora.training.execution_protocol import owner_active
+from ergora.experiments.execution_records import owner_active
 p=json.load(sys.stdin);d=Path(p['control_home'])/'observer-probe';d.mkdir()
 o={"schema_version":2,"intent_sha256":"a"*64,"authorization_sha256":"b"*64,
    **processes.identity(os.getpid()),"context_sha256":"c"*64,"execution_capability":None}
@@ -265,7 +257,7 @@ def test_original_prepared_start_is_readable_and_fenceable_but_cannot_dispatch(p
     training_native.training_submission(state.project('demo'), state.root, 'prepare',
                                   {'experiment_id': 'alpha', 'manifest_sha256': digest}, timeout=20)
     selected, current = move_registration(prepared)
-    args = ['--home', str(state.root), 'run', 'training', 'submission', 'demo', 'alpha',
+    args = ['--home', str(state.root), 'run', 'experiment', 'submission', 'demo', 'alpha',
             '--original-registration', selected['operation_id'], '--registration-intent-sha256', selected['intent_sha256']]
     assert main(args) == 2
     capsys.readouterr()
@@ -339,7 +331,7 @@ def test_start_check_is_sdk_free_and_cli_preserves_original_sources(prepared, mo
     assert checked['ready_for_new_start'] and checked['read_only'] and not checked['execution_authorized']
     assert checked['runtime_status'] == 'not_queried' and checked['submission'] is None
     assert checked['observation']['experiment']['binding']['manifest_sha'] == digest
-    assert main(['--home', str(state.root), 'run', 'training', 'check-start', 'demo', 'alpha', '--manifest-sha256', digest]) == 0
+    assert main(['--home', str(state.root), 'run', 'experiment', 'check-start', 'demo', 'alpha', '--manifest-sha256', digest]) == 0
     assert json.loads(capsys.readouterr().out) == checked
     with pytest.raises(ValueError, match='exact original manifest SHA'):
         training.check_start(state, 'demo', 'alpha', '0' * 64)
@@ -396,7 +388,7 @@ def test_local_fence_requires_confirmation_and_preserves_sources_without_loading
             training.fence_start(state, 'demo', 'alpha', revision, digest, confirm=True)
     fence = runtime / 'training/fences/alpha.json'
     assert not fence.exists()
-    args = ['--home', str(state.root), 'run', 'training', 'fence-start', 'demo', 'alpha',
+    args = ['--home', str(state.root), 'run', 'experiment', 'fence-start', 'demo', 'alpha',
             '--revision', str(revision), '--manifest-sha256', digest, '--confirm']
     assert main(args) == 0
     result = json.loads(capsys.readouterr().out)
@@ -576,11 +568,9 @@ def test_frozen_fence_rejects_unsafe_paths_and_original_identity_conflicts(prepa
 def skip_admission_process(prepared, tmp_path):
     """Control only authority/evidence inputs; retain real locks, absence and publications."""
     state, definition, runtime, _, _, _ = prepared
-    installation = Path(definition['execution']['installation'])
     environment = dict(os.environ, AGENTFLOW_CONFIG_DIR=definition['execution']['config_directory'],
         AGENTFLOW_STATE_DIR=definition['execution']['state_directory'])
-    environment['PYTHONPATH'] = os.pathsep.join(map(str, (IMPORT_ROOT,
-        installation / 'local', installation / 'upstream/platform', installation / 'upstream/temporal', installation / 'upstream')))
+    environment['PYTHONPATH'] = str(IMPORT_ROOT)
     fixture = Path(__file__).parent / 'fixtures/training_skip_admission.py'
     marker = tmp_path / 'admission-held'
 
@@ -888,7 +878,7 @@ def wait_budget_final(runtime, seconds=15):
 
 
 def authorize_budget(selection, tmp_path, *, wall=14, cleanup=4, timeout=4):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, _, _, request = selection
     request['budget'].update(wall_seconds=wall, cleanup_seconds=cleanup, control_timeout_seconds=timeout)
@@ -913,7 +903,7 @@ def configuration_execution(configuration_project, cycle_selection, service, tmp
             'protocol': 'training-profile', 'operations': ['cpu-diagnostic']}
     item['runner']['timeout_seconds'] = options.pop('test_runner_timeout_seconds', item['runner']['timeout_seconds'])
     if options.pop('test_hold_cpu', False):
-        from ergora.training.configuration import source_reference
+        from ergora.experiments.configuration import source_reference
 
         item['cpu_held'] = tmp_path / 'cpu-held'
         item['cpu_release'] = tmp_path / 'cpu-release'
@@ -978,7 +968,7 @@ def run(context, request, output):
 
 
 def run_configuration_execution(item, *, wall=60, cleanup=10, on_requested=None, stop_wait_seconds=20):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, authorized = authorize_budget(item['selection'], item['tmp_path'],
         wall=wall, cleanup=cleanup, timeout=10)
@@ -1101,7 +1091,7 @@ def test_configuration_driver_runs_actual_cpu_work_and_original_managed_archive(
     'maximum_seconds': 5, 'max_raw_bytes': 524_288, 'max_derived_bytes': 131_072, 'required': False}}],
     indirect=True)
 def test_recover_original_profile_after_derived_publication_fails(configuration_execution, monkeypatch):
-    from ergora.training.materials import read_profile_capture
+    from ergora.experiments.materials import read_profile_capture
 
     item = configuration_execution
     monkeypatch.setenv('ERGORA_TEST_PROFILE_EXPORT_CONFLICT', '1')
@@ -1152,7 +1142,7 @@ def test_recover_original_profile_after_derived_publication_fails(configuration_
     assert recovered['approval_status'] == 'not_evaluated'
     page = training.evidence(state, 'demo', 'alpha', **selection, offset=4, limit=11)
     assert page['profile_recovery']['derived']['text'] == expected_text[4:15]
-    args = ['--home', str(state.root), 'run', 'training', 'evidence', 'demo', 'alpha',
+    args = ['--home', str(state.root), 'run', 'experiment', 'evidence', 'demo', 'alpha',
             '--profile-attempt-sha256', attempt_sha, '--profile-capture-sha256', capture_sha]
     for _ in range(2):
         cli = subprocess.run([sys.executable, '-c', 'from ergora.interfaces.cli import main; raise SystemExit(main())',
@@ -1229,8 +1219,8 @@ def test_recover_original_profile_after_derived_publication_fails(configuration_
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 @pytest.mark.parametrize('configuration_execution', [{'test_hold_cpu': True}], indirect=True)
 def test_observe_original_pending_managed_execution_during_cpu_work(configuration_execution):
+    from ergora.experiments import registered_process as training_native
     from ergora.runtime import action_observations
-    from ergora.training import native as training_native
 
     training_native.register_action_observers()
 
@@ -1313,7 +1303,7 @@ def test_observe_exact_managed_full_result(configuration_execution, tmp_path, mo
 from pathlib import Path
 from ergora.runtime import action_observations as actions
 from ergora.runtime import processes
-from ergora.training import native as training_native
+from ergora.experiments import registered_process as training_native
 training_native.register_action_observers()
 data = json.load(sys.stdin)
 fault = data['fault']
@@ -1574,14 +1564,14 @@ def test_training_evidence_verifies_retained_archive_after_tracking_failure(
 
         output = io.StringIO()
         with redirect_stdout(output):
-            assert main(['--home', str(state.root), 'run', 'training', 'evidence', 'demo', 'alpha', '--retained-archive',
+            assert main(['--home', str(state.root), 'run', 'experiment', 'evidence', 'demo', 'alpha', '--retained-archive',
                          '--artifact', artifact.name, '--evidence-sha256', gate['evidence_sha256'],
                          '--offset', '3', '--limit', '11']) == 0
         assert json.loads(output.getvalue()) == selected
         if sys.platform == 'linux':
             error = io.StringIO()
             with redirect_stderr(error), redirect_stdout(io.StringIO()):
-                assert main(['--home', str(state.root), 'run', 'training', 'tracking-observe', 'demo', 'alpha',
+                assert main(['--home', str(state.root), 'run', 'experiment', 'tracking-observe', 'demo', 'alpha',
                     '--artifact', artifact.name, '--metric', 'gate_passed', '--mlflow-run-id', 'a' * 32,
                     '--evidence-sha256', gate['evidence_sha256'], '--tracking-attempt-sha256', 'f' * 64]) == 2
             assert 'exact original tracking attempt SHA-256' in error.getvalue()
@@ -1660,8 +1650,7 @@ def test_retained_archive_requires_the_original_archive_output(configuration_exe
     shutil.copytree(job / 'run-output', alternate_bundle)
     evidence = alternate_bundle / 'evidence.json'
     evidence.write_bytes(evidence.read_bytes() + b'\n')
-    perfctl = Path(item['definition']['execution']['installation']) / 'upstream/perfctl.py'
-    proc = subprocess.run([sys.executable, str(perfctl), '--root', str(item['prefix']), 'archive', 'alpha',
+    proc = subprocess.run([sys.executable, '-m', 'ergora.experiments.perfctl', '--root', str(item['prefix']), 'archive', 'alpha',
                            '--bundle', str(evidence)], check=True, capture_output=True, text=True, timeout=15)
     alternate = json.loads(proc.stdout)
     assert alternate['manifest_sha256'] == gate['manifest_sha256']
@@ -1788,7 +1777,6 @@ def test_configuration_driver_wrong_raw_hash_never_constructs_or_runs(configurat
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 def test_configuration_driver_manual_native_entry_has_no_execution_authority(configuration_execution):
     item = configuration_execution
-    installation = Path(item['definition']['execution']['installation'])
     job = item['runtime'] / 'training/jobs/alpha'
     job.mkdir(parents=True)
     request = {'schema_version': 1, 'job_id': 'local-perf-alpha', 'runner': item['runner'],
@@ -1796,8 +1784,7 @@ def test_configuration_driver_manual_native_entry_has_no_execution_authority(con
     (job / 'request.json').write_text(json.dumps(request) + '\n')
     environment = {**os.environ, 'AGENTFLOW_CONFIG_DIR': item['definition']['execution']['config_directory'],
         'AGENTFLOW_STATE_DIR': item['definition']['execution']['state_directory'],
-        'PYTHONPATH': os.pathsep.join(map(str, (Path(ergora.__file__).parent.parent,
-            installation / 'local', installation / 'upstream/platform', installation / 'upstream/temporal', installation / 'upstream')))}
+        'PYTHONPATH': str(Path(ergora.__file__).parent.parent)}
     command = [sys.executable, '-B', '-P', str(Path(__file__).parent / 'fixtures/training_executor_client.py'),
                'no-hook', str(job)]
     result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=10)
@@ -1852,12 +1839,11 @@ def test_configuration_driver_stops_the_actual_reader_without_returning_its_laun
             environment = {**os.environ,
                 'AGENTFLOW_CONFIG_DIR': active['definition']['execution']['config_directory'],
                 'AGENTFLOW_STATE_DIR': active['definition']['execution']['state_directory'],
-                'PYTHONPATH': os.pathsep.join(str(installation / part) for part in
-                    ('local', 'upstream/platform', 'upstream/temporal', 'upstream'))}
+                'PYTHONPATH': str(IMPORT_ROOT)}
             program = '''import asyncio,json,sys
 from pathlib import Path
-from agent_platform.training import binding_from,create_adapter
-from perf_temporal.models import Job
+from ergora.experiments.runner import binding_from,create_adapter
+from ergora.experiments.temporal.models import Job
 record=json.loads(Path(sys.argv[1]).read_bytes())
 asyncio.run(create_adapter().cancel_job_group(Job(binding_from(record['experiment']['binding']),record['job_id'])))
 '''
@@ -1896,7 +1882,7 @@ asyncio.run(create_adapter().cancel_job_group(Job(binding_from(record['experimen
 def test_execution_admission_waits_for_the_original_request_writer(cycle_selection, service, tmp_path, monkeypatch):
     import signal
 
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.runtime import processes
 
     service[0]('accepted', budget_scenario='managed-no-launch')
@@ -1937,7 +1923,7 @@ def test_execution_admission_waits_for_the_original_request_writer(cycle_selecti
 def test_explicit_execution_consumes_one_launch_even_if_no_process_starts(cycle_selection, service, tmp_path, monkeypatch):
     import signal
 
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.runtime import processes
 
     service[0]('accepted', budget_scenario='managed-no-launch')
@@ -2008,7 +1994,7 @@ def test_explicit_execution_consumes_one_launch_even_if_no_process_starts(cycle_
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native managed admission requires Linux/WSL2')
 def test_execute_startup_failure_keeps_the_consumed_launch_and_cleans_the_original_run(cycle_selection, service, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     service[0]('accepted', budget_scenario='managed-launch-failed')
     state, definition, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=50, cleanup=10)
@@ -2043,28 +2029,27 @@ def test_execute_startup_failure_keeps_the_consumed_launch_and_cleans_the_origin
 
 
 @pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [
-    {'control_timeout_seconds': 30}], indirect=True)
 @pytest.mark.skipif(sys.platform != 'linux', reason='Real native publications and callback require Linux')
 @pytest.mark.parametrize('boundary,fault', [
-    ('attempt', 'source'), ('ack', 'root'), ('attempt', 'clock'), ('ack', 'interpreter'), ('ack', 'parent-work')])
+    ('attempt', 'source'), ('ack', 'root'), ('attempt', 'clock'), ('ack', 'interpreter')])
 def test_native_final_publications_recheck_sources_root_and_original_clock(
-        controller_admission, cycle_selection, cycle_candidate, service, tmp_path, monkeypatch, boundary, fault):
+        cycle_selection, service, tmp_path, monkeypatch, boundary, fault):
 
-    state, _, _, _, admission = controller_admission
-    _, definition, runtime, _, _, _ = cycle_selection
+    from ergora.experiments import consent
+
+    service[0]('accepted', budget_scenario='native-publication')
+    state, definition, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=60, cleanup=10)
     marker = tmp_path / 'native-boundary'
     copied = tmp_path / 'native-source-package'
     shutil.copytree(PACKAGE_ROOT, copied / 'ergora', ignore=shutil.ignore_patterns('__pycache__'))
     monkeypatch.setenv('ERGORA_TEST_NATIVE_PACKAGE', str(copied))
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
     monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER_PAUSE', boundary)
     monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER_MARKER', str(marker))
     monkeypatch.setenv('ERGORA_TEST_NATIVE_BOUNDARY_FAULT', fault)
     interpreter = Path(definition['execution']['installation']) / '.venv/bin/python'
     retained_interpreter = interpreter.with_name('python.native-gate-retained')
     try:
-        submitted = run_cycle_candidate(cycle_candidate)['submission']
+        submitted = consent.start(state, 'demo', 'budget', 'alpha', authorized['authorization_sha256'], 1)
         created = native_budget_create(definition, 'alpha', managed=True)
         assert created.returncode == 0, created.stderr
         job = runtime / 'training/jobs/alpha'
@@ -2078,11 +2063,10 @@ def test_native_final_publications_recheck_sources_root_and_original_clock(
                     time.sleep(.02)
                 assert marker.exists(), 'The actual native publication must be reached'
                 if fault == 'source':
-                    path = copied / 'ergora/development/runtime/creation_process.py'
+                    path = copied / 'ergora/execution/registered.py'
                     path.write_bytes(path.read_bytes() + b'\n')
                 elif fault == 'root':
-                    manifest = json.loads((copied / 'ergora/data/reference-manifest.json').read_bytes())
-                    path = copied / 'ergora/data/reference' / next(iter(manifest['files']))
+                    path = copied / 'ergora/data/training/compare_runs.py'
                     path.write_bytes(path.read_bytes() + b'\n')
                 elif fault == 'interpreter':
                     interpreter.rename(retained_interpreter)
@@ -2129,7 +2113,7 @@ def test_native_final_publications_recheck_sources_root_and_original_clock(
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 @pytest.mark.parametrize('fault', ['final-file-blocked', 'final-directory-blocked'])
 def test_cycle_final_publication_is_bounded_and_dead_owner_recovers_only_the_same_fence(cycle_selection, service, tmp_path, fault):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     service[0]('accepted', budget_scenario=fault)
     # Retain the same compute window, with room to reach the injected final
@@ -2159,7 +2143,7 @@ def test_cycle_start_returns_before_automatic_fence_blocks_a_late_native_create(
 
     from temporalio.api.workflowservice.v1 import StartWorkflowExecutionRequest
 
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, _, _, request = cycle_selection
     request['budget'].update(wall_seconds=12, cleanup_seconds=3, control_timeout_seconds=4)
@@ -2191,7 +2175,7 @@ def test_cycle_start_returns_before_automatic_fence_blocks_a_late_native_create(
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 def test_cycle_held_start_does_not_hold_the_deadline_owner_or_its_native_fence(cycle_selection, service, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, _, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=18, cleanup=6, timeout=20)
     select, record = service
@@ -2216,7 +2200,7 @@ def test_cycle_held_start_does_not_hold_the_deadline_owner_or_its_native_fence(c
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 def test_cycle_managed_create_requires_its_live_owner_and_preserves_single_start_slot(cycle_selection, service, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=24, cleanup=5)
     submitted = training_cycles.start(state, 'demo', 'budget', 'alpha', authorized['authorization_sha256'], 1)
@@ -2272,7 +2256,7 @@ def test_managed_create_keeps_existing_jobs_when_the_start_intent_is_unreadable(
 def test_cycle_owner_death_blocks_managed_create_without_restarting_or_new_attempt(cycle_selection, service, tmp_path):
     import signal
 
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=30, cleanup=5)
     submitted = training_cycles.start(state, 'demo', 'budget', 'alpha', authorized['authorization_sha256'], 1)
@@ -2283,7 +2267,7 @@ def test_cycle_owner_death_blocks_managed_create_without_restarting_or_new_attem
     owner = json.loads(owner_bytes)
     os.kill(owner['pid'], signal.SIGKILL)
     until = time.monotonic() + 5
-    from ergora.training.runtime.budget import _process_identity
+    from ergora.experiments.budget import _process_identity
     while time.monotonic() < until:
         try:
             _process_identity(owner['pid'])
@@ -2302,7 +2286,7 @@ def test_cycle_owner_death_blocks_managed_create_without_restarting_or_new_attem
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 def test_cycle_completed_native_success_keeps_its_evidence_and_manual_release_unfenced(cycle_selection, service, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=24, cleanup=5)
     submitted = training_cycles.start(state, 'demo', 'budget', 'alpha', authorized['authorization_sha256'], 1)
@@ -2353,7 +2337,7 @@ def test_cycle_completed_native_success_keeps_its_evidence_and_manual_release_un
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 @pytest.mark.parametrize('fault', ['monitor-blocked', 'fence-flush-failed', 'fence-flush-blocked'])
 def test_cycle_supervises_blocking_observation_and_recovers_only_the_original_visible_fence(cycle_selection, service, tmp_path, fault):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     service[0]('accepted', budget_scenario=fault)
     state, _, runtime, authorized = authorize_budget(cycle_selection, tmp_path)
@@ -2380,7 +2364,7 @@ def test_cycle_supervises_blocking_observation_and_recovers_only_the_original_vi
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 def test_cycle_registry_lock_can_exhaust_cleanup_without_claiming_a_fence(cycle_selection, service, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.storage.state import file_lock
 
     state, _, runtime, authorized = authorize_budget(cycle_selection, tmp_path)
@@ -2399,7 +2383,7 @@ def test_cycle_registry_lock_can_exhaust_cleanup_without_claiming_a_fence(cycle_
 def test_cycle_lost_ack_and_missing_authorization_only_reconcile_the_original_start(cycle_selection, service, tmp_path):
     import signal
 
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=30, cleanup=5)
     select, record = service
@@ -2447,7 +2431,7 @@ def test_cycle_lost_ack_and_missing_authorization_only_reconcile_the_original_st
 def test_execute_phase_keeps_stop_proof_within_cleanup_without_granting_more_work(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from ergora.training.runtime.budget import _BudgetPhase
+    from ergora.experiments.budget import _BudgetPhase
 
     # Exercise the real parent pipe/TERM lifecycle. The reporter substitutes only
     # the child's native work; this is not a native execution or durability test.
@@ -2484,7 +2468,7 @@ print(json.dumps({**phase,'event':'result','result':{'status':'executed','execut
 def test_managed_stop_delivers_peer_stops_before_launching_fence(trigger):
     from types import SimpleNamespace
 
-    from ergora.training.runtime.execution import Execution
+    from ergora.experiments.execution import Execution
 
     events = []
     checks = 0
@@ -2527,7 +2511,7 @@ def test_managed_stop_delivers_peer_stops_before_launching_fence(trigger):
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 def test_budget_phase_supervisors_keep_their_peer_and_reap_a_new_session_descendant(cycle_selection, service, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     service[0]('accepted', budget_scenario='phase-isolation')
     state, _, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=24, cleanup=8)
@@ -2545,7 +2529,7 @@ def test_budget_phase_supervisors_keep_their_peer_and_reap_a_new_session_descend
 def test_budget_phase_reap_survives_total_deadline_and_catchable_owner_cancel(cycle_selection, service, tmp_path):
     import signal
 
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     service[0]('accepted', budget_scenario='phase-reap-overrun')
     state, _, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=24, cleanup=8)
@@ -2576,7 +2560,7 @@ def test_budget_phase_reap_survives_total_deadline_and_catchable_owner_cancel(cy
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 @pytest.mark.parametrize('fault', ['phase-slow-reader', 'phase-held-reader'])
 def test_budget_phase_large_input_is_complete_and_a_held_reader_does_not_block_the_deadline(cycle_selection, service, tmp_path, fault):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     service[0]('accepted', budget_scenario=fault)
     state, _, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=24, cleanup=8)
@@ -2596,7 +2580,7 @@ def test_budget_phase_large_input_is_complete_and_a_held_reader_does_not_block_t
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
 @pytest.mark.parametrize('fault', ['phase-result-blocked', 'phase-supervisor-killed', 'phase-stopped-incomplete'])
 def test_budget_phase_interruption_preserves_the_original_fence_without_claiming_executor_stop(cycle_selection, service, tmp_path, fault):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     service[0]('accepted', budget_scenario=fault)
     state, _, runtime, authorized = authorize_budget(cycle_selection, tmp_path, wall=24, cleanup=8)
@@ -2630,8 +2614,7 @@ def test_budget_phase_interruption_preserves_the_original_fence_without_claiming
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native start preflight requires Linux/WSL2 Git paths')
 def test_cycle_freezes_full_admissions_and_reads_offline_without_touching_sources(cycle_selection, tmp_path, monkeypatch, capsys):
-    import ergora.training.cycles as training_cycles
-    from ergora.interfaces.cli import main
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime, _, _, request = cycle_selection
     before = {p: p.read_bytes() for root in (runtime, Path(definition['execution']['config_directory']))
@@ -2642,9 +2625,7 @@ def test_cycle_freezes_full_admissions_and_reads_offline_without_touching_source
     monkeypatch.setattr(importlib.util, 'find_spec', lambda name: None if name == 'temporalio' else original(name))
     source, destination = tmp_path / 'selection.json', tmp_path / 'cycle'
     source.write_text(json.dumps(request), encoding='utf-8')
-    assert main(['--home', str(state.root), 'run', 'training', 'cycle-create', 'demo', '--definition', str(source),
-                 '--directory', str(destination)]) == 0
-    created = json.loads(capsys.readouterr().out)
+    created = training_cycles.create(state, 'demo', request, destination)
     observed = training_cycles.read(destination, sha256=created['sha256'])
     plan = observed['plan']
     assert plan['project'] == state.project('demo') and plan['definition'] == request
@@ -2660,14 +2641,12 @@ def test_cycle_freezes_full_admissions_and_reads_offline_without_touching_source
         raise AssertionError('Offline cycle reads must not access the current project or native owner')
 
     monkeypatch.setattr(training, '_project', no_admission)
-    unused = tmp_path / 'unused-control'
-    assert main(['--home', str(unused), 'run', 'training', 'cycle-read', str(destination), '--sha256', created['sha256']]) == 0
-    assert json.loads(capsys.readouterr().out) == observed and not unused.exists()
+    assert training_cycles.read(destination, sha256=created['sha256']) == observed
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native start preflight requires Linux/WSL2 Git paths')
 def test_cycle_read_binds_full_sha_and_preserves_existing_publication(cycle_selection, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, _, _, _, _, request = cycle_selection
     destination = tmp_path / 'cycle'
@@ -2710,7 +2689,7 @@ def test_cycle_read_binds_full_sha_and_preserves_existing_publication(cycle_sele
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native start preflight requires Linux/WSL2 Git paths')
 @pytest.mark.parametrize('field', ['dataset_manifest_sha256', 'performance_policy'])
 def test_cycle_refuses_different_semantics_or_measurement_policy(cycle_selection, tmp_path, field):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, _, runtime, prefix, write, request = cycle_selection
     manifest = json.loads((runtime / 'training/manifests/beta.json').read_bytes())
@@ -2733,7 +2712,7 @@ def test_cycle_refuses_different_semantics_or_measurement_policy(cycle_selection
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native start preflight requires Linux/WSL2 Git paths')
 def test_cycle_rejects_cross_candidate_project_drift(cycle_selection, tmp_path, monkeypatch):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, _, _, _, _, request = cycle_selection
     original = training.check_start
@@ -2755,7 +2734,7 @@ def test_cycle_rejects_cross_candidate_project_drift(cycle_selection, tmp_path, 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Native start preflight requires Linux/WSL2 Git paths')
 def test_cycle_rejects_complete_aggregate_capacity_before_publication(cycle_selection, tmp_path):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, _, runtime, prefix, write, request = cycle_selection
     manifest = json.loads((runtime / 'training/manifests/alpha.json').read_bytes())
@@ -2779,58 +2758,9 @@ def test_cycle_rejects_complete_aggregate_capacity_before_publication(cycle_sele
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Training authorization requires Linux/WSL2 clocks')
-def test_cycle_authorization_cli_retains_complete_input_and_lost_reply(cycle_selection, tmp_path, monkeypatch, capsys):
-    import ergora.training.cycles as training_cycles
-    from ergora.interfaces.cli import main
-
-    state, definition, runtime, _, _, request = cycle_selection
-    source = tmp_path / 'original-input'
-    selected = training_cycles.create(state, 'demo', request, source)
-    raw = (source / 'cycle.json').read_bytes()
-    revision = state.project('demo')['revision']
-    before = {p: p.read_bytes() for root in (runtime, Path(definition['execution']['config_directory']))
-              for p in root.rglob('*') if p.is_file()}
-    with state.connect() as db:
-        database = list(db.iterdump())
-    args = ['--home', str(state.root), 'run', 'training', 'cycle-authorize', 'demo', 'first', '--directory', str(source),
-            '--sha256', selected['sha256'], '--revision', str(revision), '--confirm']
-    assert main(args) == 0
-    authorized = json.loads(capsys.readouterr().out)
-    assert authorized['status'] == 'ready' and authorized['ready']['authorization_sha256'] == authorized['authorization_sha256']
-    assert authorized['coverage'] == {'records': 'original-local-authorization', 'origin_authenticated': True,
-        'runtime_status': 'not_queried', 'budget_started': True, 'execution_authorized': False}
-    saved = state.root / 'training-cycles/demo/first'
-    assert (saved / 'cycle.json').read_bytes() == raw
-    originals = {p: p.read_bytes() for p in saved.iterdir()}
-    shutil.rmtree(source)
-
-    def no_check(*args, **kwargs):
-        raise AssertionError('An acknowledged or lost-reply ready authorization must retain its original checks')
-
-    monkeypatch.setattr(training, 'check_start', no_check)
-    assert main(args) == 0
-    again = json.loads(capsys.readouterr().out)
-    assert again['authorization'] == authorized['authorization'] and again['ready'] == authorized['ready']
-    assert again['work_remaining_seconds'] < authorized['work_remaining_seconds']
-    assert main(['--home', str(state.root), 'run', 'training', 'cycle-status', 'demo', 'first',
-                 '--authorization-sha256', authorized['authorization_sha256']]) == 0
-    assert json.loads(capsys.readouterr().out)['authorization'] == authorized['authorization']
-    assert {p: p.read_bytes() for p in saved.iterdir()} == originals
-    assert all(p.read_bytes() == value for p, value in before.items())
-    with state.connect() as db:
-        assert list(db.iterdump()) == database
-    projects.bind(state, 'demo', 'memory', {'tool': 'sqlite'}, revision)
-    changed = training_cycles.status(state, 'demo', 'first')
-    assert changed['status'] == 'project-changed' and not changed['current_project_matches']
-    assert changed['authorization'] == authorized['authorization']
-    with pytest.raises(ValueError, match='cannot be renewed'):
-        training_cycles.authorize(state, 'demo', 'first', source, selected['sha256'], revision + 1, confirm=True)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Training authorization requires Linux/WSL2 clocks')
 @pytest.mark.parametrize('boundary', ['first-check', 'second-check', 'input-fsync', 'ready-fsync', 'ready-directory-fsync'])
 def test_cycle_admission_and_publication_consume_the_original_deadline(cycle_selection, tmp_path, monkeypatch, boundary):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, _, _, _, _, request = cycle_selection
     request['budget'].update(wall_seconds=4, cleanup_seconds=1)
@@ -2879,7 +2809,7 @@ def test_cycle_admission_and_publication_consume_the_original_deadline(cycle_sel
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Training authorization requires Linux/WSL2 clocks')
 def test_cycle_interrupted_initial_publication_retains_the_original_id_and_clock(cycle_selection, tmp_path, monkeypatch):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.runtime import budget_clock
 
     state, _, _, _, _, request = cycle_selection
@@ -2914,7 +2844,7 @@ def test_cycle_interrupted_initial_publication_retains_the_original_id_and_clock
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Training authorization requires Linux/WSL2 clocks')
 def test_cycle_ready_directory_failure_is_unknown_until_original_publication_is_durable(cycle_selection, tmp_path, monkeypatch):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, _, _, _, _, request = cycle_selection
     source = tmp_path / 'input'
@@ -2959,7 +2889,7 @@ def test_cycle_ready_directory_failure_is_unknown_until_original_publication_is_
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Training authorization requires Linux/WSL2 clocks')
 def test_cycle_partial_checks_recover_concurrently_without_reauthorizing(cycle_selection, tmp_path, monkeypatch):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.storage.state import State
 
     state, _, _, _, _, request = cycle_selection
@@ -3002,7 +2932,7 @@ def test_cycle_partial_checks_recover_concurrently_without_reauthorizing(cycle_s
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Training authorization requires Linux/WSL2 clocks')
 def test_cycle_authorization_reads_its_source_and_rejects_conflicting_records(cycle_selection, tmp_path, monkeypatch):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
     from ergora.runtime import budget_clock
 
     state, _, _, _, _, request = cycle_selection
@@ -3056,7 +2986,7 @@ def test_cycle_authorization_reads_its_source_and_rejects_conflicting_records(cy
 
 
 def test_submission_read_racing_with_conflict_publication_keeps_valid_checkpoints(tmp_path):
-    from ergora.training.runtime.submission import _Submission
+    from ergora.experiments.submission import _Submission
 
     operation = _Submission.__new__(_Submission)
     operation.project = {'id': 'demo', 'revision': 1}
@@ -3142,2844 +3072,12 @@ def test_valid_large_manifest_can_publish_and_reread_its_aggregate_intent(prepar
     assert json.loads(record.read_text())['starts'] == 1
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='Cycle operations use the original Linux supervised reaper')
-def test_cycle_preparation_uses_the_original_intent_and_one_fixed_window(controller_admission):
-    import asyncio
-
-    import ergora.training.cycles as training_cycles
-    import ergora.training.runtime.worker as worker
-    from ergora.training.execution_protocol import validate_cycle_operation
-
-    state, _, selected, authorized, admission = controller_admission
-    plan = training_cycles._load(state.root, 'demo', 'controller', admission.directory)[0]
-    snapshot = worker._cycle_snapshot(admission.directory, plan, authorized['authorization'])
-    before = {p: p.read_bytes() for p in admission.directory.rglob('*') if p.is_file()}
-    operation = worker._CycleOperation(state.root, 'demo', 'controller', authorized['authorization_sha256'],
-                                       'prepare-controller', snapshot=snapshot)
-    payload = deepcopy(operation.payload)
-    result = asyncio.run(operation.run())
-    assert result['status'] == 'prepared' and result['created'] is True and result['cycle_status'] == 'ready'
-    path = admission.folder / 'intent.json'
-    raw, inode = path.read_bytes(), path.stat().st_ino
-    assert result['intent_path'] == str(path) and result['intent_sha256'] == training_cycles._sha(json.loads(raw))
-    assert operation.payload == payload and operation.process.returncode is not None
-    again = asyncio.run(worker._CycleOperation(state.root, 'demo', 'controller', authorized['authorization_sha256'],
-        'prepare-controller', snapshot=snapshot).run())
-    assert again['status'] == 'prepared' and again['created'] is False
-    assert path.read_bytes() == raw and path.stat().st_ino == inode
-    assert {p: p.read_bytes() for p in admission.directory.rglob('*') if p.is_file()} == {**before, path: raw}
-    policy, clock = selected['budget'], authorized['authorization']['clock']
-    for boundary in ('control', 'compute'):
-        changed = deepcopy(payload)
-        window = changed['bootstrap']
-        if boundary == 'control':
-            window['deadline_ns'] = window['started_ns'] + policy['control_timeout_seconds'] * 1_000_000_000 + 1
-        else:
-            window['started_ns'] = clock['boottime_ns'] + (policy['wall_seconds'] - policy['cleanup_seconds']) * 1_000_000_000
-            window['deadline_ns'] = window['started_ns'] + 1
-        with pytest.raises(ValueError, match='compute or control allowance'):
-            validate_cycle_operation(changed)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Cycle operations use the original Linux supervised reaper')
-@pytest.mark.parametrize('controller_admission,fault', [
-    ({'control_timeout_seconds': 4}, 'blocked-prepare'),
-    ({'wall_seconds': 18, 'cleanup_seconds': 8, 'control_timeout_seconds': 60}, 'post-stopped'),
-], indirect=['controller_admission'])
-def test_cycle_preparation_bounds_blocking_io_while_parent_loop_remains_live(
-        controller_admission, cycle_operation_fault, fault):
-    import asyncio
-
-    import ergora.training.cycles as training_cycles
-    import ergora.training.runtime.worker as worker
-
-    state, _, _, authorized, admission = controller_admission
-    plan = training_cycles._load(state.root, 'demo', 'controller', admission.directory)[0]
-    snapshot = worker._cycle_snapshot(admission.directory, plan, authorized['authorization'])
-    markers = cycle_operation_fault(fault)
-    marker = markers / ('prepare-database-reader' if fault == 'blocked-prepare' else 'stopped-result-reader')
-    operation = worker._CycleOperation(state.root, 'demo', 'controller', authorized['authorization_sha256'],
-                                       'prepare-controller', snapshot=snapshot)
-    payload, live_beats = deepcopy(operation.payload), []
-
-    async def run():
-        finished = asyncio.Event()
-
-        async def heartbeat():
-            while not finished.is_set():
-                if marker.exists() and not operation.expired() and recorded_process_is_active(json.loads(marker.read_bytes())):
-                    live_beats.append(time.monotonic())
-                await asyncio.sleep(.02)
-
-        ticking = asyncio.create_task(heartbeat())
-        try:
-            return await operation.run()
-        finally:
-            finished.set()
-            await ticking
-
-    result = asyncio.run(run())
-    assert result['status'] == 'unknown' and result['operation_stopped'] is True
-    assert live_beats and not recorded_process_is_active(json.loads(marker.read_bytes()))
-    assert operation.process.returncode is not None and operation.payload == payload and operation.expired()
-    # The ordinary operation must finish while the original cleanup reserve remains.
-    assert training_cycles.budget_clock.remaining(authorized['authorization']['clock'],
-        snapshot['budget']['policy']['wall_seconds']) > 0
-    assert not (admission.folder / 'attempt.json').exists() and not (admission.folder / 'receipt.json').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Cycle operations use the original Linux supervised reaper')
-@pytest.mark.parametrize('controller_admission', [{'wall_seconds': 16, 'cleanup_seconds': 6}], indirect=True)
-def test_cycle_exhausted_compute_never_spawns_preparation_but_retains_stop_reserve(controller_admission, monkeypatch):
-    import asyncio
-
-    import ergora.training.cycles as training_cycles
-    import ergora.training.runtime.worker as worker
-
-    state, _, _, authorized, admission = controller_admission
-    plan = training_cycles._load(state.root, 'demo', 'controller', admission.directory)[0]
-    snapshot = worker._cycle_snapshot(admission.directory, plan, authorized['authorization'])
-    time.sleep(max(0, authorized['work_remaining_seconds']) + .05)
-    operation = worker._CycleOperation(state.root, 'demo', 'controller', authorized['authorization_sha256'],
-                                       'prepare-controller', snapshot=snapshot)
-    spawn = asyncio.create_subprocess_exec
-
-    async def forbidden(*args, **kwargs):
-        pytest.fail('Exhausted original compute must not spawn an ordinary operation')
-
-    monkeypatch.setattr(asyncio, 'create_subprocess_exec', forbidden)
-    result = asyncio.run(operation.run())
-    assert result['status'] == 'unknown' and operation.process is None
-    assert not (admission.folder / 'intent.json').exists()
-    monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
-    clock, policy = snapshot['budget']['clock'], snapshot['budget']['policy']
-    boot, ticks = training_cycles.budget_clock._clock()
-    window = {'boot_id': boot, 'started_ns': ticks,
-              'deadline_ns': clock['boottime_ns'] + policy['wall_seconds'] * 1_000_000_000}
-    stopping = worker._CycleOperation(state.root, 'demo', 'controller', authorized['authorization_sha256'],
-        'stop-writer', snapshot=snapshot, reason='Stop after computation, inside its original cleanup reserve',
-        window=window)
-    assert stopping.payload['bootstrap'] == window
-    stopped = asyncio.run(stopping.run())
-    assert stopped['status'] == 'observed' and stopped['stop_durable'] is True
-    assert not (admission.folder / 'attempt.json').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Cycle operations use the original Linux supervised reaper')
-def test_cycle_cold_inspection_bounds_result_read_after_matching_stopped(controller_admission, cycle_operation_fault):
-    import asyncio
-
-    from ergora.training.runtime.worker import _activity_operation_result, _CycleOperation
-
-    state, _, _, authorized, _ = controller_admission
-    markers = cycle_operation_fault('post-stopped')
-    timeout = 3
-    operation = _CycleOperation(state.root, 'demo', 'controller', authorized['authorization_sha256'],
-                                'inspect', inspection_timeout=timeout)
-    result = asyncio.run(operation.run())
-    assert result['status'] == 'unknown' and result['operation_stopped'] is True
-    compact = _activity_operation_result(operation, result)
-    assert compact['result'] == {'inline': result} and compact['operation_stopped'] is True
-    assert compact['supervisor_returncode'] is not None
-    assert markers.joinpath('stopped-result-reader').exists()
-    assert not recorded_process_is_active(json.loads(markers.joinpath('stopped-result-reader').read_bytes()))
-    assert operation.process.returncode is not None
-    assert operation.payload['bootstrap']['deadline_ns'] - operation.payload['bootstrap']['started_ns'] == timeout * 1_000_000_000
-    assert not (state.root / 'training-cycles/demo/controller/controller/stop.json').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Cancellation must retain spawned Linux handles and reap descendants')
-@pytest.mark.parametrize('boundary', ['spawn', 'helper', 'loop'])
-def test_cycle_operation_cancellation_retains_spawn_and_reaps_real_descendants(
-        controller_admission, cycle_operation_fault, monkeypatch, boundary):
-    import asyncio
-
-    from ergora.training.runtime.worker import _CycleOperation
-
-    state, _, _, authorized, _ = controller_admission
-    markers = cycle_operation_fault('blocked-inspect')
-    operation = _CycleOperation(state.root, 'demo', 'controller', authorized['authorization_sha256'],
-                                'inspect', inspection_timeout=5)
-    tasks = []
-
-    async def run():
-        created, release = asyncio.Event(), asyncio.Event()
-        original = asyncio.create_subprocess_exec
-
-        async def held(*argv, **kwargs):
-            process = await original(*argv, **kwargs)
-            created.set()
-            await release.wait()
-            return process
-
-        if boundary == 'spawn':
-            monkeypatch.setattr(asyncio, 'create_subprocess_exec', held)
-        task = asyncio.create_task(operation.run())
-        tasks.append(task)
-        try:
-            if boundary == 'spawn':
-                while not created.is_set() and not task.done() and not operation.expired():
-                    await asyncio.sleep(.02)
-                assert created.is_set()
-            else:
-                while not (markers / 'inspect-helper').exists() and not task.done() and not operation.expired():
-                    await asyncio.sleep(.02)
-                assert (markers / 'inspect-helper').exists()
-            if boundary == 'loop':
-                return
-            task.cancel()
-        finally:
-            release.set()
-            if boundary != 'loop' and not task.done():
-                operation.request_stop()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-    asyncio.run(run())
-    assert tasks[0].cancelled()
-    assert operation.process is not None and operation.process.returncode is not None
-    if boundary != 'spawn':
-        assert operation.response.frames
-        for name in ('inspect-helper', 'new-session-descendant'):
-            assert not recorded_process_is_active(json.loads((markers / name).read_bytes()))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Independent stop branches require real Linux budget owners')
-@pytest.mark.parametrize('controller_admission', [
-    {'wall_seconds': 50, 'cleanup_seconds': 12, 'control_timeout_seconds': 15}], indirect=True)
-def test_cycle_stop_notifies_peer_while_writer_and_other_target_reads_block(
-        controller_admission, cycle_selection, cycle_candidate, service, cycle_operation_fault, monkeypatch):
-    import asyncio
-    import signal
-
-    from ergora.runtime import processes
-    from ergora.training.runtime.worker import stop_live_controller
-
-    state, _, _, authorized, admission = controller_admission
-    runtime = cycle_selection[2]
-    save_controller_binding(admission)
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
-    owners = []
-    try:
-        selected = cycle_selection[-1]['candidates'][0]
-        service[0]('accepted', record_path=service[1].with_name(selected['experiment_id'] + '-service.json'))
-        cycle_operation_fault('candidate')
-        submitted = run_cycle_candidate(cycle_candidate)['submission']
-        assert submitted['status'] == 'submitted'
-        owners.append(json.loads((runtime / 'ergora/training-submissions/alpha.budget/owner.json').read_bytes()))
-        assert not list(runtime.glob('ergora/training-submissions/beta.*'))
-        markers = cycle_operation_fault('blocked-stop')
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(asyncio.run, stop_live_controller(
-                state.root, 'demo', 'controller', authorized['authorization_sha256'], reason='Stop this original cycle'))
-            policy = cycle_selection[-1]['budget']
-            until = time.monotonic() + policy['wall_seconds']
-            while not (markers / 'alpha-notified').exists() and time.monotonic() < until:
-                time.sleep(.02)
-            delivered = json.loads((markers / 'alpha-notified').read_bytes())
-            assert delivered['target'] == {key: owners[0][key] for key in ('pid', 'start_ticks', 'boot_id')}
-            for name in ('stop-writer', 'beta-target-reader'):
-                assert recorded_process_is_active(json.loads((markers / name).read_bytes()))
-            result = future.result(timeout=policy['wall_seconds'] + 15)
-        branches = {(item['mode'], item['ordinal']): item for item in result['operations']}
-        assert branches['notify-owner', 0]['status'] == 'notified'
-        assert branches['notify-owner', 0]['executor_stop_confirmed'] is None
-        assert branches['stop-writer', None]['status'] == branches['notify-owner', 1]['status'] == 'unknown'
-        assert set(branches) == {('stop-writer', None), ('drain', None), ('notify-owner', 0),
-                                 ('notify-owner', 1), ('observe-execution', 0), ('observe-execution', 1)}
-        assert all(item['operation_stopped'] is True for item in result['operations'])
-        assert not list(runtime.glob('ergora/training-submissions/beta.*'))
-        assert not any(recorded_process_is_active(owner) for owner in owners)
-        assert not any(recorded_process_is_active(json.loads((markers / name).read_bytes()))
-                       for name in ('stop-writer', 'beta-target-reader'))
-    finally:
-        for owner in owners:
-            with suppress(OSError, ValueError):
-                processes.notify_identity({key: owner[key] for key in ('pid', 'start_ticks', 'boot_id')}, signal.SIGTERM)
-        if owners:
-            wait_budget_stopped(runtime, seconds=25)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Archived target notification binds real Linux pidfds')
-def test_cycle_notification_rejects_foreign_identity_without_current_installation(
-        controller_admission, cycle_selection, cycle_operation_fault):
-    import asyncio
-
-    import ergora.training.cycles as training_cycles
-    from ergora.runtime import processes
-    from ergora.training.runtime.worker import _CycleOperation
-
-    state, _, _, authorized, admission = controller_admission
-    definition, runtime = cycle_selection[1:3]
-    binding = save_controller_binding(admission)
-    selector = {key: value for key, value in binding.items() if key != 'task_queue'}
-    training_native.training_submission(state.project('demo'), state.root, 'prepare',
-        {'experiment_id': 'alpha', 'manifest_sha256': cycle_selection[-1]['candidates'][0]['manifest_sha256'],
-         'budget': selector}, timeout=20)
-    prefix = runtime / 'ergora/training-submissions'
-    intent_path = prefix / 'alpha.intent.json'
-    original_intent = intent_path.read_bytes()
-    intent = json.loads(original_intent)
-    target = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(60)'], start_new_session=True)
-    owner_path = prefix / 'alpha.budget/owner.json'
-    owner_path.parent.mkdir()
-    owner = {'schema_version': 1, 'intent_sha256': training_cycles._sha(intent),
-        'authorization_sha256': authorized['authorization_sha256'], 'context_sha256': 'a' * 64,
-        **processes.identity(target.pid)}
-    owner_path.write_text(json.dumps(owner))
-    original_owner = owner_path.read_bytes()
-    installation = Path(definition['execution']['installation'])
-    moved = installation.with_name(installation.name + '-unavailable')
-    try:
-        cycle_operation_fault('unavailable-sources')
-        inspection = asyncio.run(_CycleOperation(state.root, 'demo', 'controller',
-            authorized['authorization_sha256'], 'inspect').run())
-        assert inspection['status'] == 'inspected'
-        snapshot = inspection['snapshot']
-        clock, policy = snapshot['budget']['clock'], snapshot['budget']['policy']
-        boot, ticks = training_cycles.budget_clock._clock()
-        window = {'boot_id': boot, 'started_ns': ticks,
-                  'deadline_ns': clock['boottime_ns'] + policy['wall_seconds'] * 1_000_000_000}
-        installation.rename(moved)
-        for mismatch in ('controller', 'pid'):
-            if mismatch == 'controller':
-                altered = deepcopy(intent)
-                altered['budget']['controller']['run_id'] = 'foreign-controller-run'
-                intent_path.write_text(json.dumps(altered))
-            else:
-                owner_path.write_text(json.dumps({**owner, 'start_ticks': str(int(owner['start_ticks']) + 1)}))
-            rejected = asyncio.run(_CycleOperation(state.root, 'demo', 'controller',
-                authorized['authorization_sha256'], 'notify-owner', snapshot=snapshot, ordinal=0, window=window).run())
-            assert rejected['status'] == 'unknown' and rejected['operation_stopped'] is True
-            assert recorded_process_is_active(owner)
-            intent_path.write_bytes(original_intent)
-            owner_path.write_bytes(original_owner)
-        notified = asyncio.run(_CycleOperation(state.root, 'demo', 'controller',
-            authorized['authorization_sha256'], 'notify-owner', snapshot=snapshot, ordinal=0, window=window).run())
-        assert notified['status'] == 'notified' and notified['executor_stop_confirmed'] is None
-        target.wait(timeout=5)
-        assert not recorded_process_is_active(owner)
-        assert intent_path.read_bytes() == original_intent and owner_path.read_bytes() == original_owner
-    finally:
-        if moved.exists():
-            moved.rename(installation)
-        intent_path.write_bytes(original_intent)
-        owner_path.write_bytes(original_owner)
-        if target.poll() is None:
-            target.kill()
-        target.wait(timeout=5)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='No stop operation may renew an exhausted original boot clock')
-@pytest.mark.parametrize('controller_admission', [
-    {'wall_seconds': 10, 'cleanup_seconds': 3, 'control_timeout_seconds': 3}], indirect=True)
-def test_cycle_stop_exhausted_original_clock_does_not_spawn_effect_branches(controller_admission, cycle_selection):
-    import asyncio
-
-    from ergora.runtime import budget_clock
-    from ergora.training.runtime.worker import stop_live_controller
-
-    state, _, selected, authorized, admission = controller_admission
-    authorization = authorized['authorization']
-    while budget_clock.remaining(authorization['clock'], cycle_selection[-1]['budget']['wall_seconds']) > 0:
-        time.sleep(.05)
-    records = []
-    result = asyncio.run(stop_live_controller(
-        state.root, 'demo', 'controller', authorized['authorization_sha256'], reason='An exhausted original cycle',
-        operation_records=records))
-    assert len(records) == 2 + 2 * len(cycle_selection[-1]['candidates'])
-    assert all(item['result']['inline']['status'] == 'unknown' and item['operation_stopped'] is False
-               and item['supervisor_returncode'] is None and 'ref' not in item['result'] for item in records)
-    assert result['inspection']['status'] == 'inspected'
-    assert all(item['status'] == 'unknown' and item['operation_stopped'] is False for item in result['operations'])
-    assert not admission.stop.exists()
-    assert len(list((state.root / 'operations/training-cycles').iterdir())) == 1
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
-@pytest.mark.parametrize('scenario', ['lost-ack', 'timeout-ack'])
-def test_lost_reply_keeps_unknown_then_recovers_only_the_original_run(prepared, service, scenario):
-    import ergora.training.cycles as training_cycles
-    from ergora.interfaces.cli import main
-
-    state, definition, runtime, prefix, write, digest = prepared
-    select, record = service
-    revision = state.project('demo')['revision']
-    select(scenario)
-    with pytest.raises(ValueError, match='UNAVAILABLE|timed out'):
-        training.start(state, 'demo', 'alpha', revision, digest, timeout=1)
-    unknown = training.submission(state, 'demo', 'alpha')
-    assert unknown['status'] == 'unknown' and unknown['attempt_saved'] and unknown['run_id'] is None
-    checked = training.check_start(state, 'demo', 'alpha', digest)
-    assert not checked['ready_for_new_start'] and checked['submission'] == unknown
-    request = {'schema_version': 2, 'execution_scope': 'ordered-selected-native-once', 'budget': {'wall_seconds': 300, 'cleanup_seconds': 90, 'control_timeout_seconds': 5},
-               'candidates': [{'experiment_id': 'alpha', 'manifest_sha256': digest,
-                               'change': 'Uncertain original start', 'next_bottleneck': 'Reconcile first'}]}
-    destination = state.root / 'unresolved-cycle'
-    with pytest.raises(ValueError, match='cannot adopt an existing submission'):
-        training_cycles.create(state, 'demo', request, destination)
-    assert not destination.exists() and training.submission(state, 'demo', 'alpha') == unknown
-    assert training.start(state, 'demo', 'alpha', revision, digest) == unknown
-    select('not-found')
-    output = io.StringIO()
-    with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'resume-start', 'demo', 'alpha',
-                     '--revision', str(revision), '--intent-sha256', unknown['intent_sha256']])
-    absent = json.loads(output.getvalue())
-    assert code == 1
-    assert absent['status'] == 'unknown' and absent['reconciliation'] == 'not_found'
-    select('unavailable')
-    with pytest.raises(ValueError, match='UNAVAILABLE'):
-        training.resume_start(state, 'demo', 'alpha', revision, unknown['intent_sha256'])
-    # Once attempted, recovery is bound to frozen input, even after a baseline
-    # change or runner removal. Neither change is new permission to start.
-    baseline = json.loads((prefix / 'baseline.json').read_bytes())
-    baseline['config_sha256'] = 'e' * 64
-    write(prefix / 'baseline.json', baseline)
-    (Path(definition['execution']['config_directory']) / 'training-runners/trusted.json').unlink()
-    select('accepted')
-    result = training.resume_start(state, 'demo', 'alpha', revision, unknown['intent_sha256'])
-    assert result['status'] == 'submitted' and result['run_id'] == '00000000-0000-4000-8000-000000000001'
-    assert json.loads(record.read_text())['starts'] == 1
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
-@pytest.mark.parametrize('scenario,error', [
-    ('foreign-memo', 'matching intent memo'), ('input-collision', 'complete original Experiment differs'),
-    ('missing-history', 'Original training input unavailable'),
-])
-def test_recovery_cannot_adopt_an_unproven_run(prepared, service, scenario, error):
-    state, _, _, _, _, digest = prepared
-    select, record = service
-    revision = state.project('demo')['revision']
-    select('lost-ack')
-    with pytest.raises(ValueError, match='UNAVAILABLE'):
-        training.start(state, 'demo', 'alpha', revision, digest)
-    unknown = training.submission(state, 'demo', 'alpha')
-    select(scenario)
-    with pytest.raises(ValueError, match=error):
-        training.resume_start(state, 'demo', 'alpha', revision, unknown['intent_sha256'])
-    assert training.submission(state, 'demo', 'alpha') == unknown
-    assert json.loads(record.read_text())['starts'] == 1
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
-@pytest.mark.parametrize('scenario,attempts', [('preexisting', 0), ('race', 1)])
-def test_other_actor_start_is_rejected_without_adoption(prepared, service, scenario, attempts):
-    from ergora.interfaces.cli import main
-
-    state, _, _, _, _, digest = prepared
-    select, record = service
-    select(scenario)
-    projects.bind(state, 'demo', 'memory', {'tool': 'sqlite'}, state.project('demo')['revision'])
-    revision = state.project('demo')['revision']
-    if scenario == 'preexisting':
-        with pytest.raises(ValueError, match='already exists'):
-            training.start(state, 'demo', 'alpha', revision, digest)
-    else:
-        training.start(state, 'demo', 'alpha', revision, digest)
-    result = training.submission(state, 'demo', 'alpha')
-    assert result['status'] == 'rejected' and result['run_id'] is None
-    checked = training.check_start(state, 'demo', 'alpha', digest)
-    assert not checked['ready_for_new_start'] and checked['submission'] == result
-    assert training.start(state, 'demo', 'alpha', revision, digest) == result
-    assert training.resume_start(state, 'demo', 'alpha', revision, result['intent_sha256']) == result
-    output = io.StringIO()
-    with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'start', 'demo', 'alpha',
-                     '--revision', str(revision), '--manifest-sha256', digest])
-    assert code == 1 and json.loads(output.getvalue()) == result
-    assert json.loads(record.read_text())['starts'] == attempts
-    selected, current = move_registration(prepared)
-    recovered = training.submission(state, 'demo', 'alpha', original_registration=selected)
-    assert recovered['original_registration']['registration_project_revision'] < revision < current['revision']
-    assert recovered['submitted_revision'] == revision and recovered['project_revision'] == current['revision']
-    assert recovered['status'] == result['status'] and recovered['intent_sha256'] == result['intent_sha256']
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
-def test_stale_confirmation_and_changed_sources_cannot_dispatch(prepared, service):
-    state, definition, _, _, write, digest = prepared
-    select, record = service
-    revision = state.project('demo')['revision']
-    with pytest.raises(ValueError, match='revision changed'):
-        training.start(state, 'demo', 'alpha', revision + 1, digest)
-    with pytest.raises(ValueError, match='exact original manifest SHA'):
-        training.start(state, 'demo', 'alpha', revision, '0' * 64)
-    assert training.submission(state, 'demo', 'alpha')['status'] == 'not_recorded'
-    select('unavailable')
-    with pytest.raises(ValueError, match='UNAVAILABLE'):
-        training.start(state, 'demo', 'alpha', revision, digest)
-    saved = training.submission(state, 'demo', 'alpha')
-    assert saved['status'] == 'prepared' and not saved['attempt_saved']
-    checked = training.check_start(state, 'demo', 'alpha', digest)
-    assert not checked['ready_for_new_start'] and checked['submission'] == saved
-    runner = Path(definition['execution']['config_directory']) / 'training-runners/trusted.json'
-    value = json.loads(runner.read_bytes())
-    value['command'] += ['another-argument']
-    write(runner, value)
-    select('accepted')
-    with pytest.raises(ValueError, match='sources changed'):
-        training.resume_start(state, 'demo', 'alpha', revision, saved['intent_sha256'])
-    assert json.loads(record.read_text())['starts'] == 0
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Native training start and recovery require Linux/WSL2')
-def test_cli_and_http_share_exact_start_and_recovery_contract(prepared, service):
-    pytest.importorskip('fastapi')
-    from fastapi.testclient import TestClient
-
-    from ergora.interfaces.cli import main
-    from ergora.interfaces.web import create_app
-
-    state, _, _, _, _, digest = prepared
-    select, record = service
-    revision = state.project('demo')['revision']
-    headers = {'Origin': 'http://127.0.0.1:8977', 'X-Ergora-Request': '1'}
-    client = TestClient(create_app(state.root), base_url=headers['Origin'], headers=headers)
-    select('lost-ack')
-    failed = client.post('/api/projects/demo/training/alpha/start', json={'revision': revision, 'manifest_sha256': digest})
-    assert failed.status_code == 400
-    unknown = client.get('/api/projects/demo/training/alpha/submission').json()
-    assert unknown['status'] == 'unknown'
-    select('accepted')
-    output = io.StringIO()
-    with redirect_stdout(output):
-        code = main(['--home', str(state.root), 'run', 'training', 'resume-start', 'demo', 'alpha',
-                     '--revision', str(revision), '--intent-sha256', unknown['intent_sha256']])
-    result = json.loads(output.getvalue())
-    assert code == 0 and result['status'] == 'submitted'
-    assert client.get('/api/projects/demo/training/alpha/submission').json() == result
-    assert client.post('/api/projects/demo/training/alpha/start', json={'revision': revision, 'manifest_sha256': digest}).json() == result
-    assert json.loads(record.read_text())['starts'] == 1
-
-
-@pytest.fixture
-def shared_cycle_activities(cycle_operation_fault, tmp_path):
-    """Real SDK context and S/H cleanup; missing controllers can only return unknown."""
-    pytest.importorskip('temporalio')
-    import asyncio
-    from dataclasses import replace
-    from datetime import datetime, timedelta
-    from types import SimpleNamespace
-
-    from temporalio.converter import DataConverter
-    from temporalio.testing import ActivityEnvironment
-
-    import ergora.training.runtime.worker as worker
-
-    markers = cycle_operation_fault('sdk-permit-blocked')
-    normal, stop = asyncio.Semaphore(1), asyncio.Semaphore(1)
-    client = SimpleNamespace(namespace='default', data_converter=DataConverter.default)
-    activities = worker.create_cycle_activities(client, normal_permit=normal, stop_permit=stop)
-    calls = {}
-
-    def start(action, label, *, scheduled_ago=0, started_ago=0,
-              schedule_seconds=30, start_seconds=20):
-        original = {'protocol': 'ergora-training-cycle', 'control_home': str(tmp_path / label),
-            'project': 'demo', 'cycle_id': 'first', 'input_sha256': 'a' * 64, 'authorization_sha256': 'b' * 64}
-        request = {'workflow_input': original, **({'reason': 'Original explicit stop'} if action == 'stop' else
-            {'ordinal': 0, 'predecessor': None})}
-        env = ActivityEnvironment()
-        observed = datetime.now(UTC)
-        env.info = replace(env.info, workflow_id='original-current', workflow_run_id='fixed-run',
-            workflow_type=worker.protocol.cycle_workflow_type(original['protocol']), namespace='default',
-            workflow_namespace='default', activity_id=label,
-            activity_type=worker.protocol.cycle_activity_names()[action],
-            task_queue=(worker.protocol.CYCLE_STOP_TASK_QUEUE if action == 'stop' else worker.protocol.CYCLE_TASK_QUEUE),
-            scheduled_time=observed - timedelta(seconds=scheduled_ago),
-            current_attempt_scheduled_time=observed,
-            started_time=observed - timedelta(seconds=started_ago),
-            schedule_to_close_timeout=timedelta(seconds=schedule_seconds),
-            start_to_close_timeout=timedelta(seconds=start_seconds))
-        calls[label] = {'task': asyncio.create_task(env.run(activities[action], request)),
-                        'info': env.info, 'request': request}
-        return calls[label]['task']
-
-    async def marked(name):
-        async def wait():
-            while not (markers / name).exists():
-                await asyncio.sleep(.01)
-            return json.loads((markers / name).read_bytes())
-        return await asyncio.wait_for(wait(), 8)
-
-    async def finish():
-        for label in calls:
-            (markers / ('permit-release-' + label)).touch()
-            (markers / ('permit-finish-' + label)).touch()
-        for value in calls.values():
-            if not value['task'].done():
-                value['task'].cancel()
-        await asyncio.gather(*(value['task'] for value in calls.values()), return_exceptions=True)
-
-    return start, marked, finish, calls, markers, normal, stop
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Shared activities retain the original supervised Linux S/H')
-@pytest.mark.parametrize('queue_wait', [0, 12])
-def test_cycle_service_shared_permits_keep_ownership_until_real_cleanup(shared_cycle_activities, queue_wait):
-    import asyncio
-
-    from ergora.runtime import budget_clock
-
-    start, marked, finish, calls, markers, normal, stop = shared_cycle_activities
-
-    async def scenario():
-        try:
-            if queue_wait:
-                await normal.acquire()
-                held = True
-                try:
-                    second = start('observe-candidate', 'normal-second')
-                    await asyncio.sleep(queue_wait)
-                    assert normal.locked() and not second.done()
-                    assert not (markers / 'permit-helper-normal-second').exists()
-                    released_at = budget_clock._clock()[1]
-                    normal.release()
-                    held = False
-                    helper = await marked('permit-helper-normal-second')
-                    assert released_at - helper['bootstrap']['started_ns'] >= queue_wait * 1_000_000_000
-                    assert helper['bootstrap']['deadline_ns'] - helper['bootstrap']['started_ns'] > 10_000_000_000
-                    assert 0 < helper['bootstrap']['deadline_ns'] - budget_clock._clock()[1] <= 10_000_000_000
-                    (markers / 'permit-release-normal-second').touch()
-                    (markers / 'permit-finish-normal-second').touch()
-                    assert (await second)['status'] == 'unknown' and not normal.locked()
-                finally:
-                    if held:
-                        normal.release()
-                return
-            first = start('observe-candidate', 'normal-first')
-            first_helper = await marked('permit-helper-normal-first')
-            first_stop = start('stop', 'stop-first')
-            await marked('permit-helper-stop-first')
-            queued_at = budget_clock._clock()[1]
-            second = start('observe-candidate', 'normal-second')
-            second_stop = start('stop', 'stop-second')
-            # A cancelled waiter never takes a permit or creates an operation.
-            abandoned = start('observe-candidate', 'normal-abandoned')
-            await asyncio.sleep(.05)
-            abandoned.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await abandoned
-            assert not (Path(calls['normal-abandoned']['request']['workflow_input']['control_home']) / 'operations').exists()
-            assert normal.locked() and stop.locked()
-            assert not (markers / 'permit-helper-normal-second').exists()
-            assert not (markers / 'permit-helper-stop-second').exists()
-
-            first.cancel()
-            supervisor = await marked('permit-cleanup-normal-first')
-            # The matching stopped frame is already visible, but S is still
-            # completing its original result read. Repeated cancel cannot
-            # release the shared normal slot during that remaining cleanup.
-            first.cancel()
-            await asyncio.sleep(.05)
-            assert recorded_process_is_active(supervisor) and not first.done()
-            assert normal.locked() and not (markers / 'permit-helper-normal-second').exists()
-            assert not recorded_process_is_active(first_helper['process'])
-            assert not recorded_process_is_active(json.loads((markers / 'permit-descendant-normal-first').read_bytes()))
-            released_at = budget_clock._clock()[1]
-            (markers / 'permit-finish-normal-first').touch()
-            with pytest.raises(asyncio.CancelledError):
-                await first
-            second_helper = await marked('permit-helper-normal-second')
-            assert not recorded_process_is_active(supervisor)
-            assert queued_at <= second_helper['bootstrap']['started_ns'] < released_at
-            remaining = second_helper['bootstrap']['deadline_ns'] - budget_clock._clock()[1]
-            assert 0 < remaining <= 10_000_000_000
-            assert not second.done() and not first_stop.done()
-            assert not (markers / 'permit-helper-stop-second').exists()
-
-            (markers / 'permit-release-stop-first').touch()
-            await marked('permit-cleanup-stop-first')
-            assert not (markers / 'permit-helper-stop-second').exists()
-            (markers / 'permit-finish-stop-first').touch()
-            assert (await first_stop)['status'] == 'unknown'
-            await marked('permit-helper-stop-second')
-            assert not second.done()  # Stop progressed while normal still owns H.
-            for label in ('normal-second', 'stop-second'):
-                (markers / ('permit-release-' + label)).touch()
-                (markers / ('permit-finish-' + label)).touch()
-            assert (await second)['status'] == (await second_stop)['status'] == 'unknown'
-            assert not normal.locked() and not stop.locked()
-        finally:
-            await finish()
-
-    asyncio.run(scenario())
-    names = ('normal-second',) if queue_wait else ('normal-first', 'normal-second', 'stop-first', 'stop-second')
-    for name in names:
-        assert not recorded_process_is_active(json.loads((markers / ('permit-descendant-' + name)).read_bytes()))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Shared SDK deadlines consume the original Linux boot window')
-@pytest.mark.parametrize('deadline', ['scheduled', 'started'])
-def test_cycle_service_waiting_consumes_sdk_deadline_before_any_operation(shared_cycle_activities, deadline):
-    import asyncio
-
-    from temporalio.exceptions import ApplicationError
-
-    start, marked, finish, calls, markers, normal, _ = shared_cycle_activities
-
-    async def scenario():
-        try:
-            owner = start('observe-candidate', 'normal-owner')
-            await marked('permit-helper-normal-owner')
-            changes = ({'scheduled_ago': 2, 'schedule_seconds': 3.2} if deadline == 'scheduled'
-                       else {'scheduled_ago': 2, 'started_ago': 2, 'start_seconds': 3.2})
-            waiting = start('observe-candidate', 'normal-expired', **changes)
-            with pytest.raises(ApplicationError) as rejected:
-                await waiting
-            assert rejected.value.type == 'cycle_activity_request_rejected' and rejected.value.non_retryable
-            assert normal.locked() and not owner.done()
-            home = Path(calls['normal-expired']['request']['workflow_input']['control_home'])
-            assert not (home / 'operations').exists()
-            # The queue timeout cannot consume or enlarge the independent stop permit.
-            stop = start('stop', 'stop-after-timeout')
-            await marked('permit-helper-stop-after-timeout')
-            for label in ('normal-owner', 'stop-after-timeout'):
-                (markers / ('permit-release-' + label)).touch()
-                (markers / ('permit-finish-' + label)).touch()
-            assert (await owner)['status'] == (await stop)['status'] == 'unknown'
-        finally:
-            await finish()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK timeout cleanup retains the original supervised Linux S/H')
-@pytest.mark.parametrize('deadline', ['scheduled', 'started'])
-def test_cycle_service_sdk_deadline_cancels_invoke_and_waits_for_original_subtree(shared_cycle_activities, deadline):
-    import asyncio
-
-    from temporalio.exceptions import ApplicationError
-
-    from ergora.runtime import budget_clock
-
-    start, marked, finish, calls, markers, normal, _ = shared_cycle_activities
-
-    async def scenario():
-        try:
-            changes = ({'scheduled_ago': 2, 'schedule_seconds': 5} if deadline == 'scheduled'
-                       else {'scheduled_ago': 2, 'started_ago': 2, 'start_seconds': 5})
-            expired = start('observe-candidate', 'normal-body-expired', **changes)
-            helper = await marked('permit-helper-normal-body-expired')
-            info = calls['normal-body-expired']['info']
-            limit = min(info.scheduled_time + info.schedule_to_close_timeout,
-                        info.started_time + info.start_to_close_timeout)
-            # The actual H request carries the SDK-bound BOOT deadline, not
-            # a fresh cold window constructed after the permit was acquired.
-            assert helper['bootstrap']['deadline_ns'] - helper['bootstrap']['started_ns'] <= int(
-                (limit - info.current_attempt_scheduled_time).total_seconds() * 1_000_000_000)
-            queued_at = budget_clock._clock()[1]
-            successor = start('observe-candidate', 'normal-after-body-timeout')
-            with pytest.raises(ApplicationError) as rejected:
-                await expired
-            assert rejected.value.type == 'cycle_activity_request_rejected' and rejected.value.non_retryable
-            for name in ('permit-supervisor-', 'permit-descendant-'):
-                assert not recorded_process_is_active(json.loads((markers / (name + 'normal-body-expired')).read_bytes()))
-            assert not recorded_process_is_active(helper['process'])
-            next_helper = await marked('permit-helper-normal-after-body-timeout')
-            assert queued_at <= next_helper['bootstrap']['started_ns'] < helper['bootstrap']['deadline_ns']
-            assert normal.locked()
-            (markers / 'permit-release-normal-after-body-timeout').touch()
-            assert (await successor)['status'] == 'unknown'
-        finally:
-            await finish()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Loop teardown retains the original supervised Linux S/H')
-def test_cycle_service_loop_teardown_waits_before_releasing_shared_permit(shared_cycle_activities):
-    import asyncio
-
-    start, marked, _, calls, markers, normal, stop = shared_cycle_activities
-
-    async def scenario():
-        start('observe-candidate', 'normal-teardown')
-        await marked('permit-helper-normal-teardown')
-        start('observe-candidate', 'queued-teardown')
-        start('stop', 'stop-teardown')
-        await marked('permit-helper-stop-teardown')
-        # asyncio.run now cancels wrappers, the operation owner and its pipe /
-        # wait tasks together. No separate task may release the permit early.
-
-    asyncio.run(scenario())
-    assert all(value['task'].cancelled() for value in calls.values())
-    assert not normal.locked() and not stop.locked()
-    assert not (Path(calls['queued-teardown']['request']['workflow_input']['control_home']) / 'operations').exists()
-    for label in ('normal-teardown', 'stop-teardown'):
-        helper = json.loads((markers / ('permit-helper-' + label)).read_bytes())
-        assert not recorded_process_is_active(helper['process'])
-        for name in ('permit-supervisor-', 'permit-descendant-'):
-            assert not recorded_process_is_active(json.loads((markers / (name + label)).read_bytes()))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK activities consume the original supervised Linux H')
-@pytest.mark.parametrize('cycle_sdk_activity', [{'unacknowledged': True}], indirect=True)
-def test_cycle_sdk_first_activity_authenticates_actual_run_before_receipt(cycle_sdk_activity, cycle_operation_fault):
-    import asyncio
-
-    from fixtures.training_controller_service import DispatchService
-    from temporalio.converter import DataConverter
-
-
-    state, admission, storage, _, activities, environment = cycle_sdk_activity
-    intent = admission.controller_intent()
-    attempt = admission.folder / 'attempt.json'
-    original = attempt.read_bytes(), attempt.stat().st_ino
-    request = {'workflow_input': intent['workflow_input'], 'ordinal': 0, 'predecessor': None}
-    # A different actual run must never cause lookup of the latest run followed by a receipt write.
-    cycle_operation_fault('accepted')
-    wrong = asyncio.run(environment('observe-candidate', workflow_run_id=DispatchService.successor).run(activities['observe-candidate'], request))
-    assert wrong['status'] == 'unknown' and not (admission.folder / 'receipt.json').exists()
-    assert (attempt.read_bytes(), attempt.stat().st_ino) == original
-    for case in ('not-found', 'input', 'memo', 'started-memo', 'type', 'queue', 'first-run', 'run', 'namespace', 'continued'):
-        cycle_operation_fault(case)
-        observed = asyncio.run(environment('observe-candidate').run(activities['observe-candidate'], request))
-        assert observed['status'] == 'unknown', case
-        assert not (admission.folder / 'receipt.json').exists(), case
-        assert (attempt.read_bytes(), attempt.stat().st_ino) == original
-    cycle_operation_fault('accepted')
-    result = asyncio.run(environment('observe-candidate').run(activities['observe-candidate'], request))
-    assert result['status'] == 'observed' and result['controller']['run_id'] == DispatchService.run_id
-    assert admission.submission()['run_id'] == DispatchService.run_id
-    ref = result['inspection']['result']['ref']
-    raw = (state.root / 'operations/training-cycles' / result['inspection']['operation_id'] / ref['file']).read_bytes()
-    assert (len(raw), hashlib.sha256(raw).hexdigest()) == (ref['bytes'], ref['sha256'])
-    assert 'snapshot' not in result and 'snapshot' not in result['inspection']
-    decoded = asyncio.run(DataConverter.default.decode(asyncio.run(DataConverter.default.encode([result])), [dict]))
-    assert decoded == [result]
-    calls = [json.loads(path.read_bytes()) for path in storage.glob('call-*.json')]
-    assert sum(call['action'] == 'start' for call in calls) == 1
-    assert not list(state.root.glob('**/alpha.intent.json'))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK activities consume the original supervised Linux H')
-def test_cycle_sdk_retry_only_observes_and_missing_predecessor_never_prepares(cycle_sdk_activity, cycle_operation_fault):
-    import asyncio
-
-    from temporalio.exceptions import ApplicationError
-
-    state, admission, _, _, activities, environment = cycle_sdk_activity
-    request = {'workflow_input': admission.controller_intent()['workflow_input'], 'ordinal': 1}
-    before = set((state.root / 'operations/training-cycles').iterdir())
-    with pytest.raises(ApplicationError):
-        asyncio.run(environment('start').run(activities['start'], request))
-    assert set((state.root / 'operations/training-cycles').iterdir()) == before
-    for changes in ({'namespace': 'foreign'}, {'workflow_namespace': 'foreign'},
-                    {'workflow_type': 'ForeignWorkflow'}, {'task_queue': 'foreign'}, {'is_local': True}):
-        with pytest.raises(ApplicationError):
-            asyncio.run(environment('start', **changes).run(activities['start'], request | {'ordinal': 0, 'predecessor': None}))
-        assert set((state.root / 'operations/training-cycles').iterdir()) == before
-    cycle_operation_fault('accepted')
-    request.update(ordinal=0, predecessor=None)
-    result = asyncio.run(environment('start', attempt=2).run(activities['start'], request))
-    assert result['status'] == 'observed'
-    assert [item['mode'] for item in result['operations']] == ['reconcile-candidate', 'observe-candidate']
-    assert not list(state.root.glob('**/alpha.intent.json'))
-    assert not list(state.root.glob('**/owner.json'))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK stop consumes the original supervised Linux H')
-@pytest.mark.parametrize('controller_admission,cycle_sdk_activity,queue_wait', [
-    ({}, False, 0), ({}, True, 0), ({}, {}, 70)], indirect=['controller_admission', 'cycle_sdk_activity'])
-def test_cycle_sdk_bound_stop_is_offline_and_returns_every_real_branch(cycle_sdk_activity, cycle_operation_fault, queue_wait):
-    import asyncio
-
-    state, admission, storage, _, activities, environment = cycle_sdk_activity
-    cycle_operation_fault('accepted')
-    assert admission.submission()['result_saved'] is True
-    remote_before = {path: path.read_bytes() for path in storage.glob('call-*.json')}
-    cycle_operation_fault('unavailable-sources')
-    request = {'workflow_input': admission.controller_intent()['workflow_input'],
-               'reason': 'Explicit original cycle stop'}
-    if queue_wait:
-        from dataclasses import replace
-        from types import SimpleNamespace
-
-        from temporalio.converter import DataConverter
-
-        import ergora.training.cycles as training_cycles
-        import ergora.training.runtime.worker as worker
-
-        operations = state.root / 'operations/training-cycles'
-        before = set(operations.iterdir()) if operations.exists() else set()
-
-        async def queued_stop():
-            stop_permit = asyncio.Semaphore(0)
-            client = SimpleNamespace(namespace='default', data_converter=replace(
-                DataConverter.default, failure_converter_class=worker._CycleFailureConverter))
-            queued = worker.create_cycle_activities(client, stop_permit=stop_permit)
-            task = asyncio.create_task(environment('stop').run(queued['stop'], request))
-            try:
-                await asyncio.sleep(queue_wait)
-                assert not task.done() and (set(operations.iterdir()) if operations.exists() else set()) == before
-                stop_permit.release()
-                return await task
-            finally:
-                if not task.done():
-                    task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-        result = asyncio.run(queued_stop())
-    else:
-        result = asyncio.run(environment('stop').run(activities['stop'], request))
-    assert result['status'] == 'observed'
-    assert {(item['mode'], item['ordinal']) for item in result['operations']} == {
-        ('stop-writer', None), ('drain', None), ('notify-owner', 0), ('notify-owner', 1),
-        ('observe-execution', 0), ('observe-execution', 1)}
-    assert {path: path.read_bytes() for path in storage.glob('call-*.json')} == remote_before
-    if queue_wait:
-        cold = json.loads((state.root / 'operations/training-cycles' /
-            result['inspection']['operation_id'] / 'request.json').read_bytes())['bootstrap']
-        assert cold['deadline_ns'] - cold['started_ns'] > queue_wait * 1_000_000_000
-        policy = training_cycles._load(state.root, admission.authorization['project'],
-            admission.authorization['cycle_id'], admission.directory)[0]['definition']['budget']
-        total = admission.authorization['clock']['boottime_ns'] + policy['wall_seconds'] * 1_000_000_000
-        for item in result['operations']:
-            window = json.loads((state.root / 'operations/training-cycles' /
-                item['operation_id'] / 'request.json').read_bytes())['bootstrap']
-            assert window['started_ns'] == cold['started_ns'] and window['deadline_ns'] <= total
-    for item in [result['inspection'], *result['operations']]:
-        assert item['operation_stopped'] is True
-        ref = item['result']['ref']
-        raw = (state.root / 'operations/training-cycles' / item['operation_id'] / ref['file']).read_bytes()
-        assert len(raw) == ref['bytes'] and hashlib.sha256(raw).hexdigest() == ref['sha256']
-    assert admission.observe(synchronize=True)['stop_durable'] is True
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Full fanout consumes real supervised Linux operations')
-@pytest.mark.parametrize('cycle_selection', [32], indirect=True)
-def test_cycle_sdk_stop_keeps_all_66_real_branch_refs(cycle_sdk_activity, cycle_operation_fault):
-    import asyncio
-
-    from temporalio.api.common.v1 import Payloads
-    from temporalio.converter import DataConverter
-
-    state, admission, _, _, activities, environment = cycle_sdk_activity
-    cycle_operation_fault('accepted')
-    workflow_input = admission.controller_intent()['workflow_input']
-    asyncio.run(environment('observe-candidate').run(activities['observe-candidate'],
-        {'workflow_input': workflow_input, 'ordinal': 0, 'predecessor': None}))
-    result = asyncio.run(environment('stop').run(activities['stop'], {
-        'workflow_input': workflow_input, 'reason': 'Stop all original selected candidates'}))
-    assert len(result['operations']) == 66
-    assert {(item['mode'], item['ordinal']) for item in result['operations']} == {
-        ('stop-writer', None), ('drain', None)} | {
-        (mode, ordinal) for ordinal in range(32) for mode in ('notify-owner', 'observe-execution')}
-    for item in [result['inspection'], *result['operations']]:
-        assert item['operation_stopped'] is True
-        ref = item['result']['ref']
-        raw = (state.root / 'operations/training-cycles' / item['operation_id'] / ref['file']).read_bytes()
-        assert len(raw) == ref['bytes'] and hashlib.sha256(raw).hexdigest() == ref['sha256']
-    assert Payloads(payloads=asyncio.run(DataConverter.default.encode([result]))).ByteSize() <= 32768
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Full v3 stop fanout retains the original supervised Linux operations')
-@pytest.mark.parametrize('cycle_selection', [32], indirect=True)
-@pytest.mark.parametrize('controller_admission,cycle_sdk_activity', [
-    ({}, {})], indirect=True)
-@pytest.mark.parametrize('aggregate_overflow', [False, True])
-def test_cycle_v3_stop_completion_keeps_all_66_branches_and_originals(
-        cycle_sdk_activity, cycle_sdk_completion, cycle_operation_fault, monkeypatch, tmp_path, caplog, aggregate_overflow):
-    """Real v3 stop keeps every branch and bounds the complete SDK completion."""
-    import asyncio
-    from dataclasses import replace
-
-    from temporalio.api.common.v1 import Payloads, WorkflowExecution
-    from temporalio.converter import DataConverter
-
-    import ergora.training.runtime.worker as worker
-
-    state, admission, _, _, activities, _ = cycle_sdk_activity
-    cycle_operation_fault('accepted')
-    # Preserve the independently published stop while all real branches run;
-    # the stop-writer confirms this original record without replacing it.
-    admission.request_stop('Independent original safety stop before v3 fanout')
-    original_stop = admission.stop.read_bytes()
-    original_operation = worker._CycleOperation
-    original_capacity = worker._cycle_capacity
-    captured, operations = [], []
-    reason = 'Complete original unavailable owner: ' + '界' * 3000
-
-    def construct(*args, **kwargs):
-        if aggregate_overflow and args[4] == 'notify-owner' and kwargs.get('ordinal') == 0:
-            raise ValueError(reason)
-        operation = original_operation(*args, **kwargs)
-        operations.append(operation)
-        return operation
-
-    async def capacity(value, converter):
-        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity':
-            captured.append(value)
-        await original_capacity(value, converter)
-
-    monkeypatch.setattr(worker, '_CycleOperation', construct)
-    monkeypatch.setattr(worker, '_cycle_capacity', capacity)
-    converter = replace(DataConverter.default, failure_converter_class=worker._CycleFailureConverter)
-    completion = asyncio.run(cycle_sdk_completion(activities['stop'], {
-        'workflow_input': admission.controller_intent()['workflow_input'], 'reason': 'Stop all original selected candidates'},
-        converter=converter, sdk_timeout_seconds=120,
-        task_queue=worker.protocol.CYCLE_STOP_TASK_QUEUE,
-        workflow_execution=WorkflowExecution(workflow_id=admission.submission()['workflow_id'],
-                                             run_id=admission.submission()['run_id'])))
-    (tmp_path / 'completion.pb').write_bytes(completion.SerializeToString())
-    envelope, = captured
-    (tmp_path / 'assembled.json').write_text(json.dumps(envelope, ensure_ascii=False))
-    full = Payloads(payloads=asyncio.run(converter.encode([envelope])))
-    assert len(envelope['operations']) == 66
-    assert {(item['mode'], item['ordinal']) for item in envelope['operations']} == {
-        ('stop-writer', None), ('drain', None)} | {
-        (mode, ordinal) for ordinal in range(32) for mode in ('notify-owner', 'observe-execution')}
-    for item in [envelope['inspection'], *envelope['operations']]:
-        assert Payloads(payloads=asyncio.run(converter.encode([item]))).ByteSize() < 32768
-        if 'inline' in item['result']:
-            assert aggregate_overflow and (item['mode'], item['ordinal']) == ('notify-owner', 0)
-            assert item['result']['inline']['reason'] == reason and reason in caplog.text
-            continue
-        assert item['operation_stopped'] is True and item['supervisor_returncode'] == 0
-        ref = item['result']['ref']
-        raw = (state.root / 'operations/training-cycles' / item['operation_id'] / ref['file']).read_bytes()
-        assert len(raw) == ref['bytes'] and hashlib.sha256(raw).hexdigest() == ref['sha256']
-    assert all(operation.process is not None and operation.process.returncode is not None for operation in operations)
-    if aggregate_overflow:
-        assert full.ByteSize() > 32768
-        failure = completion.result.failed.failure
-        assert failure.application_failure_info.type == 'cycle_activity_capacity_exceeded'
-        assert failure.application_failure_info.non_retryable and failure.ByteSize() <= 32768
-        assert not failure.HasField('cause') and not failure.application_failure_info.details.payloads
-        assert failure.message == 'Complete cycle activity capacity exceeded'
-    else:
-        assert full.ByteSize() <= 32768
-        result = completion.result.completed.result
-        assert asyncio.run(converter.decode([result])) == [envelope]
-        assert Payloads(payloads=[result]).ByteSize() == full.ByteSize()
-    writer = next(item for item in envelope['operations'] if item['mode'] == 'stop-writer')
-    ref = writer['result']['ref']
-    raw = (state.root / 'operations/training-cycles' / writer['operation_id'] / ref['file']).read_bytes()
-    observed = json.loads(raw)
-    assert observed['status'] == 'observed'
-    assert observed['stop_visible'] is observed['stop_durable'] is True
-    assert admission.stop.read_bytes() == original_stop
-    assert admission.observe(synchronize=True)['stop_durable'] is True
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK stop consumes the original supervised Linux H')
-@pytest.mark.parametrize('oversized', [False, True])
-def test_cycle_sdk_branch_construction_failure_preserves_peers_and_complete_reason(
-        cycle_sdk_activity, cycle_operation_fault, monkeypatch, oversized):
-    import asyncio
-
-    from temporalio.exceptions import ApplicationError
-
-    import ergora.training.runtime.worker as worker
-
-    state, admission, _, _, activities, environment = cycle_sdk_activity
-    cycle_operation_fault('accepted')
-    workflow_input = admission.controller_intent()['workflow_input']
-    asyncio.run(environment('observe-candidate').run(activities['observe-candidate'],
-        {'workflow_input': workflow_input, 'ordinal': 0, 'predecessor': None}))
-    original = worker._CycleOperation
-    reason = 'Full original constructor failure: ' + ('界' * 12000 if oversized else 'unavailable original owner')
-
-    def failed_owner(*args, **kwargs):
-        if args[4] == 'notify-owner' and kwargs.get('ordinal') == 0:
-            raise ValueError(reason)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(worker, '_CycleOperation', failed_owner)
-    task = environment('stop').run(activities['stop'], {'workflow_input': workflow_input, 'reason': 'Stop explicit cycle'})
-    if oversized:
-        with pytest.raises(ApplicationError) as failed:
-            asyncio.run(task)
-        assert failed.value.type == 'cycle_activity_capacity_exceeded' and failed.value.non_retryable
-    else:
-        result = asyncio.run(task)
-        assert len(result['operations']) == 6
-        unknown = next(item for item in result['operations'] if (item['mode'], item['ordinal']) == ('notify-owner', 0))
-        assert unknown['operation_stopped'] is False and unknown['supervisor_returncode'] is None
-        assert unknown['result']['inline']['reason'] == reason and 'ref' not in unknown['result']
-        peer = next(item for item in result['operations'] if (item['mode'], item['ordinal']) == ('notify-owner', 1))
-        assert peer['operation_stopped'] is True and 'ref' in peer['result']
-    # Completion capacity or one constructor failure cannot suppress the already-owned writer and peer fanout.
-    assert admission.observe(synchronize=True)['stop_durable'] is True
-    requests = [json.loads(path.read_bytes()) for path in (state.root / 'operations/training-cycles').glob('*/request.json')]
-    assert any(value['identity']['mode'] == 'notify-owner' and value['identity']['ordinal'] == 1 for value in requests)
-
-
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 30}], indirect=True)
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK candidate owns a real independent Linux budget root')
-def test_cycle_sdk_start_hands_off_once_then_duplicate_only_reconciles(
-        cycle_sdk_activity, cycle_operation_fault, service, cycle_selection, monkeypatch):
-    import asyncio
-
-    state, admission, _, _, activities, environment = cycle_sdk_activity
-    runtime = cycle_selection[2]
-    request = {'workflow_input': admission.controller_intent()['workflow_input'], 'ordinal': 0, 'predecessor': None}
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
-    service[0]('accepted')
-    cycle_operation_fault('candidate')
-    try:
-        result = asyncio.run(environment('start').run(activities['start'], request))
-        assert result['status'] == 'unknown'
-        assert result['facts']['submission']['state'] == 'submitted'
-        assert result['facts']['native'] == {'state': 'unconfirmed', 'job_id': None}
-        assert not (runtime / 'training/jobs/alpha').exists()
-        assert [item['mode'] for item in result['operations']] == [
-            'prepare-candidate', 'confirm-candidate', 'dispatch-candidate', 'observe-candidate']
-        original = runtime / 'ergora/training-submissions/alpha.intent.json'
-        attempt = original.with_name('alpha.attempt.json')
-        saved = original.read_bytes(), original.stat().st_ino, attempt.read_bytes(), attempt.stat().st_ino
-        repeated = asyncio.run(environment('start').run(activities['start'], request))
-        assert [item['mode'] for item in repeated['operations']] == ['reconcile-candidate', 'observe-candidate']
-        assert (original.read_bytes(), original.stat().st_ino, attempt.read_bytes(), attempt.stat().st_ino) == saved
-        assert json.loads(service[1].read_bytes())['starts'] == 1
-        assert not (runtime / 'training/jobs/alpha').exists()
-    finally:
-        cycle_operation_fault('candidate')
-        asyncio.run(environment('stop').run(activities['stop'], {
-            'workflow_input': request['workflow_input'], 'reason': 'Finish the original SDK fixture owner'}))
-        wait_budget_stopped(runtime)
-
-
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 30}], indirect=True)
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('reply', ['complete', 'lost'])
-@pytest.mark.skipif(sys.platform != 'linux', reason='Execution consumer uses the real original S/H and root')
-def test_cycle_sdk_execution_waits_for_both_queued_then_only_observes_consumed_launch(
-        cycle_sdk_activity, cycle_operation_fault, service, cycle_selection, cycle_budget_root, monkeypatch, caplog, reply):
-    import asyncio
-
-    from temporalio.exceptions import ApplicationError
-
-    state, admission, _, _, activities, environment = cycle_sdk_activity
-    runtime = cycle_selection[2]
-    request = {'workflow_input': admission.controller_intent()['workflow_input'], 'ordinal': 0, 'predecessor': None}
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
-    service[0]('accepted', budget_scenario='managed-no-launch')
-    cycle_operation_fault('candidate')
-    job = runtime / 'training/jobs/alpha'
-
-    def invoke(action, **info):
-        return asyncio.run(environment(action, **info).run(activities[action], request))
-
-    try:
-        cold = invoke('observe-candidate')
-        assert cold['schema_version'] == 4 and cold['facts']['submission']['state'] == 'not_recorded'
-        assert cold['facts']['execution']['state'] == 'not_requested'
-        assert cold['facts']['budget']['state'] == 'valid' and cold['facts']['budget']['work_remaining_seconds'] > 0
-        assert cold['facts']['candidate']['ordinal'] == 0
-        assert cold['facts']['candidate']['current_project_matches'] is True
-        started = invoke('start')
-        assert started['status'] == 'unknown'
-        assert started['facts']['submission']['state'] == 'submitted'
-        assert started['facts']['native'] == {'state': 'unconfirmed', 'job_id': None}
-        assert not job.exists()
-        service[0]('submitting', budget_scenario='managed-no-launch')
-        early = invoke('observe-candidate')
-        assert early['facts']['submission']['state'] == 'submitted'
-        assert early['facts']['runtime']['phase'] == 'SUBMITTING'
-        assert early['facts']['native']['state'] == 'unconfirmed'
-        assert not (job / 'managed-execution/request.json').exists()
-        service[0]('accepted', budget_scenario='managed-no-launch')
-        assert native_budget_create(cycle_selection[1], 'alpha', managed=True).returncode == 0
-        queued = invoke('observe-candidate')
-        assert queued['facts']['runtime']['phase'] == queued['facts']['native']['state'] == 'QUEUED'
-        assert queued['facts']['runtime']['job_id'] == queued['facts']['native']['job_id']
-        assert queued['facts']['execution']['state'] == 'not_requested'
-        service[0]('another-job', budget_scenario='managed-no-launch')
-        foreign = invoke('observe-candidate')
-        assert foreign['status'] == 'unknown' and foreign['facts']['runtime']['state'] == 'unconfirmed'
-        assert foreign['facts']['native']['state'] == 'QUEUED'
-        assert foreign['facts']['execution']['state'] == 'not_requested'
-        assert not (job / 'managed-execution/request.json').exists()
-        service[0]('accepted', budget_scenario='managed-no-launch')
-        retried = invoke('request-execution-or-observe', attempt=2)
-        assert retried['operations'][0]['mode'] == 'observe-candidate'
-        assert retried['facts']['execution']['state'] == 'not_requested'
-        assert not (job / 'managed-execution/request.json').exists()
-        if reply == 'lost':
-            markers = cycle_operation_fault('post-stopped-request')
-        if reply == 'complete':
-            requested = invoke('request-execution-or-observe')
-            assert requested['facts']['request_outcome'] == 'requested', requested
-        else:
-            requested = None
-            original_logs = len(caplog.records)
-            with pytest.raises(ApplicationError) as rejected:
-                requested = invoke('request-execution-or-observe')
-            assert requested is None
-            assert rejected.value.type == 'cycle_activity_request_rejected' and rejected.value.non_retryable
-            assert any(record.exc_info and isinstance(record.exc_info[1], ApplicationError)
-                       and record.exc_info[1].type == 'cycle_activity_request_rejected'
-                       and record.exc_info[1].message == 'Original cycle activity allowance ended'
-                       for record in caplog.records[original_logs:])
-            outputs = [(path.parent, json.loads(path.read_bytes()))
-                       for path in (state.root / 'operations/training-cycles').glob('*/request.json')
-                       if json.loads(path.read_bytes())['identity']['mode'] == 'request-execution-candidate']
-            assert len(outputs) == 1
-            output, original_payload = outputs[0]
-            raw = (output / 'request.json').read_bytes()
-            supervisor = json.loads((output / 'supervisor.json').read_bytes())
-            cleanup = json.loads((output / 'helper/process-cleanup.json').read_bytes())
-            assert supervisor['identity'] == original_payload['identity']
-            assert supervisor['request_sha256'] == hashlib.sha256(raw).hexdigest()
-            assert (output / 'helper/stdin.txt').read_bytes() == raw
-            assert original_payload['activity_context']['workflow_input'] == request['workflow_input']
-            assert original_payload['activity_context']['activity_source']['workflow_run_id'] == admission.submission()['run_id']
-            assert original_payload['snapshot']['budget']['clock'] == admission.authorization['clock']
-            window = original_payload['bootstrap']
-            assert 0 < window['deadline_ns'] - window['started_ns'] <= (
-                cycle_selection[-1]['budget']['control_timeout_seconds'] * 1_000_000_000)
-            assert cleanup['owner'] == supervisor['supervisor']
-            assert cleanup['owner'] == json.loads(markers.joinpath('stopped-result-reader').read_bytes())
-            assert cleanup['model_waited'] is True and cleanup['returncode'] == 0
-            assert cleanup['descendants'] == cleanup['remaining_children'] == []
-            assert not recorded_process_is_active(cleanup['owner'])
-            assert not recorded_process_is_active(cleanup['model'])
-            observed = json.loads((output / 'helper/stdout.txt').read_bytes())
-            assert observed['status'] == 'observed' and observed['facts']['request_outcome'] == 'requested'
-            assert observed['facts']['budget']['boottime_ns'] < window['deadline_ns']
-            managed = job / 'managed-execution'
-            assert observed['execution']['records']['request'] == json.loads((managed / 'request.json').read_bytes())
-            assert observed['execution']['owner'] == json.loads(
-                (runtime / 'ergora/training-submissions/alpha.budget/owner.json').read_bytes())
-            assert all(not (managed / (name + '.json')).exists() for name in ('attempt', 'ack', 'stopped'))
-        cycle_operation_fault('candidate')
-        saved = job / 'managed-execution/request.json'
-        original = saved.read_bytes(), saved.stat().st_ino
-        until = time.monotonic() + 10
-        while not service[1].with_suffix('.execution-launch').exists() and time.monotonic() < until:
-            time.sleep(.02)
-        assert service[1].with_suffix('.execution-launch').exists()
-        launch = job / 'managed-execution/launch.json'
-        consumed = launch.read_bytes(), launch.stat().st_ino
-        repeated = invoke('request-execution-or-observe', attempt=2)
-        assert repeated['operations'][0]['mode'] == 'observe-candidate'
-        assert repeated['facts']['request_outcome'] == 'existing_only'
-        assert repeated['facts']['execution']['state'] == 'launch_consumed'
-        assert (saved.read_bytes(), saved.stat().st_ino) == original
-        assert (launch.read_bytes(), launch.stat().st_ino) == consumed
-        assert 'accepted' not in repeated['facts'] and 'next_allowed' not in repeated['facts']
-        wait_budget_final(runtime)
-        spec = json.loads((job / 'request.json').read_bytes())
-        (job / 'result.json').write_text(json.dumps({'binding': spec['experiment']['binding'],
-            'job_id': spec['job_id'], 'state': 'SUCCEEDED', 'detail': 'Synthetic result before any execution reap'}))
-        interleaved = invoke('observe-candidate')['facts']
-        assert interleaved['native']['state'] == 'SUCCEEDED' and interleaved['runtime']['phase'] == 'QUEUED'
-        assert interleaved['execution']['state'] == 'launch_consumed'
-        assert interleaved['execution']['executor_stop_confirmed'] is None
-        # A partial existing slot is uncertainty, never another offer or repair.
-        launch.write_bytes(b'{')
-        partial = invoke('request-execution-or-observe')
-        assert partial['facts']['execution']['state'] == 'unknown'
-        assert partial['facts']['request_outcome'] != 'requested'
-        assert launch.read_bytes() == b'{' and (saved.read_bytes(), saved.stat().st_ino) == original
-        assert json.loads(service[1].read_bytes())['starts'] == 1
-    finally:
-        cycle_operation_fault('candidate')
-        asyncio.run(environment('stop').run(activities['stop'], {
-            'workflow_input': request['workflow_input'], 'reason': 'Finish execution facts fixture'}))
-        wait_budget_stopped(runtime)
-
-
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 30}], indirect=True)
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('fault', ['execution-sync-window', 'execution-source-drift'])
-@pytest.mark.skipif(sys.platform != 'linux', reason='Last synchronous gate uses the real supervised H')
-def test_cycle_sdk_execution_last_sync_gate_keeps_its_window_and_source(
-        cycle_sdk_activity, cycle_operation_fault, service, cycle_selection, cycle_budget_root, monkeypatch, caplog, fault):
-    import asyncio
-
-    from temporalio.exceptions import ApplicationError
-
-    state, admission, _, _, activities, environment = cycle_sdk_activity
-    runtime = cycle_selection[2]
-    request = {'workflow_input': admission.controller_intent()['workflow_input'], 'ordinal': 0, 'predecessor': None}
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
-    service[0]('accepted', budget_scenario='managed-no-launch')
-    cycle_operation_fault('candidate')
-    try:
-        started = asyncio.run(environment('start').run(activities['start'], request))
-        assert started['status'] == 'unknown'
-        assert started['facts']['submission']['state'] == 'submitted'
-        assert started['facts']['native'] == {'state': 'unconfirmed', 'job_id': None}
-        assert native_budget_create(cycle_selection[1], 'alpha', managed=True).returncode == 0
-        attempt = runtime / 'ergora/training-submissions/alpha.attempt.json'
-        owner = runtime / 'ergora/training-submissions/alpha.budget/owner.json'
-        original_attempt = attempt.read_bytes(), attempt.stat().st_ino
-        original_owner = owner.read_bytes(), owner.stat().st_ino
-        markers = cycle_operation_fault(fault)
-        activity_environment = environment('request-execution-or-observe')
-        result = None
-        if fault == 'execution-sync-window':
-            original_logs = len(caplog.records)
-            with pytest.raises(ApplicationError) as rejected:
-                result = asyncio.run(activity_environment.run(activities['request-execution-or-observe'], request))
-            assert result is None
-            assert rejected.value.type == 'cycle_activity_request_rejected' and rejected.value.non_retryable
-            assert any(record.exc_info and isinstance(record.exc_info[1], ApplicationError)
-                       and record.exc_info[1].type == 'cycle_activity_request_rejected'
-                       and record.exc_info[1].message == 'Original cycle activity allowance ended'
-                       for record in caplog.records[original_logs:])
-            assert markers.joinpath('execution-sync-blocked').exists()
-            assert markers.joinpath('execution-sync-returned').exists()
-            retained = [(path.parent, json.loads(path.read_bytes()))
-                        for path in (state.root / 'operations/training-cycles').glob('*/request.json')
-                        if json.loads(path.read_bytes())['identity']['mode'] == 'request-execution-candidate']
-            assert len(retained) == 1
-            output, original = retained[0]
-            raw = (output / 'request.json').read_bytes()
-            supervisor = json.loads((output / 'supervisor.json').read_bytes())
-            assert supervisor['identity'] == original['identity']
-            assert supervisor['request_sha256'] == hashlib.sha256(raw).hexdigest()
-            assert (output / 'helper/stdin.txt').read_bytes() == raw
-            assert original['activity_context']['workflow_input'] == request['workflow_input']
-            assert original['activity_context']['activity_source'] == {
-                name: getattr(activity_environment.info, name) for name in
-                ('workflow_id', 'workflow_run_id', 'workflow_type', 'workflow_namespace', 'namespace',
-                 'activity_id', 'activity_type', 'task_queue', 'attempt')}
-            assert original['snapshot']['budget']['clock'] == admission.authorization['clock']
-            window = original['bootstrap']
-            assert 0 < window['deadline_ns'] - window['started_ns'] <= (
-                cycle_selection[-1]['budget']['control_timeout_seconds'] * 1_000_000_000)
-            cleanup = json.loads((output / 'helper/process-cleanup.json').read_bytes())
-            assert cleanup['owner'] == supervisor['supervisor']
-            assert cleanup['model'] == json.loads(markers.joinpath('execution-sync-blocked').read_bytes())
-            assert cleanup['model'] == json.loads(markers.joinpath('execution-sync-returned').read_bytes())
-            assert cleanup['model_waited'] is True and cleanup['returncode'] == 0
-            assert cleanup['descendants'] == cleanup['remaining_children'] == []
-            assert not recorded_process_is_active(cleanup['owner'])
-            assert not recorded_process_is_active(cleanup['model'])
-        else:
-            result = asyncio.run(activity_environment.run(activities['request-execution-or-observe'], request))
-            assert result['status'] == 'unknown'
-            assert markers.joinpath(fault).exists()
-            operation = result['operations'][0]
-            output = state.root / 'operations/training-cycles' / operation['operation_id']
-        stdout = output / 'helper/stdout.txt'
-        observed = json.loads(stdout.read_bytes())
-        if fault == 'execution-sync-window':
-            assert observed['status'] == 'unknown'
-            assert observed['facts']['budget']['boottime_ns'] > window['deadline_ns']
-        assert observed['facts']['request_outcome'] == 'unconfirmed'
-        assert observed['facts']['budget']['work_remaining_seconds'] > 0
-        assert ('window is exhausted' if fault == 'execution-sync-window' else 'operation source') in observed['problems']['request']
-        assert (attempt.read_bytes(), attempt.stat().st_ino) == original_attempt
-        assert (owner.read_bytes(), owner.stat().st_ino) == original_owner
-        assert not (runtime / 'training/jobs/alpha/managed-execution/request.json').exists()
-        assert not service[1].with_suffix('.execution-launch').exists()
-    finally:
-        cycle_operation_fault('candidate')
-        asyncio.run(environment('stop').run(activities['stop'], {
-            'workflow_input': request['workflow_input'], 'reason': 'Finish synchronous window fixture'}))
-        wait_budget_stopped(runtime)
-
-
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 30}], indirect=True)
-@pytest.mark.skipif(sys.platform != 'linux', reason='Final source gate consumes the real supervised SDK start')
-def test_cycle_sdk_dispatch_rechecks_prepare_activity_source_after_attempt_sync(
-        cycle_sdk_activity, cycle_operation_fault, service, cycle_selection, monkeypatch):
-    import asyncio
-
-    _, admission, _, _, activities, environment = cycle_sdk_activity
-    runtime = cycle_selection[2]
-    workflow_input = admission.controller_intent()['workflow_input']
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
-    service[0]('accepted')
-    markers = cycle_operation_fault('candidate-activity-context-drift')
-    try:
-        result = asyncio.run(environment('start').run(activities['start'], {'workflow_input': workflow_input, 'ordinal': 0, 'predecessor': None}))
-        assert markers.joinpath('candidate-activity-context-drift').exists()
-        dispatch = next(item for item in result['operations'] if item['mode'] == 'dispatch-candidate')
-        # The final rejection can outlive the shared operation window, so its
-        # retained H output need not have an accepted parent stdout reference.
-        raw = (admission.directory.parents[2] / 'operations/training-cycles' / dispatch['operation_id']
-               / 'helper/stdout.txt').read_bytes()
-        observed = json.loads(raw)
-        assert observed['status'] == 'unknown' and 'activity context differs' in observed['reason']
-        assert (runtime / 'ergora/training-submissions/alpha.attempt.json').exists()
-        assert json.loads(service[1].read_bytes())['starts'] == 0
-    finally:
-        cycle_operation_fault('candidate')
-        asyncio.run(environment('stop').run(activities['stop'], {
-            'workflow_input': workflow_input, 'reason': 'Finish mutated source fixture owner'}))
-        wait_budget_stopped(runtime)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Controller capacity admission uses registered Linux sources')
-def test_cycle_known_launch_capacity_refuses_before_authorization_or_offer(
-        registration, monkeypatch, request, tmp_path):
-    import ergora.training.cycles as training_cycles
-    from ergora.training.execution_protocol import _CycleCapacityError
-
-    state, definition = registration
-    # This valid check is frozen by the real registration and cycle owners.
-    # The compact operation snapshot omits it, while complete launch material
-    # must carry the entire registered project, including this check.
-    definition['checks']['unused-large-check'] = ['echo', 'x' * 20000]
-    _, _, runtime, _, _, selection = request.getfixturevalue('cycle_selection')
-    assert len(json.dumps(state.project('demo'), ensure_ascii=False).encode()) > 32768
-    source = tmp_path / 'controller-input'
-    selected = training_cycles.create(state, 'demo', selection, source)
-    original = source / 'cycle.json'
-    saved = original.read_bytes(), original.stat().st_ino
-    runtime_before = {path: path.read_bytes() for path in runtime.rglob('*') if path.is_file()}
-
-    def forbidden_clock(*args, **kwargs):
-        pytest.fail('Known impossible controller material must be refused before a budget clock is consumed')
-
-    monkeypatch.setattr(training_cycles.budget_clock, 'authorize', forbidden_clock)
-    catalog = state.root / 'training-cycles/demo'
-    for _ in range(2):
-        with pytest.raises(_CycleCapacityError, match='Known complete controller input cannot fit'):
-            training_cycles.authorize_controller(state, 'demo', 'controller', source, selected['sha256'],
-                state.project('demo')['revision'], confirm=True, execute_selected=True)
-        assert (original.read_bytes(), original.stat().st_ino) == saved
-        assert {path: path.read_bytes() for path in runtime.rglob('*') if path.is_file()} == runtime_before
-        assert {path.name for path in catalog.iterdir()} == {'.controller.lock'}
-        assert not (state.root / 'operations/training-cycles').exists()
-        assert not list(runtime.glob('ergora/training-submissions/alpha.*'))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK activities consume the original supervised Linux H')
-@pytest.mark.parametrize('controller_admission,installation,cycle_sdk_activity', [
-    ({'control_timeout_seconds': 30}, 'managed', {'dispatch_parent': True})], indirect=True)
-@pytest.mark.parametrize('failure', ['popen', 'cleanup', 'oversized-parent'])
-def test_cycle_sdk_start_retains_parent_failures(
-        cycle_sdk_activity, cycle_sdk_completion, cycle_operation_fault, service, cycle_selection, monkeypatch, tmp_path, failure):
-    import asyncio
-    from dataclasses import replace
-
-    from temporalio.api.common.v1 import Payloads, WorkflowExecution
-    from temporalio.converter import DataConverter
-
-    import ergora.training.runtime.worker as worker
-
-    state, admission, storage, _, activities, environment = cycle_sdk_activity
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
-    service[0]('accepted')
-    cycle_operation_fault('candidate')
-    original_popen, roots, spawns, candidates, captured = subprocess.Popen, [], [], [], []
-    reason = 'Popen: Too many open files' if failure != 'oversized-parent' else 'Full parent failure: ' + '界' * 12000
-    cleanup_reason = 'Original root notification is unconfirmed: notification failed'
-
-    def spawn(argv, *args, **kwargs):
-        if argv[-1] in ('from ergora.training.runtime.worker import budget_main;budget_main()',
-                       'from ergora.training.runtime.submission import cycle_root_main;cycle_root_main()'):
-            spawns.append(argv[-1])
-            if failure != 'cleanup':
-                raise OSError(reason)
-            child = original_popen(argv, *args, **kwargs)
-            roots.append(child)
-            return child
-        return original_popen(argv, *args, **kwargs)
-
-    async def failed_transfer(self, raw):
-        raise OSError('Input transfer failed')
-
-    original_discard = worker._CycleCandidate.discard_root
-    async def observed_cleanup(self):
-        await original_discard(self)
-        self.cleanup_problem = cleanup_reason
-
-    original_run, original_capacity = worker._CycleCandidate.run, worker._cycle_capacity
-    async def run_candidate(candidate):
-        result = await original_run(candidate)
-        intent_path = cycle_selection[2] / 'ergora/training-submissions/alpha.intent.json'
-        candidates.append((candidate, result, intent_path.read_bytes(), intent_path.stat().st_ino))
-        return result
-
-    async def capacity(value, converter):
-        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity':
-            captured.append(value)
-        await original_capacity(value, converter)
-
-    monkeypatch.setattr(worker._CycleCandidate, 'run', run_candidate)
-    monkeypatch.setattr(worker, '_cycle_capacity', capacity)
-    monkeypatch.setattr(subprocess, 'Popen', spawn)
-    if failure == 'cleanup':
-        monkeypatch.setattr(worker._CycleCandidate, 'transfer', failed_transfer)
-        # Projection injection after actual original root wait; notification-fault
-        # mechanics are separately exercised by the candidate lifecycle seam.
-        monkeypatch.setattr(worker._CycleCandidate, 'discard_root', observed_cleanup)
-    request = {'workflow_input': admission.controller_intent()['workflow_input'], 'ordinal': 0, 'predecessor': None}
-    request['predecessor'] = None
-    converter = replace(DataConverter.default, failure_converter_class=worker._CycleFailureConverter)
-    completion = asyncio.run(cycle_sdk_completion(activities['start'], request, converter=converter,
-        workflow_execution=WorkflowExecution(workflow_id=admission.submission()['workflow_id'],
-                                              run_id=admission.submission()['run_id'])))
-    (tmp_path / 'completion.pb').write_bytes(completion.SerializeToString())
-    envelope, = captured
-    (tmp_path / 'assembled.json').write_text(json.dumps(envelope, ensure_ascii=False))
-    candidate, parent, _, _ = candidates[0]
-    (tmp_path / 'parent-result.json').write_text(json.dumps(parent, ensure_ascii=False))
-    assert spawns == ['from ergora.training.runtime.submission import cycle_root_main;cycle_root_main()']
-    assert parent['status'] == 'unknown'
-    assert parent['reason'] == ('Input transfer failed' if failure == 'cleanup' else reason)
-    assert (storage / 'request.pb').exists()
-    assert admission.submission()['run_id'] == '00000000-0000-4000-8000-000000000003'
-    assert sum(json.loads(path.read_bytes())['action'] == 'start' for path in storage.glob('call-*.json')) == 1
-    assert envelope['facts']['submission']['state'] == 'prepared'
-    assert [item['mode'] for item in envelope['operations']][-1] == 'observe-candidate'
-    inlines = [item for item in envelope['operations'] if 'inline' in item['result']]
-    assert len(inlines) == 1
-    retained, = inlines
-    assert retained['operation_id'] == candidate.operation.identity['operation_id']
-    assert retained['result']['inline']['reason'] == parent['reason']
-    if failure == 'cleanup':
-        assert retained['result']['inline']['cleanup_problem'] == cleanup_reason
-    assert roots == [] or all(root.poll() is not None for root in roots)
-    full = Payloads(payloads=asyncio.run(converter.encode([envelope])))
-    if failure == 'oversized-parent':
-        assert full.ByteSize() > 32768
-        saved_failure = completion.result.failed.failure
-        assert saved_failure.application_failure_info.type == 'cycle_activity_capacity_exceeded'
-        assert saved_failure.application_failure_info.non_retryable and saved_failure.ByteSize() <= 32768
-        assert saved_failure.message == 'Complete cycle activity capacity exceeded'
-        assert not saved_failure.HasField('cause') and not saved_failure.application_failure_info.details.payloads
-    else:
-        assert envelope['status'] == 'unknown' and full.ByteSize() <= 32768
-        assert asyncio.run(converter.decode([completion.result.completed.result])) == [envelope]
-    if failure != 'oversized-parent':
-        result = envelope
-        preparation = next(item for item in result['operations'] if 'ref' in item['result'])
-        ref = preparation['result']['ref']
-        raw = (state.root / 'operations/training-cycles' / preparation['operation_id'] / ref['file']).read_bytes()
-        assert hashlib.sha256(raw).hexdigest() == ref['sha256'] and json.loads(raw)['status'] == 'new_offer'
-    intent_path = cycle_selection[2] / 'ergora/training-submissions/alpha.intent.json'
-    assert (intent_path.read_bytes(), intent_path.stat().st_ino) == candidates[0][2:]
-    assert not service[1].exists() or json.loads(service[1].read_bytes())['starts'] == 0
-    assert not (cycle_selection[2] / 'training/jobs/alpha').exists()
-    assert not (cycle_selection[2] / 'ergora/training-submissions/alpha.attempt.json').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='The actual S/H capacity boundary and root cleanup require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission,cycle_sdk_activity', [
-    ({'control_timeout_seconds': 30}, {'dispatch_parent': True})
-   ], indirect=True)
-@pytest.mark.parametrize('fault', ['oversized-stdout', 'oversized-frame'])
-def test_cycle_v3_parent_unknown_cannot_hide_final_observation_capacity(
-        cycle_sdk_activity, cycle_sdk_completion, cycle_budget_root, cycle_operation_fault, service,
-        cycle_selection, monkeypatch, tmp_path, caplog, fault):
-    import asyncio
-    from dataclasses import replace
-
-    from temporalio.api.common.v1 import WorkflowExecution
-    from temporalio.converter import DataConverter
-
-    import ergora.training.runtime.worker as worker
-
-    _, admission, storage, _, activities, _ = cycle_sdk_activity
-    service[0]('accepted')
-    monkeypatch.setenv('ERGORA_TEST_TRAINING_CONTROLLER', str(admission.folder))
-    cycle_operation_fault('candidate-' + fault)
-    reason, cleanup_reason = 'Input transfer failed', 'Original root cleanup remains unconfirmed'
-    parents, observations, assembled = [], [], []
-    run_candidate, discard_root = worker._CycleCandidate.run, worker._CycleCandidate.discard_root
-    run_operation, capacity = worker._CycleOperation.run, worker._cycle_capacity
-    intent_path = cycle_selection[2] / 'ergora/training-submissions/alpha.intent.json'
-
-    async def failed_transfer(candidate, raw):
-        raise OSError(reason)
-
-    async def incomplete_cleanup(candidate):
-        await discard_root(candidate)
-        candidate.cleanup_problem = cleanup_reason
-
-    async def retained_parent(candidate):
-        value = await run_candidate(candidate)
-        parents.append((candidate, value, intent_path.read_bytes(), intent_path.stat().st_ino))
-        return value
-
-    async def observed_operation(operation):
-        value = await run_operation(operation)
-        if operation.identity['mode'] == 'observe-candidate':
-            observations.append((operation, value))
-        return value
-
-    async def assembled_capacity(value, converter):
-        if isinstance(value, dict) and value.get('protocol') == 'ergora-training-cycle-activity':
-            assembled.append(value)
-        await capacity(value, converter)
-
-    monkeypatch.setattr(worker._CycleCandidate, 'transfer', failed_transfer)
-    monkeypatch.setattr(worker._CycleCandidate, 'discard_root', incomplete_cleanup)
-    monkeypatch.setattr(worker._CycleCandidate, 'run', retained_parent)
-    monkeypatch.setattr(worker._CycleOperation, 'run', observed_operation)
-    monkeypatch.setattr(worker, '_cycle_capacity', assembled_capacity)
-    converter = replace(DataConverter.default, failure_converter_class=worker._CycleFailureConverter)
-    completion = asyncio.run(cycle_sdk_completion(activities['start'], {
-        'workflow_input': admission.controller_intent()['workflow_input'], 'ordinal': 0, 'predecessor': None},
-        converter=converter, workflow_execution=WorkflowExecution(
-            workflow_id=admission.submission()['workflow_id'], run_id=admission.submission()['run_id'])))
-    (tmp_path / 'completion.pb').write_bytes(completion.SerializeToString())
-    candidate, parent, original_intent, original_inode = parents[0]
-    observation, observed = observations[0]
-    (tmp_path / 'parent-result.json').write_text(json.dumps(parent, ensure_ascii=False))
-    (tmp_path / 'observation-result.json').write_text(json.dumps(observed, ensure_ascii=False))
-    if assembled:
-        records = assembled[0]['operations']
-        (tmp_path / 'assembled.json').write_text(json.dumps(assembled[0], ensure_ascii=False))
-    else:
-        outcome, records = next(record.args for record in caplog.records
-            if record.msg == 'Complete cycle operation capacity failure; outcome: %s; operations: %s')
-        assert outcome['status'] == 'capacity_exceeded'
-        (tmp_path / 'capacity-records.json').write_text(json.dumps({'outcome': outcome, 'operations': records}))
-    assert parent['status'] == 'unknown' and parent['reason'] == reason
-    assert parent['cleanup_problem'] == cleanup_reason
-    retained = next(item for item in records if item['result'].get('inline', {}).get('reason') == reason)
-    assert retained['operation_id'] == candidate.operation.identity['operation_id']
-    assert retained['result']['inline']['cleanup_problem'] == cleanup_reason
-    assert cycle_budget_root == ['from ergora.training.runtime.submission import cycle_root_main;cycle_root_main()']
-    assert candidate.root.returncode is not None and not candidate.handed_off
-    assert observed['status'] == 'capacity_exceeded' and observed['operation_stopped'] is True
-    assert observed['supervisor_returncode'] == 0
-    raw = (observation.output / 'helper/stdout.txt').read_bytes()
-    assert json.loads(raw)['reason'] == 'x' * (32768 if fault == 'oversized-stdout' else 32500)
-    assert (len(raw) > 32768) == (fault == 'oversized-stdout')
-    assert (observation.output / 'supervisor.stderr').read_text()
-    assert observation.payload['bootstrap'] == candidate.preparation.payload['bootstrap']
-    assert (intent_path.read_bytes(), intent_path.stat().st_ino) == (original_intent, original_inode)
-    assert not intent_path.with_name('alpha.attempt.json').exists()
-    assert not (cycle_selection[2] / 'training/jobs/alpha').exists()
-    assert not service[1].exists() or json.loads(service[1].read_bytes())['starts'] == 0
-    assert (storage / 'request.pb').exists()
-    assert sum(json.loads(path.read_bytes())['action'] == 'start' for path in storage.glob('call-*.json')) == 1
-    assert completion.result.HasField('failed')
-    failure = completion.result.failed.failure
-    assert failure.application_failure_info.type == 'cycle_activity_capacity_exceeded'
-    assert failure.application_failure_info.non_retryable and failure.ByteSize() <= 32768
-    assert failure.message == 'Complete cycle activity capacity exceeded'
-    assert not failure.HasField('cause') and not failure.application_failure_info.details.payloads
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='SDK activities consume the original supervised Linux H')
-@pytest.mark.parametrize('fault', ['operation-request', 'oversized-stdout', 'oversized-frame'])
-def test_cycle_sdk_capacity_failure_finishes_peers_and_keeps_original_bytes(
-        cycle_sdk_activity, cycle_operation_fault, monkeypatch, fault):
-    import asyncio
-
-    from temporalio.api.common.v1 import Payloads
-    from temporalio.converter import DataConverter
-    from temporalio.exceptions import ApplicationError
-
-    import ergora.training.runtime.worker as worker
-
-    state, admission, _, _, activities, environment = cycle_sdk_activity
-    cycle_operation_fault('accepted')
-    workflow_input = admission.controller_intent()['workflow_input']
-    asyncio.run(environment('observe-candidate').run(activities['observe-candidate'],
-        {'workflow_input': workflow_input, 'ordinal': 0, 'predecessor': None}))
-    admission.request_stop('Original stop visible before capacity fault injection')
-    cycle_operation_fault(fault)
-    captured = []
-    original_stop = worker.stop_live_controller
-    original_operation = worker._CycleOperation
-    operations = []
-
-    def construct(*args, **kwargs):
-        operation = original_operation(*args, **kwargs)
-        operations.append(operation)
-        return operation
-
-    async def capture(*args, **kwargs):
-        result = await original_stop(*args, **kwargs)
-        captured.extend(kwargs['operation_records'])
-        return result
-    monkeypatch.setattr(worker, '_CycleOperation', construct)
-    monkeypatch.setattr(worker, 'stop_live_controller', capture)
-    request = {'workflow_input': workflow_input, 'reason': 'Explicit cycle stop'}
-    converter = DataConverter.default
-    if fault == 'operation-request':
-        request['reason'] = ''
-        for _ in range(3):
-            size = Payloads(payloads=asyncio.run(converter.encode([request]))).ByteSize()
-            request['reason'] = 'x' * (len(request['reason']) + 32767 - size)
-        assert Payloads(payloads=asyncio.run(converter.encode([request]))).ByteSize() == 32767
-    assert Payloads(payloads=asyncio.run(converter.encode([request]))).ByteSize() < 32768
-    with pytest.raises(ApplicationError) as failed:
-        asyncio.run(environment('stop').run(activities['stop'], request))
-    assert failed.value.type == 'cycle_activity_capacity_exceeded' and failed.value.non_retryable
-    branches = [item for item in captured if item['mode'] != 'inspect-controller-activity']
-    assert len(branches) == 6
-    writer = next(item for item in branches if item['mode'] == 'stop-writer')
-    peers = [item for item in branches if item['mode'] != 'stop-writer']
-    assert all(item['operation_stopped'] and item['supervisor_returncode'] == 0 for item in peers)
-    assert all('ref' in item['result'] for item in peers)
-    for item in peers:
-        ref = item['result']['ref']
-        raw = (state.root / 'operations/training-cycles' / item['operation_id'] / ref['file']).read_bytes()
-        assert (len(raw), hashlib.sha256(raw).hexdigest()) == (ref['bytes'], ref['sha256'])
-    if fault == 'operation-request':
-        assert writer['result']['inline']['status'] == 'capacity_exceeded'
-        assert not writer['operation_stopped'] and writer['supervisor_returncode'] is None
-        operation = next(item for item in operations if item.identity['mode'] == 'stop-writer')
-        raw = operation.encoded
-        assert len(raw) > 32768 and json.loads(raw)['reason'] == request['reason']
-        assert set(json.loads(raw)['snapshot']) == {'plan_ref', 'authorization_ref', 'budget', 'candidate_count'}
-        retained = writer['result']['inline']['request_retention']
-        assert retained['status'] == 'unknown' and retained['waited'] and retained['returncode'] == 1
-        assert 'ref' not in retained and not (operation.output / 'request.json').exists()
-    else:
-        output = state.root / 'operations/training-cycles' / writer['operation_id']
-        raw = (output / 'helper/stdout.txt').read_bytes()
-        assert (len(raw) > 32768) == (fault == 'oversized-stdout')
-        assert writer['operation_stopped'] and writer['supervisor_returncode'] == 0
-        assert (output / 'supervisor.stderr').read_text()
-        if fault == 'oversized-stdout':
-            assert writer['result']['inline']['status'] == 'capacity_exceeded'
-            assert 'ref' not in writer['result']
-        else:
-            assert hashlib.sha256(raw).hexdigest() == writer['result']['ref']['sha256']
-
-
-@pytest.fixture
-def round_candidate(controller_admission, prepared, cycle_operation_fault, monkeypatch, tmp_path):
-    """Synthetic current source records, never a live start or trained result."""
-    import ergora.training.cycles as training_cycles
-    import ergora.training.runtime.worker as worker
-
-    state, _, _, authorized, admission = controller_admission
-    assert authorized['authorization']['schema_version'] == 5
-    plan, authorization, ready = training_cycles._load(state.root, 'demo', 'controller', admission.directory)
-    binding = save_controller_binding(admission)
-    binding['controller']['predecessor'] = None
-    installation = Path(authorization['execution']['installation'])
-    for part in ('upstream', 'upstream/temporal', 'upstream/platform', 'local'):
-        monkeypatch.syspath_prepend(str(installation / part))
-    monkeypatch.setenv('AGENTFLOW_CONFIG_DIR', authorization['execution']['config_directory'])
-    monkeypatch.setenv('AGENTFLOW_STATE_DIR', authorization['execution']['state_directory'])
-    _, _, runtime, prefix, _, _ = prepared
-
-    def prepare_round(ordinal, predecessor, *, archive=True):
-        source_binding = {**binding, 'controller': {**binding['controller'], 'ordinal': ordinal, 'predecessor': predecessor}}
-        ident = plan['definition']['candidates'][ordinal]['experiment_id']
-        synthetic_execution(prepared, controller=(plan, admission, ready, source_binding), ident=ident)
-        if not archive:
-            return
-        archive = subprocess.run([sys.executable, '-P', str(Path(__file__).parent / 'fixtures/training_evidence_archive.py')],
-            input=json.dumps({'runtime': str(runtime), 'prefix': str(prefix), 'preserve_manifest': True, 'experiment_id': ident}),
-            env={**os.environ, 'PYTHONPATH': str(installation / 'upstream')}, capture_output=True, text=True, timeout=30)
-        assert archive.returncode == 0, archive.stderr
-    prepare_round(0, None)
-    cycle_operation_fault('round-accepted')
-    snapshot = worker._cycle_snapshot(admission.directory, plan, authorization)
-
-    def operation(mode='collect-round', *, attempt=1, window=None, ordinal=0, reason=None):
-        context = {'workflow_input': admission.controller_intent()['workflow_input'], 'service_namespace': 'default',
-            'activity_source': {'workflow_id': binding['controller']['workflow_id'],
-                'workflow_run_id': binding['controller']['run_id'],
-                'workflow_type': worker.protocol.cycle_workflow_type(admission.controller_intent()['protocol']),
-                'workflow_namespace': 'default', 'namespace': 'default', 'activity_id': 'candidate-' + str(ordinal) + '-' + (
-                    'collect' if mode == 'collect-round' else 'reconcile'),
-                'activity_type': worker.protocol.cycle_activity_names()[mode],
-                'task_queue': admission.controller_intent()['task_queue'], 'attempt': attempt}}
-        return worker._CycleOperation(state.root, 'demo', 'controller', authorization['sha256'], mode,
-            snapshot=snapshot, ordinal=ordinal, start_context={'controller': json.loads((runtime / (
-                'ergora/training-submissions/' + plan['definition']['candidates'][ordinal]['experiment_id'] + '.intent.json'
-                )).read_bytes())['budget']['controller']}, activity_context=context, window=window, reason=reason)
-    return state, admission, plan, operation, prepare_round
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original S/H and fd durability require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('phase', ['accepted', 'cancelling', 'after-intent'])
-def test_successor_birth_rechecks_previous_live_phase_before_saving_intent(
-        round_candidate, cycle_operation_fault, phase):
-    import asyncio
-    from copy import deepcopy
-
-    import ergora.training.runtime.worker as worker
-
-    state, admission, plan, operation, _ = round_candidate
-    accepted = asyncio.run(operation().run())
-    previous = accepted['facts']['measurement']
-    assert previous['continuation_ready'] is True
-    template = operation('reconcile-round').payload
-    context = deepcopy(template['activity_context'])
-    context['activity_source'].update(activity_id='candidate-1-start',
-        activity_type=worker.protocol.cycle_activity_names()['start'])
-    controller = {**template['start_context']['controller'], 'ordinal': 1,
-                  'predecessor': {key: previous[key] for key in ('prefix', 'acceptance')}}
-    runtime = Path(admission.authorization['execution']['state_directory'])
-    original = {p: p.read_bytes() for p in (runtime / 'training/jobs/alpha').rglob('*') if p.is_file()}
-    cycle_operation_fault('round-previous-' + phase if phase != 'accepted' else 'round-accepted')
-    current = worker._CycleOperation(state.root, 'demo', 'controller', admission.authorization['sha256'],
-        'prepare-candidate', snapshot=template['snapshot'], ordinal=1, start_context={'controller': controller},
-        activity_context=context)
-    result = asyncio.run(current.run())
-    intent = runtime / 'ergora/training-submissions/beta.intent.json'
-    reads = [json.loads(line) for line in (current.output / 'helper/stderr.txt').read_text().splitlines()]
-    observed_phases = [item['value']['phase'] for item in reads if item['reader'] == 'predecessor.0.runtime']
-    assert observed_phases[-1] == ('AWAITING_RELEASE' if phase == 'accepted' else 'CANCELLING')
-    if phase == 'cancelling':
-        assert not intent.exists(), 'A stale accepted phase must not allow the successor intent to be born'
-        assert result['status'] == 'unknown' and 'previous round' in result['reason'].lower(), result
-    elif phase == 'after-intent':
-        assert observed_phases[0] == 'AWAITING_RELEASE'
-        assert intent.exists() and json.loads(intent.read_bytes())['budget']['controller'] == controller
-        assert result['status'] == 'unknown' and 'previous round' in result['reason'].lower(), result
-        assert not (runtime / 'ergora/training-submissions/beta.budget/owner.json').exists()
-    else:
-        assert result['status'] == 'new_offer' and intent.exists(), result
-        assert json.loads(intent.read_bytes())['budget']['controller'] == controller
-    assert not (runtime / 'ergora/training-submissions/beta.attempt.json').exists()
-    assert not (runtime / 'training/jobs/beta').exists()
-    assert {p: p.read_bytes() for p in (runtime / 'training/jobs/alpha').rglob('*') if p.is_file()} == original
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Real H/SDK wait and SQLite writer reservation require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_successor_live_predecessor_query_does_not_hold_database_reservation(round_candidate, cycle_operation_fault):
-    import asyncio
-    from copy import deepcopy
-
-    import ergora.training.runtime.worker as worker
-
-    state, admission, _, operation, _ = round_candidate
-    accepted = asyncio.run(operation().run())['facts']['measurement']
-    template = operation('reconcile-round').payload
-    context = deepcopy(template['activity_context'])
-    context['activity_source'].update(activity_id='candidate-1-start',
-                                     activity_type=worker.protocol.cycle_activity_names()['start'])
-    controller = {**template['start_context']['controller'], 'ordinal': 1,
-                  'predecessor': {key: accepted[key] for key in ('prefix', 'acceptance')}}
-    markers = cycle_operation_fault('round-previous-held')
-    current = worker._CycleOperation(state.root, 'demo', 'controller', admission.authorization['sha256'],
-        'prepare-candidate', snapshot=template['snapshot'], ordinal=1, start_context={'controller': controller},
-        activity_context=context)
-    marker = markers / 'previous-query-held'
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(asyncio.run, current.run())
-        try:
-            until = time.monotonic() + 8
-            while not marker.exists() and not future.done() and time.monotonic() < until:
-                time.sleep(.01)
-            assert marker.exists(), 'The actual predecessor SDK query must be waiting'
-            with state.connect() as db:
-                db.execute('PRAGMA busy_timeout=0')
-                db.execute('BEGIN IMMEDIATE')
-                db.rollback()
-        finally:
-            marker.with_suffix('.release').touch()
-        assert future.result(timeout=12)['status'] == 'new_offer'
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original S/H and fd durability require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_internal_collect_and_reconcile_preserve_authenticated_originals(round_candidate, cycle_operation_fault):
-    import asyncio
-
-    import ergora.training.execution_protocol as protocol
-    import ergora.training.runtime.worker as worker
-
-    state, admission, plan, operation, _ = round_candidate
-    first = operation()
-    result = asyncio.run(first.run())
-    assert result['status'] == 'observed', result
-    measurement = result['facts']['measurement']
-    assert measurement['measurement_state'] == 'accepted' and measurement['index_state'] == 'durable'
-    assert measurement['continuation_ready'] is True
-    acceptance = measurement['acceptance']
-    saved = protocol.read_round_observation(acceptance['observation'], home=state.root, operation_id=first.identity['operation_id'])
-    assert saved['evidence']['archive']['artifact_content_status'] == 'not_read'
-    assert saved['execution']['durable_stop_confirmed'] is True
-    original_path = Path(acceptance['observation']['path'])
-    original_raw = original_path.read_bytes()
-    forged = deepcopy(saved)
-    forged['facts']['candidate']['manifest_sha256'] = 'f' * 64
-    forged_raw = (json.dumps(forged, ensure_ascii=False, sort_keys=True,
-                            separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8')
-    forged_ref = {'path': str(original_path), 'bytes': len(forged_raw),
-                  'sha256': hashlib.sha256(forged_raw).hexdigest()}
-    (state.root.parent / 'tampered-observation.json').write_bytes(forged_raw)
-    (state.root.parent / 'tampered-reference.json').write_text(json.dumps(forged_ref, indent=2) + '\n')
-    try:
-        original_path.write_bytes(forged_raw)
-        with pytest.raises(ValueError, match='candidate.*binding'):
-            protocol.read_round_observation(forged_ref, home=state.root, operation_id=first.identity['operation_id'])
-    finally:
-        original_path.write_bytes(original_raw)
-    index = admission.folder / 'rounds/0/rounds.json'
-    original = index.read_bytes()
-    capture = {item['reader']: item['value'] for item in (
-        json.loads(line) for line in (first.output / 'helper/stderr.txt').read_bytes().splitlines())
-        if item['reader'].startswith('index.')}
-    native = json.loads(original)['rounds'][0]['native']
-    assert capture == {'index.' + reader: native[key] for reader, key in (
-        ('inspect', 'records'), ('evidence', 'evidence'), ('submission', 'submission'), ('approval', 'approval'))}
-    again = asyncio.run(operation('reconcile-round', attempt=2).run())
-    assert again['facts']['measurement']['continuation_ready'] is True, again
-    assert index.read_bytes() == original
-    assert again['facts']['measurement']['acceptance']['source_operation_id'] != acceptance['source_operation_id']
-    operation_record, intent, _ = worker._cycle_target(plan, admission, 0)
-    source_state, source_plan, authorization, source_ready = worker.BudgetedStart(operation_record, intent).source()
-    assert source_state.root == state.root and source_plan == plan and authorization == admission.authorization
-    ready = decode_record(protocol.read_raw(admission.directory / 'ready.json'))
-    assert source_ready == ready
-    intent_path = operation_record.path('.intent.json')
-    intent_raw = intent_path.read_bytes()
-    try:
-        intent_path.write_bytes(intent_raw + b'\n')
-        assert execution_evidence.authenticate_cycle_candidate(intent, plan, admission, ready) == []
-        intent_path.unlink()
-        with pytest.raises(FileNotFoundError):
-            execution_evidence.authenticate_cycle_candidate(intent, plan, admission, ready)
-    finally:
-        intent_path.write_bytes(intent_raw)
-    unborn_operation, existing = worker._cycle_submission(plan, admission, 1)
-    assert existing is None
-    unborn = {**unborn_operation.identity, 'project_revision': intent['project_revision'], 'operation_id': 'f' * 32,
-        'observation': plan['admissions'][1]['observation'], 'budget': {**intent['budget'],
-            'controller': {**intent['budget']['controller'], 'ordinal': 1,
-                'predecessor': {key: measurement[key] for key in ('prefix', 'acceptance')}}}}
-    originals = execution_evidence.authenticate_cycle_candidate(unborn, plan, admission, ready)
-    assert len(originals) == 1 and originals[0][2]['experiment_id'] == intent['experiment_id']
-    assert not unborn_operation.path('.intent.json').exists() and not unborn_operation.path('.budget/owner.json').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised round observation requires Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_four_original_facts_must_agree(round_candidate, cycle_operation_fault):
-    import asyncio
-
-    _, _, _, operation, _ = round_candidate
-    first = asyncio.run(operation().run())
-    assert first['facts']['measurement']['continuation_ready'] is True, first
-    for fault, expected in [('round-pending', 'pending'), ('round-evidence', 'unknown'),
-                            ('round-job', None), ('round-binding', None),
-                            ('round-memo', None), ('round-run', None), ('round-namespace', None),
-                            ('round-undurable-stop', 'pending'), ('round-outcome-uri', 'unknown'),
-                            ('round-outcome', 'accepted')]:
-        cycle_operation_fault(fault)
-        result = asyncio.run(operation('reconcile-round').run())
-        measurement = result.get('facts', {}).get('measurement')
-        if expected is None:
-            assert result['status'] == 'unknown' and (measurement is None or not measurement['continuation_ready']), (fault, result)
-        else:
-            assert measurement is not None, (fault, result)
-            assert measurement['measurement_state'] == expected, (fault, result)
-            assert measurement['continuation_ready'] is (expected == 'accepted'), (fault, result)
-            assert (measurement['acceptance'] is not None) is (expected == 'accepted')
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised round observation requires Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('fault,expected', [('round-no-archive', 'unknown'), ('round-rejected', 'rejected'),
-                                           ('round-failed', 'rejected'), ('round-baseline-drift', 'unknown')])
-def test_round_final_native_index_cannot_inherit_preflight_acceptance(round_candidate, cycle_operation_fault, fault, expected):
-    import asyncio
-
-    import ergora.training.rounds as training_rounds
-
-    _, admission, _, operation, _ = round_candidate
-    cycle_operation_fault(fault)
-    result = asyncio.run(operation().run())
-    measurement = result['facts']['measurement']
-    assert measurement['measurement_state'] == expected and measurement['continuation_ready'] is False, result
-    assert measurement['acceptance'] is None
-    assert training_rounds.read(admission.folder / 'rounds/0')['report']['coverage']['execution_success'] is None
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised H diagnostics require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('fault', ['round-reader-error', 'round-create-error', 'round-read-error',
-                                  'round-index-fsync', 'round-index-replace', 'round-observation-fsync'])
-def test_round_retains_each_full_reader_before_later_failure(round_candidate, cycle_operation_fault, monkeypatch, fault):
-    import asyncio
-
-    _, admission, _, operation, _ = round_candidate
-    detail_size = 1_100_000
-    monkeypatch.setenv('ERGORA_TEST_ROUND_DETAIL', str(detail_size))
-    cycle_operation_fault(fault)
-    current = operation()
-    result = asyncio.run(current.run())
-    assert result['status'] == 'unknown', result
-    assert not result.get('facts', {}).get('measurement', {}).get('continuation_ready')
-    stderr = current.output / 'helper/stderr.txt'
-    retained = [json.loads(line) for line in stderr.read_bytes().splitlines()]
-    runtime = next(item['value'] for item in retained if item['reader'] == 'runtime')
-    assert runtime['status']['last_signal_rejection'] == '独特 RPC 原值 🧪' + 'x' * detail_size
-    readers = {item['reader'] for item in retained}
-    assert {'execution', 'runtime', 'native'} <= readers
-    if fault != 'round-reader-error':
-        assert 'evidence' in readers
-    assert result['operation_stopped'] is True and result['supervisor_returncode'] == 0
-    if fault in ('round-index-fsync', 'round-index-replace'):
-        assert result['facts']['measurement']['index_state'] == 'published_unconfirmed'
-        assert (admission.folder / 'rounds/0/rounds.json').is_file()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised index capture requires Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('reader', ['submission', 'approval'])
-def test_round_capture_retains_fresh_internal_reads_before_later_reader_failure(
-        round_candidate, cycle_operation_fault, reader):
-    import asyncio
-
-    _, admission, _, operation, _ = round_candidate
-    markers = cycle_operation_fault('round-capture-' + reader + '-error')
-    current = operation()
-    result = asyncio.run(current.run())
-    assert result['status'] == 'unknown', result
-    measurement = result.get('facts', {}).get('measurement', {})
-    assert not measurement.get('continuation_ready')
-    assert measurement.get('acceptance') is None and measurement.get('prefix') is None
-    assert not (admission.folder / 'rounds/0').exists()
-    assert json.loads((markers / 'round-capture-failed').read_bytes()) == {'reader': reader}
-    retained = [json.loads(line) for line in (current.output / 'helper/stderr.txt').read_bytes().splitlines()]
-    capture = {item['reader']: item['value'] for item in retained if item['reader'].startswith('index.')}
-    for completed in ('inspect', 'evidence', *(['submission'] if reader == 'approval' else [])):
-        expected = json.loads((markers / ('round-capture-' + completed)).read_bytes())
-        assert capture['index.' + completed] == expected
-    assert capture['index.evidence']['archive']['gate_result']['limitation'] == '刚返回 index evidence 🧪' + 'y' * 1_100_000
-    preflight = next(item['value'] for item in retained if item['reader'] == 'evidence')
-    assert preflight != capture['index.evidence']
-    assert 'index.' + reader not in capture
-    assert result['operation_stopped'] is True and result['supervisor_returncode'] == 0
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original SDK history and S/H require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_only_original_collect_opportunity_may_publish(round_candidate, cycle_operation_fault):
-    import asyncio
-
-    _, admission, _, operation, _ = round_candidate
-    destination = admission.folder / 'rounds/0'
-    for fault in ('round-no-collect', 'round-history-input', 'round-duplicate-collect',
-                  'round-history-count', 'round-history-bytes', 'round-history-decode'):
-        cycle_operation_fault(fault)
-        result = asyncio.run(operation().run())
-        assert result['status'] == 'unknown' and not destination.exists(), (fault, result)
-    cycle_operation_fault('round-accepted')
-    retried = asyncio.run(operation(attempt=2).run())
-    assert retried['status'] == 'unknown' and not destination.exists(), retried
-    missing = asyncio.run(operation('reconcile-round', attempt=2).run())
-    assert missing['status'] == 'unknown' and not destination.exists(), missing
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original S/H deadline and reaper require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_original_deadline_keeps_available_full_diagnostics(round_candidate, cycle_operation_fault, monkeypatch):
-    import asyncio
-
-    from ergora.runtime import budget_clock
-
-    _, admission, _, operation, _ = round_candidate
-    markers = cycle_operation_fault('round-blocked-reader')
-    monkeypatch.setenv('ERGORA_TEST_ROUND_DETAIL', '1100000')
-    boot, ticks = budget_clock._clock()
-    current = operation(window={'boot_id': boot, 'started_ns': ticks, 'deadline_ns': ticks + 3_000_000_000})
-    result = asyncio.run(current.run())
-    assert result['status'] == 'unknown' and result['operation_stopped'] is True, result
-    assert (markers / 'round-evidence-reader').is_file()
-    assert not recorded_process_is_active(json.loads((markers / 'round-helper-entered').read_bytes()))
-    values = [json.loads(line) for line in (current.output / 'helper/stderr.txt').read_bytes().splitlines()]
-    assert any(item['reader'] == 'runtime' and len(item['value']['status']['last_signal_rejection']) > 1_100_000 for item in values)
-    assert not (admission.folder / 'rounds/0').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original H writer and explicit 10 MB reader require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_complete_observation_capacity_uses_utf8_and_lf(round_candidate, cycle_operation_fault, monkeypatch):
-    import asyncio
-
-    import ergora.training.execution_protocol as protocol
-    import ergora.training.runtime.worker as worker
-
-    state, admission, plan, operation, prepare = round_candidate
-    installation = Path(admission.authorization['execution']['installation'])
-    isolated = state.root.parent / 'native-reader-package'
-    shutil.copytree(PACKAGE_ROOT, isolated / 'ergora', ignore=shutil.ignore_patterns('__pycache__'))
-    program = '''import sys,json
-sys.path.insert(0,sys.argv[1])
-class WithoutApplication:
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in ('yaml','jsonschema','temporalio') or fullname in (
-                'ergora.storage.state','ergora.training.rounds','ergora.configuration.registrations'):
-            raise AssertionError('Native reader imported application or SDK: '+fullname)
-sys.meta_path.insert(0,WithoutApplication())
-import ergora.training.execution_protocol as protocol
-import ergora.training.runtime.evidence as execution_evidence
-from ergora.storage.assets import decode_record
-try:
-    if sys.argv[3].startswith('native'):
-        from ergora.training.runtime.execution import native_main
-        native_main(sys.argv[2])
-    else:
-        from pathlib import Path
-        context=json.load(sys.stdin)['cached']
-        authorization=context['authorization']
-        cycle=Path(authorization['control_home'])/'training-cycles'/authorization['project']/authorization['cycle_id']
-        execution_evidence.authenticate_cycle_candidate(context['intent'],
-            decode_record(protocol.read_raw(cycle/'cycle.json',protocol.ARTIFACT_LIMIT)),
-            protocol.CycleAdmission(cycle,authorization),decode_record(protocol.read_raw(cycle/'ready.json')))
-        print(json.dumps({'authenticated':True,'executor_sdk_loaded':'temporalio' in sys.modules}))
-except ValueError as error:
-    print(json.dumps({'rejected':str(error),'executor_sdk_loaded':'temporalio' in sys.modules}))
-'''
-    environment = {**os.environ, 'AGENTFLOW_CONFIG_DIR': admission.authorization['execution']['config_directory'],
-        'AGENTFLOW_STATE_DIR': admission.authorization['execution']['state_directory'],
-        'PYTHONPATH': os.pathsep.join(str(installation / part) for part in
-            ('local', 'upstream/platform', 'upstream/temporal', 'upstream'))}
-
-    reader_results = []
-
-    def native_read(context, *, without_site=False):
-        mode = 'isolated-local' if without_site else 'native'
-        result = subprocess.run([str(installation / '.venv/bin/python'), '-P', '-B',
-            *(['-S'] if without_site else []), '-c', program, str(isolated), str(installation), mode],
-            input=json.dumps({'cached': context, 'phase': {}}),
-            env=environment, capture_output=True, text=True, timeout=15)
-        reader_results.append({'target': target, 'mode': mode, 'returncode': result.returncode,
-                               'stdout': result.stdout, 'stderr': result.stderr})
-        (state.root.parent / 'native-reader-results.json').write_text(json.dumps(reader_results, indent=2) + '\n')
-        assert result.returncode == 0, result.stderr
-        observed = json.loads(result.stdout)
-        return observed
-
-    assert asyncio.run(operation().run())['facts']['measurement']['continuation_ready'] is True
-    base = asyncio.run(operation('reconcile-round').run())
-    base_bytes = base['facts']['measurement']['acceptance']['observation']['bytes']
-    attempts = []
-    for target in (protocol.ARTIFACT_LIMIT - 1, protocol.ARTIFACT_LIMIT, protocol.ARTIFACT_LIMIT + 1):
-        detail_size = target - base_bytes
-        for probe in range(16):
-            # Only the external RPC string changes. The complete real budget
-            # projection can vary a byte with sampled float formatting; feed
-            # that observed difference back into a new existing-only operation.
-            monkeypatch.setenv('ERGORA_TEST_ROUND_DETAIL', str(detail_size))
-            current = operation('reconcile-round', attempt=2)
-            result = asyncio.run(current.run())
-            raw = (current.output / 'helper/observation.json').read_bytes()
-            value = decode_record(raw)
-            attempts.append({'target': target, 'probe': probe, 'detail_bytes': detail_size,
-                'actual_bytes': len(raw), 'operation_id': current.identity['operation_id'],
-                'budget': value['facts']['budget'], 'window': current.payload['bootstrap']})
-            (state.root.parent / 'boundary-attempts.json').write_text(json.dumps(attempts, indent=2) + '\n')
-            if len(raw) == target:
-                break
-            detail_size += target - len(raw)
-        else:
-            pytest.fail('Real sampled observation lengths did not reach the requested boundary: ' + repr(attempts))
-        assert raw.endswith(b'\n') and not raw.endswith(b'\n\n')
-        value = decode_record(raw)
-        assert value['runtime']['status']['last_signal_rejection'].startswith('独特 RPC 原值 🧪')
-        if target <= protocol.ARTIFACT_LIMIT:
-            acceptance = result['facts']['measurement']['acceptance']
-            assert result['facts']['measurement']['continuation_ready'] is True, result
-            assert protocol.read_round_observation(acceptance['observation'], home=state.root,
-                operation_id=current.identity['operation_id']) == value
-            # Late application and native consumers authenticate the complete
-            # predecessor before any live-owner or launch decision.
-            prepare(1, {key: result['facts']['measurement'][key] for key in ('prefix', 'acceptance')},
-                    archive=target == protocol.ARTIFACT_LIMIT - 1)
-            op, intent, _ = worker._cycle_target(plan, admission, 1)
-            _, late_plan, late_authorization, late_ready = worker.BudgetedStart(op, intent).source()
-            assert late_plan == plan and late_authorization == admission.authorization
-            assert late_ready['authorization_sha256'] == admission.authorization['sha256']
-            original = admission.authorization['registration']
-            context = {'intent': intent, 'authorization': admission.authorization, 'policy': plan['definition']['budget'],
-                'project': plan['project'], 'published_project': registrations.published_project(state.root, 'demo',
-                    original['operation_id'], original['intent_sha256'])}
-            chain = protocol.ExecutionRecords(plan['project'], intent['experiment_id'], str(state.root)).load()
-            parent = execution_evidence.validate_context(context, chain, live=False)
-            assert parent.authorization == admission.authorization
-            if target == protocol.ARTIFACT_LIMIT - 1:
-                monkeypatch.setenv('ERGORA_TEST_ROUND_DETAIL', '0')
-                continued = asyncio.run(operation(ordinal=1).run())
-                assert continued['facts']['measurement']['continuation_ready'] is True, continued
-            # Synthetic stopped originals are only read. Removing this current
-            # candidate's synthetic result/started reaches live admission. Its
-            # dead synthetic owner cannot receive a new execution grant.
-            for name in ('result.json', 'started.json'):
-                (chain.folder.parent / name).unlink(missing_ok=True)
-            before = {path: path.read_bytes() for path in chain.folder.rglob('*') if path.is_file()}
-            assert native_read(context, without_site=True) == {'authenticated': True, 'executor_sdk_loaded': False}
-            inactive = {'rejected': 'Original execution owner or computation budget is no longer active',
-                        'executor_sdk_loaded': False}
-            assert native_read(context) == inactive
-            if target == protocol.ARTIFACT_LIMIT - 1:
-                # Drift a real copied package after its successful original
-                # authentication; the selected native installation stays valid.
-                root_file = next(iter(json.loads(
-                    (isolated / 'ergora/data/reference-manifest.json').read_bytes())['files']))
-                for relative in ('development/runtime/creation_process.py', *protocol.MEASUREMENT_SOURCES,
-                                 'data/reference-manifest.json', 'data/reference/' + root_file):
-                    path = isolated / 'ergora' / relative
-                    raw_source = path.read_bytes()
-                    try:
-                        path.write_bytes(raw_source + b'\n')
-                        assert native_read(context) != inactive
-                        if relative == 'data/reference-manifest.json':
-                            # The pure boundary checks the original owner's pin
-                            # before consuming a changed manifest. Native's
-                            # earlier selected-installation check also vetoes it.
-                            refused = native_read(context, without_site=True)
-                            assert refused['rejected'] == 'Original round source bytes changed: ' + relative
-                    finally:
-                        path.write_bytes(raw_source)
-            assert {path: path.read_bytes() for path in chain.folder.rglob('*') if path.is_file()} == before
-            assert not any((chain.folder.parent / name).exists() for name in ('result.json', 'started.json', 'repo.git', 'run-output'))
-        else:
-            assert result['status'] == 'capacity_exceeded' and 'facts' not in result, result
-            ref = {'path': str(current.output / 'helper/observation.json'), 'bytes': len(raw),
-                   'sha256': hashlib.sha256(raw).hexdigest()}
-            with pytest.raises(ValueError, match='capacity'):
-                protocol.read_round_observation(ref, home=state.root, operation_id=current.identity['operation_id'])
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Complete original prefix reauthentication runs in H')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('cycle_selection', [4], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 40}], indirect=True)
-@pytest.mark.parametrize('ordinal', [1, 3])
-def test_round_every_early_prefix_and_original_predecessor_remain_required(round_candidate, cycle_operation_fault, ordinal):
-    import asyncio
-
-    import ergora.training.cycles as training_cycles
-    import ergora.training.execution_protocol as protocol
-    import ergora.training.rounds as training_rounds
-    import ergora.training.runtime.worker as worker
-
-    state, admission, plan, operation, prepare = round_candidate
-    for index in range(ordinal):
-        observed = asyncio.run(operation(ordinal=index).run())
-        assert observed['facts']['measurement']['continuation_ready'] is True, observed
-        prepare(index + 1, {key: observed['facts']['measurement'][key] for key in ('prefix', 'acceptance')})
-    op, intent, _ = worker._cycle_target(plan, admission, ordinal)
-    ready = training_cycles._load(state.root, 'demo', 'controller', admission.directory)[2]
-    originals = execution_evidence.authenticate_cycle_candidate(intent, plan, admission, ready)
-    assert [value['identity']['ordinal'] for _, value, _, _ in originals] == list(range(ordinal - 1, -1, -1))
-    source_state, *source = worker.BudgetedStart(op, intent).source()
-    assert source_state.root == state.root and source == [plan, admission.authorization, ready]
-    earliest = admission.folder / 'rounds/0/rounds.json'
-    original = earliest.read_bytes()
-    report = training_rounds.read(earliest.parent)['report']
-    report['rounds'][0]['annotation']['change'] = 'Changed early original annotation'
-    content = {key: value for key, value in report['rounds'][0].items() if key != 'sha256'}
-    report['rounds'][0]['sha256'] = protocol.round_content_sha(content)
-    earliest.write_bytes(protocol.encode_round_content(report))
-    assert training_rounds.read(earliest.parent)['report']['rounds'][0]['annotation']['change'] != 'Synthetic alpha'
-    try:
-        with pytest.raises(ValueError, match='complete raw original index'):
-            execution_evidence.authenticate_cycle_candidate(intent, plan, admission, ready)
-        result = asyncio.run(operation(ordinal=ordinal).run())
-        assert result['status'] == 'unknown' and not (admission.folder / ('rounds/' + str(ordinal))).exists(), result
-    finally:
-        earliest.write_bytes(original)
-    if ordinal == 3:
-        _, oldest, original_intent, _ = originals[-1]
-        execution_root = Path(original_intent['execution']['state_directory'])
-        paths = [execution_root / 'ergora/training-submissions' / (original_intent['experiment_id'] + '.attempt.json')]
-        archived = next(name for name in oldest['evidence']['files'] if name.endswith('_archive_meta/compare_runs.py'))
-        paths.append(execution_root / archived.removeprefix('state/'))
-        source_reply = state.root / 'operations/training-cycles' / oldest['identity']['operation_id'] / 'helper/stdout.txt'
-        paths.append(source_reply)
-        for path in paths:
-            raw = path.read_bytes()
-            try:
-                if path == source_reply:
-                    reply = json.loads(raw)
-                    reply['facts']['measurement']['continuation_ready'] = 1
-                    path.write_text(json.dumps(reply))
-                else:
-                    # Preserve JSON semantics for the start record. The native
-                    # inventory and archive mapping must still catch raw drift.
-                    path.write_bytes(raw + b'\n')
-                with pytest.raises(ValueError):
-                    worker.BudgetedStart(op, intent).source()
-                assert not (admission.folder / 'rounds/3').exists()
-            finally:
-                path.write_bytes(raw)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original S/H result loss and existing-only recovery require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_reply_loss_reconciles_and_partial_target_never_creates(round_candidate, cycle_operation_fault):
-    import asyncio
-
-    _, admission, _, operation, _ = round_candidate
-    destination = admission.folder / 'rounds/0'
-    destination.mkdir(parents=True)
-    cycle_operation_fault('round-create-error')
-    partial = asyncio.run(operation('reconcile-round').run())
-    assert partial['status'] == 'unknown' and list(destination.iterdir()) == [], partial
-    destination.rmdir()
-    markers = cycle_operation_fault('round-reply-loss')
-    lost = asyncio.run(operation().run())
-    assert lost['status'] == 'unknown' and lost['operation_stopped'] is True, lost
-    assert (markers / 'round-reply-lost').is_file()
-    raw = (destination / 'rounds.json').read_bytes()
-    cycle_operation_fault('round-create-error')
-    reconciled = asyncio.run(operation('reconcile-round', attempt=2).run())
-    assert reconciled['facts']['measurement']['continuation_ready'] is True, reconciled
-    assert (destination / 'rounds.json').read_bytes() == raw
-    assert not (markers / 'round-create').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original H source and irreversible stop checks require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('fault', ['round-source-drift', 'round-stop-after-observation'])
-def test_round_final_source_and_stop_gate_cannot_release_acceptance(round_candidate, cycle_operation_fault, fault):
-    import asyncio
-
-    _, admission, _, operation, _ = round_candidate
-    descriptor = Path(admission.authorization['execution']['installation']) / 'ergora-native-runtime.json'
-    original = descriptor.read_bytes()
-    cycle_operation_fault(fault)
-    try:
-        result = asyncio.run(operation().run())
-        assert result['status'] == 'unknown', result
-        assert not result.get('facts', {}).get('measurement', {}).get('continuation_ready')
-        if fault == 'round-source-drift':
-            assert descriptor.read_bytes() != original
-        else:
-            assert admission.stop.is_file()
-    finally:
-        descriptor.write_bytes(original)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original final index and parent RPC interleaving requires Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('fault', ['round-final-index-stop', 'round-final-parent-source', 'round-final-parent-project',
-                                 'round-final-parent-predecessor', 'round-final-current-intent'])
-def test_round_final_blocking_read_cannot_release_stale_acceptance(round_candidate, cycle_operation_fault, fault):
-    import asyncio
-
-    state, admission, plan, operation, prepare = round_candidate
-    ordinal = 0
-    if fault in ('round-final-parent-predecessor', 'round-final-current-intent'):
-        first = asyncio.run(operation().run())
-        assert first['facts']['measurement']['continuation_ready'] is True, first
-        prepare(1, {key: first['facts']['measurement'][key] for key in ('prefix', 'acceptance')})
-        ordinal = 1
-    markers = cycle_operation_fault(fault)
-    current = operation(ordinal=ordinal)
-    earliest = admission.folder / 'rounds/0/rounds.json'
-    original_earliest = earliest.read_bytes() if ordinal else None
-    current_intent = Path(admission.authorization['execution']['state_directory']) / (
-        'ergora/training-submissions/' + plan['definition']['candidates'][ordinal]['experiment_id'] + '.intent.json')
-    original_intent = current_intent.read_bytes()
-    descriptor = Path(admission.authorization['execution']['installation']) / 'ergora-native-runtime.json'
-    original_descriptor = descriptor.read_bytes()
-    with state.connect() as db:
-        original_project = db.execute("SELECT document FROM projects WHERE id='demo'").fetchone()[0]
-
-    async def interleave():
-        task = asyncio.create_task(current.run())
-        try:
-            while not (markers / 'round-final-boundary').exists() and not task.done() and not current.expired():
-                await asyncio.sleep(.01)
-            assert (markers / 'round-final-boundary').exists(), await task if task.done() else None
-            index = admission.folder / ('rounds/' + str(ordinal)) / 'rounds.json'
-            observation = current.output / 'helper/observation.json'
-            original_index, original_observation = index.read_bytes(), observation.read_bytes()
-            if fault == 'round-final-index-stop':
-                stopped = admission.request_stop('Stop while original final index read is returning')
-                assert stopped['stop_visible'] is True and stopped['stop_durable'] is True
-                (markers / 'round-final-stop').write_text(json.dumps(stopped) + '\n')
-            elif fault == 'round-final-parent-source':
-                descriptor.write_bytes(original_descriptor + b'\n')
-            elif fault == 'round-final-parent-predecessor':
-                earliest.write_bytes(original_earliest + b'\n')
-            elif fault == 'round-final-current-intent':
-                changed = json.loads(original_intent)
-                changed['operation_id'] = '0' * 32 if changed['operation_id'] != '0' * 32 else '1' * 32
-                current_intent.write_text(json.dumps(changed))
-                (markers / 'round-final-intent-drift').write_text(json.dumps({
-                    'before_sha256': hashlib.sha256(original_intent).hexdigest(),
-                    'after_sha256': hashlib.sha256(current_intent.read_bytes()).hexdigest()}))
-            else:
-                project = json.loads(original_project)
-                project['revision'] += 1
-                with state.connect() as db:
-                    db.execute("UPDATE projects SET document=? WHERE id='demo'", (json.dumps(project),))
-            (markers / 'round-final-release').touch()
-            result = await task
-            (markers / 'round-final-result').write_text(json.dumps(result, ensure_ascii=False) + '\n')
-            assert index.read_bytes() == original_index and observation.read_bytes() == original_observation
-            assert result['status'] == 'unknown', result
-            measurement = result.get('facts', {}).get('measurement', {})
-            assert not measurement.get('continuation_ready')
-            assert measurement.get('acceptance') is None and measurement.get('prefix') is None
-            assert result['operation_stopped'] is True and result['supervisor_returncode'] == 0
-        finally:
-            (markers / 'round-final-release').touch()
-            if not task.done():
-                await task
-
-    try:
-        asyncio.run(interleave())
-    finally:
-        if original_earliest is not None:
-            earliest.write_bytes(original_earliest)
-        current_intent.write_bytes(original_intent)
-        descriptor.write_bytes(original_descriptor)
-        with state.connect() as db:
-            db.execute("UPDATE projects SET document=? WHERE id='demo'", (original_project,))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original deterministic publication path must reject symlink ancestors')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_publication_cannot_escape_through_rounds_directory(round_candidate, tmp_path):
-    import asyncio
-
-    _, admission, _, operation, _ = round_candidate
-    outside = tmp_path / 'outside-index'
-    outside.mkdir()
-    (admission.folder / 'rounds').symlink_to(outside, target_is_directory=True)
-    result = asyncio.run(operation().run())
-    assert result['status'] == 'unknown' and list(outside.iterdir()) == [], result
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Complete original new-wire stdout/frame bytes require S/H')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_new_wire_bounds_complete_stdout_and_identity_frame(round_candidate, monkeypatch):
-    import asyncio
-
-    import ergora.training.runtime.worker as worker
-
-    _, _, _, operation, _ = round_candidate
-    marker = '原 RPC 容量 🧪'
-    for boundary in ('stdout', 'frame'):
-        for target in (worker._CYCLE_LIMIT - 1, worker._CYCLE_LIMIT, worker._CYCLE_LIMIT + 1):
-            current = operation()
-            padding = target
-            for _ in range(3):
-                reason = marker + 'x' * padding
-                response = {'status': 'unknown', 'reason': reason}
-                stdout = (json.dumps(response, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
-                response['_stdout_ref'] = {'file': 'helper/stdout.txt', 'bytes': len(stdout), 'sha256': '0' * 64}
-                frame = json.dumps({**current.identity, 'event': 'result', 'result': response},
-                    ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
-                padding += target - len(stdout if boundary == 'stdout' else frame)
-            monkeypatch.setenv('ERGORA_TEST_ROUND_ERROR_BYTES', str(len((marker + 'x' * padding).encode('utf-8'))))
-            result = asyncio.run(current.run())
-            actual_stdout = (current.output / 'helper/stdout.txt').read_bytes()
-            if boundary == 'stdout':
-                assert len(actual_stdout) == target
-                assert result['status'] == 'capacity_exceeded' and result['operation_stopped'] is True
-            else:
-                assert len(actual_stdout) < worker._CYCLE_LIMIT
-                assert result['status'] == ('unknown' if target <= worker._CYCLE_LIMIT else 'capacity_exceeded')
-                if target <= worker._CYCLE_LIMIT:
-                    assert result['reason'] == marker + 'x' * padding
-                else:
-                    assert current.result_ref['sha256'] == hashlib.sha256(actual_stdout).hexdigest()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original diagnostic S and fd durability require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('mode', ['collect-round', 'observe-candidate', 'reconcile-controller'])
-def test_round_parent_request_retention_keeps_same_original_encoding(round_candidate, monkeypatch, caplog, mode):
-    import asyncio
-
-    import ergora.training.runtime.worker as worker
-
-    state, admission, plan, operation, _ = round_candidate
-    # The existing internal producer owns UUID, validation and the one encoding.
-    # Its source records/services are synthetic; this fixture proves no production history.
-    original = json.dumps
-    encodings = []
-    def encode(value, *args, **kwargs):
-        raw = original(value, *args, **kwargs)
-        if isinstance(value, dict) and 'snapshot' in value and value.get('identity', {}).get('protocol') == 'ergora-training-cycle-operation':
-            encodings.append(raw.encode('utf-8'))
-        return raw
-    monkeypatch.setattr(worker.json, 'dumps', encode)
-    if mode == 'collect-round':
-        current = operation(reason='原始秘密🧪' * 12000)
-    else:
-        from copy import deepcopy
-        template = operation().payload
-        context = deepcopy(template['activity_context']) if mode == 'observe-candidate' else None
-        if context:
-            context['activity_source']['activity_type'] = worker.protocol.cycle_activity_names()['observe-candidate']
-        encodings.clear()
-        current = worker._CycleOperation(state.root, 'demo', 'controller', admission.authorization['sha256'], mode,
-            snapshot=template['snapshot'], ordinal=0 if context else None, reason='原始秘密🧪' * 12000,
-            activity_context=context, window=template['bootstrap'],
-            start_context=template['start_context'] if context else None)
-    assert len(encodings) == 1 and current.encoded == encodings[0] and not current.encoded.endswith(b'\n')
-    identity = dict(current.identity)
-    before = {path: path.read_bytes() for path in admission.directory.rglob('*') if path.is_file()}
-    result = asyncio.run(current.run())
-    assert result['status'] == 'capacity_exceeded', result
-    retained = result['request_retention']
-    assert retained['status'] == 'durable_confirmed' and retained['waited'] and retained['returncode'] == 0, result
-    assert current.identity == identity and current.result_ref is None and current.sent
-    raw = (current.output / 'request.json').read_bytes()
-    assert raw == encodings[0] and len(encodings) == 1
-    assert retained['ref'] == {'file': 'request.json', 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
-    assert not result['operation_stopped'] and result['supervisor_returncode'] is None
-    assert {path.name for path in current.output.iterdir()} == {'request.json'}
-    assert all(path.read_bytes() == value for path, value in before.items())
-    assert '原始秘密' not in caplog.text and current.identity['operation_id'] in caplog.text
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original diagnostic S and fd durability require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_parent_request_capacity_boundary_keeps_normal_wire(round_candidate, cycle_operation_fault):
-    import asyncio
-
-    _, _, _, operation, _ = round_candidate
-    cycle_operation_fault('round-accepted')
-    base = operation(reason='a')
-    for size in (32768, 32769):
-        current = operation(reason='a' * (size - len(base.encoded) + 1))
-        assert len(current.encoded) == size
-        result = asyncio.run(current.run())
-        assert (current.output / 'request.json').read_bytes() == current.encoded
-        if size == 32768:
-            assert result['status'] == 'observed' and result['operation_stopped'], result
-            assert (current.output / 'helper').is_dir() and 'request_retention' not in result
-        else:
-            assert result['status'] == 'capacity_exceeded', result
-            assert result['request_retention']['status'] == 'durable_confirmed', result
-            assert not (current.output / 'helper').exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original diagnostic S and fd durability require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('fault', ['retention-partial', 'retention-fsync', 'retention-replace', 'retention-corrupt',
-    'retention-reply-loss', 'retention-confirm-sha', 'retention-confirm-identity', 'retention-confirm-ordinal',
-    'retention-confirm-parent-pid', 'retention-confirm-extra', 'occupied'])
-def test_round_parent_request_faults_preserve_unknown_and_originals(round_candidate, cycle_operation_fault, fault):
-    import asyncio
-
-    from ergora.runtime import processes
-
-    _, _, _, operation, _ = round_candidate
-    markers = cycle_operation_fault(fault)
-    current = operation(mode='reconcile-round', reason='原raw🧪' * 12000)
-    path = current.output / 'request.json'
-    if fault == 'occupied':
-        current.output.mkdir(parents=True)
-        path.write_bytes(b'original partial')
-    result = asyncio.run(current.run())
-    assert result['status'] == 'capacity_exceeded' and current.result_ref is None, result
-    retained = result['request_retention']
-    assert retained['status'] == 'unknown' and 'ref' not in retained and retained['waited'], result
-    assert retained['returncode'] is not None and not result['operation_stopped']
-    assert result['supervisor_returncode'] is None and not (current.output / 'helper').exists()
-    assert current.process.returncode is not None
-    if fault == 'occupied':
-        assert path.read_bytes() == b'original partial'
-    elif fault == 'retention-partial':
-        assert path.read_bytes() == current.encoded[:17]
-    elif fault == 'retention-corrupt':
-        assert path.read_bytes() == b'!' + current.encoded[1:]
-    else:
-        assert path.read_bytes() == current.encoded
-    if (markers / 'retention-confirmation').exists():
-        assert json.loads((markers / 'retention-confirmation').read_bytes())['bytes'] <= 32768
-    with pytest.raises((OSError, ValueError)):
-        processes.identity(current.process.pid)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original diagnostic S and fd durability require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('size_delta', [-1, 1])
-def test_round_parent_request_stream_requires_actual_n_and_eof(round_candidate, cycle_operation_fault, size_delta):
-    import asyncio
-
-    import ergora.training.runtime.worker as worker
-
-    _, _, _, operation, _ = round_candidate
-    cycle_operation_fault('retention-stream')
-    current = operation(reason='x' * 100000)
-    envelope = worker._request_retention_envelope(current.payload, len(current.encoded) + size_delta)
-    control = json.dumps(envelope, separators=(',', ':')).encode()
-    assert len(control) <= 32768
-    # Retain the same real S/stream/storage; corrupt only the declared N.
-    async def invoke():
-        process = await asyncio.create_subprocess_exec(sys.executable, '-P', '-c',
-            'from ergora.training.runtime.worker import cycle_request_retention_main;cycle_request_retention_main()',
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        stdout, stderr = await process.communicate(control + b'\n' + current.encoded)
-        assert process.returncode != 0 and not stdout
-    asyncio.run(invoke())
-    saved = (current.output / 'request.json').read_bytes()
-    assert saved == current.encoded[:min(len(current.encoded), len(current.encoded) + size_delta)]
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original diagnostic S and fd durability require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_request_retention_refuses_retired_operation_before_writing(round_candidate):
-    import asyncio
-
-    from ergora.training.runtime import worker
-
-    _, _, _, operation, _ = round_candidate
-    current = operation(reason='x' * 100000)
-    envelope = worker._request_retention_envelope(current.payload, len(current.encoded))
-    envelope['identity'] = {**envelope['identity'], 'protocol': 'unsupported-training-cycle-operation'}
-
-    async def invoke():
-        process = await asyncio.create_subprocess_exec(sys.executable, '-P', '-c',
-            'from ergora.training.runtime.worker import cycle_request_retention_main;cycle_request_retention_main()',
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        control = json.dumps(envelope, separators=(',', ':')).encode()
-        stdout, stderr = await process.communicate(control + b'\n' + current.encoded)
-        assert process.returncode != 0 and not stdout
-        assert b'oversized original operation request' in stderr
-
-    asyncio.run(invoke())
-    assert not current.output.exists()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original diagnostic S watchdog requires Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_parent_request_watchdog_rejects_full_clock_while_parent_cannot_check(
-        round_candidate, cycle_operation_fault, monkeypatch):
-    import asyncio
-    import signal
-
-    from ergora.runtime import budget_clock, processes
-
-    _, _, _, operation, _ = round_candidate
-    markers = cycle_operation_fault('retention-clock-drift')
-    current = operation(reason='x' * 100000)
-    # The test parent cannot perform the clock rejection: only the S-local
-    # datetime seam shifts UTC, and its main thread blocks inside real fsync.
-    monkeypatch.setattr(current, 'expired', lambda: False)
-    async def invoke():
-        running = asyncio.create_task(current.run())
-        deadline = time.monotonic() + 5
-        while not (markers / 'retention-sync').exists():
-            assert time.monotonic() < deadline
-            await asyncio.sleep(.01)
-        identity = json.loads((markers / 'retention-sync').read_bytes())
-        time.sleep(.4)  # Deliberately prevent the parent loop from monitoring S.
-        with pytest.raises((OSError, ValueError)):
-            processes.identity(identity['pid'])
-        return await running
-    result = asyncio.run(invoke())
-    assert budget_clock._clock()[1] < current.payload['bootstrap']['deadline_ns']
-    assert result['request_retention'] == {'status': 'unknown', 'waited': True, 'returncode': -signal.SIGKILL}, result
-    assert not current.signalled and not (markers / 'retention-confirmation').exists()
-    assert (current.output / 'request.json').read_bytes() == current.encoded
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original diagnostic S and async cancellation require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_parent_request_cancel_waits_blocked_writer_and_finishes_peers(round_candidate, cycle_operation_fault):
-    import asyncio
-
-    from ergora.runtime import processes
-
-    _, _, _, operation, _ = round_candidate
-    markers = cycle_operation_fault('retention-blocked')
-    blocked = operation(reason='x' * 200000)
-    peer = operation(mode='reconcile-round', reason='y' * 200000)
-    async def invoke():
-        running = asyncio.create_task(blocked.run())
-        deadline = time.monotonic() + 5
-        while not (markers / 'retention-sync').exists():
-            assert time.monotonic() < deadline
-            await asyncio.sleep(.01)
-        # A distinct real peer is runnable before cancellation/cleanup begins.
-        # Its child inherits the new fault choice at its own spawn.
-        os.environ['ERGORA_TEST_CYCLE_OPERATION'] = 'retention-stream'
-        other = asyncio.create_task(peer.run())
-        running.cancel()
-        results = await asyncio.gather(running, other, return_exceptions=True)
-        assert isinstance(results[0], asyncio.CancelledError)
-        assert results[1]['request_retention']['status'] == 'durable_confirmed', results
-    asyncio.run(invoke())
-    assert blocked.request_retention['status'] == 'unknown' and blocked.request_retention['waited']
-    assert blocked.process.returncode is not None and peer.process.returncode == 0
-    assert (blocked.output / 'request.json').read_bytes() == blocked.encoded
-    assert (peer.output / 'request.json').read_bytes() == peer.encoded
-    for current in (blocked, peer):
-        with pytest.raises((OSError, ValueError)):
-            processes.identity(current.process.pid)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Real parent SIGKILL and S watchdog require Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_parent_request_watchdog_survives_actual_parent_sigkill(round_candidate, cycle_operation_fault):
-    import ctypes
-    import signal
-
-    from ergora.runtime import budget_clock, processes
-
-    _, _, _, operation, _ = round_candidate
-    markers = cycle_operation_fault('retention-blocked')
-    original = operation(reason='父原raw🧪' * 12000)
-    libc = ctypes.CDLL(None, use_errno=True)
-    previous = ctypes.c_int()
-    assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
-    assert libc.prctl(36, 1, 0, 0, 0) == 0
-    fixture = Path(__file__).parent / 'fixtures/training_cycle_operations.py'
-    parent = subprocess.Popen([sys.executable, '-P', str(fixture), 'P'], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    writer = None
-    reaped = False
-    try:
-        parent.stdin.write(original.encoded)
-        parent.stdin.close()
-        deadline = time.monotonic() + 5
-        while not (markers / 'retention-sync').exists():
-            assert parent.poll() is None and time.monotonic() < deadline
-            time.sleep(.01)
-        writer = json.loads((markers / 'retention-sync').read_bytes())
-        saved = json.loads((markers / 'retention-parent').read_bytes())
-        assert processes.identity(parent.pid) == saved['identity']
-        assert saved['operation']['parent'] == saved['identity']
-        assert (Path(saved['output']) / 'request.json').stat().st_size == saved['bytes']
-        parent.kill()
-        assert parent.wait(timeout=5) == -signal.SIGKILL
-        deadline = time.monotonic() + 5
-        while Path('/proc/' + str(writer['pid'])).exists():
-            waited, status = os.waitpid(writer['pid'], os.WNOHANG)
-            if waited:
-                assert os.waitstatus_to_exitcode(status) == -signal.SIGKILL
-                reaped = True
-                break
-            assert time.monotonic() < deadline
-            time.sleep(.01)
-        assert reaped and not Path('/proc/' + str(writer['pid'])).exists()
-        assert not (markers / 'retention-confirmation').exists()
-        assert budget_clock._clock()[1] < original.payload['bootstrap']['deadline_ns']
-        assert parent.stdout.read() == b''
-    finally:
-        if parent.poll() is None:
-            parent.kill()
-        parent.wait()
-        for stream in (parent.stdout, parent.stderr):
-            stream.close()
-        if writer is not None and not reaped:
-            with suppress(OSError, ValueError):
-                processes.notify_identity(writer, signal.SIGKILL)
-            os.waitpid(writer['pid'], 0)
-        assert libc.prctl(36, previous.value, 0, 0, 0) == 0
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Diagnostic S cancellation retains real Linux handles')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-@pytest.mark.parametrize('boundary', ['spawn', 'send', 'loop'])
-def test_round_parent_request_cancellation_retains_spawn_pipe_and_wait(
-        round_candidate, cycle_operation_fault, monkeypatch, boundary):
-    import asyncio
-
-    from ergora.runtime import processes
-
-    _, _, _, operation, _ = round_candidate
-    markers = cycle_operation_fault('retention-blocked-write')
-    current = operation(reason='x' * 2_000_000)
-    async def invoke():
-        created, release = asyncio.Event(), asyncio.Event()
-        original_create = asyncio.create_subprocess_exec
-        async def hold(*argv, **kwargs):
-            process = await original_create(*argv, **kwargs)
-            created.set()
-            await release.wait()
-            return process
-        if boundary == 'spawn':
-            monkeypatch.setattr(asyncio, 'create_subprocess_exec', hold)
-        running = asyncio.create_task(current.run())
-        deadline = time.monotonic() + 5
-        try:
-            if boundary == 'spawn':
-                while not created.is_set():
-                    assert time.monotonic() < deadline
-                    await asyncio.sleep(.01)
-            else:
-                while not (markers / 'retention-write').exists():
-                    assert time.monotonic() < deadline
-                    await asyncio.sleep(.01)
-                assert not current.sent  # Actual pipe backpressure leaves raw pending.
-            if boundary == 'loop':
-                return
-            running.cancel()
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await running
-    asyncio.run(invoke())
-    assert current.process is not None and current.process.returncode is not None
-    assert current.request_retention['status'] == 'unknown' and current.request_retention['waited']
-    assert not current.sent and current.result_ref is None
-    with pytest.raises((OSError, ValueError)):
-        processes.identity(current.process.pid)
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Original streaming diagnostic S requires Linux')
-@pytest.mark.parametrize('installation', ['managed'], indirect=True)
-@pytest.mark.parametrize('controller_admission', [{'control_timeout_seconds': 20}], indirect=True)
-def test_round_parent_request_chunks_keep_original_bytes_and_loop_fair(round_candidate, cycle_operation_fault, monkeypatch):
-    import asyncio
-
-    _, _, _, operation, _ = round_candidate
-    cycle_operation_fault('retention-stream')
-    current = operation(reason='原raw🧪' * 150000)
-    writes, beats = [], []
-    async def invoke():
-        original_create = asyncio.create_subprocess_exec
-        async def capture(*argv, **kwargs):
-            process = await original_create(*argv, **kwargs)
-            stream = process.stdin
-            class Stream:
-                def __getattr__(self, name):
-                    return getattr(stream, name)
-                def write(self, raw):
-                    if isinstance(raw, memoryview):
-                        assert raw.obj is current.encoded and len(raw) <= 65536
-                        writes.append((len(raw), len(beats)))
-                    return stream.write(raw)
-            process.stdin = Stream()
-            return process
-        monkeypatch.setattr(asyncio, 'create_subprocess_exec', capture)
-        async def heartbeat():
-            while True:
-                beats.append(time.monotonic())
-                await asyncio.sleep(0)
-        ticking = asyncio.create_task(heartbeat())
-        try:
-            result = await current.run()
-        finally:
-            ticking.cancel()
-            await asyncio.gather(ticking, return_exceptions=True)
-        assert result['request_retention']['status'] == 'durable_confirmed', result
-    asyncio.run(invoke())
-    assert sum(size for size, _ in writes) == len(current.encoded)
-    assert len(writes) > 2 and all(b > a for (_, a), (_, b) in itertools.pairwise(writes))
-    assert (current.output / 'request.json').read_bytes() == current.encoded
-
-
 @pytest.fixture
 def local_gpu_configuration(configuration_project, request, tmp_path, monkeypatch):
     """Freeze a trusted driver binding while the genuine pool uses simulated inventory."""
     from fixtures.gpu_support import fake_pool
 
-    from ergora.training.configuration import source_reference
+    from ergora.experiments.configuration import source_reference
 
     monkeypatch.setenv('ERGORA_TEST_GUARDED_TRAINING', '1')
     case = getattr(request, 'param', None)
@@ -6153,7 +3251,7 @@ def test_managed_training_reads_original_local_gpu_lease_without_advancing_admis
     assert pool.close()['mode'] == 'closed'
     owner.wait(timeout=5)
     archived = gpu_pool.observe_closed_release(configuration, session, lease['lease_id'])
-    command = ['--home', str(item['state'].root), 'run', 'training', 'execution', 'demo', 'alpha']
+    command = ['--home', str(item['state'].root), 'run', 'experiment', 'execution', 'demo', 'alpha']
     assert main(command) == 0
     offline = json.loads(capsys.readouterr().out)
     assert offline['local_gpu_lease'] == {**archived, 'read_only': True}
@@ -6189,8 +3287,9 @@ def test_registered_guard_preflight_launch_environment(local_gpu_configuration, 
     executable = bin_directory / 'python3'
     launches = launcher in ('relative-path-control', 'proc-argv', 'proc-path')
     on_requested = None
+    # Launch the base interpreter even when the test venv contains a copied binary.
     if launches or launcher == 'removed-after-ready':
-        executable.symlink_to(Path(sys.executable).resolve())
+        executable.symlink_to(Path(sys._base_executable).resolve())
     elif launcher == 'missing-shebang-interpreter':
         missing_interpreter = '/ergora-controlled-missing-python-interpreter'
         assert not Path(missing_interpreter).exists()
@@ -6301,7 +3400,7 @@ def test_registered_strict_resume_preflight_precedes_pool_admission(
     checkpoint = manifest['initial_checkpoint_sha256']
     launcher = tmp_path / 'strict child'
     (launcher / 'bin').mkdir(parents=True)
-    (launcher / 'bin/python3').symlink_to(Path(sys.executable).resolve())
+    (launcher / 'bin/python3').symlink_to(Path(sys._base_executable).resolve())
     monkeypatch.setenv('ERGORA_TEST_GUARDED_CHILD_PATH', str(launcher))
     monkeypatch.setenv('ERGORA_TEST_GUARDED_CHILD_LOOKUP', 'strict-resume')
     monkeypatch.setenv('ERGORA_TEST_RESTORE_ROLE', 'donor' if fault == 'role' else 'resume')

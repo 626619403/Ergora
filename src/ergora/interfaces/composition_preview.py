@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 
 from ergora.definitions import workflows
-from ergora.development.route_errors import RouteBlocked
+from ergora.definitions.graph_contracts import RouteBlocked
 from ergora.storage.state import State
 
 
@@ -61,16 +61,6 @@ def _standalone(state, project, composition, selection, result):
                                      'inputs_sha256': native_sources.sha(binding['inputs'])}
 
 
-def _formal(state, composition, selection, result):
-    from ergora.development import application as tasks
-
-    observed = tasks.preview_selected_route(state, selection['project'], selection['definition'], selection['revision'],
-                                            composition['preview_sha256'])
-    result.update(capability=observed['route_admission'], manifest_digest=observed['manifest_digest'],
-                  definition_sha256=observed['definition_sha256'], bindings=observed.get('bindings', []),
-                  executor_owned_steps=['inventory', 'plan', 'approval_before_work', 'work', 'integrate', 'verify', 'review'])
-
-
 def _leaf(state, composition, selection, result):
     from ergora.agents import runs
 
@@ -106,14 +96,11 @@ def preview(home: Path, identity: str, version: str, grant: dict, admission: dic
         required = ['project', 'inputs', 'max_prompt_bytes']
         optional = {'revision', 'manifest', 'manifest_digest', 'timeout', 'recoverable', 'pause_before_route',
                     'codex_config', 'packaging_consultation', 'fixed_follow_up', 'allowed_tools', 'mode'}
-    elif route == 'formal-task':
-        required = ['project', 'revision', 'definition']
-        optional = set()
     elif route == 'single-leaf':
         required = ['project', 'directory', 'input_digest']
         optional = {'revision', 'mode', 'backend', 'model', 'backend_reason', 'codex_config'}
     else:
-        raise ValueError('Select standalone-graph, formal-task or single-leaf for execution preview')
+        raise ValueError('Select standalone-graph or single-leaf for execution preview')
     extra = admission.keys() - {'route', *required} - optional
     if extra:
         raise ValueError('Unexpected execution preview fields: ' + ', '.join(sorted(extra)))
@@ -135,8 +122,6 @@ def preview(home: Path, identity: str, version: str, grant: dict, admission: dic
                 raise ValueError('Project revision differs from the selected execution preview')
             if route == 'standalone-graph':
                 _standalone(state, project, composition, admission, result)
-            elif route == 'formal-task':
-                _formal(state, composition, admission, result)
             else:
                 _leaf(state, composition, admission, result)
         except (OSError, ValueError) as error:

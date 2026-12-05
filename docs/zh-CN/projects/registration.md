@@ -6,7 +6,7 @@
 
 ## 统一登记
 
-先满足[准备正式参考运行时](../install/linux.md#准备正式参考运行时)的前置条件，再完成模型认证、平台设置与可信执行边界配置。登记仅校验定义与安装身份，不安装服务、不调用模型也不运行检查。仓库必须已有提交；三个执行目录必须为业务仓库之外的绝对路径，可使用持久用户目录。Windows 支持登记与检查配置，完整六阶段执行仍需 Linux/WSL2。
+先满足[准备正式参考运行时](../install/linux.md#准备训练安装目录)的前置条件，再完成模型认证、平台设置与可信执行边界配置。登记仅校验定义与安装身份，不安装服务、不调用模型也不运行检查。仓库必须已有提交；三个执行目录必须为业务仓库之外的绝对路径，可使用持久用户目录。Windows 支持登记与检查配置，完整六阶段执行仍需 Linux/WSL2。
 
 将以下内容保存为 `project.json` 并替换为真实绝对路径。检查采用 argv 数组并在可信检查进程中执行，`{repo}` 展开为任务 checkout 目录。下例仅适用于小型 Python 项目，实际使用请配置项目自身的行为、架构与知识检查：
 
@@ -14,12 +14,12 @@
 {
   "schema_version": 1,
   "id": "my-project",
-  "repo": "/home/USER/projects/my-project",
+  "repo": "/example/projects/my-project",
   "templates": ["repository-governance"],
   "execution": {
-    "installation": "/home/USER/multi-agent-platform",
-    "config_directory": "/home/USER/.config/multi-agent-platform",
-    "state_directory": "/home/USER/.local/state/multi-agent-platform"
+    "installation": "/example/multi-agent-platform",
+    "config_directory": "/example/.config/multi-agent-platform",
+    "state_directory": "/example/.local/state/multi-agent-platform"
   },
   "tracker": {"kind": "local", "project": "local/my-project"},
   "allowed_paths": ["src", "tests"],
@@ -85,26 +85,9 @@ ergora project resume-registration my-project --revision CURRENT_REVISION
 
 恢复仅使用已保存的原意图：相同文件可幂等重试，冲突文件原样保留并报错。`pending` 状态禁止修改绑定或启动新正式任务。恢复记录位于控制目录 `registrations/ID/OPERATION.json`，含变更前后项目与来源，`.result.json` 为发布回执；缺失完成回执时同样可用该命令补齐。切勿删除 pending 记录后另交其他定义。
 
-## 正式任务与 API
+## 读取已登记配置
 
-新任务通过统一 `ergora run development` 入口完成创建、提交、批准、取消与导出，旧入口任务继续由 `agentflow task` 管理。执行器可直接选用统一项目保存的目录：
-
-```bash
-ergora ops reference executor --project my-project
-```
-
-仅对新任务启用选择式执行器，切勿与原执行器并行运行。新任务校验发布状态、目录与投影后冻结有效配置，既有任务保留原绑定快照。完整批准、六阶段与证据要求见[Agent 后端指南](../agents/backends.md)。统一入口支持[读取正式任务合同](../development/tasks.md#读取正式任务合同)与冻结绑定，经[预览与创建正式任务](../development/tasks.md#预览与创建正式任务)完成创建与恢复，用 `task status` [查询正式任务运行状态](../development/run-and-recover.md#查询正式任务运行状态)，并依次执行[提交与恢复](../development/run-and-recover.md#提交正式任务与恢复未知结果)、[批准精确计划](../development/design-and-approval.md#批准精确计划与恢复投递)、[请求取消](../development/run-and-recover.md#请求取消与恢复未知投递)与[导出精确候选](../development/evidence-and-export.md#导出精确候选与恢复回执)。闭合后可[核对外部作业证据](../development/evidence-and-export.md#核对闭合运行的外部作业证据)并以当前修订显式[终态对账与释放租约](../development/run-and-recover.md#显式终态对账与工单租约释放)。旧入口任务仍可使用参考命令管理。[正式任务页面](../development/tasks.md#正式任务页面)提供相同生命周期与按原 ID 恢复；闭合后可通过[网页证据、预算与交接](../development/evidence-and-export.md#网页证据预算与交接)按需查看并下载交接包。
-
-更换执行配置目录后，旧任务仍依赖原配置/状态与安装目录；重启旧执行器时须显式设置原 `AGENTFLOW_CONFIG_DIR`、`AGENTFLOW_STATE_DIR` 并传入 `--installation`。`--project` 仅选用当前登记目录，不迁移旧任务或服务。
-
-本地 HTTP 入口保留同源与 `X-Ergora-Request: 1` 保护：
-
-|方法与路径|输入与输出|
-|---|---|
-|`POST /api/project-registrations`|`{"definition": {...}, "revision": 0}`，返回项目|
-|`GET /api/projects/ID/configuration`|有效绑定、登记定义、修订与摘要|
-|`GET /api/projects/ID/registration`|发布状态、逐文件一致性与恢复记录位置|
-|`POST /api/projects/ID/registration/resume`|`{"revision": CURRENT_REVISION}`|
+通过 `ergora project show PROJECT` 查看当前登记，通过 `ergora project config PROJECT` 查看生效绑定。实验与候选检查须使用已记录的项目修订和原操作身份。[候选检查](../development/run-and-recover.md)
 
 ## 显式导入已有登记
 
@@ -116,12 +99,12 @@ ergora ops reference executor --project my-project
 {
   "schema_version": 1,
   "id": "my-project",
-  "repo": "/home/USER/projects/my-project",
+  "repo": "/example/projects/my-project",
   "templates": ["repository-governance"],
   "execution": {
-    "installation": "/home/USER/multi-agent-platform",
-    "config_directory": "/home/USER/.config/multi-agent-platform",
-    "state_directory": "/home/USER/.local/state/multi-agent-platform"
+    "installation": "/example/multi-agent-platform",
+    "config_directory": "/example/.config/multi-agent-platform",
+    "state_directory": "/example/.local/state/multi-agent-platform"
   }
 }
 ```
@@ -144,4 +127,4 @@ ergora project import-reference import.json --revision 0 --apply --preview-sha25
 |`POST /api/project-registration-imports/preview`|`{"definition": IMPORT_SPEC, "revision": 0}`，返回只读预览|
 |`POST /api/project-registration-imports`|同上输入加 `"preview_sha256": "REVIEWED_SHA256"`，显式采用|
 
-继续阅读：[使用内置开发模板旅程](../development/templates.md) · [准备任务的冻结组合](../development/preparation.md)。
+继续阅读：[快速上手](../getting-started.md) · [工作流组合](../definitions/workflows/compose.md)。

@@ -21,6 +21,7 @@ from ergora.autopilot._types import (
     RUN_ID_RE,
     EventCallback,
 )
+from ergora.graph import kernel
 from ergora.storage.assets import canonical_json_bytes, fsync_directory, is_link, parse_json
 from ergora.storage.state import State, file_lock, now
 
@@ -248,6 +249,15 @@ def _existing_decision_event(path: Path, run_id: str, key: tuple[str, int]) -> d
                 os.fsync(stream.fileno())
                 return row
     return None
+
+
+def leaf_resource_meter(run: dict, path: str) -> dict[str, int | None]:
+    node = run["node_states"][path]
+    size = node.get("prompt_bytes")
+    budget = run.get("admission", {}).get("prompt_budgets", {}).get(path, {})
+    limit = budget.get("effective_limit_bytes", run["config"]["budget"]["max_prompt_bytes"])
+    elapsed = node.get("elapsed_seconds")
+    return kernel.resource_meter(elapsed, size, limit, node["completed_round"])
 
 
 def append_event(

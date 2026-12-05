@@ -14,12 +14,10 @@ from fixtures.training_cycle_support import (
     stop_controller_test_owner,
 )
 
-import ergora.development.application as tasks
-import ergora.development.handoff as handoff
-import ergora.native.resources as native_resources
-import ergora.training.application as training
-import ergora.training.native as training_native
-import ergora.training.search as training_search
+import ergora.evidence.handoff as handoff
+import ergora.experiments.registered_process as training_native
+import ergora.experiments.search_space as training_search
+import ergora.experiments.service as training
 
 
 def _sha(raw):
@@ -40,7 +38,7 @@ def _profile_policy():
 
 def _bind_preparation(request, tmp_path, monkeypatch):
     """Real portable bytes with a substituted original task evidence service."""
-    from ergora.development.envelopes import outcome_reference_state
+    from ergora.evidence.handoff import outcome_reference_state
 
     template = request['experiment_template']
     original_request = {'task_id': 'analysis-task', 'repository': {
@@ -86,7 +84,13 @@ def _bind_preparation(request, tmp_path, monkeypatch):
             'flow_map': {'job_id': 'analysis-inventory', 'name': 'flow-map'},
             'inventory': {'job_id': 'analysis-inventory', 'name': 'inventory'},
             'plan': {'job_id': 'analysis-plan', 'name': 'execution-plan'}}}
-    monkeypatch.setattr(tasks, 'evidence', lambda *args, **kwargs: deepcopy(index))
+    from ergora.evidence import original_jobs
+
+    def authenticated(project, home, packet_index):
+        if packet_index != index:
+            raise ValueError('Preparation handoff differs from the complete original task evidence')
+
+    monkeypatch.setattr(original_jobs, 'authenticate_index', authenticated)
     return index
 
 
@@ -95,7 +99,7 @@ def _full_preparations(prepared):
 
 
 def make_search_request():
-    original = json.loads((native_resources.ROOT / 'platform/templates/training-optimization/experiment.json').read_bytes())
+    original = json.loads(Path(__file__).with_name('training-experiment.json').read_bytes())
     template = {key: ('c' * 64 if value == 'REPLACE_SHA256' else value) for key, value in original.items()
                 if key not in ('experiment_id', 'candidate_config_sha256', 'performance_policy')}
     # Preserve noncanonical baseline bytes, including its BOM, separately from candidate serialization.
@@ -291,7 +295,7 @@ def make_search_execution(search_input, service, configuration_source, tmp_path,
 
 
 def _execute_search(item, *, limit=None, lose_reply=False, wait_completion=False):
-    import ergora.training.cycles as training_cycles
+    import ergora.experiments.consent as training_cycles
 
     state, definition, runtime = item['state'], item['definition'], item['runtime']
     request = {'schema_version': 2, 'execution_scope': 'ordered-selected-native-once',

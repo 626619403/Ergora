@@ -86,29 +86,17 @@ flowchart LR
 | `ergora workflow run-input` | `id`、`kind`、`status`、`role`、`model`、`input_digest` | 单次叶节点调用回执（其中 `id` 传给 `ergora run graph leaf`） |
 | `ergora run graph leaf` | `run.status`、`input.available`、`prompt.input_compared`、`result.available`、`result.document.artifacts.response` | 离线完整审计记录，核对原始输入、提示词与结构化输出 |
 
-对 `root/flow/map` 而言，将 `result.document.artifacts.response` 按 JSON 解析后会得到 `kind: "training-flow-map"`、`source_sha256`、`baseline_sha256` 与 `map`（带行号锚点的 Markdown 源码分析）。
+对 `root/map` 而言，将 `result.document.artifacts.response` 按 JSON 解析后会得到 `kind: "training-flow-map"`、`source_sha256`、`baseline_sha256` 与 `map`（带行号锚点的 Markdown 源码分析）。
 
-## 4. 训练优化模板包（11 个文件）
+## 图轮次、作业与测量
 
-`ergora workflow templates copy training-optimization <dir>` 会写入 11 份契约文件：
+有界 `LoopNode` 的 `max_rounds` 为正整数，可绑定具名指标、比较方向与有限目标值。结构化反馈包含 `experiment_cards`、`falsified_constraints` 和 `metrics`。原截止时间与 STOP 围栏跨轮次有效。
 
-| 文件 | 契约职责 |
-|---|---|
-| `LOCAL-GUIDE.md` | 配对实验的操作者核对清单 |
-| `agent-contract.json` | 随模板生成的角色能力要求契约 |
-| `workload-contract.md` | 工作负载边界、不变量与验收标准 |
-| `hypothesis.md` | 每轮实验一条可证伪的优化假设 |
-| `baseline.json` | 版本化基线规格（生成 `baseline_sha256`） |
-| `runner-template.example.json` | 可信运行器配置模板（生成 `runner_sha256`） |
-| `experiment.json` | 精确的候选实验参数 |
-| `attestation.json` | 来源证明与运行环境声明字段 |
-| `evidence.json` | 配对测量证据包元数据 |
-| `result.md` | 面向人类审阅的实验摘要 |
-| `negative-results.jsonl` | 只追加的失败与拒绝实验账本 |
+获准的 `JobRunner` 提交返回对应 `local` 或 `k8s` 提供方的 `JobHandle`。通过此句柄观测、取消或读取产物。叶节点回执中的 `resource_meter` 包含 `elapsed_wall_ms`、`prompt_bytes`、`prompt_headroom_bytes` 与 `round_index`。历史测量缺失时保留 null。新运行冻结 `RENDER_POLICY_V3`，将共享提示词字节置于叶节点专属后缀之前。
 
-## 5. 配对测量门禁回执（`perfctl.py gate`）
+## 5. 配对测量回执
 
-对归档证据包运行 `perfctl.py gate` 会生成只读门禁裁决。注意：性能对比字段位于 **`performance`** 键下。
+发布实验归档时，`experiments.perfctl` 对证据包创建快照、执行门禁评估并随归档保存裁决。比较字段位于 `performance` 下。
 
 | 字段 | 示例值 | 边界说明 |
 |---|---|---|

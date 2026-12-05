@@ -177,7 +177,7 @@ export function trainingView(data, base, { render }) {
     const records = node("div", {}, empty(`正在读取实验 ${id}…`));
     const cancellation = trainingCancellationPanel(base, id, selected);
     const submission = submissionPanel(id, selected, cancellation);
-    const evidence = trainingEvidencePanel(base, id, selected, app.bootstrap.platform, () => { app.tab = "tasks"; render(); });
+    const evidence = trainingEvidencePanel(base, id, selected, app.bootstrap.platform);
     detail.replaceChildren(records, submission.element, cancellation.element, evidence);
     try {
       const observed = await api(`${base}/training/${encodeURIComponent(id)}`);
@@ -269,7 +269,7 @@ export function trainingView(data, base, { render }) {
   return [heading("训练实验", "固定 workload → baseline → 精确 experiment → 可信 runner → 复验与人工批准。"),
     view,
     panel("开始与执行实验", "先准备真实合同、数据、环境和预算，再按训练手册使用原生执行流程。",
-      pre(`ergora workflow templates copy training-optimization ./training-task\nergora run training list ${project}\nergora run training show ${project} EXPERIMENT_ID`),
+      pre(`ergora run experiment prepare-installation ./training-runtime\nergora run experiment list ${project}\nergora run experiment show ${project} EXPERIMENT_ID`),
       node("p", {}, "在上方预览并确认准备实验，或按稳定 ID 读取原准备意图恢复，再在详情确认提交。已确认原运行可用稳定请求 ID 取消、按原意图恢复并读取停止事实。在详情明确读取归档、核原文本窗口，再确认原run／evidence作owner批准；丢回复按原意图恢复。逐实验run-local及真实复验见 docs/TRAINING.md。")),
     panel("Forge 候选来源", "原生 campaign 是候选材料；完成不代表实验通过或已经采用。在工作流设计中选择训练模板可操作原生工具。",
       pre(`ergora tools native forgekernel list ${project}`),

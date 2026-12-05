@@ -70,6 +70,7 @@ def ci_runner(tmp_path, monkeypatch):
     monkeypatch.delenv('ERGORA_CI_WHEEL', raising=False)
     source = Path(__file__).resolve().parents[1] / 'scripts/ci/run.py'
     spec = importlib.util.spec_from_file_location('ci_runner_under_test', source)
+    assert spec is not None and spec.loader is not None
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
     directory = tmp_path / 'result directory'
@@ -366,6 +367,7 @@ def test_query_failure_or_unconfirmed_cleanup_never_replaces_native_outcome(wind
 def test_phase_identity_records_the_actual_producer_pid(tmp_path):
     source = Path(__file__).resolve().parents[1] / 'scripts/ci/pytest_phases.py'
     spec = importlib.util.spec_from_file_location('owned_identity_under_test', source)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     log = module.PhaseLog(tmp_path / 'phases', None, source.with_name('linux-groups.json'))
@@ -831,6 +833,7 @@ def raw_ci_runner(tmp_path, monkeypatch):
     monkeypatch.delenv('ERGORA_CI_WHEEL', raising=False)
     source = Path(__file__).resolve().parents[1] / 'scripts/ci/run.py'
     spec = importlib.util.spec_from_file_location('raw_ci_runner_under_test', source)
+    assert spec is not None and spec.loader is not None
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
     directory = tmp_path / 'raw result'
@@ -1147,6 +1150,8 @@ def test_smoke_preset_covers_expected_regression_surfaces(ci_modules):
         'tests/test_registrations.py', 'tests/test_autopilot_handoff.py', 'tests/test_composition_invocations.py',
     }
     assert 'tests/test_windows.py' in nodes
+    assert 'tests/test_autopilot_handoff.py::test_owner_partial_revision_requires_an_original_target_reservation' in nodes
+    assert 'tests/test_composition_invocations.py::test_leaf_route_preview_binds_the_same_prepared_input_and_policy' in nodes
 
 
 def test_generated_validation_sample_has_stable_ci_node_id(ci_modules):

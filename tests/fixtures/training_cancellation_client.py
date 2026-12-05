@@ -7,8 +7,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import training_submission_client as base
-from dev_platform.contracts import canonical_sha
-from perf_temporal.models import Binding, CancelRequest, Outcome, Status
 from temporalio.api.common.v1 import Payloads
 from temporalio.api.history.v1 import (
     HistoryEvent,
@@ -17,7 +15,14 @@ from temporalio.api.history.v1 import (
 )
 from temporalio.api.workflowservice.v1 import QueryWorkflowResponse, SignalWorkflowExecutionResponse
 
-from ergora.training.runtime.cancellation import main
+from ergora.experiments.cancellation import main
+from ergora.experiments.temporal.models import (
+    Binding,
+    CancelRequest,
+    Outcome,
+    Status,
+)
+from ergora.storage.assets import canonical_sha256 as canonical_sha
 
 
 async def spec():

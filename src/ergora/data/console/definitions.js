@@ -601,9 +601,9 @@ async function installPreset(identity, render, starter = null) {
     const loaded = await loadLibrary(render);
     if (loaded && currentLibrary(home) && request === library.installRequest && selectionRequest === library.detailRequest && previewRequest === library.previewRequest) {
       if (starter) {
-        const exact = result.workflows.find((item) => referenceText(item) === referenceText(starter.reference));
-        if (!exact) throw new Error("导入结果缺少所选的精确起点图，请刷新目录后重选。");
-        await openDefinition("workflow", exact, render, starter.destination);
+        if (referenceText(result.root) !== referenceText(starter.reference))
+          throw new Error("导入结果与所选的精确起点图不同，请刷新目录后重选。");
+        await openDefinition("workflow", result.root, render, starter.destination);
       } else await openDefinition("workflow", result.root, render);
     }
   } catch (error) {
@@ -619,13 +619,10 @@ async function installPreset(identity, render, starter = null) {
 function chooseTemplateStarter(render) {
   const home = library.controlDirectory;
   const choices = [
-    ...library.presets.map((preset) => ({ preset: preset.id, reference: preset.starter || preset.root,
-      label: preset.starter ? `六阶段开发 · ${preset.starter.id} @ ${preset.starter.version}（默认）` : `内置 · ${preset.id}`,
-      isDefault: Boolean(preset.starter) })),
+    ...library.presets.map((preset) => ({ preset: preset.id, reference: preset.root, label: `内置 · ${preset.id}` })),
     ...library.workflows.map((reference) => ({ reference, label: `${reference.id} @ ${reference.version}` })),
   ];
-  const preferred = choices.findIndex((choice) => choice.isDefault);
-  const picker = select(choices.map(({ label }, index) => [String(index), label]), String(Math.max(0, preferred)), "starter");
+  const picker = select(choices.map(({ label }, index) => [String(index), label]), "0", "starter");
   const error = node("p", { role: "alert" });
   const content = form([
     node("label", {}, "起点流程图", picker),
@@ -1217,7 +1214,7 @@ function detailView(render) {
     node("label", {}, "静态预览上限 JSON", grant),
     node("details", {}, node("summary", {}, "检查特定执行路线"),
       node("label", {}, "执行路线与输入 JSON", routeInput),
-      node("p", {}, "使用 standalone-graph、formal-task 或 single-leaf。留空仅预览图。")),
+      node("p", {}, "使用 standalone-graph 或 single-leaf。留空仅预览图。")),
     previewAction,
     node("label", {}, "比较目标（已发布精确版本）", comparisonChoice),
     node("p", {}, "以当前所选版本为比较前、目标为比较后；两者均按上方同一份显式上限重新预览。比较不会发布定义、应用草稿或切换编辑基准。"),
@@ -1274,7 +1271,7 @@ export function definitionsView(render) {
     panel("内置领域组合", "导入版本化定义以供后续选择；执行时另行确认项目授权与后端能力。后端工具的安装和认证在工具绑定中处理。",
       table(["组合", "支持范围", "操作"], library.presets.map((item) => [
         node("div", {}, node("strong", {}, item.id), node("p", {}, item.description)),
-        item.runtime === "development" ? "原六阶段开发运行；writer 信任须显式选择" : "静态组合与只读提案叶；实验由可信 runner 执行",
+        item.runtime === "review-leaves" ? "静态组合与只读审查叶" : "静态组合与只读提案叶",
         button(library.installing === item.id ? "正在导入…" : `导入 ${item.id}`, () => installPreset(item.id, render),
           "secondary", { disabled: Boolean(library.installing) }),
       ])),

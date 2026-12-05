@@ -144,7 +144,7 @@ def admit(home: Path, config: dict, leaves: list[dict], options: StartOptions) -
         raise ValueError("Owner receipts require text-only mode with the native runner and clock")
     require_manual_final(config["checkpoints"].get(FINAL_ACCEPT_GATE))
     for leaf in leaves:
-        if not leaf["readonly_safe"]:
+        if not leaf["readonly_safe"] and "capability" not in leaf:
             raise ValueError(f"Owner receipts require readonly-safe leaves. Leaf {leaf['path']} requires workspace authorization")
     return admission_clock(home)
 
@@ -688,3 +688,16 @@ def confirm_acceptance(run_dir: Path, run: dict[str, Any]) -> str | None:
         raise ValueError("Autopilot acceptance differs from its original manual decision or completed leaves")
     _verify_acceptance_selection(receipts, run, original)
     return head
+
+
+def require_ticket(run_dir, ticket):
+    require_reserved(
+        run_dir, {
+            "node": ticket.leaf["path"],
+            "round": ticket.round_num,
+            "agent_run_id": ticket.agent_run_id,
+            "input_digest": ticket.input_digest,
+            "window_deadline": ticket.window_deadline,
+        },
+        manifest_digest=ticket.owner_manifest_digest,
+    )

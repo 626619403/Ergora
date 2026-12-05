@@ -1,3 +1,0 @@
--r requirements.txt
-a2a-sdk[http-server]==1.2.3
-uvicorn==0.38.0

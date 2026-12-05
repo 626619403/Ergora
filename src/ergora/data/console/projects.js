@@ -1,7 +1,6 @@
 import { api } from "./api.js";
 import { $, node, field, notify, form, modal } from "./ui.js";
 import { app } from "./state.js";
-import { resetWorkflow } from "./workflow.js";
 
 export function projectDialog(refresh) {
   modal(
@@ -27,7 +26,6 @@ export function projectDialog(refresh) {
       async (values) => {
         const result = await api("/api/projects", Object.fromEntries(values));
         app.project = result.id;
-        resetWorkflow();
         $("#dialog").close();
         await refresh();
         notify("项目已注册");

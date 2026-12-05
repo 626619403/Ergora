@@ -35,43 +35,24 @@ CROSS_TEST_IMPORT_RATCHET = 0
 # and native/ may never enter a 2-cycle or 3+-cycle SCC.
 ALLOWED_LEGACY_PACKAGE_CYCLE_EDGES = frozenset(
     {
-        ("agents", "campaigns"),
         ("agents", "development"),
         ("agents", "improvement"),
-        ("agents", "training"),
-        ("campaigns", "agents"),
-        ("campaigns", "development"),
-        ("campaigns", "operations"),
-        ("campaigns", "training"),
         ("development", "agents"),
-        ("development", "improvement"),
-        ("development", "issues"),
         ("improvement", "agents"),
-        ("improvement", "development"),
-        ("issues", "development"),
-        ("operations", "agents"),
-        ("operations", "development"),
-        ("operations", "improvement"),
-        ("operations", "issues"),
-        ("training", "agents"),
-        ("training", "development"),
     }
 )
 ALLOWED_LEGACY_SCC_PACKAGES = frozenset(
     {
         "agents",
-        "campaigns",
         "development",
         "improvement",
-        "issues",
-        "operations",
-        "training",
     }
 )
 
 CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/__init__.py",
     "src/ergora/__main__.py",
+    "src/ergora/identity.py",
     "src/ergora/_paths.py",
     "src/ergora/agents/__init__.py",
     "src/ergora/agents/backend_adapters/__init__.py",
@@ -84,7 +65,6 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/agents/backends.py",
     "src/ergora/agents/mcp.py",
     "src/ergora/agents/native_sources.py",
-    "src/ergora/agents/stage_driver.py",
     "src/ergora/agents/workflow_tools.py",
     "src/ergora/autopilot/__init__.py",
     "src/ergora/autopilot/_checkpoints.py",
@@ -99,14 +79,6 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/autopilot/profiles.py",
     "src/ergora/autopilot/specialist_selection.py",
     "src/ergora/autopilot/supervisor.py",
-    "src/ergora/campaigns/__init__.py",
-    "src/ergora/campaigns/application.py",
-    "src/ergora/campaigns/application_impl/__init__.py",
-    "src/ergora/campaigns/github_actions_notice.py",
-    "src/ergora/campaigns/records.py",
-    "src/ergora/campaigns/records_impl/__init__.py",
-    "src/ergora/campaigns/records_impl/primitives.py",
-    "src/ergora/campaigns/task_acceptance.py",
     "src/ergora/configuration/__init__.py",
     "src/ergora/configuration/bindings.py",
     "src/ergora/configuration/catalog.py",
@@ -117,22 +89,19 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/definitions/graph_contracts.py",
     "src/ergora/definitions/packages.py",
     "src/ergora/development/__init__.py",
-    "src/ergora/development/budget.py",
-    "src/ergora/development/inputs.py",
-    "src/ergora/development/plan_methods.py",
     "src/ergora/development/review/__init__.py",
     "src/ergora/development/review/hotspot_tool.py",
     "src/ergora/development/review/hotspots.py",
-    "src/ergora/development/route_errors.py",
-    "src/ergora/development/runtime/__init__.py",
-    "src/ergora/development/runtime/candidate_checks.py",
-    "src/ergora/development/runtime/creation_process.py",
-    "src/ergora/development/runtime/export.py",
-    "src/ergora/development/runtime/fixed_checks.py",
-    "src/ergora/development/runtime/jobs.py",
-    "src/ergora/development/runtime/review_opinions.py",
-    "src/ergora/development/runtime/status.py",
-    "src/ergora/development/runtime/worker.py",
+    "src/ergora/experiments/cancellation.py",
+    "src/ergora/experiments/evidence.py",
+    "src/ergora/experiments/execution_records.py",
+    "src/ergora/experiments/runner_binding.py",
+    "src/ergora/experiments/setup.py",
+    "src/ergora/graph/kernel.py",
+    "src/ergora/graph/loop.py",
+    "src/ergora/graph/receipt_fields.py",
+    "src/ergora/graph/signed_notice.py",
+    "src/ergora/graph/task_acceptance.py",
     "src/ergora/improvement/__init__.py",
     "src/ergora/improvement/case_markdown.py",
     "src/ergora/improvement/shared_cases.py",
@@ -144,36 +113,24 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/issues/backends.py",
     "src/ergora/issues/identity.py",
     "src/ergora/issues/snapshots.py",
-    "src/ergora/native/__init__.py",
-    "src/ergora/native/commands.py",
-    "src/ergora/native/compiler.py",
-    "src/ergora/native/files.py",
-    "src/ergora/native/history.py",
-    "src/ergora/native/resources.py",
     "src/ergora/operations/__init__.py",
     "src/ergora/runtime/__init__.py",
     "src/ergora/runtime/budget_clock.py",
+    "src/ergora/runtime/fixed_checks.py",
     "src/ergora/runtime/windows_job.py",
     "src/ergora/storage/__init__.py",
     "src/ergora/storage/urls.py",
-    "src/ergora/training/__init__.py",
-    "src/ergora/training/execution_protocol.py",
-    "src/ergora/training/execution_protocol_impl/__init__.py",
-    "src/ergora/training/runtime/__init__.py",
-    "src/ergora/training/runtime/cancellation.py",
-    "src/ergora/training/runtime/context.py",
-    "src/ergora/training/runtime/evidence.py",
-    "src/ergora/training/runtime/evidence_impl/__init__.py",
-    "src/ergora/training/runtime/setup.py",
-    "src/ergora/training/runtime/worker.py",
-    "src/ergora/training/runtime/worker_impl/__init__.py",
-    "src/ergora/training/runtime/worker_impl/common.py",
 )
 
-# Zero-optional-dependency Pyright clean targets (safe to run in lightweight CI without extras).
-PYRIGHT_CLEAN_TARGETS = (
+# Core & domain first-party modules verified at 0 errors under Pyright `standard` mode
+# (zero-optional-dependency; safe in both lightweight CI and developer venvs).
+# Optional-extra modules (`interfaces/autopilot_http.py` -> fastapi/pydantic;
+# `experiments/temporal/*.py` -> temporalio)
+# stay outside zero-optional-dependency Pyright targets.
+PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/__init__.py",
     "src/ergora/__main__.py",
+    "src/ergora/identity.py",
     "src/ergora/_paths.py",
     "src/ergora/agents/__init__.py",
     "src/ergora/agents/active_fixed_check.py",
@@ -189,10 +146,11 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/agents/backends.py",
     "src/ergora/agents/graphs.py",
     "src/ergora/agents/invocation.py",
+    "src/ergora/agents/job_tool.py",
     "src/ergora/agents/native_sources.py",
     "src/ergora/agents/packaging_consultation.py",
+    "src/ergora/agents/recipient_gate.py",
     "src/ergora/agents/runs.py",
-    "src/ergora/agents/stage_driver.py",
     "src/ergora/agents/workflow_tools.py",
     "src/ergora/autopilot/__init__.py",
     "src/ergora/autopilot/_checkpoints.py",
@@ -207,31 +165,12 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/autopilot/profiles.py",
     "src/ergora/autopilot/specialist_selection.py",
     "src/ergora/autopilot/supervisor.py",
-    "src/ergora/campaigns/__init__.py",
-    "src/ergora/campaigns/application.py",
-    "src/ergora/campaigns/application_impl/__init__.py",
-    "src/ergora/campaigns/application_impl/acceptance.py",
-    "src/ergora/campaigns/application_impl/checks.py",
-    "src/ergora/campaigns/application_impl/lifecycle.py",
-    "src/ergora/campaigns/application_impl/observation.py",
-    "src/ergora/campaigns/application_impl/status.py",
-    "src/ergora/campaigns/github_actions_notice.py",
-    "src/ergora/campaigns/recipient_gate.py",
-    "src/ergora/campaigns/records.py",
-    "src/ergora/campaigns/records_impl/__init__.py",
-    "src/ergora/campaigns/records_impl/acceptance_contracts.py",
-    "src/ergora/campaigns/records_impl/acceptance_projection.py",
-    "src/ergora/campaigns/records_impl/plans.py",
-    "src/ergora/campaigns/records_impl/primitives.py",
-    "src/ergora/campaigns/records_impl/readback.py",
-    "src/ergora/campaigns/records_impl/storage.py",
-    "src/ergora/campaigns/task_acceptance.py",
+    "src/ergora/autopilot/tool_nodes.py",
     "src/ergora/configuration/__init__.py",
     "src/ergora/configuration/bindings.py",
     "src/ergora/configuration/catalog.py",
     "src/ergora/configuration/document_yaml.py",
     "src/ergora/configuration/projects.py",
-    "src/ergora/configuration/registrations.py",
     "src/ergora/configuration/validation.py",
     "src/ergora/configuration/verification.py",
     "src/ergora/definitions/__init__.py",
@@ -242,34 +181,49 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/definitions/skills.py",
     "src/ergora/definitions/workflows.py",
     "src/ergora/development/__init__.py",
-    "src/ergora/development/application.py",
-    "src/ergora/development/budget.py",
-    "src/ergora/development/context.py",
     "src/ergora/development/dags.py",
-    "src/ergora/development/design.py",
-    "src/ergora/development/drafts.py",
-    "src/ergora/development/envelopes.py",
-    "src/ergora/development/handoff.py",
-    "src/ergora/development/native.py",
-    "src/ergora/development/plan_methods.py",
     "src/ergora/development/review/__init__.py",
     "src/ergora/development/review/hotspot_tool.py",
     "src/ergora/development/review/hotspots.py",
     "src/ergora/development/review/packets.py",
     "src/ergora/development/review/requests.py",
     "src/ergora/development/review/sources.py",
-    "src/ergora/development/route_errors.py",
-    "src/ergora/development/runtime/__init__.py",
-    "src/ergora/development/runtime/candidate_checks.py",
-    "src/ergora/development/runtime/creation.py",
-    "src/ergora/development/runtime/creation_process.py",
-    "src/ergora/development/runtime/executor.py",
-    "src/ergora/development/runtime/fixed_checks.py",
-    "src/ergora/development/runtime/jobs.py",
-    "src/ergora/development/runtime/review_opinions.py",
-    "src/ergora/development/runtime/worker.py",
-    "src/ergora/development/six_stage.py",
-    "src/ergora/development/verification.py",
+    "src/ergora/evidence/mcp_cleanup.py",
+    "src/ergora/experiments/baseline_evidence.py",
+    "src/ergora/experiments/budget.py",
+    "src/ergora/experiments/comparison.py",
+    "src/ergora/experiments/configuration.py",
+    "src/ergora/experiments/consent.py",
+    "src/ergora/experiments/evidence.py",
+    "src/ergora/experiments/execution.py",
+    "src/ergora/experiments/execution_context.py",
+    "src/ergora/experiments/execution_records.py",
+    "src/ergora/experiments/inventory.py",
+    "src/ergora/experiments/materials.py",
+    "src/ergora/experiments/preparation.py",
+    "src/ergora/experiments/profile_evidence.py",
+    "src/ergora/experiments/record_fields.py",
+    "src/ergora/experiments/record_store.py",
+    "src/ergora/experiments/registered_process.py",
+    "src/ergora/experiments/round_index.py",
+    "src/ergora/experiments/runner_binding.py",
+    "src/ergora/experiments/screen_evidence.py",
+    "src/ergora/experiments/search_space.py",
+    "src/ergora/experiments/service.py",
+    "src/ergora/experiments/setup.py",
+    "src/ergora/experiments/tracking.py",
+    "src/ergora/experiments/trial_records.py",
+    "src/ergora/experiments/trials.py",
+    "src/ergora/graph/acceptance_projection.py",
+    "src/ergora/graph/decision_receipts.py",
+    "src/ergora/graph/frozen_plan.py",
+    "src/ergora/graph/kernel.py",
+    "src/ergora/graph/loop.py",
+    "src/ergora/graph/receipt_fields.py",
+    "src/ergora/graph/receipts.py",
+    "src/ergora/graph/signed_notice.py",
+    "src/ergora/graph/task_acceptance.py",
+    "src/ergora/graph/wake_evidence.py",
     "src/ergora/improvement/__init__.py",
     "src/ergora/improvement/case_markdown.py",
     "src/ergora/improvement/document_corrections.py",
@@ -290,13 +244,6 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/issues/identity.py",
     "src/ergora/issues/snapshots.py",
     "src/ergora/issues/writebacks.py",
-    "src/ergora/native/__init__.py",
-    "src/ergora/native/commands.py",
-    "src/ergora/native/compiler.py",
-    "src/ergora/native/files.py",
-    "src/ergora/native/history.py",
-    "src/ergora/native/registration.py",
-    "src/ergora/native/resources.py",
     "src/ergora/operations/__init__.py",
     "src/ergora/operations/backups.py",
     "src/ergora/operations/services.py",
@@ -304,7 +251,8 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/runtime/__init__.py",
     "src/ergora/runtime/action_observations.py",
     "src/ergora/runtime/budget_clock.py",
-    "src/ergora/runtime/gpu_guard.py",
+    "src/ergora/runtime/dispatch_journal.py",
+    "src/ergora/runtime/fixed_checks.py",
     "src/ergora/runtime/gpu_pool.py",
     "src/ergora/runtime/processes.py",
     "src/ergora/runtime/windows_job.py",
@@ -313,42 +261,15 @@ PYRIGHT_CLEAN_TARGETS = (
     "src/ergora/storage/git.py",
     "src/ergora/storage/state.py",
     "src/ergora/storage/urls.py",
-    "src/ergora/training/__init__.py",
-    "src/ergora/training/application.py",
-    "src/ergora/training/configuration.py",
-    "src/ergora/training/cycles.py",
-    "src/ergora/training/execution_protocol.py",
-    "src/ergora/training/execution_protocol_impl/__init__.py",
-    "src/ergora/training/execution_protocol_impl/common.py",
-    "src/ergora/training/execution_protocol_impl/records.py",
-    "src/ergora/training/execution_protocol_impl/rounds.py",
-    "src/ergora/training/execution_protocol_impl/snapshots.py",
-    "src/ergora/training/execution_protocol_impl/supervisor.py",
-    "src/ergora/training/execution_protocol_impl/trials.py",
-    "src/ergora/training/materials.py",
-    "src/ergora/training/native.py",
-    "src/ergora/training/rounds.py",
-    "src/ergora/training/runtime/__init__.py",
-    "src/ergora/training/runtime/budget.py",
-    "src/ergora/training/runtime/context.py",
-    "src/ergora/training/runtime/evidence.py",
-    "src/ergora/training/runtime/evidence_impl/__init__.py",
-    "src/ergora/training/runtime/evidence_impl/baseline.py",
-    "src/ergora/training/runtime/evidence_impl/common.py",
-    "src/ergora/training/runtime/evidence_impl/cycles.py",
-    "src/ergora/training/runtime/evidence_impl/inspection.py",
-    "src/ergora/training/runtime/evidence_impl/profiles.py",
-    "src/ergora/training/runtime/evidence_impl/screen.py",
-    "src/ergora/training/runtime/execution.py",
-    "src/ergora/training/runtime/preparation.py",
-    "src/ergora/training/runtime/setup.py",
-    "src/ergora/training/runtime/tracking.py",
-    "src/ergora/training/runtime/worker_impl/__init__.py",
-    "src/ergora/training/runtime/worker_impl/retention.py",
-    "src/ergora/training/search.py",
+)
+
+# Additional targets checked in basic mode by lightweight CI.
+PYRIGHT_CLEAN_TARGETS = (
+    *PYRIGHT_STANDARD_TARGETS,
+    "src/ergora/configuration/registrations.py",
+    "src/ergora/runtime/gpu_guard.py",
     "tests/conftest.py",
     "tests/fixtures/agents_support.py",
-    "tests/fixtures/development_support.py",
     "tests/fixtures/document_corrections_support.py",
     "tests/fixtures/gpu_support.py",
     "tests/fixtures/issues_support.py",
@@ -359,186 +280,6 @@ PYRIGHT_CLEAN_TARGETS = (
     "tests/fixtures/training_support.py",
     "tests/fixtures/workflow_support.py",
     "tests/test_repo_governance.py",
-)
-
-# Core & domain first-party modules verified at 0 errors under Pyright `standard` mode
-# (zero-optional-dependency; safe in both lightweight CI and developer venvs).
-# Optional-extra modules (`interfaces/autopilot_http.py` -> fastapi/pydantic;
-# `training/runtime/worker_impl/{common,dispatch,rounds,service,workflow}.py` -> temporalio)
-# stay outside zero-optional-dependency Pyright targets.
-PYRIGHT_STANDARD_TARGETS = (
-    "src/ergora/__init__.py",
-    "src/ergora/__main__.py",
-    "src/ergora/_paths.py",
-    "src/ergora/agents/__init__.py",
-    "src/ergora/agents/active_fixed_check.py",
-    "src/ergora/agents/backend_adapters/__init__.py",
-    "src/ergora/agents/backend_adapters/antigravity.py",
-    "src/ergora/agents/backend_adapters/base.py",
-    "src/ergora/agents/backend_adapters/claude.py",
-    "src/ergora/agents/backend_adapters/codex.py",
-    "src/ergora/agents/backend_adapters/command.py",
-    "src/ergora/agents/backend_adapters/deepseek.py",
-    "src/ergora/agents/backend_adapters/headless.py",
-    "src/ergora/agents/backend_adapters/miniswe.py",
-    "src/ergora/agents/backends.py",
-    "src/ergora/agents/graphs.py",
-    "src/ergora/agents/invocation.py",
-    "src/ergora/agents/native_sources.py",
-    "src/ergora/agents/packaging_consultation.py",
-    "src/ergora/agents/runs.py",
-    "src/ergora/agents/stage_driver.py",
-    "src/ergora/agents/workflow_tools.py",
-    "src/ergora/autopilot/__init__.py",
-    "src/ergora/autopilot/_checkpoints.py",
-    "src/ergora/autopilot/_dispatch.py",
-    "src/ergora/autopilot/_events.py",
-    "src/ergora/autopilot/_owner_receipts.py",
-    "src/ergora/autopilot/_scheduler.py",
-    "src/ergora/autopilot/_store.py",
-    "src/ergora/autopilot/_types.py",
-    "src/ergora/autopilot/engine.py",
-    "src/ergora/autopilot/handoff.py",
-    "src/ergora/autopilot/profiles.py",
-    "src/ergora/autopilot/specialist_selection.py",
-    "src/ergora/autopilot/supervisor.py",
-    "src/ergora/campaigns/__init__.py",
-    "src/ergora/campaigns/application.py",
-    "src/ergora/campaigns/application_impl/__init__.py",
-    "src/ergora/campaigns/application_impl/acceptance.py",
-    "src/ergora/campaigns/application_impl/checks.py",
-    "src/ergora/campaigns/application_impl/lifecycle.py",
-    "src/ergora/campaigns/application_impl/observation.py",
-    "src/ergora/campaigns/application_impl/status.py",
-    "src/ergora/campaigns/github_actions_notice.py",
-    "src/ergora/campaigns/recipient_gate.py",
-    "src/ergora/campaigns/records.py",
-    "src/ergora/campaigns/records_impl/__init__.py",
-    "src/ergora/campaigns/records_impl/acceptance_contracts.py",
-    "src/ergora/campaigns/records_impl/acceptance_projection.py",
-    "src/ergora/campaigns/records_impl/plans.py",
-    "src/ergora/campaigns/records_impl/primitives.py",
-    "src/ergora/campaigns/records_impl/readback.py",
-    "src/ergora/campaigns/records_impl/storage.py",
-    "src/ergora/campaigns/task_acceptance.py",
-    "src/ergora/configuration/__init__.py",
-    "src/ergora/configuration/bindings.py",
-    "src/ergora/configuration/catalog.py",
-    "src/ergora/configuration/document_yaml.py",
-    "src/ergora/configuration/projects.py",
-    "src/ergora/configuration/validation.py",
-    "src/ergora/configuration/verification.py",
-    "src/ergora/definitions/__init__.py",
-    "src/ergora/definitions/agents.py",
-    "src/ergora/definitions/bundles.py",
-    "src/ergora/definitions/graph_contracts.py",
-    "src/ergora/definitions/packages.py",
-    "src/ergora/definitions/skills.py",
-    "src/ergora/definitions/workflows.py",
-    "src/ergora/development/__init__.py",
-    "src/ergora/development/application.py",
-    "src/ergora/development/budget.py",
-    "src/ergora/development/context.py",
-    "src/ergora/development/dags.py",
-    "src/ergora/development/design.py",
-    "src/ergora/development/drafts.py",
-    "src/ergora/development/envelopes.py",
-    "src/ergora/development/handoff.py",
-    "src/ergora/development/native.py",
-    "src/ergora/development/plan_methods.py",
-    "src/ergora/development/review/__init__.py",
-    "src/ergora/development/review/hotspot_tool.py",
-    "src/ergora/development/review/hotspots.py",
-    "src/ergora/development/review/packets.py",
-    "src/ergora/development/review/requests.py",
-    "src/ergora/development/review/sources.py",
-    "src/ergora/development/route_errors.py",
-    "src/ergora/development/runtime/__init__.py",
-    "src/ergora/development/runtime/candidate_checks.py",
-    "src/ergora/development/runtime/creation.py",
-    "src/ergora/development/runtime/creation_process.py",
-    "src/ergora/development/runtime/executor.py",
-    "src/ergora/development/runtime/fixed_checks.py",
-    "src/ergora/development/runtime/jobs.py",
-    "src/ergora/development/runtime/review_opinions.py",
-    "src/ergora/development/runtime/worker.py",
-    "src/ergora/development/six_stage.py",
-    "src/ergora/development/verification.py",
-    "src/ergora/improvement/__init__.py",
-    "src/ergora/improvement/case_markdown.py",
-    "src/ergora/improvement/document_corrections.py",
-    "src/ergora/improvement/evaluation.py",
-    "src/ergora/improvement/kernel.py",
-    "src/ergora/improvement/memory.py",
-    "src/ergora/improvement/research.py",
-    "src/ergora/improvement/retrospectives.py",
-    "src/ergora/improvement/shared_cases.py",
-    "src/ergora/improvement/skill_adoption.py",
-    "src/ergora/interfaces/__init__.py",
-    "src/ergora/interfaces/autopilot_cli.py",
-    "src/ergora/interfaces/cli.py",
-    "src/ergora/interfaces/composition_preview.py",
-    "src/ergora/issues/__init__.py",
-    "src/ergora/issues/application.py",
-    "src/ergora/issues/backends.py",
-    "src/ergora/issues/identity.py",
-    "src/ergora/issues/snapshots.py",
-    "src/ergora/issues/writebacks.py",
-    "src/ergora/native/__init__.py",
-    "src/ergora/native/commands.py",
-    "src/ergora/native/compiler.py",
-    "src/ergora/native/files.py",
-    "src/ergora/native/history.py",
-    "src/ergora/native/registration.py",
-    "src/ergora/native/resources.py",
-    "src/ergora/operations/__init__.py",
-    "src/ergora/operations/backups.py",
-    "src/ergora/operations/services.py",
-    "src/ergora/operations/tools.py",
-    "src/ergora/runtime/__init__.py",
-    "src/ergora/runtime/action_observations.py",
-    "src/ergora/runtime/budget_clock.py",
-    "src/ergora/runtime/gpu_pool.py",
-    "src/ergora/runtime/processes.py",
-    "src/ergora/runtime/windows_job.py",
-    "src/ergora/storage/__init__.py",
-    "src/ergora/storage/assets.py",
-    "src/ergora/storage/git.py",
-    "src/ergora/storage/state.py",
-    "src/ergora/storage/urls.py",
-    "src/ergora/training/__init__.py",
-    "src/ergora/training/application.py",
-    "src/ergora/training/configuration.py",
-    "src/ergora/training/cycles.py",
-    "src/ergora/training/execution_protocol.py",
-    "src/ergora/training/execution_protocol_impl/__init__.py",
-    "src/ergora/training/execution_protocol_impl/common.py",
-    "src/ergora/training/execution_protocol_impl/records.py",
-    "src/ergora/training/execution_protocol_impl/rounds.py",
-    "src/ergora/training/execution_protocol_impl/snapshots.py",
-    "src/ergora/training/execution_protocol_impl/supervisor.py",
-    "src/ergora/training/execution_protocol_impl/trials.py",
-    "src/ergora/training/materials.py",
-    "src/ergora/training/native.py",
-    "src/ergora/training/rounds.py",
-    "src/ergora/training/runtime/__init__.py",
-    "src/ergora/training/runtime/budget.py",
-    "src/ergora/training/runtime/context.py",
-    "src/ergora/training/runtime/evidence.py",
-    "src/ergora/training/runtime/evidence_impl/__init__.py",
-    "src/ergora/training/runtime/evidence_impl/baseline.py",
-    "src/ergora/training/runtime/evidence_impl/common.py",
-    "src/ergora/training/runtime/evidence_impl/cycles.py",
-    "src/ergora/training/runtime/evidence_impl/inspection.py",
-    "src/ergora/training/runtime/evidence_impl/profiles.py",
-    "src/ergora/training/runtime/evidence_impl/screen.py",
-    "src/ergora/training/runtime/execution.py",
-    "src/ergora/training/runtime/preparation.py",
-    "src/ergora/training/runtime/setup.py",
-    "src/ergora/training/runtime/tracking.py",
-    "src/ergora/training/runtime/worker_impl/__init__.py",
-    "src/ergora/training/runtime/worker_impl/retention.py",
-    "src/ergora/training/search.py",
 )
 
 
@@ -726,10 +467,6 @@ def test_pyproject_declares_ruff_pyright_and_pytest_configuration():
     assert "src/ergora" in pyright["include"]
     assert {
         "src",
-        "src/ergora/data/reference/platform/local",
-        "src/ergora/data/reference/platform/upstream",
-        "src/ergora/data/reference/platform/upstream/platform",
-        "src/ergora/data/reference/platform/upstream/temporal",
     }.issubset(set(pyright.get("extraPaths", [])))
 
 
@@ -1169,24 +906,21 @@ def _markdown_heading_slugs(path: Path, cache: dict[Path, set[str]]) -> set[str]
     return slugs
 
 
-def _markdown_heading_counts(path: Path) -> tuple[int, int]:
-    """Return (h1_count, h2_count) outside fenced code blocks."""
-    h1 = 0
-    h2 = 0
-    in_fence = False
+def _markdown_heading_counts(path: Path) -> tuple[int, ...]:
+    """Count each Markdown heading level outside fenced code blocks."""
+    counts = [0] * 6
+    fence = ""
     for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        match = re.match(r"^\s{0,3}(#{1,2})\s+", line)
-        if match:
-            if len(match.group(1)) == 1:
-                h1 += 1
-            else:
-                h2 += 1
-    return h1, h2
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if marker:
+            run, tail = marker.groups()
+            if not fence:
+                fence = run
+            elif run.startswith(fence) and not tail.strip():
+                fence = ""
+        elif not fence and (heading := re.match(r"^ {0,3}(#{1,6})\s+", line)):
+            counts[len(heading[1]) - 1] += 1
+    return tuple(counts)
 
 
 def _is_zh_doc(path: Path) -> bool:
@@ -1323,7 +1057,7 @@ def test_bilingual_documentation_parity_purity_and_links():
 
     assert not missing_en_switcher, f"English docs missing top [简体中文] switcher: {missing_en_switcher}"
     assert not missing_zh_switcher, f"Chinese docs missing top [English] switcher: {missing_zh_switcher}"
-    assert not heading_mismatches, f"EN/ZH H1/H2 section structure mismatch: {heading_mismatches[:10]}"
+    assert not heading_mismatches, f"EN/ZH heading-level count mismatch: {heading_mismatches[:10]}"
     assert not en_cjk, f"Non-switcher CJK text found in English docs: {en_cjk[:10]}"
     assert not zh_fallback, f"English fallback label found in Chinese docs: {zh_fallback[:10]}"
     assert not zh_english_prose, f"Untranslated English prose found in Chinese docs: {zh_english_prose[:10]}"
@@ -1425,14 +1159,12 @@ def test_console_html_declares_obsidian_studio_shell_and_preserves_contract_hook
     required_tabs = (
         "overview",
         "tools",
-        "tasks",
         "issues",
         "training",
         "memory",
         "skills",
         "retrospectives",
         "research",
-        "workflow",
         "definitions",
     )
     for tab in required_tabs:
@@ -1575,27 +1307,21 @@ def test_docs_concepts_and_mkdocs_navigation_integrity():
 _GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS = frozenset(
     {
         "agents/active_fixed_check.py",
-        "campaigns/recipient_gate.py",
-        "campaigns/records.py",
+        "agents/recipient_gate.py",
         "configuration/routing.py",
         "configuration/verification.py",
         "data/drivers/deepseek.py",
-        "development/plan_methods.py",
-        "development/route_errors.py",
-        "development/runtime/fixed_checks.py",
-        "improvement/case_markdown.py",
-        "improvement/shared_cases.py",
         "runtime/action_observations.py",
         "runtime/gpu_guard.py",
         "runtime/gpu_pool.py",
         "runtime/landlock.py",
-        "training/runtime/tracking.py",
+        "experiments/tracking.py",
     }
 )
 
 
 def _parse_gate_sources_literal() -> tuple[str, ...]:
-    proto_path = SRC_DIR / "training" / "execution_protocol.py"
+    proto_path = SRC_DIR / "experiments" / "record_fields.py"
     tree = ast.parse(proto_path.read_text(encoding="utf-8"), filename=str(proto_path))
     for node in tree.body:
         if isinstance(node, ast.Assign):
@@ -1606,7 +1332,7 @@ def _parse_gate_sources_literal() -> tuple[str, ...]:
                         "GATE_SOURCES must remain a top-level ast.literal_eval-parseable tuple of strings"
                     )
                     return value
-    raise AssertionError("Top-level GATE_SOURCES literal tuple not found in training/execution_protocol.py")
+    raise AssertionError("Top-level GATE_SOURCES literal tuple not found in experiments/record_fields.py")
 
 
 def _resolve_ergora_module_files(parts: list[str]) -> list[str]:

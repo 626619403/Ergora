@@ -15,6 +15,8 @@ import ergora.definitions.bundles as definition_bundles
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions.workflows import operator_evidence_uri
+from ergora.evidence.mcp_cleanup import MAX_AUDIT_BYTES, parse_audit_events
+from ergora.evidence.mcp_cleanup import verify_cleanup as verify_cleanup
 from ergora.storage.assets import inventory_tree, write_atomic_bytes
 
 MAX_SCOPE_BYTES = 16_000_000
@@ -610,9 +612,6 @@ async def probe(configuration: dict, stderr: Path, *, stop_requested=None, remai
         raise ValueError(f"Task MCP preflight failed; see {stderr.name}: {error}") from error
 
 
-_MAX_AUDIT_BYTES = 1_000_000
-
-
 def _read_audit_bytes(audit: Path) -> bytes:
     """Read a native MCP audit file once without following symlinks or blocking on FIFOs."""
     import errno
@@ -620,7 +619,7 @@ def _read_audit_bytes(audit: Path) -> bytes:
     from ergora.storage.assets import read_regular_bytes
 
     try:
-        return read_regular_bytes(Path(audit), max_bytes=_MAX_AUDIT_BYTES, reject_symlink_ancestors=True)
+        return read_regular_bytes(Path(audit), max_bytes=MAX_AUDIT_BYTES, reject_symlink_ancestors=True)
     except (FileNotFoundError, NotADirectoryError) as error:
         raise ValueError("Required native task MCP connection receipt is missing or oversized") from error
     except OSError as error:
@@ -629,35 +628,9 @@ def _read_audit_bytes(audit: Path) -> bytes:
         raise
 
 
-def _parse_audit_events(raw: bytes, label: str) -> list[dict]:
-    """Decode bounded LF-framed NDJSON audit records with strict finite/unique-key JSON parsing."""
-    from io import StringIO
-
-    if len(raw) > _MAX_AUDIT_BYTES:
-        raise ValueError(f"{label} exceeds {_MAX_AUDIT_BYTES} byte limit")
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise ValueError(f"{label} is not valid UTF-8") from error
-    events: list[dict] = []
-    # Audit JSONL uses LF framing; Unicode separators can occur inside JSON string values.
-    for raw_line in StringIO(text, newline="\n"):
-        line = raw_line[:-2] if raw_line.endswith("\r\n") else raw_line.removesuffix("\n")
-        if "\r" in line:
-            raise ValueError(f"{label} contains an invalid non-LF record separator")
-        try:
-            event = definition_bundles.parse_json(line, label, finite=True, bounded=True)
-        except RecursionError as error:
-            raise ValueError(f"{label} exceeds maximum JSON nesting depth") from error
-        if not isinstance(event, dict):
-            raise ValueError(f"{label} records must be JSON objects")
-        events.append(event)
-    return events
-
-
 def verify_native(audit: Path, scope_sha256: str) -> dict:
     raw = _read_audit_bytes(audit)
-    events = _parse_audit_events(raw, "Native task MCP receipt")
+    events = parse_audit_events(raw, "Native task MCP receipt")
     ready = next(
         (
             event
@@ -680,67 +653,6 @@ def verify_native(audit: Path, scope_sha256: str) -> dict:
         "receipt": str(audit),
         "receipt_sha256": hashlib.sha256(raw).hexdigest(),
     }
-
-
-def _is_valid_process_identity(expected: object, pid: int) -> bool:
-    """Validate a canonical Linux process identity matching processes.identity()."""
-    import uuid
-
-    if (
-        not isinstance(expected, dict)
-        or expected.keys() != {"pid", "start_ticks", "boot_id"}
-        or type(pid) is not int
-        or pid < 1
-        or type(expected["pid"]) is not int
-        or expected["pid"] != pid
-    ):
-        return False
-    ticks, boot_id = expected["start_ticks"], expected["boot_id"]
-    if (
-        not isinstance(ticks, str)
-        or not (1 <= len(ticks) <= 20 and ticks.isascii() and ticks.isdecimal())
-        or (ticks != "0" and ticks.startswith("0"))
-        or not isinstance(boot_id, str)
-        or len(boot_id) != 36
-    ):
-        return False
-    try:
-        return str(uuid.UUID(boot_id)) == boot_id
-    except ValueError:
-        return False
-
-
-def verify_cleanup(raw: bytes, scope_sha256: str) -> dict:
-    """Bind a closed server audit to its actual original Linux process."""
-    from ergora.runtime import processes
-
-    events = _parse_audit_events(raw, 'Task MCP lifecycle')
-    starts = [event for event in events if event.get('event') == 'started']
-    pid = starts[0].get('pid') if len(starts) == 1 else None
-    if (
-        len(starts) != 1
-        or not events
-        or events[-1].get('event') != 'closed'
-        or type(pid) is not int
-        or pid < 1
-        or any(
-            event.get('scope_sha256') != scope_sha256
-            or type(event.get('pid')) is not int
-            or event.get('pid') != pid
-            for event in events
-        )
-    ):
-        raise ValueError('Original task MCP server has no complete closed lifecycle')
-    expected = starts[0].get('identity')
-    if not _is_valid_process_identity(expected, pid):
-        raise ValueError('Task MCP lifecycle differs from its original process')
-    try:
-        current = processes.identity(pid)
-    except (FileNotFoundError, ProcessLookupError, ValueError):
-        current = None
-    if current == expected:
-        raise ValueError('Original task MCP server is still alive')
-    return {'state': 'closed', 'process': expected, 'audit_sha256': hashlib.sha256(raw).hexdigest()}
 
 
 def _validated_read_range(files: dict, event: dict) -> tuple[str, tuple[int, int]] | None:
@@ -773,7 +685,7 @@ def verify_reads(scope: dict, audit: bytes) -> dict:
     files = scope['files']
     required = {uri: details for uri, details in files.items() if not _is_inlined_in_prompt(uri, details)}
     ranges = {uri: [] for uri in required}
-    for event in _parse_audit_events(audit, 'Native resource read audit'):
+    for event in parse_audit_events(audit, 'Native resource read audit'):
         delivered = _validated_read_range(files, event)
         if delivered is not None and delivered[0] in ranges:
             ranges[delivered[0]].append(delivered[1])

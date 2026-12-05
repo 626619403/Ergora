@@ -121,15 +121,11 @@ plugins:
             Optimization Specialists: 优化专家选择
             Prepare Experiments: 准备实验契约
             Execute & Recover Training: 提交、执行与恢复训练
-            Finite Controllers: 有限训练控制器
+            Bounded Rounds: 有界轮次
             Evidence & Approval: 证据审查与采用
-            Development & Refactoring: 正式开发与重构
-            Development Templates: 开发模板
-            Prepare Tasks: 准备任务
-            Formal Tasks: 正式任务执行
-            Run & Recover: 运行与恢复
-            Design & Approval: 设计与审批
-            Evidence & Export: 证据与候选导出
+            Candidate Verification: 候选验证
+            Registered Candidate Checks: 已登记的候选检查
+            Verify a Handoff: 验证交接包
             Code Review & Reports: 代码审查与报告
             Review Materials: 审查材料包
             Invoke & Aggregate: 调用与聚合审查
@@ -143,9 +139,9 @@ plugins:
             Permissions & Budgets: 继承资源、权限与静态预算
             Workflow Revisions: 工作流修订与影响分析
             Single-Leaf Calls: 单叶调用与回查
-            Improvement & Campaigns: 持续改进与活动编排
+            Improvement & Graphs: 持续改进与图执行
             Improvement Workflow: 改进工作流
-            Durable Campaigns: 持久活动编排
+            Graph Decisions: 图决策
             Project Memory: 项目记忆
             Retrospectives: 复盘与文档修正
             Skills & Evaluation: Skill 评估与优化
@@ -159,7 +155,6 @@ plugins:
             Project Issues: 项目工单集成
             Candidate Actions: 候选回写动作
             Agent Backends: Agent 后端适配
-            Formal Execution: 正式六阶段执行
             DeepSeek Harness: DeepSeek Harness 适配
             ForgeKernel: ForgeKernel 内核生成
             Reference: 参考
@@ -174,14 +169,12 @@ plugins:
             Module Map: 模块地图
             Interfaces: 接口层边界
             Component Change Protocols: 组件变更协议
-            Reference Boundary: 参考实现边界
             State Migrations: 状态库迁移
             Testing Architecture: 测试体系
             Contracts & Schemas: 底层契约与标识
             Format Schemas: 格式契约
             Identity Rules: 标识规则
             Execution Internals: 执行引擎内部边界
-            Development Execution: 开发执行边界
             Training Execution: 训练执行边界
             Architecture Decisions (ADRs): 架构决策记录（ADR）
 
@@ -215,15 +208,11 @@ nav:
           - Optimization Specialists: training/specialists.md
           - Prepare Experiments: training/prepare-experiments.md
           - Execute & Recover Training: training/execution.md
-          - Finite Controllers: training/controllers.md
+          - Bounded Rounds: training/controllers.md
           - Evidence & Approval: training/evidence-and-approval.md
-      - Development & Refactoring:
-          - Development Templates: development/templates.md
-          - Prepare Tasks: development/preparation.md
-          - Formal Tasks: development/tasks.md
-          - Run & Recover: development/run-and-recover.md
-          - Design & Approval: development/design-and-approval.md
-          - Evidence & Export: development/evidence-and-export.md
+      - Candidate Verification:
+          - Registered Candidate Checks: development/run-and-recover.md
+          - Verify a Handoff: development/evidence-and-export.md
       - Code Review & Reports:
           - Review Materials: review/materials.md
           - Invoke & Aggregate: review/invoke-and-aggregate.md
@@ -237,9 +226,9 @@ nav:
           - Permissions & Budgets: definitions/workflows/permissions.md
           - Workflow Revisions: definitions/workflows/revisions.md
           - Single-Leaf Calls: definitions/workflows/leaf-calls.md
-      - Improvement & Campaigns:
+      - Improvement & Graphs:
           - Improvement Workflow: improvement/workflow.md
-          - Durable Campaigns: improvement/campaigns.md
+          - Graph Decisions: improvement/campaigns.md
           - Project Memory: improvement/memory.md
           - Retrospectives: improvement/retrospectives.md
           - Skills & Evaluation: improvement/skills-and-evaluation.md
@@ -253,7 +242,6 @@ nav:
           - Project Issues: projects/issues.md
           - Candidate Actions: projects/candidate-actions.md
           - Agent Backends: agents/backends.md
-          - Formal Execution: agents/formal-execution.md
           - DeepSeek Harness: agents/deepseek-harness.md
           - ForgeKernel: agents/forgekernel.md
   - Reference:
@@ -268,14 +256,12 @@ nav:
       - Module Map: architecture/module-map.md
       - Interfaces: architecture/interfaces.md
       - Component Change Protocols: architecture/component-change-protocols.md
-      - Reference Boundary: architecture/reference-boundary.md
       - State Migrations: architecture/state-migrations.md
       - Testing Architecture: architecture/testing.md
       - Contracts & Schemas:
           - Format Schemas: architecture/contracts/formats.md
           - Identity Rules: architecture/contracts/identities.md
       - Execution Internals:
-          - Development Execution: architecture/execution/development.md
           - Training Execution: architecture/execution/training.md
       - Architecture Decisions (ADRs):
           - 0001 Refactoring Foundations: architecture/decisions/0001-refactoring-foundations.md

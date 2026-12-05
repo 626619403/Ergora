@@ -18,7 +18,6 @@ import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.configuration.registrations as registrations
 import ergora.definitions.skills as skill_assets
-import ergora.development.drafts as drafts
 import ergora.improvement.evaluation as evaluation
 import ergora.improvement.kernel as kernel
 import ergora.improvement.memory as memory
@@ -26,22 +25,20 @@ import ergora.improvement.optimization as optimization
 import ergora.improvement.research as research
 import ergora.issues.application as issues
 import ergora.issues.writebacks as issue_writebacks
-import ergora.native.resources as native_resources
 import ergora.operations.services as services
 import ergora.operations.tools as tools
 from ergora import __version__
 from ergora._paths import DATA_ROOT
 from ergora.agents.native_sources import RunNotFound
 from ergora.configuration import catalog as components
+from ergora.configuration import role_contracts
 from ergora.interfaces.autopilot_http import build_autopilot_router
-from ergora.interfaces.campaign_http import register_campaign_routes
 from ergora.interfaces.definitions_http import build_definitions_router
-from ergora.interfaces.development_http import build_development_router
+from ergora.interfaces.experiment_http import build_training_router
 from ergora.interfaces.http_models import Payload, RevisionPayload
 from ergora.interfaces.improvement_http import build_improvement_router
 from ergora.interfaces.routing_http import build_routing_router, enriched_routing_profiles
 from ergora.interfaces.sessions_http import build_sessions_router
-from ergora.interfaces.training_http import build_training_router
 from ergora.interfaces.ui_http import build_ui_router
 from ergora.storage.assets import write_atomic_text
 from ergora.storage.state import State
@@ -236,12 +233,11 @@ def create_app(home: Path | None = None, *, auth_token: str | None = None,
         routing_info = enriched_routing_profiles()
         return {"version": __version__, "projects": projects.list_projects(state), "tools": tools.catalog(),
                 "layers": components.LAYERS,
-                "templates": list(native_resources.TEMPLATES),
-                "agent_contracts": {kind: native_resources.agent_contract(kind) for kind in native_resources.TEMPLATES},
+                "templates": list(role_contracts.TEMPLATES),
+                "agent_contracts": {kind: role_contracts.agent_contract(kind) for kind in role_contracts.TEMPLATES},
                 "routing_profiles": routing_info["profiles"],
                 "model_catalog": routing_info["model_catalog"],
                 "platform": sys.platform, "state_directory": str(state.root),
-                "reference_supported": sys.platform == "linux",
                 "boundary": "local trusted-user control plane"}
 
     @application.get("/api/installation-profiles")
@@ -280,7 +276,7 @@ def create_app(home: Path | None = None, *, auth_token: str | None = None,
                 "agent_runs": agent_runs.runs(state, project_id), "memories": memory.records(state, project_id),
                 "skills": skill_assets.versions(state, project_id), "evaluations": evaluation.listing(state, project_id),
                 "optimizations": optimization.listing(state, project_id), "research": research.listing(state, project_id),
-                "drafts": drafts.listing(state, project_id), "kernel_runs": kernel.listing(state, project_id)}
+                "kernel_runs": kernel.listing(state, project_id)}
 
     @application.get("/api/projects/{project_id}/configuration")
     def project_configuration(project_id: str):
@@ -378,10 +374,8 @@ def create_app(home: Path | None = None, *, auth_token: str | None = None,
     def bind(project_id: str, layer: str, body: BindingPayload):
         return projects.bind(state, project_id, layer, body.binding, body.revision)
 
-    register_campaign_routes(application, state.root)
     application.include_router(build_definitions_router(state))
     application.include_router(build_training_router(state))
-    application.include_router(build_development_router(state))
     application.include_router(build_sessions_router(state))
     application.include_router(build_improvement_router(state, allow_private_research=allow_private_research))
     application.include_router(build_routing_router(state))

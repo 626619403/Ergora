@@ -19,6 +19,7 @@ from fixtures.workflow_support import (
     grant,
     imported,
     leaf,
+    readonly_proposal_manifest,
     ref,
     write_bundle,
 )
@@ -37,7 +38,7 @@ def workflow_retrospective(tmp_path):
     from fixtures.workflow_support import make_evidence, text_evidence
 
     import ergora.configuration.projects as projects
-    import ergora.development.handoff as handoff
+    import ergora.evidence.handoff as handoff
 
     repo = tmp_path / 'repo'
     subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
@@ -58,9 +59,7 @@ def workflow_retrospective(tmp_path):
     (source / 'workflow.json').write_bytes(json.dumps(document).encode())
     target = workflows.import_bundle(state, source)
     target_manifest = workflows.prepare_manifest(state.root, document['id'], document['version'], grant(), tmp_path / 'target-manifest')
-    installed = workflows.install_preset(state, 'workflow-retrospective')
-    root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
-    author = workflows.prepare_manifest(state.root, root['id'], root['version'], grant(), tmp_path / 'author-manifest')
+    author = readonly_proposal_manifest(state, tmp_path / 'author-manifest')
     index, blobs = text_evidence(make_evidence(), ['Original failure; cost unrecorded.\r\n'])
     packet = tmp_path / 'evidence.zip'
     collected = handoff.create(index, lambda artifact: blobs[artifact['sha256']], packet)
@@ -68,7 +67,7 @@ def workflow_retrospective(tmp_path):
         'packet_sha256': collected['sha256'], 'target_manifest': Path(target_manifest['path']),
         'target_digest': target_manifest['digest'], 'next_version': '1.0.1',
         'objective': 'Propose a source-supported root revision, preserving all existing gates.',
-        'manifest': Path(author['path']), 'instance': 'root/propose', 'destination': tmp_path / 'input',
+        'manifest': author, 'instance': 'root/propose', 'destination': tmp_path / 'input',
         'max_prompt_bytes': 500000}
 
 
@@ -696,15 +695,12 @@ def test_graph_completion_rejects_unknown_or_unsuitable_declarations(base, field
 
 
 def test_graph_completion_is_frozen_for_the_standalone_root_only(base):
-    from ergora.development.dags import require_formal_nodes
-    from ergora.development.route_errors import RouteBlocked
 
     state, agent, directory = base
     doc = completion_definition(agent)
     default = {key: value for key, value in doc.items() if key != "completion"}
     original = imported(base, default)
     old = workflows.prepare_manifest(state.root, doc["id"], doc["version"], grant(), directory / "old")
-    require_formal_nodes(workflows.inspect_manifest(directory / "old", material=True)["composition"])
 
     doc["version"] = "1.0.1"
     updated = imported(base, doc)
@@ -717,9 +713,6 @@ def test_graph_completion_is_frozen_for_the_standalone_root_only(base):
     }
     assert graph["instances"][0]["outputs"] == doc["outputs"]
     assert workflows.inspect_manifest(directory / "old")["manifest"]["root"]["digest"] == original["digest"]
-    with pytest.raises(RouteBlocked, match="Standalone workflow completion") as error:
-        require_formal_nodes(graph)
-    assert error.value.instance == "root"
 
     nested = definition("nested-completion", [child("inner", ref(updated, "workflow"))])
     nested["outputs"]["result"]["output"] = "structure"
@@ -728,8 +721,6 @@ def test_graph_completion_is_frozen_for_the_standalone_root_only(base):
 
 
 def test_named_fields_validate_sources_and_expose_the_exact_standalone_route(base):
-    from ergora.development.dags import require_formal_nodes
-    from ergora.development.route_errors import RouteBlocked
 
     state, agent, directory = base
     first, second = leaf('first', agent), leaf('second', agent)
@@ -761,10 +752,7 @@ def test_named_fields_validate_sources_and_expose_the_exact_standalone_route(bas
     imported(base, doc)
     manifest = directory / 'named-manifest'
     workflows.prepare_manifest(state.root, doc['id'], doc['version'], grant(), manifest)
-    graph = workflows.inspect_manifest(manifest, material=True)['composition']
-    with pytest.raises(RouteBlocked, match='Named-field input bindings require standalone graph execution') as error:
-        require_formal_nodes(graph)
-    assert error.value.instance == 'root/second'
+    assert workflows.inspect_manifest(manifest, material=True)['composition']['instances']
 
 
 def test_repeated_references_are_distinct_instances_and_preserve_ancestor_sources(base):

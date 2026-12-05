@@ -50,37 +50,6 @@ ergora project skill adopt my-project --baseline-run BASELINE_RUN --candidate-ru
 
 **工作流：** 在“Agent 与组合库”中显式导入完整目录，关闭回执弹窗，点击“刷新定义库”，选中回执中的精确 ID / 版本，然后预览并保存完整 manifest。导入会校验依赖并拒绝缺失的子定义；分享单个根工作流目录时，须一并提供并导入其精确依赖。导入新版本不会改动旧 manifest，也不会自动选中或运行它。
 
-## 冻结新任务并在后续恢复
+## 冻结下一次输入
 
-在 Linux / WSL2 上，参照[正式任务材料选择](../development/preparation.md)：组合任务定义（`schema_version: 1`）会在原生六阶段组合配置上显式追加可选的 `context` 字段。下方仅展示该字段，请将其合并进完整的任务定义配置中。
-
-```json
-{
-  "context": {
-    "root_version": "1.0.2",
-    "memories": [{"id": "MEMORY_ID", "revision": 2}],
-    "skills": [{"name": "my-skill", "digest": "CURRENT_ADOPTED_DIGEST", "revision": 2}]
-  }
-}
-```
-
-`composition.manifest` 与 `manifest_digest` 标识显式选择的完整工作流；`root_version` 是为这批材料派生的新根版本，必须与其基线根版本不同。记忆修订号以及 Skill 摘要 / 活动 head 修订号必须是精确、当前有效且处于活动状态的选择；首次导入的 Skill 基线也可以被选中，但这并不意味着已经测得改进。相关实例必须通过 `task-mcp` / `workspace-task-mcp` 投递 Skill 附件。所有父模板的材料都会累积到子实例中；选择材料不会扩大父级权限，容量不足时会拒绝整次准备。
-
-```bash
-ergora run development prepare my-project --definition ./task.json --revision PROJECT_REVISION
-ergora run development preview my-project --definition ./task.json --revision PROJECT_REVISION
-ergora run development create my-project --definition ./task.json --revision PROJECT_REVISION --prepare-sha256 PREPARE_SHA --preview-sha256 PREVIEW_SHA
-ergora run development show my-project TASK_ID
-```
-
-在“正式任务”中选中已创建的记录，展开“冻结项目资料与派生根来源”，即可查看原始记忆正文、来源、有效期以及精确的 Skill 身份。该区域读取的是任务归档，而不是当前活动材料。
-
-以上步骤建立的是冻结契约。随后需另行[提交原运行](../development/run-and-recover.md)，并在任务等待批准时[阅读并显式批准精确计划](../development/design-and-approval.md)。已创建的任务携带其原始完整材料；后续的记忆修订、过期、删除、Skill 回退或新工作流版本都不会在执行期间替换它们。Skill 附件保留在冻结包中，记忆正文则在上下文 JSON 中通过 JSON 转义保留其原始 Unicode 与换行符。
-
-如果来源在准备之后、首次创建之前发生变化，旧选择会被拒绝。请先读取原创建记录；如果尚未保存创建意图，请显式选择当前材料并以新任务 ID 重新准备。若已存在待决意图，请按原 ID / 意图 SHA 恢复，切勿用当前材料重新编译原任务或重置其预算。遇到未知响应时同样必须先读取原记录，并遵循独立的[创建 / 提交恢复](../development/tasks.md)流程；不要依据页面提示推断执行状态。
-
-如需撤回某项改进：对 Skill 使用带理由的 `skill rollback` 回到先前活动版本；对记忆使用 `restore` 将历史正文作为新修订追加；对工作流则为新任务改选旧的精确 manifest。三者的修订规则相互独立，每次操作后请重新读取当前状态。不要将合成评分器、模型的 approve 决定或成功导入视作真实质量、训练性能或外部资源可用性的证明。
-
-后端配置与实际模式准入遵循 [Agent 配置](../agents/configuration.md)与[后端选择](../agents/backends.md)。静态选择、身份认证与实际被接受的任务始终是相互独立的检查。
-
-继续阅读：[生成来源绑定的复盘候选](retrospectives.md) · [评价并采用 Skill 候选](skills-and-evaluation.md) · [准备任务的冻结组合](../development/preparation.md)。
+准备新工作流时选择已采纳的资源版本。按项目授权生成预览，冻结该预览并验证所得清单。恢复已有运行时使用原清单及回执。[组合指南](../definitions/workflows/compose.md)

@@ -13,7 +13,7 @@ import ergora.agents.invocation as agents
 import ergora.definitions.bundles as definition_bundles
 import ergora.definitions.skills as skill_assets
 import ergora.definitions.workflows as workflow_definitions
-import ergora.development.handoff as handoff
+import ergora.evidence.handoff as handoff
 import ergora.improvement.memory as memory
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts

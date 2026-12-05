@@ -2,24 +2,23 @@
 
 from __future__ import annotations
 
-import json
-import runpy
 from pathlib import Path
 
-import ergora.definitions.workflows as workflows
+from fixtures.workflow_support import definition, write_bundle
 
-_EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+import ergora.definitions.workflows as workflows
+from ergora.storage.state import State
 
 
 def _selected_engineering_review(state):
-    example = _EXAMPLES / "composition/pr-review-selected"
-    installed = workflows.install_preset(state, "engineering-review")
+    installed = workflows.install_preset(state, "engineering-review-orthogonal")
     base = installed["root"]
-    document = json.loads((example / "root.revision.example.json").read_bytes())
-    published = workflows.revise(state, base["id"], base["version"], base["digest"], document, publish=True)
-    return installed, published
+    return installed, workflows.get(state, base["id"], base["version"])
 
 
-def _publish_selected_moe(state):
-    example = _EXAMPLES / "composition/optimization-selected-moe"
-    return example, runpy.run_path(str(example / "publish.py"))["publish"](state, example)
+def install_fixed_check_reviewer(state: State, directory: Path) -> dict:
+    _, engineering = _selected_engineering_review(state)
+    correctness = next(node for node in engineering["definition"]["nodes"] if node["id"] == "correctness")
+    review = {**correctness, "id": "review"}
+    workflow = definition("fixed-check-reviewer", [review, {"id": "gather", "join": "all", "depends_on": ["review"]}])
+    return workflows.import_bundle(state, write_bundle(directory / workflow["id"], workflow))

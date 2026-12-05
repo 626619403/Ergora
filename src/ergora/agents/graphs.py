@@ -10,21 +10,21 @@ import tempfile
 import time
 import uuid
 from collections import Counter, deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Error as StateError
 from threading import Event
 
-from ergora.agents import backends, invocation, native_sources, runs, workflow_tools
+from ergora.agents import backends, check_operations, invocation, native_sources, runs, workflow_tools
 from ergora.agents import packaging_consultation as packaging
 from ergora.configuration import catalog as components
 from ergora.configuration import routing as model_routing
 from ergora.configuration import validation as contracts
 from ergora.definitions import agents, bundles, workflows
 from ergora.definitions.graph_contracts import RouteBlocked, fixed_check_review
-from ergora.development import native as development_native
+from ergora.graph import kernel
 from ergora.runtime import action_observations, budget_clock
 from ergora.storage.assets import is_link, publish_directory, write_atomic_bytes
 from ergora.storage.state import State, file_lock, resolve_home
@@ -64,7 +64,7 @@ class _TerminalFollowUp(ValueError):
 
 
 def _verify_sources(composition, inputs):
-    from ergora.development.verification import validate_fixed_check_source, validate_readback_source
+    from ergora.execution.verification import validate_fixed_check_source, validate_readback_source
 
     sources = {}
     nodes = {node['path']: node for node in composition['instances']}
@@ -241,7 +241,8 @@ class _GraphLeafInputs:
         self.composition = composition
         self.limit = limit
         count = sum(node['kind'] == 'agent' for node in composition['instances'])
-        self.scoped = workflows.uses_scoped_rendering(policy) and count > 1
+        self.scoped = workflows.uses_scoped_rendering(policy, latest=workflows.RENDER_POLICY_V3) and count > 1
+        self.prefix = policy == workflows.RENDER_POLICY_V3
 
     @classmethod
     def from_receipt(cls, composition: dict, receipt: dict):
@@ -249,12 +250,14 @@ class _GraphLeafInputs:
 
     def compile(self, path: str, task: bytes) -> dict:
         request, _ = workflows.compile_input(self.composition, path, task, self.limit,
-                                             input_origin='workflow-port', leaf_scope_note=self.scoped)
+                                             input_origin='workflow-port', leaf_scope_note=self.scoped,
+                                             shared_task_bytes=len(task) if self.prefix else None)
         return request
 
     def prepare(self, manifest, path, task, destination, digest):
         return workflows.prepare_input_from_manifest(manifest, path, task, destination, self.limit,
-            manifest_digest=digest, input_origin='workflow-port', leaf_scope_note=self.scoped)
+            manifest_digest=digest, input_origin='workflow-port', leaf_scope_note=self.scoped,
+                                             shared_task_bytes=len(task) if self.prefix else None)
 
     def reconstruct(self, source, path, task):
         prepared = workflows.inspect_input(source)
@@ -265,7 +268,7 @@ class _GraphLeafInputs:
         return prepared
 
     def matches(self, request, instance):
-        if not isinstance(request, dict):
+        if not isinstance(request, dict) or self.prefix != ("shared_task_bytes" in request):
             return False
         expected = {key: self.composition[key] for key in ('root', 'grant', 'preview_sha256')}
         expected.update(instance=instance, input_origin='workflow-port', max_prompt_bytes=self.limit,
@@ -310,12 +313,20 @@ def _expected_leaf_binding(node, leaf_bindings=None):
     return node['backend_request']
 
 
+def _leaf_mode(path, bindings, default):
+    return (bindings or {}).get(path, {}).get("mode", default)
+
+
+def _uses_workspace(bindings, default):
+    return default == "readonly-tools" or any(spec.get("mode") == "readonly-tools" for spec in (bindings or {}).values())
+
+
 def _matches_leaf_policy(original, node, receipt):
     policy = original.get('policy')
     return (original.get('role') == node['role']
             and original.get('binding') == _expected_leaf_binding(node, receipt.get('leaf_bindings'))
-            and isinstance(policy, dict) and policy.get('mode') == receipt.get('mode', 'text-only')
-            and ('workspace' not in receipt
+            and isinstance(policy, dict) and policy.get('mode') == _leaf_mode(node['path'], receipt.get('leaf_bindings'), receipt.get('mode', 'text-only'))
+            and (policy['mode'] != 'readonly-tools'
                  or native_sources.encode(policy.get('workspace')) == native_sources.encode(receipt['workspace'])))
 
 
@@ -386,7 +397,7 @@ def _decided_route(node, recommendation, decision, *, fixed_follow_up=None):
 
 def _fixed_read_attempt(receipt, recovery, review, path, source, started):
     waiting = 'wait_seconds' in source
-    window = source['wait_seconds'] if waiting else development_native.FIXED_CHECK_PROOF_TIMEOUT
+    window = source['wait_seconds'] if waiting else check_operations.FIXED_CHECK_PROOF_TIMEOUT
     cutoff = min(recovery['deadline_monotonic_ns'], started + window * 1_000_000_000)
     return {'schema_version': 1, 'instance': path, 'recovery_sha256': receipt['recovery_sha256'],
             'mode': 'wait' if waiting else 'completed', 'source': source, 'source_sha256': native_sources.sha(source),
@@ -626,7 +637,9 @@ class _GraphRun:
         self.stop = Event()
         self.result_bytes = 0
         self.running = {}
-        self.candidate_read = None
+        self.tool_futures = {}
+        self.leaf_started = {}
+        self.candidate_read: tuple[Future, dict] | None = None
         self.active_slots = Counter()
         self.completed = {}
         self.blocked = set()
@@ -729,7 +742,7 @@ class _GraphRun:
             else:
                 self.publish_route_record(packaging.REQUEST, self.packaging_request)
         limit = self.receipt['max_prompt_bytes']
-        mode = self.receipt.get('mode', 'text-only')
+        mode = _leaf_mode(path, self.receipt.get('leaf_bindings'), self.receipt.get('mode', 'text-only'))
         options = {}
         _apply_leaf_binding_options(self.receipt, path, options)
         try:
@@ -774,8 +787,9 @@ class _GraphRun:
         except BaseException:
             attempt['status'] = 'not_dispatched'
             raise
-        if 'workspace' in self.receipt:
+        if mode == 'readonly-tools':
             options['expected_workspace'] = self.receipt['workspace']
+        self.leaf_started[run_id] = (time.monotonic(), request['prompt_bytes'])
         future = executor.submit(runs.run_input, self.state, self.project['id'], source, self.receipt['timeout'],
             mode=mode,
             codex_config=self.codex_config, deadline=self.deadline, input_digest=prepared['digest'], run_id=attempt['run_id'],
@@ -787,6 +801,10 @@ class _GraphRun:
 
     def collect_finished(self):
         settled = False
+        for future in tuple(self.tool_futures):
+            if future.done():
+                self.finish_tool(future)
+                settled = True
         if self.candidate_read is not None:
             future, record = self.candidate_read
             if future.done():
@@ -804,6 +822,11 @@ class _GraphRun:
 
     def finish_leaf(self, future, attempt):
         path = attempt['instance']
+        started = self.leaf_started.pop(attempt['run_id'], None)
+        if started is not None:
+            elapsed = max(0.0, time.monotonic() - started[0])
+            self.receipt.setdefault('resource_meter', {})[path] = kernel.resource_meter(
+                elapsed, started[1], self.receipt['max_prompt_bytes'], 1)
         try:
             job = future.result()
         except (OSError, ValueError, RecursionError, KeyboardInterrupt, StateError) as error:
@@ -924,7 +947,7 @@ class _GraphRun:
         return record, attempt
 
     def read_verification(self, kind, source, attempt):
-        from ergora.development.application import read_candidate_verification, read_fixed_check_proof
+        from ergora.agents.check_operations import read_candidate_verification, read_fixed_check_proof
 
         options = {'expected_revision': self.project['revision'], 'deadline': self.deadline,
                    'stop_requested': self.operation_stop}
@@ -1021,7 +1044,7 @@ class _GraphRun:
     def recheck_fixed_read(self, restored):
         if restored is None:
             return
-        from ergora.development.application import read_fixed_check_proof
+        from ergora.agents.check_operations import read_fixed_check_proof
 
         attempt, record, validated_record = restored
         source, saved = self.receipt['inputs']['check'], validated_record['evidence']
@@ -1147,7 +1170,7 @@ class _GraphRun:
             self.publish_route_record(_FOLLOW_UP_INVOCATION, invocation_record)
             self.check_active()
             check = binding['inputs']['check']
-            development_native.register_action_observers()
+            check_operations.register_action_observers()
             action = action_observations.FixedCheckStatus(check['operation_id'], check['job_sha256'])
             status = action_observations.observe(action, self.project, self.state.root, deadline=self.deadline,
                                                  stop_requested=self.stop_signalled)
@@ -1200,9 +1223,9 @@ class _GraphRun:
                 if 'fields' in binding else resolve(binding) for name, binding in bindings.items()}
 
     def ready(self, node, opened):
-        return (node['parent'] in opened and all(path in self.completed and path not in self.blocked
-                                                for path in node['depends_on'])
-                and all(self.active_slots[scope['path']] < scope['limit'] for scope in node.get('concurrency_scopes', ())))
+        return (node['parent'] in opened and kernel.dependencies_ready(
+                    node, lambda path: path in self.completed and path not in self.blocked)
+                and kernel.scopes_available(node, self.active_slots))
 
     def block_node(self, path):
         self.blocked.add(path)
@@ -1471,7 +1494,7 @@ class _GraphRun:
             futures.append(self.candidate_read[0])
         wait(futures, timeout=min(.05, max(0, self.deadline - time.monotonic())), return_when=FIRST_COMPLETED)
 
-    def run_tool(self, node):
+    def dispatch_tool(self, executor, node):
         path = node['path']
         binding = self.receipt['tool_bindings'][path]
         tool = workflow_tools.resolve(node['capability'])
@@ -1484,16 +1507,47 @@ class _GraphRun:
         identity = workflow_tools.operation_identity(
             self.project['id'], self.project['revision'], binding['intent'], record['operation_id'],
         )
-        remaining = self.deadline - time.monotonic()
-        if remaining < 1:
-            raise TimeoutError('Workflow budget exhausted before tool dispatch')
-        run = tool.run(self.state, identity, remaining, self.stop_signalled, deadline=self.deadline)
-        record['status'] = run['status']
-        self.save()
+        def invoke():
+            window = self.deadline, self.deadline - time.monotonic()
+            try:
+                return tool.invoke(self.state, identity, window, self.stop_signalled)
+            except RuntimeError as error:
+                raise ValueError(str(error)) from error
+
+        if executor is None:
+            terminal = invoke()
+            self.complete_tool(node, tool, record, terminal)
+            return
+        future = executor.submit(invoke)
+        self.tool_futures[future] = node, tool, record
+        self.active_slots.update(scope['path'] for scope in self.tool_scopes(node))
+
+    def tool_scopes(self, node):
+        parent = self.nodes[node['parent']]
+        while parent:
+            yield {'path': parent['path'], 'limit': parent['limits']['concurrency']}
+            parent = self.nodes.get(parent.get('parent'))
+
+    def finish_tool(self, future, *, draining=False):
+        node, tool, record = self.tool_futures.pop(future)
+        self.active_slots.subtract(scope['path'] for scope in self.tool_scopes(node))
+
+        self.complete_tool(node, tool, record, future.result(), draining=draining)
+
+    def complete_tool(self, node, tool, record, terminal, *, draining=False):
+        def record_terminal(value):
+            record['status'] = value['status']
+            self.save()
+            self.check_active()
+
+        if draining:
+            record['status'] = terminal['status']
+            self.save()
+            return
+        result = tool.finish(self.state, terminal, record_terminal)
         self.check_active()
-        result = tool.result(self.state, run)
         record['result_sha256'] = native_sources.sha(result)
-        self.completed[path] = {'result': result}
+        self.completed[node['path']] = {'result': result}
 
     def workflow(self, inputs, project_limit):
         if self.recovered_packaging_reply is not None:
@@ -1502,6 +1556,8 @@ class _GraphRun:
             self.completed[attempt['instance']] = {'result': result}
         pending, opened, children = self.workflow_state(inputs)
         root_limit = self.nodes['root']['limits']['concurrency']
+        single = min(project_limit, root_limit) == 1 or sum(
+            node['kind'] not in ('workflow', 'join') for node in self.nodes.values()) == 1
         executor = ThreadPoolExecutor(max_workers=min(project_limit, root_limit))
         # Keep one original candidate read at a time, alongside the frozen Agent capacity.
         reader = ThreadPoolExecutor(max_workers=1)
@@ -1509,70 +1565,79 @@ class _GraphRun:
         graph_expired = False
         completed_before_fence = False
         checkpoint = None
-        try:
-            while 'root' not in self.completed:
-                self.check_active()
-                if self.collect_finished():
-                    self.save()
-                # Finalize children before their parents using frozen workflow membership.
+
+        def poll():
+            self.check_active()
+            if self.collect_finished():
+                self.save()
+            readers = () if self.candidate_read is None else (self.candidate_read[0],)
+            return (*self.running, *self.tool_futures), readers
+
+        def reserve(slots):
+            self.finalize_workflows(opened, children)
+            while self.propagate_blocks(pending, opened):
                 self.finalize_workflows(opened, children)
-                if self.propagate_blocks(pending, opened):
-                    continue
-                if 'root' in self.completed:
-                    break
-                node = next((node for node in pending.values() if self.ready(node, opened)
-                             and (node['kind'] != 'verify-evidence' or self.candidate_read is None)
-                             and (node['kind'] != 'tool' or (not self.running and self.candidate_read is None))
-                             and (self.unreserved is None or node['kind'] != 'agent'
-                                  or node['path'] == self.unreserved[0])), None)
-                if node is None:
-                    if not self.running and self.candidate_read is None:
-                        if checkpoint is not None:
-                            self.receipt['route_checkpoint'] = checkpoint
-                            return None
-                        raise ValueError('No runnable workflow node remains')
-                    self.wait_for_work()
-                    continue
-                path = node['path']
-                del pending[path]
-                if node['kind'] in ('workflow', 'join'):
-                    self.open_structure(node, opened)
-                    continue
-                if node['kind'] == 'agent':
-                    try:
-                        task = self.agent_task(node, opened)
-                    except FlowMapBlocked as error:
-                        self.record_flow_map_block(path, error)
-                        self.save()
-                    else:
-                        self.dispatch_leaf(executor, node, task)
-                    continue
-                parent = node['parent']
-                ports = self.ports(parent, opened[parent], node['inputs'])
-                if node['kind'] == 'verify-evidence':
-                    record, attempt = self.prepare_verification(path, ports['source'])
-                    future = reader.submit(self.read_verification, node['kind'], ports['source'], attempt)
-                    self.candidate_read = future, record
-                elif node['kind'] == 'verify-fixed-check':
-                    record, attempt = self.prepare_verification(path, ports['source'])
-                    self.completed[path] = self.finish_verification(
-                        record,
-                        attempt,
-                        lambda kind=node['kind'], source=ports['source'], current=attempt: self.read_verification(
-                            kind, source, current,
-                        ),
-                    )
-                elif node['kind'] == 'tool':
-                    self.run_tool(node)
-                elif node['kind'] == 'choose-agent':
-                    recommendation = self.route_decision(node, ports['source'])
-                    if (path == self.pause_before_route and recommendation['selected'] is not None
-                            and self.operator_decision is None):
-                        checkpoint = _route_checkpoint_record(self.receipt, recommendation)
-                    else:
-                        self.complete_route(self.choose_agent(node, recommendation), pending)
+            if 'root' in self.completed:
+                return ()
+            node = next((node for node in pending.values() if self.ready(node, opened)
+                         and (node['kind'] not in ('agent', 'tool') or slots > 0)
+                         and (node['kind'] != 'verify-evidence' or self.candidate_read is None)
+                         and (node['kind'] != 'tool' or all(self.active_slots[scope['path']] < scope['limit'] for scope in self.tool_scopes(node)))
+                         and (self.unreserved is None or node['kind'] != 'agent'
+                              or node['path'] == self.unreserved[0])), None)
+            if node is not None:
+                return (node,)
+            if not self.running and not self.tool_futures and self.candidate_read is None:
+                if checkpoint is None:
+                    raise ValueError('No runnable workflow node remains')
+                self.receipt['route_checkpoint'] = checkpoint
+            return ()
+
+        def dispatch(node):
+            nonlocal checkpoint
+            path = node['path']
+            del pending[path]
+            if node['kind'] in ('workflow', 'join'):
+                self.open_structure(node, opened)
+                return
+            if node['kind'] == 'agent':
+                try:
+                    task = self.agent_task(node, opened)
+                except FlowMapBlocked as error:
+                    self.record_flow_map_block(path, error)
+                    self.save()
                 else:
-                    raise ValueError(f'Unsupported standalone workflow node: {path}')
+                    self.dispatch_leaf(executor, node, task)
+                return
+            parent = node['parent']
+            ports = self.ports(parent, opened[parent], node['inputs'])
+            if node['kind'] == 'verify-evidence':
+                record, attempt = self.prepare_verification(path, ports['source'])
+                future = reader.submit(self.read_verification, node['kind'], ports['source'], attempt)
+                self.candidate_read = future, record
+            elif node['kind'] == 'verify-fixed-check':
+                record, attempt = self.prepare_verification(path, ports['source'])
+                self.completed[path] = self.finish_verification(
+                    record,
+                    attempt,
+                    lambda kind=node['kind'], source=ports['source'], current=attempt: self.read_verification(
+                        kind, source, current,
+                    ),
+                )
+            elif node['kind'] == 'tool':
+                self.dispatch_tool(None if single else executor, node)
+            elif node['kind'] == 'choose-agent':
+                recommendation = self.route_decision(node, ports['source'])
+                if (path == self.pause_before_route and recommendation['selected'] is not None
+                        and self.operator_decision is None):
+                    checkpoint = _route_checkpoint_record(self.receipt, recommendation)
+                else:
+                    self.complete_route(self.choose_agent(node, recommendation), pending)
+            else:
+                raise ValueError(f'Unsupported standalone workflow node: {path}')
+
+        try:
+            kernel.run_window(min(project_limit, root_limit), poll, reserve, dispatch, poll_seconds=.05)
         except BaseException as error:
             graph_aborted = True
             graph_expired = isinstance(error, TimeoutError) and time.monotonic() >= self.deadline
@@ -1586,7 +1651,7 @@ class _GraphRun:
         finally:
             candidate_futures = () if self.candidate_read is None else (self.candidate_read[0],)
             reader_interrupted = _join_executor(reader, candidate_futures)
-            executor_interrupted = _join_executor(executor, self.running)
+            executor_interrupted = _join_executor(executor, (*self.running, *self.tool_futures))
             # Join after the stop fence, then retain original terminal outcomes after a graph failure.
             if self.candidate_read is not None:
                 future, record = self.candidate_read
@@ -1598,6 +1663,14 @@ class _GraphRun:
                 except Exception:
                     if record['status'] == 'attempted':
                         record['status'] = 'failed'
+            for future in tuple(self.tool_futures):
+                try:
+                    self.finish_tool(future, draining=True)
+                except KeyboardInterrupt:
+                    executor_interrupted = True
+                except (OSError, ValueError, RuntimeError):
+                    if not graph_aborted:
+                        raise
             for future, attempt in self.running.items():
                 try:
                     self.finish_leaf(future, attempt)
@@ -1610,7 +1683,7 @@ class _GraphRun:
                         attempt['status'] = 'unknown'
             if not graph_aborted and (reader_interrupted or executor_interrupted):
                 raise KeyboardInterrupt
-        return self.completed['root']
+        return self.completed.get('root')
 
 
 def _apply_leaf_binding_options(receipt, path, options):
@@ -1645,6 +1718,8 @@ def _validate_graph_overrides(overrides, leaves):
             raise ValueError(f'Unknown workflow graph override selector: {key!r}')
         if not isinstance(value, dict) or not isinstance(value.get('tool'), str):
             raise ValueError(f'Invalid backend binding override for {key!r}')
+        if 'mode' in value:
+            contracts.validate(value['mode'], _GRAPH_MODES, 'Leaf execution mode')
         backends.supported_modes(value['tool'])
     return overrides
 
@@ -1681,7 +1756,9 @@ def _resolve_graph_leaf_bindings(composition, project, routing: GraphRoutingOpti
     resolved = {}
     for path, leaf in leaves.items():
         binding, source = _select_graph_leaf_binding(project, leaf, overrides, routing)
+        mode = binding.pop('mode', None)
         resolved[path] = {
+            **({'mode': mode} if mode is not None else {}),
             'binding': binding,
             'reason': reason or source,
             'allow_provider_switch': bool(routing.allow_provider_switch),
@@ -1709,7 +1786,7 @@ def _graph_inputs(composition, inputs, max_prompt_bytes, *, recoverable=False, l
                 'Recoverable graphs support only Agent, Workflow, all-join, choose-agent and the fixed-check review gate')
         if any(node['kind'] == 'verify-fixed-check' for node in composition['instances']):
             fixed_check_review(composition)
-    if mode == 'readonly-tools':
+    if _uses_workspace(leaf_bindings, mode):
         fixed_check = next((node for node in composition['instances'] if node['kind'] == 'verify-fixed-check'), None)
         if fixed_check is not None:
             raise RouteBlocked(fixed_check['path'], 'Fixed-check review graphs require text-only mode')
@@ -1717,12 +1794,13 @@ def _graph_inputs(composition, inputs, max_prompt_bytes, *, recoverable=False, l
         if any(leaf['permissions'][name] for name in ('write', 'shell', 'network')):
             raise RouteBlocked(leaf['path'], 'Standalone workflow requires a read-only leaf')
         try:
-            runs.check_restricted_permissions(leaf['permissions'], mode)
+            effective_mode = _leaf_mode(leaf['path'], leaf_bindings, mode)
+            runs.check_restricted_permissions(leaf['permissions'], effective_mode)
         except ValueError as error:
             raise RouteBlocked(leaf['path'], str(error)) from error
         tool = _expected_leaf_binding(leaf, leaf_bindings)['tool']
-        if not backends.supports_mode(tool, mode):
-            raise RouteBlocked(leaf['path'], f'Standalone workflow requires {mode} support: {tool}')
+        if not backends.supports_mode(tool, effective_mode):
+            raise RouteBlocked(leaf['path'], f'Standalone workflow requires {effective_mode} support: {tool}')
     return encoded_inputs
 
 
@@ -1733,7 +1811,7 @@ def graph_options(max_prompt_bytes, timeout, *, recoverable, codex_config):
         raise ValueError('Recoverable graphs do not support an explicit Codex configuration')
 
 
-def _root_input_port(node, nodes, port):
+def root_input_port(node, nodes, port):
     binding, parent = node['inputs'][port], node['parent']
     while 'input' in binding:
         if parent == 'root':
@@ -1756,11 +1834,15 @@ def admit_tools(state, project, composition, inputs, allowed_tools):
             tool = workflow_tools.resolve(capability)
         except ValueError as error:
             raise RouteBlocked(path, str(error)) from error
+        if tool.requires_shell and node["permissions"].get("shell") is not True:
+            raise RouteBlocked(path, "A command Job requires the frozen shell permission")
         if capability not in allowed_tools:
             raise RouteBlocked(path, f'Confirm tool execution with --allow-tool {capability}')
-        port = _root_input_port(node, nodes, 'request')
+        port = root_input_port(node, nodes, 'request')
         if port is None:
             raise RouteBlocked(path, 'Tool request must come from a selected root input')
+        if port not in inputs:
+            raise RouteBlocked(path, f"Missing tool request at root input {port}")
         try:
             intent = tool.prepare(state, project['id'], project['revision'], inputs[port])
         except (OSError, ValueError) as error:
@@ -1782,7 +1864,7 @@ def _preflight_leaves(leaf_inputs, inputs, codex_config, context=None, *, mode='
             continue
         try:
             spec = leaf_bindings.get(path) if leaf_bindings else None
-            port = _root_input_port(leaf, nodes, 'task')
+            port = root_input_port(leaf, nodes, 'task')
             prompt_bytes = None
             if port is not None:
                 task = inputs[port]
@@ -1792,7 +1874,7 @@ def _preflight_leaves(leaf_inputs, inputs, codex_config, context=None, *, mode='
                 prompt_bytes = request['prompt_bytes']
             runs.preflight_graph_leaf(
                 leaf, codex_config,
-                mode=mode,
+                mode=_leaf_mode(path, leaf_bindings, mode),
                 binding=spec['binding'] if spec else None,
                 allow_provider_switch=bool(spec.get('allow_provider_switch')) if spec else False,
                 prompt_bytes=prompt_bytes,
@@ -1818,13 +1900,13 @@ def preflight_graph(composition, inputs, max_prompt_bytes, *, manifest_digest=No
         _check_route_pause(composition, pause_before_route, recoverable)
     encoded = _graph_inputs(composition, inputs, max_prompt_bytes, recoverable=recoverable, leaf_bindings=leaf_bindings,
                             mode=mode)
-    _check_consultation_mode(packaging_consultation, fixed_follow_up, mode)
+    _check_consultation_mode(packaging_consultation, fixed_follow_up, 'readonly-tools' if _uses_workspace(leaf_bindings, mode) else mode)
     selected_packaging = packaging.binding(composition, inputs, pause_before_route) if packaging_consultation else None
     _verify_sources(composition, inputs)
     fixed = None
     if any(node['kind'] == 'verify-fixed-check' for node in composition['instances']):
         fixed = _fixed_review_context(composition, json.loads(encoded), manifest_digest)
-    options: dict = {'render_policy': workflows.RENDER_POLICY_V2}
+    options: dict = {'render_policy': workflows.RENDER_POLICY_V3}
     leaf_inputs = _GraphLeafInputs(composition, max_prompt_bytes, options['render_policy'])
     _preflight_leaves(leaf_inputs, inputs, codex_config, (selected_packaging, leaf_bindings), mode=mode)
     if leaf_bindings is not None:
@@ -1868,6 +1950,8 @@ def _execute_graph(run, inputs, composition):
             receipt.update(status='succeeded', outputs=outputs)
             if run.unavailable_outputs:
                 receipt['unavailable_outputs'] = run.unavailable_outputs
+    except InterruptedError as error:
+        receipt.update(status='cancelled' if run.stop_signalled() else 'failed', error=str(error))
     except TimeoutError as error:
         receipt.update(status='timed_out', error=str(error))
     except KeyboardInterrupt:
@@ -1986,7 +2070,7 @@ def _run_graph(state, project_id, manifest, manifest_digest, inputs, directory, 
     encoded_inputs, fixed_review, options = preflight_graph(composition, inputs, max_prompt_bytes, manifest_digest=manifest_digest,
         recoverable=recoverable, pause_before_route=pause_before_route, codex_config=codex_config,
         packaging_consultation=packaging_consultation, fixed_follow_up=fixed_follow_up, leaf_bindings=leaf_bindings, mode=mode)
-    if mode == 'readonly-tools':
+    if _uses_workspace(leaf_bindings, mode):
         options['workspace'] = runs.readonly_tools_workspace(project)
     if fixed_review is not None:
         inputs = json.loads(encoded_inputs)
@@ -2095,7 +2179,7 @@ def resume_graph(home: Path | None, project_id: str, directory: Path, manifest_d
         if 'workspace' in receipt and runs.readonly_tools_workspace(project) != receipt['workspace']:
             raise native_sources.ArtifactIdentityError('Registered workspace differs from the original graph authority')
         if ('packaging_consultation' in receipt and receipt['packaging_consultation']
-                != packaging.binding(composition, inputs, receipt['pause_before_route'])):
+                != packaging.binding(composition, inputs, receipt['pause_before_route'], admit=False)):
             raise ValueError('Saved packaging consultation differs from its original selection')
         _verify_sources(composition, inputs)
         fixed_review = _fixed_review_context(composition, inputs, manifest_digest)
@@ -2204,7 +2288,7 @@ def _observe_leaf_run(state, project, receipt, leaf_inputs, attempt, node, remai
 
 
 def _observe_verification(project, sequence, read, original_source, *, fixed_review=None):
-    from ergora.development.verification import validate_fixed_check_source, validate_readback_source
+    from ergora.execution.verification import validate_fixed_check_source, validate_readback_source
 
     status = read.get('status')
     if status not in ('attempted', 'failed', 'timed_out', 'cancelled', 'validated'):
@@ -2346,7 +2430,7 @@ def _read_graph_receipt(project, directory, manifest_digest):
         raise ValueError('Graph receipt differs from the selected project or manifest digest')
     mode = receipt.get('mode', 'text-only')
     contracts.validate(mode, _GRAPH_MODES, 'Receipt standalone graph mode')
-    if mode == 'readonly-tools':
+    if _uses_workspace(receipt.get('leaf_bindings'), mode):
         workspace = receipt.get('workspace')
         if (not isinstance(workspace, dict) or workspace.keys() != {'path', 'identity'}
                 or not isinstance(workspace['path'], str) or not Path(workspace['path']).is_absolute()
@@ -2598,7 +2682,7 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
         return None
     issued = {}
     try:
-        binding = packaging.binding(composition, receipt['inputs'], receipt.get('pause_before_route'))
+        binding = packaging.binding(composition, receipt['inputs'], receipt.get('pause_before_route'), admit=False)
         if selected != binding or recovery['authorization']['state'] != 'corroborated':
             raise native_sources.ArtifactIdentityError('Packaging consultation differs from the original graph authority')
         recipient = attempts.get(binding['recipient'])
@@ -2680,7 +2764,7 @@ def _tool_observations(state, project, receipt, nodes):
         if 'result_sha256' in attempt and (status != tool.result_status or not isinstance(digest, str)
                                            or re.fullmatch(r'[a-f0-9]{64}', digest) is None):
             raise ValueError('Invalid saved workflow tool attempt result identity')
-        port = _root_input_port(node, by_path, 'request')
+        port = root_input_port(node, by_path, 'request')
         intent, operation_id = attempt.get('intent'), attempt.get('operation_id')
         if (port is None or not isinstance(intent, dict) or not isinstance(operation_id, str)
                 or re.fullmatch(r'[a-f0-9]{32}', operation_id) is None or attempt.get('capability') != capability
@@ -2865,7 +2949,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
             if observed is None or producer != {name: observed[name]
                     for name in ('instance', 'run_id', 'input_digest', 'result_sha256')}:
                 raise ValueError('Saved FlowMap block differs from the original producer attempt')
-            port = _root_input_port(agent_nodes[path], nodes_by_path, 'task')
+            port = root_input_port(agent_nodes[path], nodes_by_path, 'task')
             if port is not None and original_path in flow_evidence:
                 reason_state = leaf_inputs.flow_map_block_reason(path, inputs[port], flow_evidence[original_path], block)
         observed_blocks.append({**block, 'reason_state': reason_state})

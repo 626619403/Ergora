@@ -4,9 +4,8 @@ import json
 import os
 from pathlib import Path
 
-from agent_platform import core
-
-import ergora.training.materials as training_materials
+import ergora.experiments.materials as training_materials
+from ergora.execution import registered as core
 
 state = Path(os.environ['AGENTFLOW_STATE_DIR'])
 ident = os.environ['ERGORA_TEST_PREPARATION_ID']
@@ -106,6 +105,6 @@ core.write = write
 training_materials.publish_material = publish_material
 os.fsync = synchronize
 os.open = open_file
-from ergora.training.runtime.preparation import main  # noqa: E402
+from ergora.experiments.preparation import main  # noqa: E402
 
 main()

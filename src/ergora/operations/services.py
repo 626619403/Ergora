@@ -20,15 +20,14 @@ from contextlib import nullcontext
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+import ergora.configuration.installation as native_resources
 import ergora.configuration.registrations as registrations
-import ergora.native.commands as native_commands
-import ergora.native.resources as native_resources
+import ergora.runtime.commands as native_commands
 from ergora._paths import IMPORT_ROOT
 from ergora.storage.assets import decode_record, read_regular_bytes, write_atomic_text
 from ergora.storage.state import State, file_lock
 
-CAMPAIGN_WORKER = "campaign-worker"
-NAMES = ("temporal", "mlflow", "worker", "executor", "a2a", "training-worker", "training-budget-worker", "training-cycle-worker")
+NAMES = ("temporal", "mlflow", "candidate-check-worker", "training-worker", "training-budget-worker")
 _COMMUNICATION_ERRORS = (OSError, http.client.HTTPException, xmlrpc.client.ProtocolError, xmlrpc.client.ResponseError, ExpatError)
 _STOPPED = {"STOPPED", "EXITED", "FATAL"}
 _UNIX_SOCKET_PATH_BYTES = 107
@@ -86,7 +85,7 @@ def _snapshot(folder: Path) -> dict:
         processes = _rpc(path, "getAllProcessInfo")
         return {"daemon": "running", "services": [
             {key: item[key] for key in ("name", "statename", "pid", "exitstatus", "start", "stop")}
-            for item in processes if item["name"] in (*NAMES, CAMPAIGN_WORKER)]}
+            for item in processes if item["name"] in NAMES]}
     except xmlrpc.client.Fault as error:
         return {"daemon": "stopping" if error.faultCode == 6 else "unconfirmed", "services": []}
     except _COMMUNICATION_ERRORS:
@@ -105,7 +104,7 @@ def status(state: State, project_id: str) -> dict:
 def local_temporal_recovery(state: State, project_id: str) -> tuple[dict, Path]:
     """Select the original SQLite input of the supported local Supervisor service."""
     project, execution, _ = _context(state, project_id)
-    # The verified native agent_platform.service passes this path to --db-filename.
+    # This is the path passed to the managed Temporal server.
     return project, Path(execution["state_directory"]) / "temporal.sqlite3"
 
 
@@ -127,7 +126,7 @@ def _launch(installation, configuration, environment, timeout):
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
-def _prepare(state: State, execution: dict, folder: Path, identity: dict) -> Path:
+def _prepare(state: State, execution: dict, folder: Path, identity: dict, project_id: str) -> Path:
     path = folder / "s.sock"
     configuration = Path(execution["config_directory"])
     original = configuration / "supervisord.ini"
@@ -154,26 +153,36 @@ def _prepare(state: State, execution: dict, folder: Path, identity: dict) -> Pat
     output["supervisorctl"]["serverurl"] = "unix://" + str(path)
     for name in NAMES:
         section = "program:" + name
-        source = "program:training-worker" if name == "training-cycle-worker" or (name == "training-budget-worker" and section not in parser) else section
-        if source not in parser:
+        source = "program:training-worker" if name == "training-budget-worker" and section not in parser else section
+        if source in parser:
+            output[section] = dict(parser[source])
+        elif name == "candidate-check-worker":
+            output[section] = {"stdout_logfile": str(folder / "candidate-check.log"),
+                               "stderr_logfile": str(folder / "candidate-check.err.log"),
+                               "autorestart": "unexpected", "stopasgroup": "true", "killasgroup": "true"}
+        else:
             continue
-        output[section] = dict(parser[source])
         output[section]["autostart"] = "false"
-        command = [str(Path(execution["installation"]) / ".venv/bin/python"), "-m", "agent_platform.service", name]
-        if name == "executor":
-            command = [sys.executable, "-m", "ergora", "--home", str(state.root), "ops", "reference", "executor",
-                       "--installation", execution["installation"]]
-        elif name == "worker":
-            command = native_commands.worker_command(Path(execution["installation"]))
+        root = Path(execution["installation"])
+        data = Path(execution["state_directory"])
+        if name == "temporal":
+            command = [str(root / "bin/temporal"), "server", "start-dev", "--ip", "127.0.0.1", "--port", "7233",
+                       "--ui-ip", "127.0.0.1", "--ui-port", "8233", "--db-filename", str(data / "temporal.sqlite3")]
+        elif name == "mlflow":
+            command = [str(root / ".venv/bin/mlflow"), "server", "--host", "127.0.0.1", "--port", "5000",
+                       "--backend-store-uri", "sqlite:///" + str(data / "tracking/mlflow.sqlite3"),
+                       "--artifacts-destination", str(data / "tracking/artifacts"), "--serve-artifacts"]
+        elif name == "candidate-check-worker":
+            command = [sys.executable, "-m", "ergora", "--home", str(state.root), "run", "candidate-check",
+                       "worker", project_id]
+        elif name == "training-worker":
+            command = native_commands.worker_command(root, module="experiments.worker", entrypoint="experiment_main")
         elif name == "training-budget-worker":
             command = native_commands.training_budget_worker_command(Path(execution["installation"]))
             output[section]["stdout_logfile"] = str(Path(execution["state_directory"]) / "logs/training-budget-worker.log")
             output[section]["stderr_logfile"] = str(Path(execution["state_directory"]) / "logs/training-budget-worker.err.log")
-        elif name == "training-cycle-worker":
-            command = native_commands.training_cycle_worker_command(Path(execution["installation"]))
-            output[section]["stdout_logfile"] = str(Path(execution["state_directory"]) / "logs/training-cycle-worker.log")
-            output[section]["stderr_logfile"] = str(Path(execution["state_directory"]) / "logs/training-cycle-worker.err.log")
-            output[section]["stopwaitsecs"] = "70"
+        else:
+            raise ValueError(f"Unsupported managed service: {name}")
         output[section]["command"] = shlex.join(command).replace("%", "%%")
         output[section]["directory"] = execution["installation"]
     return _save_config(folder, output, identity)
@@ -183,7 +192,7 @@ def control(state: State, project_id: str, action: str, names: list[str], revisi
             *, confirm: bool = False, timeout: int = 30) -> dict:
     if action not in ("start", "stop", "shutdown"):
         raise ValueError("Service action must be start, stop or shutdown")
-    if action == "start" and any(name in names for name in ("training-budget-worker", "training-cycle-worker")) and importlib.util.find_spec("temporalio") is None:
+    if action == "start" and "training-budget-worker" in names and importlib.util.find_spec("temporalio") is None:
         raise ValueError("The selected training worker requires ergora[temporal] in this application environment")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 60:
         raise ValueError("Service timeout must be 1–60 seconds")
@@ -207,12 +216,11 @@ def control(state: State, project_id: str, action: str, names: list[str], revisi
         identity = {"schema_version": 1, "control_directory": str(state.root), "execution": execution}
 
         def launch(remaining):
-            config = _prepare(state, execution, folder, identity)
+            config = _prepare(state, execution, folder, identity, project_id)
             environment = dict(os.environ, AGENTFLOW_CONFIG_DIR=execution["config_directory"],
                                AGENTFLOW_STATE_DIR=execution["state_directory"])
-            environment["PYTHONPATH"] = os.pathsep.join(map(str, (
-                Path(execution["installation"]) / "local", Path(execution["installation"]) / "upstream/platform",
-                Path(execution["installation"]) / "upstream/temporal", Path(execution["installation"]) / "upstream")))
+            environment.update(PYTHONPATH=str(IMPORT_ROOT), ERGORA_EXECUTION_INSTALLATION=execution["installation"])
+
             return _launch(execution["installation"], config, environment, remaining)
 
         return _operate(folder, project_id, action, names, identity, timeout, launch,
@@ -273,8 +281,6 @@ def _operate(folder: Path, project_id: str, action: str, names: list[str], ident
             current = {item["name"]: item["statename"] for item in _snapshot(folder)["services"]}
             for name in names:
                 if name not in current:
-                    if name == "training-cycle-worker" and before["daemon"] == "running":
-                        raise ValueError("Running Supervisor lacks training-cycle-worker; explicitly stop services, shutdown the managed daemon, then restart the selected services. No reload or takeover was performed")
                     raise ValueError(f"Selected service is absent from the reference Supervisor config: {name}")
                 if action == "start" and current[name] == "STOPPING":
                     raise ValueError("Stop is not confirmed; wait for STOPPED before starting again")
@@ -305,52 +311,8 @@ def _operate(folder: Path, project_id: str, action: str, names: list[str], ident
             "task_readiness": "not_checked", **_snapshot(folder)}
 
 
-def campaign_worker_status(folder: Path, binding: dict | None) -> dict:
-    snapshot = _snapshot(folder)
-    owner_record = _read_owner(folder / "owner.json")
-    if owner_record is not None:
-        if binding is None or owner_record != binding:
-            raise ValueError("Managed Campaign Worker belongs to another original run")
-    elif snapshot["daemon"] != "not_running":
-        raise ValueError("Managed Campaign Worker socket has no original ownership record")
-    return snapshot
 
 
-def control_campaign_worker(folder: Path, binding: dict, action: str, *, timeout: int, admit_start) -> dict:
-    """Operate only the one original Campaign program in its own Supervisor scope."""
-    if action not in ("start", "stop"):
-        raise ValueError("Choose start or stop for the managed Campaign Worker")
-    path = folder / "s.sock"
-    if action == "stop" and not folder.exists():
-        return {"outcome": "confirmed"}
-
-    def launch(remaining):
-        folder.mkdir(exist_ok=True, mode=0o700)
-        configuration = configparser.ConfigParser(interpolation=None)
-        configuration["supervisord"] = {
-            "logfile": str(folder / "supervisord.log"), "pidfile": str(folder / "supervisord.pid"),
-            "childlogdir": str(folder), "nodaemon": "false",
-        }
-        configuration["unix_http_server"] = {"file": str(path), "chmod": "0700"}
-        configuration["rpcinterface:supervisor"] = {
-            "supervisor.rpcinterface_factory": "supervisor.rpcinterface:make_main_rpcinterface",
-        }
-        command = [sys.executable, "-P", "-m", "ergora", "--home", binding["control_home"],
-                   "run", "campaign", "worker", binding["project"], binding["campaign"]]
-        configuration["program:" + CAMPAIGN_WORKER] = {
-            "command": shlex.join(command).replace("%", "%%"), "autostart": "false",
-            "autorestart": "unexpected", "exitcodes": "0,1,2,130", "startsecs": "1", "startretries": "0",
-            "stopwaitsecs": "70", "stdout_logfile": str(folder / "worker.log"),
-            "stderr_logfile": str(folder / "worker.err.log"),
-        }
-        config = _save_config(folder, configuration, binding)
-        environment = dict(os.environ, PYTHONPATH=str(IMPORT_ROOT))
-        return _launch(binding["installation"], config, environment, remaining)
-
-    # Exiting this private daemon drains its single original Worker as well.
-    return _operate(folder, binding["project"], "start" if action == "start" else "shutdown",
-                    [CAMPAIGN_WORKER] if action == "start" else [], binding, timeout, launch,
-                    socket_remedy="Use a shorter Ergora control home or Campaign ID.", admit_start=admit_start)
 
 
 def logs(state: State, project_id: str, name: str, *, offset: int = 0,

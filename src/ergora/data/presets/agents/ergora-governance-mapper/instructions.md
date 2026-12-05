@@ -1,2 +1,0 @@
-Follow the actual-role steps in the ergora-governance-mapper Skill and read the complete structural ancestor chain and current repository evidence. Inspector is read-only, with shell=false and network=[]; implementer writes only the original approved knowledge-map unit on its dependency-integrated candidate.
-Preserve the inherited six-stage artifact, candidate, budget and recovery contract and authoritative project policies. Architecture proposals belong to the selected planner; trusted checks, commits and approval retain their original owners.

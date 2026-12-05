@@ -41,29 +41,21 @@ Read these six chapters from small to large to understand why Ergora's layers, c
 |---|---|
 |First principles, layered architecture, and deliberate non-goals|[Design philosophy](design/overview.md)|
 |Atomic storage, SHA-256 content identity, monotonic clocks, GPU leases, and Landlock|[Storage and safety foundations](design/storage-and-identity.md)|
-|Immutable Skills, Agents, nested Workflows, inheritance, and `CompositionSpec` freezing|[Modular composition](design/composition-and-definitions.md)|
-|Heterogeneous per-leaf routing, unified read-only MCP resources, KV prefix caching, and `LoopNode`|[Execution and data plane](design/execution-and-data-plane.md)|
+|Immutable Skills, Agents, nested workflows, grants and frozen manifests|[Modular composition](design/composition-and-definitions.md)|
+|Ready-node scheduling, job handles, measured prompt bytes and bounded rounds|[Execution and data plane](design/execution-and-data-plane.md)|
 |Authoritative Owner Receipts, independent review gates, evidence handoffs, and crash recovery|[Authority, evidence, and recovery](design/authority-evidence-and-handoff.md)|
-|14-subpackage topology, executable AST governance gates, and the dual-loop RSI Observer|[Code organization, governance, and RSI](design/interfaces-governance-and-rsi.md)|
+|15 packages, four permitted cycle edges and explicit adoption of improvements|[Code organization, governance, and RSI](design/interfaces-governance-and-rsi.md)|
 
-## Run a formal development task
+## Review an existing candidate
 
-Follow [template journeys](development/templates.md) for governance, large changes and refactoring, then use the relevant operation:
-
-1. [Prepare its composition, budget and context](development/preparation.md) for the selected recipe.
-2. [Preview and create the task](development/tasks.md) from those exact inputs.
-3. [Submit and observe the original run](development/run-and-recover.md).
-4. When it awaits approval, [read design material and approve the exact plan](development/design-and-approval.md).
-5. [Read original evidence, verify a handoff and export the exact candidate](development/evidence-and-export.md).
-
-[Issue context](projects/issues.md) freezes explicit source observations. [Candidate actions](projects/candidate-actions.md) cover original-candidate observations, explicit comments/labels and existing PR/MR associations. These do not merge or approve remote changes.
+Prepare a [review packet](review/materials.md) for the exact commits. For an existing registered export, [authorize a fixed check](development/run-and-recover.md) and inspect its original Job receipt. To verify portable evidence, use the [offline handoff reader](development/evidence-and-export.md).
 
 ## Define Agents and workflows
 
 |Task|Guide|
 |---|---|
 |Select a backend and inspect actual role/mode support|[Backend selection](agents/backends.md)|
-|Use an optional native integration|[DeepSeek Harness](agents/deepseek-harness.md) · [formal six-stage bridge](agents/formal-execution.md) · [ForgeKernel](agents/forgekernel.md)|
+|Use an optional native integration|[DeepSeek Harness](agents/deepseek-harness.md) · [ForgeKernel](agents/forgekernel.md)|
 |Create or derive immutable specialist definitions|[Agent definitions](definitions/agents.md)|
 |Revise/read complete resources and attachments|[Shared definition resources](definitions/resources.md)|
 |Import, compose, preview and freeze a workflow|[Composition](definitions/workflows/compose.md)|
@@ -80,13 +72,13 @@ Start with [exact local/PR/MR material](review/materials.md), then [invoke and a
 
 ## Train and measure
 
-Start with the [training overview and CPU contract demo](training/overview.md). Continue to [experiment preparation](training/prepare-experiments.md), [original execution and recovery](training/execution.md), [finite controller authorization](training/controllers.md), or [evidence/rounds/exact approval](training/evidence-and-approval.md). Verify an unsuccessful experiment’s saved local archive through the [retained archive reader](training/evidence-and-approval.md#read-a-retained-local-archive-after-unsuccessful-execution).
+Start with the [training overview and paired measurements](training/overview.md). Continue to [experiment preparation](training/prepare-experiments.md), [original execution and recovery](training/execution.md), [finite controller authorization](training/controllers.md), or [evidence/rounds/exact approval](training/evidence-and-approval.md). Verify an unsuccessful experiment’s saved local archive through the [retained archive reader](training/evidence-and-approval.md#read-a-retained-local-archive-after-unsuccessful-execution).
 
 [Expert proposals](training/proposals.md) map source flow and bottleneck analysis into experiment contracts; [optimization specialists](training/specialists.md) select a focused direction. Proposal leaves and synthetic CPU checks do not certify real GPU quality or performance.
 
 ## Improve the next task
 
-Use the campaign guide to save an exact local operator plan, stop it through the Worker on its original queue, or observe an authorized fixed check. When Workflow state is unavailable, online status can verify saved observation receipts and a passing opt-in Activity completion from original Temporal History. [Campaign operator guide](improvement/campaigns.md) · [Stop the original campaign](improvement/campaigns.md#stop-the-original-campaign-plan) · [Timed readback](improvement/campaigns.md#allow-one-timed-readback-of-a-waiting-check)
+Read the [graph guide](improvement/campaigns.md) for STOP fences, original receipts, signed notices and durable waits.
 
 The [improvement workflow](improvement/workflow.md) connects [source-bound retrospective candidates](improvement/retrospectives.md), [project memory and optional ReMe](improvement/memory.md), [trusted Skill evaluation/adoption](improvement/skills-and-evaluation.md), and [bounded research/scheduling](improvement/research-and-schedules.md). Generation, evaluation, adoption and a new task's frozen context are separate operations.
 
@@ -97,12 +89,11 @@ Start with the [whole-framework implementation tour](architecture/framework-tour
 |Reference|Purpose|
 |---|---|
 |[Structured formats](architecture/contracts/formats.md) · [content identities](architecture/contracts/identities.md)|Versioned records and distinct encoding/digest contracts|
-|[Development execution](architecture/execution/development.md) · [training execution](architecture/execution/training.md)|Original state, budgets, recovery and process ownership|
+|[training execution](architecture/execution/training.md)|Original state, budgets, recovery and process ownership|
 |[CLI/HTTP/console](architecture/interfaces.md)|Transport and asynchronous view ownership|
-|[Native reference access](architecture/reference-boundary.md)|Fixed source, native processes and migration responsibilities|
 |[Database migration](architecture/state-migrations.md) · [testing](architecture/testing.md)|Persistent data recovery and evidence-aware checks|
 |[Architecture decisions](architecture/decisions/)|Dated decisions, with current owners linked separately|
 
-Follow root [cooperation rules](../AGENTS.md) and the active [plan](PLAN.md) before repository changes. The [editor comparison](../examples/editor-comparison/README.md) is an independent prototype. Packaged reference runtime assets under `src/ergora/data/reference/` retain their verified resource manifest scope.
+Before contributing, read the [cooperation rules](../AGENTS.md) and the [current plan](PLAN.md).
 
 [Third-party notices](../THIRD_PARTY_NOTICES.md)

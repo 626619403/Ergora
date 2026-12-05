@@ -8,8 +8,9 @@ import os
 import subprocess
 from pathlib import Path
 
+from fixtures.workflow_support import readonly_proposal_manifest
+
 from ergora.configuration import projects
-from ergora.definitions import workflows
 from ergora.improvement import document_corrections as documents
 from ergora.storage.state import State
 
@@ -54,13 +55,6 @@ def make_document_project(tmp_path: Path) -> tuple[State, Path, bytes]:
     return state, repo, before
 
 
-def author_manifest(state: State, directory: Path) -> Path:
-    root = workflows.install_preset(state, "document-correction")["root"]
-    definition = workflows.get(state, root["id"], root["version"])["definition"]
-    grant = {"schema_version": 1, "permissions": definition["permissions"], "limits": definition["limits"]}
-    return Path(workflows.prepare_manifest(state.root, root["id"], root["version"], grant, directory)["path"])
-
-
 def prepare(
     state: State,
     directory: Path,
@@ -76,7 +70,7 @@ def prepare(
         b"Check the current contract rather than assume one.",
         source="operator-submitted deterministic fixture; no authenticated human or model",
         revision=state.project("demo")["revision"],
-        manifest=author_manifest(state, directory / "manifest"),
+        manifest=readonly_proposal_manifest(state, directory / "manifest"),
         instance="root/propose",
         destination=directory / "input",
         max_prompt_bytes=100000,

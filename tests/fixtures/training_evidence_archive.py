@@ -4,12 +4,16 @@ import hashlib
 import io
 import json
 import os
+import runpy
 import sys
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 
-import compare_runs
-import perfctl
+from ergora.configuration.installation import RESOURCE_DIRECTORY
+from ergora.experiments import perfctl
+
+compare_runs = SimpleNamespace(**runpy.run_path(str(RESOURCE_DIRECTORY / 'compare_runs.py')))
 
 
 def write(path, value):
@@ -30,7 +34,7 @@ comparison = compare_runs.example()
 if payload.get('preserve_manifest'):
     comparison.update(manifest['performance_policy'])
 else:
-    manifest.update(comparison_tool_sha256=perfctl.digest(Path(perfctl.__file__).with_name('compare_runs.py')),
+    manifest.update(comparison_tool_sha256=perfctl.digest(RESOURCE_DIRECTORY / 'compare_runs.py'),
                     performance_policy={key: comparison[key] for key in ('normalization_source_samples', 'statistics', 'thresholds')})
 manifest_sha = write(manifest_path, manifest)
 write(prefix / ('experiments/' + ident + '/manifest.json'), manifest)

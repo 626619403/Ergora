@@ -2,27 +2,7 @@
 
 English · [简体中文](../zh-CN/agents/backends.md) · [Documentation](../README.md)
 
-See the [specialist Agent definition library](../definitions/agents.md) for shareable specialist recipes and the [workflow invocation guide](../definitions/workflows/leaf-calls.md#call-a-prepared-leaf) for restricted single-leaf calls with complete ancestor materials. Project-role bindings and formal six-stage execution retain this guide's entry points.
-
-Templates save objectives, roles, capabilities, artifacts and acceptance requirements; projects save concrete tools. `ergora workflow templates copy` adds `agent-contract.json` alongside the original files without changing frozen reference contracts. Inspect roles:
-
-```bash
-ergora workflow templates agents repository-governance
-ergora workflow templates agents large-change
-ergora workflow templates agents training-optimization
-```
-
-Governance and large development provide inspector / planner / implementer / reviewer roles. The executor still owns integrate, verify and trusted work test-results. Training provides experiment-planner / performance-analyst / kernel-tuner, producing proposals, analysis and candidate descriptions respectively. Select native kernel-generation tools in the separate `kernel` layer.
-
-See [Agent CLI installation](configuration.md#install-and-authenticate-agent-clis) for initial Codex / Claude Code installation, authentication and official entry points. These steps assume the selected command is available on the PATH of the shell starting Ergora.
-
-After binding, run `ergora tools check PROJECT`. Explicit version/credential/TCP probes use `--probe --timeout 5`; see [diagnostics](../operations/services.md#diagnose-and-repair) for each result, budgets and repair entry points. Existing Codex credentials and a successful actual model task are separate facts, neither automatically granting Agent acceptance.
-
-A Linux unified project can explicitly start selected `temporal/worker/executor/a2a` services through [service management](../operations/services.md#manage-services-explicitly). Services start only when selected. Stopping requires confirmation and actual status observation; the original running stack is not taken over automatically. The managed executor uses frozen role snapshots in this control directory. Use `ergora run development list PROJECT` / `task show PROJECT TASK_ID` to [read existing formal tasks' frozen contracts](../development/tasks.md#read-formal-task-contracts), without inferring live Temporal state. The primary entry also [previews, creates and recovers tasks](../development/tasks.md#preview-and-create-formal-tasks), freezing role configuration at creation. `task status` provides [native runtime observations](../development/run-and-recover.md#query-formal-task-run-status). Use the [unified submission/recovery entry](../development/run-and-recover.md#submit-formal-tasks-and-recover-unknown-results), [exact-plan approval](../development/design-and-approval.md#approve-an-exact-plan-and-recover-delivery), [original-run cancellation](../development/run-and-recover.md#request-cancellation-and-recover-unknown-delivery) and [exact-candidate export](../development/evidence-and-export.md#export-an-exact-candidate-and-recover-its-receipt). Tasks born through the legacy entry retain this guide's reference commands.
-
-`control`, `development` and `research` are control-plane SDK [installation profiles](../install/linux.md#choose-an-installation-profile), without installing or selecting a particular Agent. Configure Codex/Claude through [Agent configuration](configuration.md); [mini-swe-agent](#mini-swe-agent) and [ForgeKernel](forgekernel.md) require their own pinned-source environments. Changing profile does not modify existing project bindings.
-
-See the [Windows guide](../install/windows.md#install-and-authenticate-agents) for native installation/authentication. Native role calls support Codex, Claude Code and explicit program/interpreter `.exe` files; `.cmd` / `.bat` launchers are explicitly refused. The mini Bash driver, ForgeKernel and formal six-stage bridge require WSL2/Linux; the formal reference executor additionally needs a trusted Linux container. Keep Codex's native sandbox on Windows; the Linux `current-container` selection is unavailable there.
+Inspect the project role matrix with `ergora project role-bindings PROJECT`. Select a supported backend for the leaf and inspect its configuration with `ergora tools check PROJECT`. Authentication and an actual successful Agent Run require separate evidence. [Agent configuration](configuration.md)
 
 ## Project selection and standalone calls
 
@@ -56,7 +36,7 @@ Add `reasoning_effort` to a Codex binding or `effort` to a Claude Code or Antigr
 {"tool":"claude-code","model":"YOUR_MODEL_ID","effort":"medium"}
 ```
 
-Set project roles in “Tool bindings” or `project bind`; set specialist instances in their `agent.json.backend` or the formal task's `composition.backend_overrides[<instance_path>].binding`. Formal tasks freeze the complete configuration. Changing project bindings or publishing an Agent version does not rewrite existing tasks. Parallel review branches can select separate backends, models and effort, following the original DAG and ancestor concurrency quotas.
+Set project roles in “Tool bindings” or `project bind`; set specialist instances in their `agent.json.backend` or the Development Task's `composition.backend_overrides[<instance_path>].binding`. Development Tasks freeze the complete configuration. Changing project bindings or publishing an Agent version does not rewrite existing tasks. Parallel review branches can select separate backends, models and effort, following the original DAG and ancestor concurrency quotas.
 
 Codex choices are `low/medium/high/xhigh/max/ultra`. An explicit binding overrides `model_reasoning_effort` from `--codex-config`. Antigravity CLI 1.5.22 and Claude Code 2.1.312 list `low/medium/high/xhigh/max` in help. Both backends project `effort` to native `--effort`. Claude Code 2.1.312 also accepts `ultracode`, a workflow mode with model and account prerequisites. Omitting the field leaves effort selection to the native CLI. Claude organization policies can cap effective effort. In JSON mode, cap warnings may appear only in native debug logs.
 
@@ -72,7 +52,7 @@ Only explicit binding values and existing defaults are implemented. Unified fixe
 
 DeepSeek's current `context_window`/`max_tokens` populate SDK model-registry capacity descriptions; this is not a verified per-request hard token cap. Retain the original per-call wall-time, reported-cost and continuation semantics rather than treating different native controls as a common budget guarantee.
 
-Backend selection does not enable new design gates or training effects. Unified project registration with `design_policy` remains [storage-only with execution unsupported](../projects/registration.md#current-limits-of-design-policy-registration). Inspection-only [source-journal records](../development/design-and-approval.md#store-complete-design-sources-and-reported-answers) do not supply trusted owner approval. Finite training controllers use their [explicit authorization contract](../training/controllers.md#start-a-local-training-budget-and-recover-original-authorization). Registrations without `design_policy` retain their original task contracts.
+Inspect the supported roles and modes for the selected backend before dispatch. Keep the original project revision with the run.
 
 ### Review a repository using Ergora
 
@@ -193,7 +173,7 @@ Before independent composition calls, use `workflow check-input` to inspect [cap
 
 ## Writable calls for specialist work instances
 
-Formal `work-units` maps each original unit to a frozen implementer instance; see [specialist executors and original work units](../definitions/workflows/contracts.md#specialist-writers-and-original-work-units) for configuration/support. workspace-task-mcp reuses the same backend Interface, fixed resource service, native process supervision and call records. Codex explicitly enables workspace shell/file tools while disabling ambient rules, Skills, plugins, hooks, web and implicit sub-Agents. Reasoning configuration still consumes only whitelisted fields. Policy separately records native tool configuration and the absence of OS/network isolation; permission instructions are not enforced isolation.
+Formal `work-units` maps each original unit to a frozen implementer instance; see [specialist executors and original work units](https://github.com/inferiorMouse/Ergora/blob/1dc652ec/docs/definitions/workflows/contracts.md#specialist-writers-and-original-work-units) for configuration/support. workspace-task-mcp reuses the same backend Interface, fixed resource service, native process supervision and call records. Codex explicitly enables workspace shell/file tools while disabling ambient rules, Skills, plugins, hooks, web and implicit sub-Agents. Reasoning configuration still consumes only whitelisted fields. Policy separately records native tool configuration and the absence of OS/network isolation; permission instructions are not enforced isolation.
 
 Invocation evidence includes original formal-call, complete input snapshot/prompt, actual argv/cwd/stdin SHA, native MCP receipts, structured result and final original work receipt. The trusted Executor owns commits/deterministic checks. This workspace mode currently supports only explicitly selected current-container Codex/Linux/WSL2. Claude retains supported read-only review modes; unverified new writable compositions are refused. Changing mode on an old independent read-only entry cannot grant write authority.
 

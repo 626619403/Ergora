@@ -8,8 +8,13 @@ import sys
 import time
 from dataclasses import asdict
 
-from agent_platform import training as owner
-from perf_temporal.models import Binding, Experiment, ReleaseContext, ReleaseRequest
+from ergora.experiments import runner as owner
+from ergora.experiments.temporal.models import (
+    Binding,
+    Experiment,
+    ReleaseContext,
+    ReleaseRequest,
+)
 
 
 async def main():

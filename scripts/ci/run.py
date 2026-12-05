@@ -366,25 +366,16 @@ def _parse_options():
 
 
 def _test_command(options, root, directory):
-    reference = root / 'src/ergora/data/reference/platform/upstream/platform'
-    suites = ['tests', str(reference / 'tests/test_contracts.py')]
+    suites = ['tests']
     paths = [str(Path(__file__).resolve().parent)]
-    linux_suites = ('test_portable.py', 'test_workflow.py::AdapterTests', 'test_runtime.py')
-    if sys.platform == 'linux':
-        paths.append(str(reference))
-        suites.extend(str(reference / 'tests' / name) for name in linux_suites)
     environment = dict(os.environ, PYTHONPATH=os.pathsep.join(paths),
                        PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
-    command = [sys.executable, '-u', '-m', 'pytest', '-p', 'pytest_phases',
+    command = [sys.executable, '-u', '-m', 'pytest', '-p', 'pytest_phases', '-p', 'no:cacheprovider',
                '-c', str(root / 'pyproject.toml'),
                '--ci-results', str(directory), '-v', '--tb=short', '--durations=20',
                '-o', 'faulthandler_timeout=90', '--junitxml=' + str(directory / 'junit.xml')]
     if options.group != 'all':
         command += ['--ci-group', options.group]
-        if sys.platform != 'linux':
-            for name in linux_suites:
-                relative = (reference / 'tests' / name.split('::')[0]).relative_to(root).as_posix()
-                command += ['--ci-excluded', relative]
     if options.shards is not None:
         command += ['--ci-shard', str(options.shards), str(options.shard)]
     if options.smoke:
@@ -440,7 +431,7 @@ def _request(options, command, root, environment):
     request = {'argv': command, 'cwd': str(root), 'group': options.group,
                'collect_only': options.collect_only, 'smoke': options.smoke,
                'shards': options.shards, 'shard': options.shard,
-               'scope': 'Installed-product suite; reference imports and CI plugin only on PYTHONPATH'}
+               'scope': 'Installed-product suite; CI plugin only on PYTHONPATH'}
     if options.require_test:
         request['required_test'] = options.require_test
     if wheel_path := os.environ.get('ERGORA_CI_WHEEL'):

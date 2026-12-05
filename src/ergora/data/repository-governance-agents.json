@@ -1,0 +1,97 @@
+{
+  "agents": {
+    "inspector": {
+      "capabilities": [
+        "repository-read",
+        "baseline-inspection"
+      ],
+      "actor_kinds": [
+        "agent",
+        "human"
+      ],
+      "forbidden_actions": [
+        "approve-own-plan",
+        "merge",
+        "deploy",
+        "change-trusted-policy"
+      ],
+      "independent_from": [],
+      "artifacts": [
+        "inventory"
+      ]
+    },
+    "planner": {
+      "capabilities": [
+        "repository-read",
+        "plan-write"
+      ],
+      "actor_kinds": [
+        "agent",
+        "human"
+      ],
+      "forbidden_actions": [
+        "approve-own-plan",
+        "merge",
+        "deploy",
+        "change-trusted-policy"
+      ],
+      "independent_from": [],
+      "artifacts": [
+        "execution-plan",
+        "ownership-map",
+        "rollback-plan"
+      ]
+    },
+    "implementer": {
+      "capabilities": [
+        "scoped-code-write",
+        "test-execution"
+      ],
+      "actor_kinds": [
+        "agent",
+        "human"
+      ],
+      "forbidden_actions": [
+        "approve-own-plan",
+        "merge",
+        "deploy",
+        "change-trusted-policy"
+      ],
+      "independent_from": [],
+      "artifacts": [
+        "change-summary"
+      ]
+    },
+    "reviewer": {
+      "capabilities": [
+        "independent-candidate-review"
+      ],
+      "actor_kinds": [
+        "agent",
+        "human"
+      ],
+      "forbidden_actions": [
+        "approve-own-plan",
+        "merge",
+        "deploy",
+        "change-trusted-policy"
+      ],
+      "independent_from": [
+        "authors"
+      ],
+      "artifacts": [
+        "review-report",
+        "handoff"
+      ]
+    }
+  },
+  "acceptance": {
+    "required_checks": [
+      "scope",
+      "behavior",
+      "architecture",
+      "knowledge",
+      "baseline-regression"
+    ]
+  }
+}

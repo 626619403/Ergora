@@ -16,11 +16,11 @@ from fixtures.registrations_support import (
 
 import ergora
 import ergora.configuration.projects as projects
+import ergora.configuration.registration_files as native_registration
 import ergora.configuration.registrations as registrations
-import ergora.development.application as tasks
-import ergora.native.registration as native_registration
-import ergora.native.resources as native_resources
-from ergora.development import verification
+from ergora.configuration import role_contracts as native_resources
+from ergora.execution import verification
+from ergora.storage import candidate_exports as tasks
 from ergora.storage.assets import manifest_digest
 from ergora.storage.state import State
 
@@ -29,61 +29,28 @@ def _saved_files(root):
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob('*') if path.is_file()}
 
 
-@pytest.mark.parametrize(('stderr', 'message'), [
-    ('', 'Native registration failed (exit 17)'),
-    (' \r\n\t', 'Native registration failed (exit 17)'),
-    ('traceback line\nBLOCKED: original registration error\n\n', 'BLOCKED: original registration error'),
-], ids=['empty', 'whitespace', 'diagnostic'])
-def test_registration_reports_native_child_failure_before_reserving(registration, monkeypatch, stderr, message):
-    state, definition = registration
-    original_run = subprocess.run
-
-    def fail_registration(argv, **kwargs):
-        if 'from ergora.native.registration import _registration_main;_registration_main()' in argv:
-            return subprocess.CompletedProcess(argv, 17, stdout='{}', stderr=stderr)
-        return original_run(argv, **kwargs)
-
-    monkeypatch.setattr(subprocess, 'run', fail_registration)
-    with pytest.raises(ValueError) as error:
-        registrations.register(state, definition, 0)
-
-    assert str(error.value) == message
-    assert projects.list_projects(state) == [] and not (state.root / 'registrations').exists()
-    assert not Path(definition['execution']['config_directory']).exists()
-
-
 @pytest.mark.parametrize('published_files', [1, 3, 4])
 @pytest.mark.skipif(sys.platform != 'linux', reason='Live fixed runtime requires Linux/WSL2')
 def test_fixed_registration_recovers_original_source_cases_and_projection(registration, monkeypatch, published_files):
     state, definition = registration
     definition['trusted_checks'] = fixed_checks(definition['execution']['installation'])
     frozen = deepcopy(definition['trusted_checks'])
-    original_run, original_record = subprocess.run, registrations._record
+    original_write, original_record = registrations.assets.write_immutable_record, registrations._record
+    written = 0
 
-    def interrupt(argv, **kwargs):
-        if ('from ergora.native.registration import _registration_main;_registration_main()' in argv
-                and json.loads(kwargs['input'])['publish']):
-            argv = list(argv)
-            argv[-1] = '''from ergora.native.registration import _registration_main
-from agent_platform import core
-original = core.write
-count = 0
-def write(*args, **kwargs):
- global count
- if count == __PUBLISHED__: raise OSError('fixed publication interrupted')
- count += 1
- return original(*args, **kwargs)
-core.write = write
-_registration_main()
-'''.replace('__PUBLISHED__', str(int(published_files)))
-        return original_run(argv, **kwargs)
+    def interrupt(path, value):
+        nonlocal written
+        if written == published_files:
+            raise OSError('fixed publication interrupted')
+        written += 1
+        original_write(path, value)
 
     def record(path, value, **options):
         if published_files == 4 and path.name.endswith('.result.json'):
             raise OSError('fixed publication interrupted after final file')
         return original_record(path, value, **options)
 
-    monkeypatch.setattr(subprocess, 'run', interrupt)
+    monkeypatch.setattr(registrations.assets, 'write_immutable_record', interrupt)
     monkeypatch.setattr(registrations, '_record', record)
     with pytest.raises((ValueError, OSError), match='fixed publication interrupted'):
         registrations.register(state, definition, 0)
@@ -253,31 +220,22 @@ def test_first_design_policy_real_native_publication_resumes_complete_policy(reg
     state, definition = registration
     definition.update(design_policy=design_policy())
     policy = deepcopy(definition['design_policy'])
-    original_run, original_record = subprocess.run, registrations._record
+    original_write, original_record = registrations.assets.write_immutable_record, registrations._record
+    written = 0
 
-    def interrupt(argv, **kwargs):
-        if 'from ergora.native.registration import _registration_main;_registration_main()' in argv and json.loads(kwargs['input'])['publish']:
-            argv = list(argv)
-            argv[-1] = '''from ergora.native.registration import _registration_main
-from agent_platform import core
-original=core.write
-count=0
-def write(*args, **kwargs):
- global count
- if count == __PUBLISHED__: raise OSError('real native publication loss')
- count += 1
- return original(*args, **kwargs)
-core.write=write
-_registration_main()
-'''.replace('__PUBLISHED__', str(int(published_files)))
-        return original_run(argv, **kwargs)
+    def interrupt(path, value):
+        nonlocal written
+        if written == published_files:
+            raise OSError('real native publication loss')
+        written += 1
+        original_write(path, value)
 
     def record(path, value, **options):
         if published_files == 4 and path.name.endswith('.result.json'):
             raise OSError('real native publication loss after final file')
         return original_record(path, value, **options)
 
-    monkeypatch.setattr(subprocess, 'run', interrupt)
+    monkeypatch.setattr(registrations.assets, 'write_immutable_record', interrupt)
     monkeypatch.setattr(registrations, '_record', record)
     with pytest.raises((ValueError, OSError), match='real native publication loss'):
         registrations.register(state, definition, 0)
@@ -314,12 +272,9 @@ def test_v1_to_v2_is_refused_before_any_intent_reservation_or_native_write(regis
     state, definition = registration
     before = registrations.register(state, definition, 0)
     if has_creation:
-        task = {'schema_version': 1, 'task_id': 'original-task', 'task_type': 'repository-governance', 'issue_id': '1',
-            'input': {'goal': 'Keep the original task', 'allowed_paths': ['src'], 'acceptance': ['Keep recovery'],
-                'constraints': [], 'risk': 'standard',
-                'work_units': [{'id': 'one', 'depends_on': [], 'paths': ['src'], 'instructions': 'Inspect source'}]}}
-        preview = tasks.preview(state, 'demo', task, 1)
-        created = tasks.create(state, 'demo', task, 1, preview['preview_sha256'])
+        from fixtures.candidate_archive import save_creation
+        save_creation(state, state.project('demo'), 'original-task')
+        created = tasks.creation(state, 'demo', 'original-task')
     journals = _saved_files(state.root / 'registrations')
     config = _saved_files(Path(definition['execution']['config_directory']))
     runtime = _saved_files(Path(definition['execution']['state_directory']))
@@ -331,7 +286,7 @@ def test_v1_to_v2_is_refused_before_any_intent_reservation_or_native_write(regis
     assert _saved_files(Path(definition['execution']['config_directory'])) == config
     assert _saved_files(Path(definition['execution']['state_directory'])) == runtime
     if has_creation:
-        assert tasks.resume_create(State(state.root), 'demo', task['task_id'], 1, created['intent_sha256']) == created
+        assert tasks.creation(State(state.root), 'demo', 'original-task') == created
 
 
 def test_design_policy_first_registration_of_control_project_is_immutable_and_not_native_adoption(registration):
@@ -567,8 +522,8 @@ def test_training_only_registration_keeps_plain_command_bindings(registration):
     (lambda d: d.update(schema_version=2), "schema_version"),
     (lambda d: d.update(design_policy=design_policy(), trusted_checks={"c": {}}), "should not be valid under"),
     (lambda d: d.update(unknown=True), "Additional properties"),
-    (lambda d: d.update(allowed_paths=["src/../escape"]), "Unsafe path"),
-    (lambda d: d.update(allowed_paths=[".git"]), "reserved"),
+    (lambda d: d.update(allowed_paths=["src/../escape"]), "ordinary relative paths"),
+    (lambda d: d.update(allowed_paths=[".git"]), r"Unsafe path in scope policy: \.git"),
     (lambda d: d["scope_policy"].update(max_changed_files=True), "max_changed_files"),
     (lambda d: d["checks"].pop("behavior"), "Missing trusted checks"),
     (lambda d: d["checks"].update(behavior=["invalid\0argument"]), "behavior"),
@@ -742,7 +697,7 @@ def test_registration_rejects_another_git_root_unborn_and_symlink_projection(reg
         (config / "policies").symlink_to(target, target_is_directory=True)
     except OSError:
         pytest.skip("Creating symlinks requires Windows developer mode / permission")
-    with pytest.raises(ValueError, match="Symlinks|escapes"):
+    with pytest.raises(ValueError, match="(?i)symlinks|escapes"):
         registrations.register(State(tmp_path / "other-control"), definition, 0)
 
 

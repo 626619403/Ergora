@@ -14,20 +14,19 @@ if mode in ('native-context', 'native-context-isolated'):
         class WithoutApplication:
             def find_spec(self, fullname, path=None, target=None):
                 if fullname.split('.')[0] in ('yaml', 'jsonschema', 'temporalio') or fullname in (
-                        'ergora.storage.state', 'ergora.training.rounds', 'ergora.configuration.registrations'):
+                        'ergora.storage.state', 'ergora.experiments.round_index', 'ergora.configuration.registrations'):
                     raise AssertionError('Native callback imported application or SDK: ' + fullname)
         sys.meta_path.insert(0, WithoutApplication())
-    from agent_platform import core
-
-    from ergora.training.runtime.execution import native_main
+    from ergora.execution import registered as core
+    from ergora.experiments.execution import native_main
     try:
         native_main(str(core.ROOT))
     except ValueError as error:
         print(json.dumps({'error_type': type(error).__name__, 'error': str(error)}), flush=True)
     sys.exit(0)
 
-from agent_platform import training_executor as executor  # noqa: E402
-from agent_platform.core import Blocked  # noqa: E402
+from ergora.execution.registered import Blocked  # noqa: E402
+from ergora.experiments import job_executor as executor  # noqa: E402
 
 
 def admit(job, record):

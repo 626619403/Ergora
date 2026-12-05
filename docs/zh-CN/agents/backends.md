@@ -2,27 +2,7 @@
 
 [English](../../agents/backends.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
-可分享的专家配方见[专长 Agent 定义库](../definitions/agents.md)，携带完整祖先材料的受限单叶调用见[工作流叶调用指南](../definitions/workflows/leaf-calls.md)。项目角色绑定和正式六阶段执行继续使用本指南的入口。
-
-模板保存目标、角色、能力、产物和验收要求；项目保存具体工具。`ergora workflow templates copy` 会在原文件之外附带 `agent-contract.json`，不改变冻结参考合同。查看角色：
-
-```bash
-ergora workflow templates agents repository-governance
-ergora workflow templates agents large-change
-ergora workflow templates agents training-optimization
-```
-
-治理和大型开发提供 inspector / planner / implementer / reviewer 角色。integrate、verify 和 work 的可信 test-results 仍由执行器负责。训练提供 experiment-planner / performance-analyst / kernel-tuner，分别输出提案、分析及候选说明；原生 kernel 生成工具在独立的 `kernel` 层选择。
-
-Codex / Claude Code 的首次安装、认证和官方入口见[安装与认证 Agent CLI](configuration.md#安装与认证-agent-cli)。以下步骤假定所选命令已在启动 Ergora 的 shell PATH 中可用。
-
-绑定后可运行 `ergora tools check PROJECT`；主动版本/凭据/TCP 探测使用 `--probe --timeout 5`。分项结果、预算和修复入口见[服务诊断与管理](../operations/services.md)。Codex 凭据存在与真实模型任务通过分别记录，不据此自动授予 Agent 验收。
-
-Linux 统一注册项目可通过[显式服务管理](../operations/services.md)启动所选 `temporal/worker/executor/a2a` 服务。服务只在明确选择后启动；停止需确认并等待真实状态观察，原运行栈不会自动接管。托管 executor 使用此控制目录中的冻结角色快照。已有正式开发任务可通过 `ergora run development list PROJECT` / `task show PROJECT TASK_ID` [读取冻结合同](../development/tasks.md)，此查询不推断 Temporal 实时状态。主入口也支持[预览、创建和恢复任务](../development/tasks.md)，并在创建时冻结角色配置。`task status` 提供[原生运行状态观察](../development/run-and-recover.md)。提交使用[统一提交与恢复入口](../development/run-and-recover.md)，批准使用[精确计划批准入口](../development/design-and-approval.md)，取消使用[原运行取消入口](../development/run-and-recover.md)，导出使用[精确候选导出入口](../development/evidence-and-export.md)。通过旧入口创建的任务继续保留本指南的参考命令。
-
-`control`、`development` 和 `research` 是控制面 SDK 的[安装 profile](../install/linux.md)，不安装或选择特定 Agent。通过[Agent 配置](configuration.md)配置 Codex/Claude；[mini-swe-agent](#mini-swe-agent) 和 [ForgeKernel](forgekernel.md) 需要各自固定源码的环境。更换 profile 不会修改已有项目绑定。
-
-Windows 原生的安装与认证见[Windows 指南](../install/windows.md)。原生角色调用支持 Codex、Claude Code 及明确的程序/解释器 `.exe`；`.cmd` / `.bat` 启动器会被显式拒绝。mini 的 Bash 驱动、ForgeKernel 及正式六阶段桥接要求 WSL2/Linux，正式参考执行器另需可信 Linux 容器。Windows 保持 Codex 原生 sandbox，不能使用 Linux 的 `current-container` 选择。
+用 `ergora project role-bindings PROJECT` 检查项目角色矩阵，为叶节点选择受支持的后端，再用 `ergora tools check PROJECT` 查看配置。身份验证与实际成功的 Agent 运行分别需要证据。[Agent 配置](configuration.md)
 
 ## 项目选择与独立调用
 
@@ -72,7 +52,7 @@ Codex 保留原始结果 schema 用于本地校验。对于仅带 `minItems` 同
 
 DeepSeek 当前的 `context_window`/`max_tokens` 填充 SDK 模型注册表的容量描述，并非经验证的单请求 token 硬上限；仍保留原单次 wall-time、报告成本和续接语义，不将不同原生控制视为统一预算保证。
 
-选择后端不会启用新的设计关卡或训练效果。附带 `design_policy` 的项目登记仍[仅存储且不支持执行](../projects/registration.md)；仅用于检查的[来源日志记录](../development/design-and-approval.md)不提供可信 owner 批准；有限训练控制器沿用其[明确授权合同](../training/controllers.md)。不含 `design_policy` 的登记保留原有任务合同。
+分派前检查所选后端支持的角色与模式，并随运行保留原项目修订。
 
 ### 用 Ergora 审查自己的仓库
 

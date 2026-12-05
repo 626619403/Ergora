@@ -6,7 +6,7 @@ English · [简体中文](../zh-CN/projects/registration.md) · [Documentation](
 
 ## Unified registration
 
-Install the [current reference prerequisites](../install/linux.md#prepare-the-formal-reference-runtime) first, then complete model authentication, platform settings and trusted execution boundaries. Registration checks the definition and installation identity; it does not install services, invoke models or run checks. The repository must already contain a commit. All three execution directories must be absolute paths outside the business repository. They may use persistent user directories. Windows supports registration and check configuration; formal six-stage execution still requires Linux/WSL2.
+Install the [current reference prerequisites](../install/linux.md#prepare-a-training-installation) first, then complete model authentication, platform settings and trusted execution boundaries. Registration checks the definition and installation identity; it does not install services, invoke models or run checks. The repository must already contain a commit. All three execution directories must be absolute paths outside the business repository. They may use persistent user directories. Windows supports registration and check configuration; formal six-stage execution still requires Linux/WSL2.
 
 Save the following as `project.json`, replacing the paths with actual absolute paths. Checks use argv arrays and run in trusted check processes; `{repo}` expands to the task checkout. These example checks suit only a small Python project. Configure the project's own behavior, architecture and knowledge checks for actual use.
 
@@ -14,12 +14,12 @@ Save the following as `project.json`, replacing the paths with actual absolute p
 {
   "schema_version": 1,
   "id": "my-project",
-  "repo": "/home/USER/projects/my-project",
+  "repo": "/example/projects/my-project",
   "templates": ["repository-governance"],
   "execution": {
-    "installation": "/home/USER/multi-agent-platform",
-    "config_directory": "/home/USER/.config/multi-agent-platform",
-    "state_directory": "/home/USER/.local/state/multi-agent-platform"
+    "installation": "/example/multi-agent-platform",
+    "config_directory": "/example/.config/multi-agent-platform",
+    "state_directory": "/example/.local/state/multi-agent-platform"
   },
   "tracker": {"kind": "local", "project": "local/my-project"},
   "allowed_paths": ["src", "tests"],
@@ -57,7 +57,7 @@ The control project document is authoritative for the definition and bindings. T
 
 ## Fixed CPU text checks
 
-A first unified registration (`schema_version: 1`) may include a nonempty `trusted_checks` map in addition to ordinary argv `checks`. All four native projections must be absent; adding declarations to an existing registration or importing them from native files is unsupported. Resume an interrupted original registration with its saved intent. A project with these declarations requires composed formal task creation; raw and direct native task creation fails before writing task files.
+A first unified registration (`schema_version: 1`) may include a nonempty `trusted_checks` map in addition to ordinary argv `checks`. All four native projections must be absent; adding declarations to an existing registration or importing them from native files is unsupported. Resume an interrupted original registration with its saved intent. A project with these declarations requires composed Development Task creation; raw and direct native task creation fails before writing task files.
 
 Each check declares `format: "fixed-text-observations"`, a `coverage` obligation, `entrypoint`, exact `candidate_paths`, `cases` containing unique `id`, `input` and `expected`, and `wall_seconds` from 1 to 60. Its `source` contains `files` mapping ordinary relative paths to complete UTF-8 `text`, raw `sha256` and `executable_bits`, plus the existing file-inventory `digest`. Its `runtime` pins `executable` to the selected installation's `.venv/bin/python`, its canonical `resolved` target and full binary `sha256`. The registration validates these identities and freezes the complete declaration; candidate code cannot select a replacement script or expected value.
 
@@ -83,28 +83,11 @@ ergora project registration my-project
 ergora project resume-registration my-project --revision CURRENT_REVISION
 ```
 
-Recovery uses only the saved original intent. Identical files may be retried idempotently; conflicting files are retained and reported as errors. A pending project cannot change bindings or start new formal tasks. The recovery record is `registrations/ID/OPERATION.json` under the Ergora control directory and contains the before/after project and source; `.result.json` is its publication receipt. The same resume command can finish a missing completion receipt. Do not delete a pending record and resubmit another definition.
+Recovery uses only the saved original intent. Identical files may be retried idempotently; conflicting files are retained and reported as errors. A pending project cannot change bindings or start new Development Tasks. The recovery record is `registrations/ID/OPERATION.json` under the Ergora control directory and contains the before/after project and source; `.result.json` is its publication receipt. The same resume command can finish a missing completion receipt. Do not delete a pending record and resubmit another definition.
 
-## Formal tasks and API
+## Read the registered configuration
 
-New tasks use the unified `ergora run development` entry point for creation, submission, approval, cancellation and export. Tasks created through the old entry point continue through `agentflow task`. The executor can select the directories saved by a unified project directly:
-
-```bash
-ergora ops reference executor --project my-project
-```
-
-Enable the selectable executor only for new tasks, and do not run it alongside the original executor. New tasks verify published status, directories and projections, then freeze their effective configuration; existing tasks retain their original binding snapshots. See the [Agent guide](../agents/backends.md) for complete approval, six-stage and evidence requirements. The unified entry point can [read an existing formal task's contract](../development/tasks.md#read-formal-task-contracts) and frozen bindings. Preview, creation and interrupted recovery use [unified creation](../development/tasks.md#preview-and-create-formal-tasks); `task status` [queries the native run](../development/run-and-recover.md#query-formal-task-run-status). Use [unified submission and recovery](../development/run-and-recover.md#submit-formal-tasks-and-recover-unknown-results), [exact-plan approval](../development/design-and-approval.md#approve-an-exact-plan-and-recover-delivery), [original-run cancellation](../development/run-and-recover.md#request-cancellation-and-recover-unknown-delivery) and [exact-candidate export](../development/evidence-and-export.md#export-an-exact-candidate-and-recover-its-receipt). After closure, [check each external-job evidence item](../development/evidence-and-export.md#check-external-job-evidence-for-a-closed-run) and explicitly [reconcile/recover the exact claim](../development/run-and-recover.md#explicitly-reconcile-terminal-state-and-release-issue-leases) using the current revision. The reference commands can still manage tasks created through the old entry point. The [formal-task page](../development/tasks.md#formal-task-page) exposes the same lifecycle and original-ID recovery; after closure, read evidence/budgets and download a handoff bundle through the [web handoff](../development/evidence-and-export.md#web-evidence-budgets-and-handoff) as needed.
-
-After changing execution configuration directories, old tasks still require their original configuration/state and installation. When restarting the old executor, set its original `AGENTFLOW_CONFIG_DIR` and `AGENTFLOW_STATE_DIR` explicitly and use `--installation`. `--project` selects the currently registered directories; it does not migrate old tasks or services.
-
-Local HTTP entry points retain same-origin and `X-Ergora-Request: 1` protection:
-
-|Method and path|Input/output|
-|---|---|
-|`POST /api/project-registrations`|`{"definition": {...}, "revision": 0}`, returns the project|
-|`GET /api/projects/ID/configuration`|Effective bindings, registration definition, revision and digests|
-|`GET /api/projects/ID/registration`|Publication status, per-file consistency and recovery-record location|
-|`POST /api/projects/ID/registration/resume`|`{"revision": CURRENT_REVISION}`|
+Use `ergora project show PROJECT` for the current registration and `ergora project config PROJECT` for effective bindings. An experiment or candidate check must use its recorded project revision and original operation identity. [Candidate checks](../development/run-and-recover.md)
 
 ## Explicit import of an existing registration
 
@@ -116,12 +99,12 @@ Save `import.json` with the existing registration ID, expected Git root, enabled
 {
   "schema_version": 1,
   "id": "my-project",
-  "repo": "/home/USER/projects/my-project",
+  "repo": "/example/projects/my-project",
   "templates": ["repository-governance"],
   "execution": {
-    "installation": "/home/USER/multi-agent-platform",
-    "config_directory": "/home/USER/.config/multi-agent-platform",
-    "state_directory": "/home/USER/.local/state/multi-agent-platform"
+    "installation": "/example/multi-agent-platform",
+    "config_directory": "/example/.config/multi-agent-platform",
+    "state_directory": "/example/.local/state/multi-agent-platform"
   }
 }
 ```
@@ -144,4 +127,4 @@ Import uses the same pending intent and `resume-registration` path. Its recovery
 |`POST /api/project-registration-imports/preview`|`{"definition": IMPORT_SPEC, "revision": 0}`, returns a read-only preview|
 |`POST /api/project-registration-imports`|The same input plus `"preview_sha256": "REVIEWED_SHA256"`, explicitly adopts it|
 
-Continue: [Follow the bundled development templates](../development/templates.md) · [Prepare a task's frozen composition](../development/preparation.md).
+Continue: [getting started](../getting-started.md) · [workflow composition](../definitions/workflows/compose.md).

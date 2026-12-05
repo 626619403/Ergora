@@ -488,3 +488,15 @@ def test_record_cleanup_writes_atomically_and_cleans_pending_temp_on_conflict(tm
         processes._record_cleanup(tmp_path, {'status': 'duplicate'})
     assert json.loads(target.read_text(encoding='utf-8')) == {'status': 'clean', 'reaped': []}
     assert list(tmp_path.glob('.pending-cleanup-*')) == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Process supervision requires Linux")
+@pytest.mark.parametrize("boundary", ["creation", "cleanup"])
+def test_first_sigterm_cannot_interrupt_supervised_cleanup(tmp_path, boundary):
+    fixture = Path(__file__).parent / "fixtures/signal_windows.py"
+    result = subprocess.run([sys.executable, str(fixture), str(tmp_path), boundary],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary = json.loads(result.stdout)
+    assert summary["status"] == "cancelled"
+    assert summary["late_write"] is False

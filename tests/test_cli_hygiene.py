@@ -220,26 +220,8 @@ def test_workflow_run_forwards_selected_mode_to_graph(
     assert recorded_modes == ["text-only", "readonly-tools"]
 
 
-def test_portable_workflow_subcommands_use_request_names_and_retire_v2() -> None:
+def test_workflow_bundle_export_remains_available() -> None:
     command_parser = cli.parser()
-    converted = command_parser.parse_args(
-        ["workflow", "convert-request", "--request", "req.json", "--out-dir", "out", "--project-id", "demo"]
-    )
-    assert converted.command == "compiler"
-    assert converted.operation == "convert-request"
-    assert converted.project_id == "demo"
-
-    exported = command_parser.parse_args(
-        ["workflow", "export-request", "--compiled", "compiled.json", "--out", "req.json"]
-    )
-    assert exported.command == "compiler"
-    assert exported.operation == "export-request"
-
     bundle_export = command_parser.parse_args(["workflow", "export", "wf-id", "1.0.0", "dest"])
     assert bundle_export.command == "workflow"
     assert bundle_export.operation == "export"
-
-    for retired in ("convert-v2", "export-v2"):
-        with pytest.raises(SystemExit) as exited:
-            command_parser.parse_args(["workflow", retired])
-        assert exited.value.code == 2

@@ -7,7 +7,7 @@ import os
 import shutil
 import stat
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from itertools import pairwise
@@ -20,16 +20,18 @@ import ergora.definitions.skills as skill_assets
 from ergora.configuration import validation as contracts
 from ergora.configuration.document_yaml import load_document_yaml
 from ergora.storage.assets import (
-    check_document_tree as check_document_tree,
-)
-from ergora.storage.assets import (
+    MAX_TREE_BYTES,
     digest_tree,
     fsync_directory,
     fsync_tree,
     inventory_tree,
     is_link,
     publish_directory,
+    read_regular_bytes,
     write_atomic_bytes,
+)
+from ergora.storage.assets import (
+    check_document_tree as check_document_tree,
 )
 from ergora.storage.assets import (
     parse_json as parse_json,
@@ -115,17 +117,21 @@ def resource_changes_from_directory(directory: Path) -> dict:
     return changes
 
 
-def inspect_bundle(source: Path, filename: str, schemas: dict[int, dict], label: str, *, material: bool = False) -> dict:
-    """Check the complete tree and declared resources without executing their content."""
-    source = source.expanduser().absolute()
-    digest, files, directories = inventory_tree(source, label=label, max_directories=500, max_depth=32)
+def _check_path_spellings(names: Iterable[str], label: str) -> None:
     spellings = {}
-    for name in [*directories, *files]:
+    for name in names:
         parts = relative_path(name, label).parts
         for depth in range(1, len(parts) + 1):
             prefix = "/".join(parts[:depth])
             if spellings.setdefault(prefix.casefold(), prefix) != prefix:
-                raise ValueError(f"{label} bundle has case-insensitive path collisions: {name}")
+                raise ValueError(f"{label} has case-insensitive path collisions: {name}")
+
+
+def inspect_bundle(source: Path, filename: str, schemas: dict[int, dict], label: str, *, material: bool = False) -> dict:
+    """Check the complete tree and declared resources without executing their content."""
+    source = source.expanduser().absolute()
+    digest, files, directories = inventory_tree(source, label=label, max_directories=500, max_depth=32)
+    _check_path_spellings([*directories, *files], f"{label} bundle")
     if filename not in files:
         raise ValueError(f"{label} bundle requires {filename}")
     definition = read_json(source / filename, files[filename]["sha256"])
@@ -174,6 +180,79 @@ def _copy_member(source: str, destination: str) -> str:
 def _stage_bundle(source: str, destination: Path) -> None:
     shutil.copytree(source, destination, symlinks=True, copy_function=_copy_member, dirs_exist_ok=True)
     destination.chmod(0o700)
+
+
+def shared_skill_sources(library: Path) -> dict[str, Path]:
+    """Index the portable, unambiguous shared Skill source directories."""
+    label = "Bundled shared Skill library"
+    try:
+        linked = is_link(library)
+    except FileNotFoundError:
+        return {}
+    if linked or not library.is_dir():
+        raise ValueError(f"{label} requires a real directory without symlinks or reparse points")
+    sources = {path.name: path for path in library.iterdir()}
+    _check_path_spellings(sources, label)
+    for name, path in sources.items():
+        if is_link(path) or not path.is_dir():
+            raise ValueError(f"{label} entries require real directories without symlinks or reparse points: {name}")
+    return sources
+
+
+def materialize_shared_skills(
+    source: Path, manifest: str, shared_source: Callable[[str], Path | None], stage: Callable[[], Path],
+) -> Path:
+    """Stage a bundled definition with its complete pinned shared Skill trees."""
+    raw = read_regular_bytes(source / manifest, max_bytes=MAX_TREE_BYTES, reject_symlink_ancestors=True)
+    definition = parse_json(raw.decode("utf-8-sig"), manifest)
+    resources = definition.get("resources") if isinstance(definition, dict) else None
+    if not isinstance(resources, list):
+        return source  # The ordinary inspector validates the manifest.
+
+    additions = []
+    for resource in resources:
+        if not isinstance(resource, dict) or resource.get("kind") != "skill" or not isinstance(resource.get("path"), str):
+            continue
+        relative = relative_path(resource["path"])
+        if len(relative.parts) != 2 or relative.parts[0] != "skills":
+            continue
+        local, shared = source / relative, shared_source(relative.name)
+        embedded = local.exists() or local.is_symlink()
+        if shared is None:
+            if not embedded:
+                raise ValueError(f"Missing bundled shared Skill: {relative.name}")
+            continue
+        if embedded:
+            raise ValueError(f"Bundled shared Skill collides with an embedded resource: {relative.name}")
+        additions.append((relative, shared, resource.get("digest")))
+    if not additions:
+        return source
+
+    options = {"max_directories": 500, "max_depth": 32, "reject_symlink_ancestors": True}
+    original = inventory_tree(source, label="Bundled definition", **options)
+    _, files, directories = original
+    if files.get(manifest, {}).get("sha256") != hashlib.sha256(raw).hexdigest():
+        raise ValueError(f"Bundled definition changed while reading: {manifest}")
+    if any(name.casefold() == "skills" and name != "skills" for name in directories) or any(
+        name.casefold() == "skills" for name in files
+    ):
+        raise ValueError("Bundled shared Skill collides with the embedded skills path")
+    destination = stage()
+    _stage_bundle(str(source), destination)
+    if inventory_tree(destination, label="Bundled definition", **options) != original:
+        raise ValueError(f"Bundled definition changed while staging: {source.name}")
+
+    for relative, shared, pin in additions:
+        target = destination / relative
+        if target.exists():
+            raise ValueError(f"Bundled shared Skill path collision: {relative.name}")
+        expected = inventory_tree(shared, label="Bundled shared Skill", **options)
+        if expected[0] != pin:
+            raise ValueError(f"Bundled shared Skill digest mismatch: {relative.name}")
+        _stage_bundle(str(shared), target)
+        if inventory_tree(target, label="Bundled shared Skill", **options) != expected:
+            raise ValueError(f"Bundled shared Skill changed while staging: {relative.name}")
+    return destination
 
 
 def _publish_tree(staged: Path, destination: Path) -> None:

@@ -2,62 +2,15 @@
 
 English · [简体中文](../zh-CN/review/training.md) · [Documentation](../README.md)
 
-`pretraining-review` and `posttraining-review` each add a domain expert alongside the existing structure, correctness, and test-value reviewers. Both roots are read-only, have four required leaves and explicit all-join, and give the domain expert its own child template. They reuse the existing definitions, permission inheritance, backends, and formal ReviewDAG; they do not install another trainer or review service.
+Use the [pretraining review Skill](../../src/ergora/data/presets/skills/ergora-pretraining-reviewer/SKILL.md) to review effective tokens, loss and masks, update clocks, precision, collectives, state and recovery. Use the [posttraining review Skill](../../src/ergora/data/presets/skills/ergora-posttraining-reviewer/SKILL.md) to review the actual SFT, preference or RL algorithm, sample and feedback relationships, policy and reward versions, and asynchronous recovery. The Skills document their upstream methods and adaptations.
 
-These are Ergora reviewer recipes based on fixed Bridge / slime methods. Sources and specific adaptations accompany the complete Skill; see the [current guide](../../src/ergora/data/presets/agents/ergora-pretraining-reviewer/skills/ergora-pretraining-review/SKILL.md) for upstream implementation identities. They are not official NVIDIA / slime Agents and do not indicate GPU, numerical, distributed, or convergence acceptance. Check the actual scope of conclusions under [interpreting results](#interpreting-results).
+## Prepare a reviewer and complete input
 
-## Select experts and backends
+1. Follow the [local material guide](materials.md) to freeze the original requirements, exact base and head, full changes, actual callers, configuration and original checks.
+2. Copy the complete selected Skill into a custom Agent bundle's `skills/` directory, [declare its path and tree digest](../definitions/agents.md), and publish a new Agent version. Derive the orthogonal correctness Agent or define a separate domain reviewer. Publish the selected review root with the new exact reference.
+3. Use [frozen review and leaf calls](invoke-and-aggregate.md) to prepare the complete manifest and invoke every selected reviewer against the same source. For six-stage development, select the review subtree through the original Development Task with `review_protocol: dag`.
 
-|Preset / root|Domain leaf|Primary focus|
-|---|---|---|
-|`pretraining-review` / `ergora-pretraining-review`|`root/domain/review` → `ergora-pretraining-reviewer`|Effective tokens and loss / mask, accumulation / update clocks, precision, mesh / collective operations, state and recovery|
-|`posttraining-review` / `ergora-posttraining-review`|`root/domain/review` → `ergora-posttraining-reviewer`|Actual SFT / preference / RL algorithm, samples / groups / feedback / mask, policy / reference / reward, versions / asynchronous recovery|
-
-Both roots also include `root/general/structure/review`, `root/general/correctness/review`, and `root/general/test-value/review`. Both outer roots give all general and domain leaves complete originals, the requirements / standards review axes, coverage gaps, and the follow-up task handoff contract. Domain and general are siblings; domain does not inherit general's materials. The coordinator must read complete replies; a nonempty schema or approve decision cannot supply missing evidence, and actual results and tool decisions remain unchanged. Follow-up proposals can be submitted in batches or added before the previous batch finishes; the supervisor handles them under original dependencies / resources / budgets, preserving the current frozen graph, original clock, and reconciliation against the original job for unknown results.
-
-To add engineering specialties, follow the [PR selection example](../../examples/composition/pr-review-selected/README.md): publish a delivery-review revision first, then place its exact reference in this root's general node and increment the outer version. Preserve the domain branch and complete inputs to both branches; results from another manifest cannot stand in for a joint review. Each instance inherits materials and permission ceilings from its own structural ancestors; the domain expert's Skill belongs to its own Agent definition. To change expertise, export and derive a new version, then reference it from a new root using the [definition manual](../definitions/workflows/compose.md); retain original versions and tasks in progress.
-
-The default is Codex gpt-6.2-sol high; per-instance overrides must meet the [definition minimums](../definitions/agents.md). Prefer different backends for executor and reviewer; when falling back to the same backend, record the reason, independent sessions, and coverage. Agreement among models cannot replace trusted checks.
-
-Prepare a manifest with the complete `root` reference returned by the corresponding installation. All four leaves inherit the root workflow's shared reporting and verification-before-completion contract while retaining their own agent Skills. Selecting a backend or installing a preset does not automatically install CLIs, enable subscription services, or publish PR / MR comments.
-
-## Prepare complete local input
-
-First use the [local review packet manual](materials.md) to save original requirements, exact base / head, all changes, and explicit callers / configuration / original checks, then verify the packet. Prefer its [source-bound entry point](invoke-and-aggregate.md#hand-off-to-domain-or-specialist-review-leaves), binding complete local / external sources to the selected manifest and review leaf; it does not run the remaining branches automatically. The general composition input method remains below: pass the complete `review read` output as the task, not just a receipt, author summary, or diff.
-
-```bash
-ergora run review read ./candidate-packet --sha256 PACKET_SHA256 > ./review-task.json
-ergora workflow install-preset pretraining-review
-```
-
-The Python below reads the original root's permissions / limits from the current library to generate a new manifest, without prefilled machine paths or credentials. For post-training, change the preset name to `posttraining-review`.
-
-```python
-from pathlib import Path
-from ergora.definitions import workflows
-from ergora.storage.state import State
-
-state = State()
-selected = workflows.install_preset(state, "pretraining-review")
-root = workflows.get(state, selected["root"]["id"], selected["root"]["version"])["definition"]
-grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
-workflows.prepare_manifest(state.root, root["id"], root["version"], grant, Path("pretraining-review-manifest"))
-```
-
-After registering a project for the repository, explicitly prepare and invoke one domain leaf. This example uses Codex; choose `claude-code` if Claude authentication is already available. Supply the actual selection reason for `--backend-reason`.
-
-```bash
-ergora project add training-review --repo /path/to/project
-ergora workflow prepare-from-manifest ./pretraining-review-manifest root/domain/review \
-  --task ./review-task.json --directory ./domain-review-input --max-prompt-bytes 1000000
-ergora workflow check-input training-review ./domain-review-input --backend codex --mode text-only
-ergora workflow run-input training-review ./domain-review-input --backend codex \
-  --backend-reason 'Use the configured review backend in an independent session' --mode text-only --timeout 600
-```
-
-Complete inputs exceeding the limit are rejected; adjust selected materials / budgets and prepare again. Do not silently extract a summary and call it complete. `text-only` puts the declared complete resources in the prompt and provides no arbitrary shell, filesystem, or network tools. The returned record contains the original run / input digest / result path; the result's response retains findings and coverage gaps.
-
-An independent `run-input` **invokes only the specified leaf**; the root's all-join does not automatically run the other three branches. For complementary opinions, prepare the same complete task separately for the three general paths and explicitly invoke each, preserving every result and any missing branches. Runs prepared through the source-bound entry point can use the [complete multi-branch report](invoke-and-aggregate.md#aggregate-a-complete-multi-branch-review): explicitly select sources / manifest and the original run IDs for all four instances to generate JSON / Markdown. Missing leaves / failures remain incomplete, and every verified objection is retained. Tasks from the general composition input method lack that source-binding contract and cannot automatically stand in for a source report. Formal development tasks can instead select the entire root using the existing `review_protocol: dag`, letting the original six stages execute the four branches and all-join while preserving exact candidates, required branches, approvals, and recovery; see the [original template walkthrough](../development/templates.md).
+Each instance inherits complete resources and permission ceilings along its structural path. When using `task-mcp`, verify attachment reads. Aggregate original replies from the same exact source and manifest, preserving missing materials, unrun checks and dissent.
 
 ## Generate CPU contract examples in one step
 
@@ -72,7 +25,7 @@ The directory must not exist. The script only creates two new example Git reposi
 - `pretraining/regression-packet`: microbatch means with unequal effective token counts change the all-token mean objective; `valid-packet` changes grouping while retaining the same objective.
 - `posttraining/regression-packet`: losing the mask for fixed response-token contributions lets prompt / padding enter the objective; `valid-packet` changes the values, positions, and counts of masked items while retaining the response objective.
 
-`examples.json` contains complete commits, scalar results, packet receipts, and SHA256 values; each packet includes original requirements, complete source / callers / configuration / standards, and original checks. Review each using read / prepare / run-input above. The examples involve no model / data downloads, GPU, real training, PPO / GRPO implementation, or multi-GPU proof; they check input delivery and these specific arithmetic issues, not an overall detection rate. The packet collector itself still does not execute project checks.
+`examples.json` contains complete commits, scalar results, packet receipts, and SHA256 values; each packet includes original requirements, complete source / callers / configuration / standards, and original checks. Review each using [source-bound review invocation](invoke-and-aggregate.md). The examples involve no model / data downloads, GPU, real training, PPO / GRPO implementation, or multi-GPU proof; they check input delivery and these specific arithmetic issues, not an overall detection rate. The packet collector itself still does not execute project checks.
 
 ## Interpreting results
 

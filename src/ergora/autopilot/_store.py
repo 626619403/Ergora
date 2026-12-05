@@ -22,6 +22,7 @@ from ergora.autopilot._types import (
     MAX_TOTAL_CONTEXT_BYTES,
     RUN_ID_RE,
     SAFE_SLUG_RE,
+    AutopilotNotFoundError,
     DispatchTicket,
     ExecContext,
     LeafOutcome,
@@ -169,8 +170,27 @@ def read_stop_reason(directory: Path, run: dict[str, Any]) -> str | None:
     return "stopped by operator"
 
 
+def resource_summary(run: dict[str, Any]) -> dict[str, int | None]:
+    """Count original attempts once, including completions retained across partial revisions."""
+    attempts = {}
+    for snapshot in (*run.get("round_history", ()), run):
+        for path, node in snapshot.get("node_states", {}).items():
+            if node.get("status") == "completed":
+                attempt = node.get("last_run_id") or node.get("attempts") or node.get("completed_round")
+                attempts[path, attempt] = node
+    completed = attempts.values()
+    # Archived or reconciled attempts may lack a measurement. Preserve that distinction from zero.
+    elapsed = [round(node["elapsed_seconds"] * 1000) for node in completed if node.get("elapsed_seconds") is not None]
+    sizes = [node["prompt_bytes"] for node in completed if node.get("prompt_bytes") is not None]
+    return {"total_leaf_wall_ms": sum(elapsed) if len(elapsed) == len(completed) else None,
+            "total_prompt_bytes": sum(sizes) if len(sizes) == len(completed) else None,
+            "completed_leaves": len(completed), "round_index": run.get("round")}
+
+
 def save_run_state(directory: Path, run: dict[str, Any], *, owner_opening: bool = False) -> dict[str, Any]:
     body = {k: v for k, v in run.items() if k != "state_sha256"}
+    if "resource_meter" in run:
+        body["resource_meter"] = resource_summary(run)
     body["updated_at"] = now()
     digest = canonical_sha256(body)
     persisted = {**body, "state_sha256": digest}
@@ -225,7 +245,7 @@ def recommit_run_reservation(directory: Path, pending: _owner_receipts.PendingRe
 def _read_run_projection(directory: Path, safe_id: str) -> Any:
     state_path = directory / "state.json"
     if not state_path.exists() and not state_path.is_symlink():
-        raise ValueError(f"Unknown Autopilot run: {safe_id}")
+        raise AutopilotNotFoundError(f"Unknown Autopilot run: {safe_id}")
     raw = read_regular_bytes(state_path, max_bytes=MAX_RUN_STATE_BYTES)
     try:
         return parse_json(raw.decode("utf-8"), f"Autopilot run {safe_id}", finite=True, bounded=True)
@@ -685,7 +705,7 @@ def bind_frozen_review_requirements(
     checked = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
     if checked["digest"] != run["manifest_digest"] or checked["manifest"]["preview_sha256"] != run["preview_sha256"]:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest digest mismatch on disk")
-    instances = [instance for instance in checked["composition"]["instances"] if instance["kind"] == "agent"]
+    instances = [instance for instance in checked["composition"]["instances"] if instance["kind"] in {"agent", "tool"}]
     leaves = run["leaves"]
     require_unique_leaf_paths(instances, "Frozen Autopilot manifest")
     require_unique_leaf_paths(leaves, "Stored Autopilot run")
@@ -693,14 +713,14 @@ def bind_frozen_review_requirements(
     bound_leaves = []
     for leaf in leaves:
         instance = agents.get(leaf["path"])
-        if (instance is None or instance["role"] != leaf["role"] or instance.get("ref") != leaf.get("ref")
+        if (instance is None or instance.get("role", "tool") != leaf["role"] or instance.get("capability") != leaf.get("capability") or instance.get("ref") != leaf.get("ref")
                 or ("short_path" in leaf and leaf["short_path"] != leaf["path"].removeprefix("root/"))):
             raise ValueError(f"Autopilot run {run['run_id']} leaf {leaf['path']} differs from frozen manifest instance")
-        if instance["role"] == "reviewer":
+        if instance.get("role") == "reviewer":
             requirement = frozen_review_requirement(leaf, instance, run["run_id"])
             leaf = {**leaf, "review_requirement": requirement}
         bound_leaves.append(leaf)
-    manifest_reviewers = {path for path, instance in agents.items() if instance["role"] == "reviewer"}
+    manifest_reviewers = {path for path, instance in agents.items() if instance.get("role") == "reviewer"}
     bound_reviewers = {leaf["path"] for leaf in bound_leaves if leaf["role"] == "reviewer"}
     if bound_reviewers != manifest_reviewers:
         raise ValueError(f"Autopilot run {run['run_id']} reviewer leaves differ from frozen manifest reviewers")
@@ -746,6 +766,7 @@ def reset_node_outcome(nstate: dict[str, Any]) -> None:
     nstate["timeout_reason"] = None
     nstate["elapsed_seconds"] = None
     nstate["completed_round"] = 0
+    nstate.pop("prompt_bytes", None)
     nstate.pop("last_task_sha256", None)
     nstate.pop("flow_map_block", None)
 

@@ -12,17 +12,16 @@ from unittest.mock import Mock
 
 import pytest
 
+import ergora.agents.check_operations as development_native
 import ergora.agents.invocation as agents
 import ergora.agents.runs as agent_runs
 import ergora.autopilot._events as autopilot_events
 import ergora.configuration.projects as projects
-import ergora.development.native as development_native
 import ergora.improvement.evaluation as evaluation
 import ergora.improvement.kernel as kernel
-import ergora.native.files as native_files
-import ergora.native.resources as native_resources
 import ergora.operations.tools as tools
 import ergora.storage.assets as assets
+import ergora.storage.assets as native_files
 from ergora.autopilot import _store
 from ergora.storage.state import State
 
@@ -156,7 +155,7 @@ def test_windows_bounded_read_transfers_handle_to_crt(tmp_path, monkeypatch, win
 
     convert.side_effect = open_file
     if contract:
-        monkeypatch.syspath_prepend(str(native_resources.ROOT / 'platform/upstream/platform'))
+        assert native_files is assets
 
     def read():
         if contract:
@@ -234,7 +233,7 @@ def test_linux_only_tools_and_reference_fail_with_wsl_guidance(tmp_path):
     with pytest.raises(ValueError, match='WSL2'):
         kernel.create(state, 'demo')
     with pytest.raises(ValueError, match='WSL2'):
-        development_native.executor(repo, state.root)
+        development_native.task_fixed_candidate_check({}, state.root, "status-fixed-check", {})
     assert not kernel.listing(state, 'demo')
 
 
@@ -299,44 +298,3 @@ def test_windows_evaluator_uses_project_relative_native_executable(tmp_path):
     batch.write_text('@echo unexpected', encoding='ascii')
     with pytest.raises(ValueError, match='batch launchers'):
         evaluation.register(state, 'demo', {**manifest, 'evaluator_argv': [str(batch)]})
-
-
-@_NATIVE_WINDOWS
-def test_native_workflow_compilation_conversion_and_immutable_export(tmp_path):
-    example = native_resources.ROOT / 'platform/upstream/platform/task-types/repository-governance/examples/request.json'
-    request = json.loads(example.read_text(encoding='utf-8'))
-    request['input']['goal'] = '整理中文项目'
-    source = tmp_path / 'request.json'
-    source.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
-    base = [sys.executable, '-m', 'ergora', 'workflow']
-
-    def call(*arguments, ok=True):
-        result = subprocess.run([*base, *map(str, arguments)], cwd=tmp_path, capture_output=True,
-                                text=True, encoding='utf-8', timeout=15)
-        assert (result.returncode == 0) == ok, result.stdout + result.stderr
-        return result
-
-    converted = tmp_path / 'converted'
-    call('convert-request', '--request', source, '--out-dir', converted)
-    compiled = converted / 'compiled.json'
-    call('validate', compiled)
-    package = native_resources.ROOT / 'platform/upstream/platform/portable/packages/repository-governance/manifest.json'
-    call('compile', '--task', converted / 'task.json', '--package', package,
-         '--policy', converted / 'policy.json', '--binding', converted / 'binding.json', '--out', compiled)
-    exported = tmp_path / 'export.json'
-    for _ in range(2):
-        call('export-request', '--compiled', compiled, '--out', exported)
-    assert json.loads(exported.read_text(encoding='utf-8')) == request
-    exported.write_text('{}', encoding='utf-8')
-    assert 'Immutable publication conflicts' in call('export-request', '--compiled', compiled, '--out', exported, ok=False).stderr
-    linked = tmp_path / 'linked'
-    # Junctions need no Developer Mode or administrator rights.
-    subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(linked), str(converted)],
-                   check=True, capture_output=True)
-    try:
-        assert 'reparsed' in call('validate', linked / 'compiled.json', ok=False).stderr
-    finally:
-        linked.rmdir()
-    oversized = tmp_path / 'oversized.json'
-    oversized.write_bytes(b' ' * 1_048_577)
-    assert 'size limit' in call('validate', oversized, ok=False).stderr

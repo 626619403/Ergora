@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import venv
@@ -15,40 +14,26 @@ from pathlib import Path
 import pytest
 
 import ergora.configuration.registrations as registrations
-import ergora.native.resources as native_resources
-from ergora.development import verification
+from ergora.configuration import installation as native_resources
+from ergora.configuration import role_contracts
+from ergora.execution import verification
 from ergora.storage.assets import manifest_digest
 from ergora.storage.state import State
 
 
 def make_reference_installation(tmp_path_factory) -> Path:
-    root = tmp_path_factory.mktemp("reference-installation")
-    for part in ("local", "upstream/platform"):
-        shutil.copytree(native_resources.ROOT / "platform" / part, root / part)
-    return root
+    return tmp_path_factory.mktemp("registered-installation")
 
 
 def make_training_observation_installation(tmp_path_factory) -> Path:
-    root = tmp_path_factory.mktemp("training-observation-installation")
-    shutil.copytree(native_resources.ROOT / "platform", root, dirs_exist_ok=True)
-    shutil.copyfile(
-        native_resources.DATA / "native-runtime" / (native_resources.TRAINING_PROTOCOL + ".json"),
-        root / "ergora-native-runtime.json",
-    )
+    root = tmp_path_factory.mktemp("training-observation") / "installation"
+    native_resources.prepare_training(root)
     return root
 
 
 def make_training_runtime_installation(tmp_path_factory) -> Path:
-    root = tmp_path_factory.mktemp("training-reference-installation") / "managed native"
-    if sys.platform == "linux":
-        native_resources.prepare_training(root, protocol=native_resources.TRAINING_PROTOCOL)
-        venv.EnvBuilder(with_pip=False).create(root / ".venv")
-    else:
-        shutil.copytree(native_resources.ROOT / "platform", root)
-        shutil.copyfile(
-            native_resources.DATA / "native-runtime" / (native_resources.TRAINING_PROTOCOL + ".json"),
-            root / "ergora-native-runtime.json",
-        )
+    root = make_training_observation_installation(tmp_path_factory)
+    venv.EnvBuilder(with_pip=False).create(root / ".venv")
     return root
 
 
@@ -68,7 +53,7 @@ def make_registration(tmp_path: Path, installation: Path) -> tuple[State, dict]:
         "schema_version": 1,
         "id": "demo",
         "repo": str(repo),
-        "templates": list(native_resources.TEMPLATES),
+        "templates": list(role_contracts.TEMPLATES),
         "execution": {
             "installation": str(installation),
             "config_directory": str(tmp_path / "config"),
@@ -229,7 +214,7 @@ def make_experiments(registration: tuple[State, dict], request) -> tuple:
         "configuration_readback": None,
     }
     write(config / "training-runners/trusted.json", runner)
-    template = json.loads((native_resources.ROOT / "platform/templates/training-optimization/experiment.json").read_text())
+    template = json.loads((Path(__file__).with_name('training-experiment.json')).read_text())
     for ident in ("alpha", "beta"):
         manifest = {key: ("c" * 64 if value == "REPLACE_SHA256" else value) for key, value in template.items()}
         manifest.update(
