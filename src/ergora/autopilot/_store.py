@@ -29,6 +29,7 @@ from ergora.autopilot._types import (
     LeafRunner,
 )
 from ergora.definitions import workflows as workflow_definitions
+from ergora.development.review import packets as review_packets
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -472,13 +473,110 @@ def _snapshot_evidence_file(path: Path) -> dict[str, Any]:
     return {"name": name, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "text": text}
 
 
+def _make_frozen_evidence_entry(name: str, text: str) -> dict[str, Any]:
+    raw = text.encode("utf-8")
+    if not raw or len(raw) > MAX_CONTEXT_FILE_BYTES or "\x00" in text:
+        raise ValueError(f"Review packet attachment {name} exceeds {MAX_CONTEXT_FILE_BYTES} byte limit or is invalid")
+    return {"name": name, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "text": text}
+
+
+def _split_utf8_chunks(text: str, max_bytes: int) -> list[str]:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return [text] if text else []
+    chunks: list[str] = []
+    current: list[str] = []
+    current_bytes = 0
+    for line in text.splitlines(keepends=True):
+        line_bytes = len(line.encode("utf-8"))
+        if line_bytes > max_bytes:
+            raise ValueError(f"Review packet diff line exceeds {max_bytes} byte single-file limit")
+        if current and current_bytes + line_bytes > max_bytes:
+            chunks.append("".join(current))
+            current = [line]
+            current_bytes = line_bytes
+        else:
+            current.append(line)
+            current_bytes += line_bytes
+    if current:
+        chunks.append("".join(current))
+    return chunks
+
+
+def _snapshot_review_packet(packet_dir: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    verified = review_packets.read(packet_dir)
+    packet_sha = str(verified["packet_sha256"])
+    packet = verified["packet"]
+    repo = packet["repository"]
+    changes = packet["changes"]
+    contexts = list(packet["context_paths"])
+    req = packet["requirements"]
+    ev_docs = list(packet["evidence"])
+    prefix = f"review-packet-{packet_sha[:12]}"
+    summary_lines = [
+        f"# Verified Review Packet ({packet_sha})",
+        f"- repository: `{repo['id']}` (`{repo['object_format']}`)",
+        f"- comparison: `{repo['comparison']}` (`base={repo['base']}`, `diff_base={repo['diff_base']}`, `head={repo['head']}`)",
+        "- changed_files: " + (", ".join(f"{item['status']}:{item['path']}" for item in changes) or "(none)"),
+        "- context_paths: " + (", ".join(contexts) or "(none)"),
+        "- evidence_docs: " + (", ".join(f"{doc['name']} (sha256={doc['sha256'][:12]})" for doc in ev_docs) or "(none)"),
+        "",
+        f"## Requirements ({req['name']}, sha256={req['sha256']})",
+        req["text"].rstrip("\n"),
+    ]
+    entries = [_make_frozen_evidence_entry(f"{prefix}-summary.md", "\n".join(summary_lines) + "\n")]
+    for idx, doc in enumerate(ev_docs, start=1):
+        safe_doc = SAFE_SLUG_RE.sub("_", str(doc["name"])).strip("._-")[:80] or f"doc-{idx}"
+        header = f"# Review Packet Evidence: {doc['name']} (sha256={doc['sha256']})\n\n"
+        entries.append(_make_frozen_evidence_entry(f"{prefix}-ev{idx:02d}-{safe_doc}", header + str(doc["text"])))
+    diff_text = str(packet["source"].get("diff") or "")
+    if diff_text:
+        diff_chunks = _split_utf8_chunks(diff_text, MAX_CONTEXT_FILE_BYTES)
+        for idx, chunk in enumerate(diff_chunks, start=1):
+            suffix = ".patch" if len(diff_chunks) == 1 else f"-part{idx:02d}.patch"
+            entries.append(_make_frozen_evidence_entry(f"{prefix}-diff{suffix}", chunk))
+    metadata = {
+        "packet_sha256": packet_sha,
+        "repository": dict(repo),
+        "changed_paths": [str(item["path"]) for item in changes],
+        "context_paths": contexts,
+        "evidence_names": [str(doc["name"]) for doc in ev_docs],
+    }
+    return entries, metadata
+
+
+def _collect_evidence_snapshots(
+    packet_entries: list[dict[str, Any]],
+    evidence_files: tuple[Path, ...],
+    total_bytes: int,
+) -> list[dict[str, Any]]:
+    snapshots = list(packet_entries)
+    for snapshot in snapshots:
+        total_bytes += int(snapshot["size"])
+    for path in evidence_files:
+        snapshot = _snapshot_evidence_file(path)
+        total_bytes += snapshot["size"]
+        snapshots.append(snapshot)
+    if total_bytes > MAX_TOTAL_CONTEXT_BYTES:
+        raise ValueError(
+            f"Combined task_file, context_files and --evidence-file exceed {MAX_TOTAL_CONTEXT_BYTES} byte limit"
+        )
+    return snapshots
+
+
 def snapshot_initial_context(
-    config: dict[str, Any], project: dict[str, Any], *, evidence_files: tuple[Path, ...] = (),
+    config: dict[str, Any],
+    project: dict[str, Any],
+    *,
+    evidence_files: tuple[Path, ...] = (),
+    review_packet: Path | None = None,
 ) -> dict[str, Any]:
     repo = Path(str(project["repo"])).resolve(strict=True)
     inputs = config["inputs"]
     source_excerpt_specs: list[dict[str, Any]] = list(inputs.get("source_excerpts") or ())
-    if len(inputs["context_files"]) + len(source_excerpt_specs) + len(evidence_files) > profiles.MAX_CONTEXT_FILES:
+    packet_entries, packet_meta = _snapshot_review_packet(review_packet) if review_packet is not None else ([], None)
+    total_files = len(inputs["context_files"]) + len(source_excerpt_specs) + len(evidence_files) + len(packet_entries)
+    if total_files > profiles.MAX_CONTEXT_FILES:
         label = (
             "Combined context_files, source_excerpts and --evidence-file"
             if source_excerpt_specs
@@ -508,17 +606,11 @@ def snapshot_initial_context(
     }
     if excerpt_snapshots:
         context["source_excerpts"] = excerpt_snapshots
-    evidence_snapshots = []
-    for path in evidence_files:
-        snapshot = _snapshot_evidence_file(path)
-        total_bytes += snapshot["size"]
-        if total_bytes > MAX_TOTAL_CONTEXT_BYTES:
-            raise ValueError(
-                f"Combined task_file, context_files and --evidence-file exceed {MAX_TOTAL_CONTEXT_BYTES} byte limit"
-            )
-        evidence_snapshots.append(snapshot)
+    evidence_snapshots = _collect_evidence_snapshots(packet_entries, evidence_files, total_bytes)
     if evidence_snapshots:
         context["evidence_files"] = evidence_snapshots
+    if packet_meta is not None:
+        context["review_packet"] = packet_meta
     return context
 
 
@@ -667,6 +759,8 @@ def admission_report(
         ]
     if evidence:
         context["evidence_files"] = [{key: item[key] for key in ("name", "sha256", "size")} for item in evidence]
+    if isinstance(initial_context.get("review_packet"), dict):
+        context["review_packet"] = dict(initial_context["review_packet"])
     report: dict[str, Any] = {
         "mode": mode,
         "context": context,

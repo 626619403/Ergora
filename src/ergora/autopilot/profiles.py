@@ -16,6 +16,7 @@ from ergora.autopilot._types import AutopilotNotFoundError
 from ergora.configuration import catalog
 from ergora.configuration import validation as contracts
 from ergora.configuration.document_yaml import load_document_yaml
+from ergora.definitions import workflows as workflow_definitions
 from ergora.storage.assets import (
     canonical_json_bytes,
     canonical_sha256,
@@ -42,10 +43,13 @@ VALID_EFFORTS = frozenset({
 
 DEFAULT_WALL_SECONDS = 1800
 DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 600
+REVIEW_DEFAULT_WALL_SECONDS = 3600
+REVIEW_DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 1200
 DEFAULT_MAX_CONCURRENCY = 2
 MIN_MAX_CONCURRENCY = 1
 MAX_MAX_CONCURRENCY = 8
 DEFAULT_MAX_ROUNDS = 3
+REVIEW_DEFAULT_MAX_ROUNDS = 1
 DEFAULT_MAX_PROMPT_BYTES = 131_072
 GEMINI_REVIEW_DEFAULT_EFFORT = "xhigh"
 
@@ -131,7 +135,7 @@ _ROUTING_KEYS = frozenset({
     "backend_reason",
 })
 _BACKEND_CONFIG_KEYS = frozenset({"codex"})
-_NODE_OVERRIDE_KEYS = frozenset({"effort", "mode"})
+_NODE_OVERRIDE_KEYS = frozenset({"backend", "model", "effort", "mode"})
 _INSTANCE_PATH_SCHEMA = contracts.COMPOSITION_INPUT["properties"]["instance"]
 _INSTANCE_PATH_RE = re.compile(_INSTANCE_PATH_SCHEMA["pattern"])
 _INPUT_KEYS = frozenset({"task_text", "task_file", "context_files", "source_excerpts", "carryover_blockers", "extra"})
@@ -271,23 +275,33 @@ def _normalize_optional_leaf_timeout(raw_value: Any, wall_seconds: int) -> int |
     return leaf
 
 
-def _normalize_budget(raw: Any) -> dict[str, int | None]:
+def _is_review_leaves_workflow(workflow: str) -> bool:
+    preset = workflow_definitions.presets_by_id().get(workflow)
+    return isinstance(preset, dict) and preset.get("runtime") == "review-leaves"
+
+
+def _normalize_budget(raw: Any, *, review_defaults: bool = False) -> dict[str, int | None]:
+    default_wall = REVIEW_DEFAULT_WALL_SECONDS if review_defaults else DEFAULT_WALL_SECONDS
+    default_inactivity = (
+        REVIEW_DEFAULT_INACTIVITY_TIMEOUT_SECONDS if review_defaults else DEFAULT_INACTIVITY_TIMEOUT_SECONDS
+    )
+    default_rounds = REVIEW_DEFAULT_MAX_ROUNDS if review_defaults else DEFAULT_MAX_ROUNDS
     if raw is None:
         return {
-            "wall_seconds": DEFAULT_WALL_SECONDS,
-            "inactivity_timeout_seconds": DEFAULT_INACTIVITY_TIMEOUT_SECONDS,
+            "wall_seconds": default_wall,
+            "inactivity_timeout_seconds": default_inactivity,
             "leaf_timeout_seconds": None,
             "max_concurrency": DEFAULT_MAX_CONCURRENCY,
-            "max_rounds": DEFAULT_MAX_ROUNDS,
+            "max_rounds": default_rounds,
             "max_prompt_bytes": DEFAULT_MAX_PROMPT_BYTES,
             "checkpoint_ttl_seconds": None,
         }
     if not isinstance(raw, dict):
         raise ValueError("Autopilot budget must be a mapping")
     _check_allowed_keys(raw, _BUDGET_KEYS, "budget")
-    wall = _require_int_range(raw.get("wall_seconds", DEFAULT_WALL_SECONDS), "budget.wall_seconds", 10, 86_400)
+    wall = _require_int_range(raw.get("wall_seconds", default_wall), "budget.wall_seconds", 10, 86_400)
     inactivity = _require_int_range(
-        raw.get("inactivity_timeout_seconds", DEFAULT_INACTIVITY_TIMEOUT_SECONDS),
+        raw.get("inactivity_timeout_seconds", default_inactivity),
         "budget.inactivity_timeout_seconds",
         1,
         3600,
@@ -299,7 +313,7 @@ def _normalize_budget(raw: Any) -> dict[str, int | None]:
         MIN_MAX_CONCURRENCY,
         MAX_MAX_CONCURRENCY,
     )
-    rounds = _require_int_range(raw.get("max_rounds", DEFAULT_MAX_ROUNDS), "budget.max_rounds", 1, 20)
+    rounds = _require_int_range(raw.get("max_rounds", default_rounds), "budget.max_rounds", 1, 20)
     max_prompt = _require_int_range(
         raw.get("max_prompt_bytes", DEFAULT_MAX_PROMPT_BYTES),
         "budget.max_prompt_bytes",
@@ -375,29 +389,38 @@ def _validate_direct_antigravity_routing(normalized: dict[str, Any]) -> None:
         catalog.validate_antigravity_model_effort(model, review_effort)
 
 
+def _normalize_single_node_override(override: Any, entry: str) -> dict[str, str]:
+    if not isinstance(override, dict):
+        raise ValueError(f"{entry} must be a mapping")
+    _check_allowed_keys(override, _NODE_OVERRIDE_KEYS, entry)
+    if not override:
+        raise ValueError(f"{entry} must contain at least one of backend, model, effort, or mode")
+    fields: dict[str, str] = {}
+    for key, max_len in (("backend", 64), ("model", 128)):
+        if key in override:
+            text = _optional_str(override[key], f"{entry}.{key}", max_len=max_len)
+            if text is None:
+                raise ValueError(f"{entry}.{key} must be a non-empty string")
+            fields[key] = text
+    for key, allowed in (("effort", VALID_EFFORTS), ("mode", VALID_MODES)):
+        if key in override:
+            value = override[key]
+            if not isinstance(value, str) or value not in allowed:
+                raise ValueError(f"{entry}.{key} must be one of {sorted(allowed)}")
+            fields[key] = value
+    return fields
+
+
 def _normalize_node_overrides(raw: Any) -> dict[str, dict[str, str]]:
     label = "routing.node_overrides"
     if not isinstance(raw, dict):
         raise ValueError(f"{label} must be a mapping")
-    normalized = {}
+    normalized: dict[str, dict[str, str]] = {}
     for path, override in raw.items():
         # The root is a compiled instance too. Admission will reject it as a non-leaf.
         if path != "root" and (len(path) > _INSTANCE_PATH_SCHEMA["maxLength"] or not _INSTANCE_PATH_RE.fullmatch(path)):
             raise ValueError(f"Malformed leaf path in {label}: {path!r}")
-        entry = f"{label}[{path!r}]"
-        if not isinstance(override, dict):
-            raise ValueError(f"{entry} must be a mapping")
-        _check_allowed_keys(override, _NODE_OVERRIDE_KEYS, entry)
-        if not override:
-            raise ValueError(f"{entry} must contain at least one of effort or mode")
-        fields = {}
-        for key, allowed in (("effort", VALID_EFFORTS), ("mode", VALID_MODES)):
-            if key in override:
-                value = override[key]
-                if not isinstance(value, str) or value not in allowed:
-                    raise ValueError(f"{entry}.{key} must be one of {sorted(allowed)}")
-                fields[key] = value
-        normalized[path] = fields
+        normalized[path] = _normalize_single_node_override(override, f"{label}[{path!r}]")
     return normalized
 
 
@@ -457,8 +480,10 @@ def _normalize_routing(raw: Any) -> dict[str, Any]:
         **({"backend_configs": backend_configs} if backend_configs else {}),
         **({"node_overrides": node_overrides} if node_overrides else {}),
     }
-    # A leaf effort override can change the model/effort pair checked at admission.
-    if not any("effort" in override for override in node_overrides.values()):
+    # Leaf routing overrides can change the backend/model/effort pair checked at admission.
+    if not any(
+        key in override for override in node_overrides.values() for key in ("backend", "model", "effort")
+    ):
         _validate_direct_antigravity_routing(normalized)
     return normalized
 
@@ -730,7 +755,7 @@ def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict
         "mode": mode,
         "default_gate": default_gate,
         "auto_accept": effective_auto_accept,
-        "budget": _normalize_budget(raw.get("budget")),
+        "budget": _normalize_budget(raw.get("budget"), review_defaults=_is_review_leaves_workflow(workflow)),
         "routing": _normalize_routing(raw.get("routing")),
         "checkpoints": checkpoints,
         "inputs": inputs,

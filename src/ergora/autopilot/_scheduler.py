@@ -9,7 +9,16 @@ from dataclasses import dataclass
 from typing import Any
 
 import ergora.agents.graphs as agent_graphs
-from ergora.autopilot import _checkpoints, _dispatch, _events, _store, profiles, specialist_selection, tool_nodes
+from ergora.autopilot import (
+    _checkpoints,
+    _dispatch,
+    _events,
+    _receipts,
+    _store,
+    profiles,
+    specialist_selection,
+    tool_nodes,
+)
 from ergora.autopilot._dispatch import FlowMapBlockError, LeafAdmissionRejectionError
 from ergora.autopilot._types import (
     MAX_SUMMARY_CHARS,
@@ -1194,7 +1203,62 @@ class AdvanceInProgress(ValueError):
     """Another driver holds the original run advance lock."""
 
 
-def drive_run(ctx: ExecContext, run_id: str) -> dict[str, Any]:
+def _validate_retryable_run_locked(ctx: ExecContext, run: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    run_id = str(run["run_id"])
+    if run["status"] != "failed":
+        raise ValueError(f"Cannot retry failed leaves for run {run_id}: status is {run['status']!r}, expected 'failed'")
+    if _store.active_in_flight_list(run) or run.get("reconciliation") is not None:
+        raise ValueError("Cannot retry failed leaves while unreconciled or in-flight attempts exist")
+    if "owner_clock" in run:
+        raise ValueError("Cannot retry failed leaves on an owner-receipts run")
+    if _store.read_stop_reason(ctx.run_dir, run) is not None:
+        raise ValueError("Cannot retry failed leaves on a stopped run")
+    _store.bind_frozen_review_requirements(ctx.run_dir, run)
+    retryable: list[dict[str, Any]] = []
+    completed: list[dict[str, Any]] = []
+    for leaf in run["leaves"]:
+        status = run["node_states"][leaf["path"]]["status"]
+        if status in ("failed", "cancelled"):
+            if "capability" in leaf or not leaf.get("readonly_safe", False):
+                raise ValueError(f"Cannot retry non-readonly or tool leaf {leaf['path']}")
+            retryable.append(leaf)
+        elif status == "completed":
+            completed.append(leaf)
+    if not retryable:
+        raise ValueError(f"Run {run_id} has no failed leaves eligible for retry")
+    return retryable, completed
+
+
+def _prepare_retry_failed_locked(ctx: ExecContext, run_id: str) -> None:
+    with _store.state_lock(ctx.run_dir):
+        _, run = _store.load_run_state(ctx.state, run_id)
+        retryable, completed = _validate_retryable_run_locked(ctx, run)
+        for leaf in completed:
+            if _store.live_runner_outcome(ctx, run, leaf["path"]) is None:
+                _receipts.verify_leaf(ctx.state, run, leaf, require_policy=True)
+        for leaf in retryable:
+            _store.reset_node_outcome(run["node_states"][leaf["path"]])
+        run["status"] = "running"
+        run["stop_reason"] = None
+        run["finished_at"] = None
+        _checkpoints.sync_cursor(run)
+        _store.save_run_state(ctx.run_dir, run)
+        _events.append_event(
+            ctx.run_dir,
+            "failed_leaves_retried",
+            {
+                "round": run["round"],
+                "retried_leaves": [leaf["path"] for leaf in retryable],
+                "preserved_completed_leaves": [
+                    {"node": leaf["path"], "agent_run_id": run["node_states"][leaf["path"]].get("last_run_id")}
+                    for leaf in completed
+                ],
+            },
+            on_event=ctx.on_event,
+        )
+
+
+def drive_run(ctx: ExecContext, run_id: str, *, retry_failed: bool = False) -> dict[str, Any]:
     """Drive a run under .advance.lock, releasing .state.lock during every leaf execution."""
     try:
         advance_ctx = _store.advance_lock(ctx.run_dir)
@@ -1203,6 +1267,8 @@ def drive_run(ctx: ExecContext, run_id: str) -> dict[str, Any]:
         raise AdvanceInProgress(f"Autopilot run {run_id} is currently advancing in another process") from error
     try:
         try:
+            if retry_failed:
+                _prepare_retry_failed_locked(ctx, run_id)
             observed = {}
             if (ctx.run_dir / "tool-grant.json").exists():
                 _, opening = _store.load_run_state(ctx.state, run_id)

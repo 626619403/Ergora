@@ -172,32 +172,35 @@ def _format_admission_diagnostic_lines(raw_diags: Any, *, sub: str, max_diagnost
     return lines
 
 
+def _coverage_count_part(status: str, raw_coverage: dict[str, Any]) -> str | None:
+    if status == "review-leaves":
+        declared = raw_coverage.get("declared_leaves")
+        return f"review_leaves={len(declared)}" if isinstance(declared, list) and declared else None
+    active = raw_coverage.get("active_specialist_leaves")
+    if not _is_valid_byte_size(active):
+        return None
+    total = raw_coverage.get("total_available_specialists")
+    if isinstance(total, int) and not isinstance(total, bool) and total > 0:
+        return f"active_specialists={active}/{total}"
+    return f"active_specialists={active}"
+
+
 def _format_admission_coverage_lines(raw_coverage: Any, *, sub: str) -> list[str]:
     if not isinstance(raw_coverage, dict):
         return []
     status = _clean_inline(raw_coverage.get("coverage_status")) or _clean_inline(raw_coverage.get("kind"))
     if not status:
         return []
-    active = raw_coverage.get("active_specialist_leaves")
-    total = raw_coverage.get("total_available_specialists")
     parts = [f"status={status}"]
-    if _is_valid_byte_size(active):
-        if isinstance(total, int) and not isinstance(total, bool) and total > 0:
-            parts.append(f"active_specialists={active}/{total}")
-        else:
-            parts.append(f"active_specialists={active}")
-    selected = raw_coverage.get("selected_groups")
-    if isinstance(selected, list):
-        clean_sel = [label for item in selected if (label := _clean_inline(item))]
-        if clean_sel:
-            parts.append(f"selected={', '.join(clean_sel)}")
-    skipped = raw_coverage.get("skipped_groups")
-    if isinstance(skipped, list):
-        clean_skip = [label for item in skipped if (label := _clean_inline(item))]
-        if clean_skip:
-            parts.append(f"skipped={', '.join(clean_skip)}")
-    recommended = _clean_inline(raw_coverage.get("recommended_preset"))
-    if recommended:
+    if count_part := _coverage_count_part(status, raw_coverage):
+        parts.append(count_part)
+    for field, label in (("selected_groups", "selected"), ("skipped_groups", "skipped")):
+        items = raw_coverage.get(field)
+        if isinstance(items, list):
+            clean = [text for item in items if (text := _clean_inline(item))]
+            if clean:
+                parts.append(f"{label}={', '.join(clean)}")
+    if recommended := _clean_inline(raw_coverage.get("recommended_preset")):
         parts.append(f"recommended_preset={recommended}")
     return [f"{sub}Coverage    : {' | '.join(parts)}"]
 
@@ -372,6 +375,79 @@ def _format_pending_decision_lines(run: dict[str, Any]) -> list[str]:
     return lines
 
 
+_SEVERITY_RANK = {
+    "p0": 0,
+    "critical": 0,
+    "blocker": 0,
+    "p1": 1,
+    "high": 1,
+    "p2": 2,
+    "medium": 2,
+    "p3": 3,
+    "low": 3,
+    "info": 4,
+}
+
+
+def group_review_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group structured leaf findings by file and sort by severity without lossy cross-leaf merging."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in findings:
+        if not isinstance(item, dict):
+            continue
+        file_key = _clean_inline(item.get("file")) or "(general)"
+        grouped.setdefault(file_key, []).append(dict(item))
+    ordered: list[dict[str, Any]] = []
+    for file_key in sorted(grouped, key=lambda key: (key == "(general)", key)):
+        items = sorted(
+            grouped[file_key],
+            key=lambda row: (
+                _SEVERITY_RANK.get(_clean_inline(row.get("severity")).lower(), 9),
+                int(row["line"]) if isinstance(row.get("line"), int) and not isinstance(row.get("line"), bool) else 0,
+                _clean_inline(row.get("leaf")),
+                _clean_inline(row.get("agent_run_id")),
+            ),
+        )
+        ordered.append({"file": file_key, "findings": items})
+    return ordered
+
+
+def _format_single_leaf_row(leaf: dict[str, Any], nstate: dict[str, Any]) -> tuple[str, str]:
+    status = _clean_inline(nstate.get("status")) or "pending"
+    label = _clean_inline(leaf.get("short_path")) or _clean_inline(leaf.get("path")) or "?"
+    parts = [f"status={status}"]
+    for key, tag in (("verdict", "verdict"), ("last_run_id", "run"), ("timeout_reason", "timeout")):
+        if value := _clean_inline(nstate.get(key)):
+            parts.append(f"{tag}={value}")
+    return status, f"  - {label}: {' | '.join(parts)}"
+
+
+def _format_leaf_summary_lines(run: dict[str, Any]) -> list[str]:
+    leaves = run.get("leaves")
+    node_states = run.get("node_states")
+    if not isinstance(leaves, list) or not isinstance(node_states, dict) or not leaves:
+        return []
+    rows: list[str] = []
+    statuses: list[str] = []
+    for leaf in leaves:
+        if not isinstance(leaf, dict):
+            continue
+        nstate = node_states.get(str(leaf.get("path") or ""))
+        if isinstance(nstate, dict):
+            status, row = _format_single_leaf_row(leaf, nstate)
+            statuses.append(status)
+            rows.append(row)
+    if not any(status != "pending" for status in statuses):
+        return []
+    completed = sum(1 for status in statuses if status == "completed")
+    lines: list[str] = []
+    if run.get("status") == "failed" and 0 < completed < len(leaves):
+        lines.append(f"  Review   : incomplete ({completed}/{len(leaves)} leaves completed; never approved)")
+        if rid := _clean_inline(run.get("run_id")):
+            lines.append(f"  Retry    : ergora workflow autopilot advance {rid} --retry-failed")
+    return [*lines, "Leaves:", *rows]
+
+
 def format_run_human(
     run: dict[str, Any],
     *,
@@ -400,6 +476,7 @@ def format_run_human(
         elig = report.get("measured_adoption_eligible")
         elig_text = "yes" if elig is True else "no" if elig is False else "unknown"
         lines.append(f"  Trust    : stage={stage} | level={level} | measured_adoption_eligible={elig_text}")
+    lines.extend(_format_leaf_summary_lines(run))
     lines.extend(format_admission_lines(run.get("admission"), indent=""))
     lines.extend(format_advisory_blocker_lines(run.get("advisory_blocker_handoffs"), indent=""))
     if "handoff_summary" in run:
@@ -605,6 +682,10 @@ def _register_run_parsers(ops: Any) -> None:
         help="Freeze a local UTF-8 evidence file for this run (repeatable)",
     )
     start_cmd.add_argument(
+        "--review-packet", type=Path, metavar="DIR",
+        help="Verify and freeze a local review packet directory (created by ergora run review prepare/collect)",
+    )
+    start_cmd.add_argument(
         "--mode",
         choices=sorted(profiles.VALID_MODES),
         help="Override leaf execution mode (text-only, task-mcp, or readonly-tools)",
@@ -645,6 +726,11 @@ def _register_run_parsers(ops: Any) -> None:
 
     advance_cmd = ops.add_parser("advance", help="Continue a runnable (--no-advance) Autopilot run")
     advance_cmd.add_argument("run_id", help="Autopilot run ID")
+    advance_cmd.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="Retry failed read-only Agent leaves in a failed run while reusing verified completed siblings",
+    )
     _add_run_output_arguments(advance_cmd)
     _add_stream_arguments(advance_cmd)
 
@@ -873,6 +959,7 @@ def _handle_start(state: State, args: Any) -> int:
         auto_advance=not bool(args.no_advance),
         on_event=on_event,
         evidence_files=tuple(args.evidence_file or ()),
+        review_packet=getattr(args, "review_packet", None),
         allowed_tools=tuple(getattr(args, "allow_tool", ())),
         owner_receipts=bool(getattr(args, "owner_receipts", False)),
     )
@@ -919,7 +1006,8 @@ def _handle_events(state: State, args: Any) -> int:
 
 def _handle_advance(state: State, args: Any) -> int:
     on_event = _build_stream_callback(bool(getattr(args, "stream", False)), str(getattr(args, "stream_format", "human")))
-    run = engine.advance_run(state, args.run_id, on_event=on_event)
+    runner = engine.retry_failed_run if getattr(args, "retry_failed", False) else engine.advance_run
+    run = runner(state, args.run_id, on_event=on_event)
     return _emit_run(args, run, _execution_exit_code(run))
 
 

@@ -367,14 +367,44 @@ def _admit_generic_base(
     return list(preview_leaves), coverage_doc, [diag]
 
 
+def _admit_review_leaves_coverage(
+    preview_leaves: list[dict[str, Any]],
+    requested_groups: list[str] | None,
+    root_digest: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, str]]]:
+    if requested_groups is not None:
+        raise ValueError("specialist_groups is only supported on specialist-fanout workflows with declared coverage")
+    coverage_doc: dict[str, Any] = {
+        "coverage_status": "review-leaves",
+        "kind": "review-leaves",
+        "root_digest": root_digest,
+        "active_specialist_leaves": 0,
+        "total_available_specialists": 0,
+        "recommended_preset": None,
+        "selected_groups": [],
+        "skipped_groups": [],
+        "skipped_leaf_paths": [],
+        "declared_leaves": [str(leaf["path"]) for leaf in preview_leaves],
+        "probe_leaf": None,
+        "design_leaf": None,
+        "review_leaf": None,
+        "canonical_directions": [],
+    }
+    return list(preview_leaves), coverage_doc, []
+
+
 def _admit_preset_coverage(
     previewed: dict[str, Any],
     preview_leaves: list[dict[str, Any]],
     raw_coverage: dict[str, Any] | None,
     requested_groups: list[str] | None,
+    *,
+    preset_runtime: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, str]]]:
     root_digest = str(previewed["root"]["digest"])
     if raw_coverage is None:
+        if preset_runtime == "review-leaves":
+            return _admit_review_leaves_coverage(preview_leaves, requested_groups, root_digest)
         if requested_groups is not None:
             raise ValueError("specialist_groups is only supported on specialist-fanout workflows with declared coverage")
         coverage_doc: dict[str, Any] = {
@@ -614,8 +644,9 @@ def _prepare_start_admission(
     raw_coverage = workflow_definitions.preset_coverage_for_root(
         previewed["root"], preset_id=preset_id, catalog=preset_map,
     )
+    preset_runtime = str(preset_map[preset_id].get("runtime") or "") if preset_id and preset_id in preset_map else None
     effective_leaves, coverage_doc, coverage_diags = _admit_preset_coverage(
-        previewed, raw_leaves, raw_coverage, config.get("specialist_groups")
+        previewed, raw_leaves, raw_coverage, config.get("specialist_groups"), preset_runtime=preset_runtime
     )
     excluded_paths = override_paths.difference(leaf["path"] for leaf in effective_leaves)
     if excluded_paths:
@@ -650,7 +681,9 @@ def _prepare_start_admission(
     effective_checkpoints = _apply_runtime_checkpoint_overrides(base_resolved_checkpoints, config, effective_leaves, opts)
     owner_clock = _owner_receipts.admit(state.root, config, effective_leaves, opts)
     routes = _dispatch.preflight_readonly_leaves(project, previewed, effective_leaves, config)
-    initial_context = _store.snapshot_initial_context(config, project, evidence_files=opts.evidence_files)
+    initial_context = _store.snapshot_initial_context(
+        config, project, evidence_files=opts.evidence_files, review_packet=opts.review_packet,
+    )
     evidence_trust, trust_diags = _admit_evidence_trust(initial_context)
     flow_map_reqs, flow_map_diags = _build_flow_map_requirements(effective_leaves, initial_context)
     workspace_requested = any(
@@ -821,6 +854,23 @@ def start_run(
         staging.close()
 
 
+def _prepare_advance_context(
+    state: State,
+    run_id: str,
+    *,
+    leaf_runner: LeafRunner | None = None,
+    clock: ClockFn | None = None,
+    on_event: EventCallback | None = None,
+) -> ExecContext:
+    run_dir, run = _store.load_run_state(state, run_id)
+    _store.bind_frozen_review_requirements(run_dir, run)
+    if specialist_selection.benchmark_binding(run["config"]):
+        manifest = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True, include_inventory=True)
+        specialist_selection.verify_frozen_selection(manifest, run, _scheduler.extract_leaves)
+    _checkpoints.verify_benchmark_history(state, run_dir, run)
+    return ExecContext(state, run_dir, leaf_runner, clock, on_event)
+
+
 def advance_run(
     state: State,
     run_id: str,
@@ -830,14 +880,21 @@ def advance_run(
     on_event: EventCallback | None = None,
 ) -> dict[str, Any]:
     """Continue a runnable Autopilot run until completion, checkpoint, or reconciliation."""
-    run_dir, run = _store.load_run_state(state, run_id)
-    _store.bind_frozen_review_requirements(run_dir, run)
-    if specialist_selection.benchmark_binding(run["config"]):
-        manifest = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True, include_inventory=True)
-        specialist_selection.verify_frozen_selection(manifest, run, _scheduler.extract_leaves)
-    _checkpoints.verify_benchmark_history(state, run_dir, run)
-    ctx = ExecContext(state, run_dir, leaf_runner, clock, on_event)
+    ctx = _prepare_advance_context(state, run_id, leaf_runner=leaf_runner, clock=clock, on_event=on_event)
     return _scheduler.drive_run(ctx, run_id)
+
+
+def retry_failed_run(
+    state: State,
+    run_id: str,
+    *,
+    leaf_runner: LeafRunner | None = None,
+    clock: ClockFn | None = None,
+    on_event: EventCallback | None = None,
+) -> dict[str, Any]:
+    """Retry failed read-only Agent leaves in a failed Autopilot run while preserving verified siblings."""
+    ctx = _prepare_advance_context(state, run_id, leaf_runner=leaf_runner, clock=clock, on_event=on_event)
+    return _scheduler.drive_run(ctx, run_id, retry_failed=True)
 
 
 def set_checkpoint(

@@ -21,7 +21,7 @@ _PRESETS_ROOT = workflows._PRESETS
 _SPECIALIST_PRESET = 'training-optimization-specialists'
 _PRESET_BUNDLE_DIGESTS = {
     _SPECIALIST_PRESET: '81e7b616dbd01d5afca591f9ceac5eee0db6220335b08473e68b30c0954e254f',
-    'engineering-review-orthogonal': '3dceed0f256e40c6372fb7b63bbcc9dcecbf173352f36a847ac3dd0a59c89319',
+    'engineering-review-orthogonal': '411abd13b8eed3a0ad95afcbbc3bf29cb0400de7251b7ff1528dd73eee9c0328',
     'training-flow-map': 'bdd96a427b94ea241890bf942a90447b5268ff9ede5d3856eeff6df5b3a9de11',
     'evidence-report': '0e99ef3973922a3f05182da50c8eb54ed9329d7ac33cd2b43df6b2dda2e1b9f5',
     'optimization-report': '3005a87d8b17ae2c536ba4b1e10e732c861848e1fd2eb784716a322c1f576773',
@@ -247,6 +247,16 @@ def test_extracted_domain_review_skills_are_valid_and_preserve_the_original_meth
     assert files == {'SKILL.md': {'sha256': expected_sha256, 'executable_bits': 0}}
 
 
+def test_dev_refactor_skill_is_valid_and_within_lightweight_budget():
+    skill = _PRESETS_ROOT / 'skills' / 'ergora-dev-refactor'
+    meta = skills.metadata(skill)
+    assert meta['name'] == 'ergora-dev-refactor'
+    raw = (skill / 'SKILL.md').read_bytes()
+    assert len(raw) <= 2048
+    text = raw.decode('utf-8')
+    assert 'Refactoring parity' in text and 'Scope and subtraction' in text
+
+
 
 def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_and_low_review_base(tmp_path):
     state = State(tmp_path / 'specialists-state')
@@ -414,7 +424,7 @@ def test_engineering_review_orthogonal_compiles_four_parallel_required_leaves(tm
     installed = workflows.install_preset(state, 'engineering-review-orthogonal')
     assert workflows.install_preset(state, 'engineering-review-orthogonal') == installed
     assert installed['runtime'] == 'review-leaves' and installed['execution_authorized'] is False
-    assert installed['root']['id'] == 'ergora-orthogonal-review' and installed['root']['version'] == '1.0.3'
+    assert installed['root']['id'] == 'ergora-orthogonal-review' and installed['root']['version'] == '1.0.4'
 
     root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
     assert root['limits']['concurrency'] == 4
@@ -461,7 +471,7 @@ def test_engineering_review_orthogonal_compiles_four_parallel_required_leaves(tm
     assert all(not predecessors for predecessors in dag.predecessors.values())
     for path, (agent_id, markers, forbidden) in expected_leaves.items():
         leaf = dag.members[path]
-        expected_version = '1.0.2' if path == 'root/architecture' else '1.0.1'
+        expected_version = '1.0.3' if path == 'root/architecture' else '1.0.2'
         assert leaf['ref']['id'] == agent_id and leaf['ref']['version'] == expected_version
         assert leaf['role'] == 'reviewer' and leaf['review_requirement'] == 'required'
         assert leaf['backend_request'] == {'tool': 'codex', 'model': 'gpt-6.2-sol', 'reasoning_effort': 'high'}
@@ -475,7 +485,8 @@ def test_engineering_review_orthogonal_compiles_four_parallel_required_leaves(tm
             200_000,
         )
         prompt = workflows.inspect_input(Path(prepared['path']), material=True)['prompt']
-        assert 'Attachment boundary:' in prompt and 'readonly-tools' in prompt
+        assert 'Attachment boundary:' in prompt and 'task-mcp' in prompt and 'readonly-tools' in prompt
+        assert 'blocks automatic acceptance' in prompt
         for marker in markers:
             assert marker in prompt, (path, marker)
         for disallowed in forbidden:

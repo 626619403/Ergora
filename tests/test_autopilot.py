@@ -6517,7 +6517,9 @@ def test_start_run_rejects_unencodable_operator_carryover_before_allocation(tmp_
     ({"node_overrides": {"root/../map": {"effort": "max"}}}, "Malformed leaf path"),
     ({"node_overrides": {1: {"effort": "max"}}}, "keys must be strings"),
     ({"node_overrides": {"root/map": "max"}}, "must be a mapping"),
-    ({"node_overrides": {"root/map": {"effort": "max", "model": "other"}}}, "Unknown key.*model"),
+    ({"node_overrides": {"root/map": {"effort": "max", "unknown_key": "other"}}}, "Unknown key.*unknown_key"),
+    ({"node_overrides": {"root/map": {"backend": ""}}}, "backend must be a non-empty string"),
+    ({"node_overrides": {"root/map": {"model": ""}}}, "model must be a non-empty string"),
     ({"node_overrides": {"root/map": {"effort": 1}}}, "effort must be one of"),
     ({"node_overrides": {"root/map": {"effort": "strong"}}}, "effort must be one of"),
     ({"backend_configs": {"claude-code": "config.toml"}}, "Unknown key.*claude-code"),
@@ -6861,7 +6863,7 @@ def test_scoped_evidence_uses_frozen_files_and_reduces_compiled_bytes(tmp_path, 
 
 
 @pytest.mark.parametrize(("override", "message"), [
-    ({}, "at least one of effort or mode"),
+    ({}, "at least one of backend, model, effort, or mode"),
     ({"mode": "native"}, "mode must be one of"),
     ({"mode": None}, "mode must be one of"),
     ({"mode": ["text-only"]}, "mode must be one of"),
@@ -7091,3 +7093,233 @@ print(json.dumps({"type": "turn.completed"}))
 
     finished = engine.decide_run(state, run["run_id"], "approve", engine.DecisionOptions(leaf_runner=consume))
     assert finished["status"] == "completed", finished["stop_reason"]
+
+
+def test_review_leaves_budget_defaults_and_coverage_classification(tmp_path: Path):
+    state, _ = _make_project(tmp_path)
+    cfg = profiles.normalize_config({
+        "project": "demo-proj",
+        "workflow": "engineering-review-orthogonal",
+        "goal": "Review candidate diff",
+    })
+    assert cfg["budget"]["wall_seconds"] == profiles.REVIEW_DEFAULT_WALL_SECONDS
+    assert cfg["budget"]["inactivity_timeout_seconds"] == profiles.REVIEW_DEFAULT_INACTIVITY_TIMEOUT_SECONDS
+    assert cfg["budget"]["max_rounds"] == profiles.REVIEW_DEFAULT_MAX_ROUNDS
+    assert profiles.normalize_config(cfg) == cfg
+
+    explicit = profiles.normalize_config({
+        "project": "demo-proj",
+        "workflow": "engineering-review-orthogonal",
+        "goal": "Explicit budget wins",
+        "budget": {"wall_seconds": 900, "inactivity_timeout_seconds": 300, "max_rounds": 2},
+    })
+    assert explicit["budget"]["wall_seconds"] == 900
+    assert explicit["budget"]["inactivity_timeout_seconds"] == 300
+    assert explicit["budget"]["max_rounds"] == 2
+
+    started = engine.start_run(state, raw_config=cfg, options=engine.StartOptions(auto_advance=False))
+    coverage = started["admission"]["coverage"]
+    assert coverage["coverage_status"] == "review-leaves"
+    assert coverage["kind"] == "review-leaves"
+    assert len(coverage["declared_leaves"]) == 4
+    diag_codes = {item["code"] for item in started["admission"]["diagnostics"]}
+    assert "workflow_coverage_unclassified" not in diag_codes
+    rendered = autopilot_cli.format_run_human(started)
+    assert "status=review-leaves | review_leaves=4" in rendered
+
+
+def test_node_overrides_heterogeneous_backend_model_routing_and_preflight(tmp_path: Path, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    cfg = profiles.normalize_config({
+        "project": "demo-proj",
+        "workflow": "engineering-review-orthogonal",
+        "goal": "Mix Gemini and Codex across review axes",
+        "mode": "text-only",
+        "routing": {
+            "backend": "antigravity-cli",
+            "model": "gemini-4-neon-high",
+            "allow_provider_switch": True,
+            "backend_reason": "Route correctness to Codex while keeping other axes on Gemini",
+            "node_overrides": {
+                "root/correctness": {"backend": "codex", "model": "gpt-6.2-astra", "effort": "xhigh", "mode": "text-only"},
+                "root/architecture": {"backend": "codex"},
+            },
+        },
+    })
+    corr_route = _dispatch.routing_for_leaf(cfg["routing"], "reviewer", leaf_path="root/correctness")
+    assert (corr_route["backend"], corr_route["model"], corr_route["effort"]) == ("codex", "gpt-6.2-astra", "xhigh")
+    arch_route = _dispatch.routing_for_leaf(cfg["routing"], "reviewer", leaf_path="root/architecture")
+    assert arch_route["backend"] == "codex" and arch_route["model"] is None and arch_route["effort"] is None
+    cq_route = _dispatch.routing_for_leaf(cfg["routing"], "reviewer", leaf_path="root/code-quality")
+    assert (cq_route["backend"], cq_route["model"], cq_route["effort"]) == (
+        "antigravity-cli", "gemini-4-neon-high", profiles.GEMINI_REVIEW_DEFAULT_EFFORT,
+    )
+
+    seen_preflight: dict[str, tuple[str, str | None]] = {}
+
+    def fake_preflight(leaf, codex_config, *, binding, allow_provider_switch, mode):
+        seen_preflight[leaf["path"]] = (binding["tool"], binding.get("model"))
+        if not allow_provider_switch and binding["tool"] != leaf["backend_request"]["tool"]:
+            raise ValueError("provider switch not authorized")
+
+    monkeypatch.setattr(agent_runs, "preflight_graph_leaf", fake_preflight)
+    started = engine.start_run(state, raw_config=cfg, options=engine.StartOptions(auto_advance=False))
+    assert seen_preflight["root/correctness"] == ("codex", "gpt-6.2-astra")
+    assert seen_preflight["root/code-quality"] == ("antigravity-cli", "gemini-4-neon-high")
+    assert seen_preflight["root/test-quality"] == ("antigravity-cli", "gemini-4-neon-high")
+    assert seen_preflight["root/architecture"][0] == "codex"
+    assert started["admission"]["routes"]
+
+
+def test_advance_retry_failed_preserves_completed_leaves_and_blocks_unsafe_retries(tmp_path: Path):
+    state, _ = _make_project(tmp_path)
+    calls: dict[str, int] = {}
+
+    def fail_correctness_once(req: dict[str, Any]) -> dict[str, Any]:
+        path = req["leaf"]["path"]
+        calls[path] = calls.get(path, 0) + 1
+        if path == "root/correctness" and calls[path] == 1:
+            return {
+                "status": "timed_out",
+                "error": "Leaf timed out after 1200s without output",
+                "timeout_reason": "inactivity",
+            }
+        return {"status": "succeeded", "result": {"summary": f"ok {path}", "verdict": "approve"}}
+
+    failed_run = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "engineering-review-orthogonal",
+            "goal": "Retry single timed-out review leaf without rerunning completed siblings",
+            "auto_accept": True,
+            "budget": {"max_concurrency": 4, "max_rounds": 1},
+        },
+        options=engine.StartOptions(leaf_runner=fail_correctness_once),
+    )
+    assert failed_run["status"] == "failed"
+    assert failed_run["node_states"]["root/correctness"]["status"] == "failed"
+    assert failed_run["node_states"]["root/correctness"]["timeout_reason"] == "inactivity"
+    completed_before = {
+        path: failed_run["node_states"][path]["last_run_id"]
+        for path in ("root/architecture", "root/code-quality", "root/test-quality")
+    }
+    assert all(failed_run["node_states"][path]["status"] == "completed" for path in completed_before)
+
+    human = autopilot_cli.format_run_human(failed_run)
+    assert "incomplete (3/4 leaves completed; never approved)" in human
+    assert f"advance {failed_run['run_id']} --retry-failed" in human
+    assert "timeout=inactivity" in human
+
+    # Retrying with unreconciled state must fail closed.
+    run_dir, raw_doc = _store.load_run_state(state, failed_run["run_id"])
+    raw_doc["reconciliation"] = {"reason": "unreconciled unknown attempt"}
+    with _store.state_lock(run_dir):
+        _store.save_run_state(run_dir, raw_doc)
+    with pytest.raises(ValueError, match="unreconciled or in-flight"):
+        engine.retry_failed_run(state, failed_run["run_id"], leaf_runner=fail_correctness_once)
+    raw_doc["reconciliation"] = None
+    with _store.state_lock(run_dir):
+        _store.save_run_state(run_dir, raw_doc)
+
+    resumed = engine.retry_failed_run(state, failed_run["run_id"], leaf_runner=fail_correctness_once)
+    assert resumed["status"] == "completed", resumed["stop_reason"]
+    assert calls["root/correctness"] == 2
+    for path, orig_run_id in completed_before.items():
+        assert calls[path] == 1
+        assert resumed["node_states"][path]["last_run_id"] == orig_run_id
+    events_doc = engine.read_run_events(state, failed_run["run_id"])
+    retried_events = [ev for ev in events_doc["events"] if ev["event"] == "failed_leaves_retried"]
+    assert len(retried_events) == 1
+    assert retried_events[0]["details"]["retried_leaves"] == ["root/correctness"]
+
+    with pytest.raises(ValueError, match="expected 'failed'"):
+        engine.retry_failed_run(state, failed_run["run_id"], leaf_runner=fail_correctness_once)
+
+
+def test_start_run_with_review_packet_verifies_and_freezes_candidate_evidence(tmp_path: Path):
+    from ergora.development.review import packets as review_packets
+
+    state, repo = _make_project(tmp_path)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Tester",
+        "GIT_AUTHOR_EMAIL": "tester@example.com",
+        "GIT_COMMITTER_NAME": "Tester",
+        "GIT_COMMITTER_EMAIL": "tester@example.com",
+    }
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True, env=env)
+    (repo / "AGENTS.md").write_text("# Repo guide\n", encoding="utf-8")
+    (repo / "app.py").write_text("def compute(x):\n    return x + 1\n", encoding="utf-8")
+    (repo / "caller.py").write_text("from app import compute\nVALUE = compute(1)\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True, env=env)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    (repo / "app.py").write_text("def compute(x):\n    return x * 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(["git", "commit", "-m", "candidate"], cwd=repo, check=True, capture_output=True, env=env)
+    head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    req_file = tmp_path / "requirements.md"
+    req_file.write_text("Double x instead of adding 1.\n", encoding="utf-8")
+    check_log = tmp_path / "pytest.log"
+    check_log.write_text("1 passed in 0.05s\n", encoding="utf-8")
+    packet_dir = tmp_path / "review-packet"
+    prepared = review_packets.prepare(
+        repo,
+        repository_id="demo-proj",
+        base=base_sha,
+        head=head_sha,
+        requirements=req_file,
+        destination=packet_dir,
+        context_paths=["caller.py"],
+        evidence=[check_log],
+    )
+
+    started = engine.start_run(
+        state,
+        raw_config={
+            "project": "demo-proj",
+            "workflow": "engineering-review-orthogonal",
+            "goal": "Review prepared local packet",
+        },
+        options=engine.StartOptions(auto_advance=False, review_packet=packet_dir),
+    )
+    meta = started["initial_context"]["review_packet"]
+    assert meta["packet_sha256"] == prepared["packet_sha256"]
+    assert meta["changed_paths"] == ["app.py"]
+    assert meta["context_paths"] == ["caller.py"]
+    assert meta["evidence_names"] == ["pytest.log"]
+    ev_names = [item["name"] for item in started["initial_context"]["evidence_files"]]
+    assert any(name.endswith("-summary.md") for name in ev_names)
+    assert any(name.endswith("-diff.patch") for name in ev_names)
+    assert any("pytest.log" in name for name in ev_names)
+    assert started["admission"]["context"]["review_packet"]["packet_sha256"] == prepared["packet_sha256"]
+
+    # Tampering with packet.json must fail closed before reserving any run.
+    (packet_dir / "packet.json").write_text('{"tampered": true}\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        engine.start_run(
+            state,
+            raw_config={
+                "project": "demo-proj",
+                "workflow": "engineering-review-orthogonal",
+                "goal": "Reject tampered packet",
+            },
+            options=engine.StartOptions(auto_advance=False, review_packet=packet_dir),
+        )
+
+
+def test_group_review_findings_groups_by_file_and_severity_without_lossy_merge():
+    grouped = autopilot_cli.group_review_findings([
+        {"file": "b.py", "line": 42, "severity": "P2", "leaf": "code-quality", "agent_run_id": "r1", "summary": "nit"},
+        {"file": "a.py", "line": 10, "severity": "P1", "leaf": "architecture", "agent_run_id": "r2", "summary": "boundary"},
+        {"file": "a.py", "line": 10, "severity": "P0", "leaf": "correctness", "agent_run_id": "r3", "summary": "crash"},
+        {"file": "", "line": 0, "severity": "high", "leaf": "test-quality", "agent_run_id": "r4", "summary": "missing test"},
+    ])
+    assert [group["file"] for group in grouped] == ["a.py", "b.py", "(general)"]
+    assert [(item["severity"], item["leaf"], item["agent_run_id"]) for item in grouped[0]["findings"]] == [
+        ("P0", "correctness", "r3"),
+        ("P1", "architecture", "r2"),
+    ]

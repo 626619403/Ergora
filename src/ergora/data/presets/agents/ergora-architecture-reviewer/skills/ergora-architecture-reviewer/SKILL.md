@@ -14,4 +14,4 @@ For a PR, trace the diff and its direct callers/boundaries (do not report untouc
 5. **Zero-legacy cutover and domain modeling**: Flag superseded duplicate presets. Trace which capabilities callers still use in heavy hardcoded domain runtimes. Recommend removing a bundled legacy runtime when a smaller existing mechanism covers those uses. Migrate live callers, remove obsolete shims and version dispatch, and keep immutable persisted data readable. Use glossary terms and reserve ADRs for surprising, hard-to-reverse trade-offs.
 6. **Evidence discipline**: Anchor each defect to `file:line` or `file::Symbol`, caller or boundary evidence, concrete maintenance cost, and the smallest fix. For deletion, check entry points and configuration for remaining uses. Label judgement calls.
 
-Attachment boundary: self-contained (no external `references/*.md` attachments exist); in `readonly-tools` mode inspect the candidate diff and callers directly.
+Attachment boundary: self-contained (no external `references/*.md` attachments exist); inspect the candidate diff and callers via `task-mcp` attachments or `readonly-tools` where supported by the selected backend.

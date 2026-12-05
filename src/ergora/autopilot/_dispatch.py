@@ -744,6 +744,34 @@ def _codex_config_path(routing: dict[str, Any]) -> str | None:
     return routing.get("backend_configs", {}).get("codex") or routing.get("codex_config")
 
 
+def _apply_leaf_routing_override(
+    backend: str | None,
+    model: str | None,
+    effort: str | None,
+    role: str,
+    override: dict[str, Any],
+) -> tuple[str | None, str | None, str | None]:
+    eff_backend = override.get("backend", backend)
+    switched_backend = "backend" in override and eff_backend != backend
+    if "model" in override:
+        eff_model: str | None = override["model"]
+    elif switched_backend:
+        eff_model = None
+    else:
+        eff_model = model
+    if "effort" in override:
+        eff_effort: str | None = override["effort"]
+    elif switched_backend:
+        eff_effort = (
+            profiles.GEMINI_REVIEW_DEFAULT_EFFORT
+            if eff_backend == "antigravity-cli" and role in ("reviewer", "supervisor")
+            else None
+        )
+    else:
+        eff_effort = effort
+    return eff_backend, eff_model, eff_effort
+
+
 def routing_for_leaf(routing: dict[str, Any], role: str, *, leaf_path: str | None = None) -> dict[str, Any]:
     if role == "reviewer":
         backend = routing["review_backend"] or routing["backend"]
@@ -759,12 +787,13 @@ def routing_for_leaf(routing: dict[str, Any], role: str, *, leaf_path: str | Non
         effort = routing["effort"]
         if effort is None and role == "supervisor" and backend == "antigravity-cli":
             effort = profiles.GEMINI_REVIEW_DEFAULT_EFFORT
-    override = routing.get("node_overrides", {}).get(leaf_path, {})
+    override = routing.get("node_overrides", {}).get(leaf_path, {}) if leaf_path is not None else {}
+    eff_backend, eff_model, eff_effort = _apply_leaf_routing_override(backend, model, effort, role, override)
     codex_cfg = _codex_config_path(routing)
     return {
-        "backend": backend,
-        "model": model,
-        "effort": override.get("effort", effort),
+        "backend": eff_backend,
+        "model": eff_model,
+        "effort": eff_effort,
         "routing_profile": routing["routing_profile"],
         "use_project_bindings": routing["use_project_bindings"],
         "codex_config": Path(codex_cfg).expanduser() if codex_cfg else None,
