@@ -657,17 +657,16 @@ def test_composition_input_project_bindings_and_provider_switch_audit(tmp_path, 
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Antigravity headless invocation requires Linux")
-def test_standalone_graph_supports_routing_profile_and_leaf_overrides(tmp_path, monkeypatch):
+@pytest.mark.parametrize("preset", ["engineering-review-orthogonal", "template-forge"])
+def test_standalone_graph_supports_routing_profile_and_leaf_overrides(tmp_path, monkeypatch, preset):
     state, _ = _init_project(tmp_path)
-    installed = workflows.install_preset(state, "engineering-review-orthogonal")
+    installed = workflows.install_preset(state, preset)
     root = workflows.get(state, installed["root"]["id"], installed["root"]["version"])["definition"]
     grant = {"schema_version": 1, "permissions": root["permissions"], "limits": root["limits"]}
     manifest = workflows.prepare_manifest(state.root, root["id"], root["version"], grant, tmp_path / "manifest")
     graph = workflows.inspect_manifest(Path(manifest["path"]), material=True)["composition"]
-    agent_leaves = [item["path"] for item in graph["instances"] if item["kind"] == "agent"]
-    assert len(agent_leaves) >= 2
-    claude_leaf = agent_leaves[0]
-    gemini_leaf = agent_leaves[1]
+    first, second, *_ = (item for item in graph["instances"] if item["kind"] == "agent")
+    claude_leaf, gemini_leaf = first["path"], second["path"]
 
     dispatched: list[tuple[str, list[str]]] = []
 
@@ -683,11 +682,13 @@ def test_standalone_graph_supports_routing_profile_and_leaf_overrides(tmp_path, 
             ]
             (output / "stdout.txt").write_text("\n".join(json.dumps(item) for item in lines) + "\n", encoding="utf-8")
         else:
+            if first["role"] == "implementer":
+                payload = {"summary": "Reuse the supplied template", "artifacts": {"response": '{"action":"reuse"}'}}
             (output / "stdout.txt").write_text(json.dumps({"structured_output": payload, "is_error": False}), encoding="utf-8")
         return {"status": "succeeded", "returncode": 0, "output": str(output)}
 
     monkeypatch.setattr(processes, "run", fake_run)
-    # Override one reviewer leaf to claude-code and route the remaining reviewer leaves to antigravity-cli
+    # The leaf override takes priority over the reviewer role binding.
     overrides = {
         claude_leaf: {"tool": "claude-code", "model": "claude-sonnet-4-6", "effort": "max"},
         "role:reviewer": {"tool": "antigravity-cli", "model": "gemini-2.5-pro", "effort": "xhigh"},
@@ -713,6 +714,13 @@ def test_standalone_graph_supports_routing_profile_and_leaf_overrides(tmp_path, 
     assert programs == {"agy", "claude"}
     inspected = graphs.inspect_graph(state, "demo", tmp_path / "graph-run", manifest["digest"])
     assert inspected["graph_receipt"]["status"] == "succeeded"
+    if preset == "template-forge":
+        assert (claude_leaf, gemini_leaf) == ("root/author-and-pack", "root/adversarial-stress-auditor")
+        outputs = receipt["outputs"]
+        assert json.loads(outputs["proposal"]["artifacts"]["response"]) == {"action": "reuse"}
+        assert outputs["result"]["decision"] == "approve"
+        audit_task = json.loads((tmp_path / "graph-run" / "input-2" / "task.txt").read_bytes())
+        assert audit_task == {"task": {"summary": "Audit change"}, "proposal": outputs["proposal"]}
 
     # TA-B3: invalid override container & unknown tool raise ValueError cleanly (never KeyError)
     with pytest.raises(ValueError, match="JSON object"):
@@ -957,7 +965,7 @@ def test_all_builtin_routing_profiles_satisfy_every_bundled_template_leaf_minimu
                     and minimum.get("tool") == "antigravity-cli"
                 ):
                     components.validate_agent_minimum(binding, minimum, allow_provider_switch=False)
-    assert checked_leaves == 14
+    assert checked_leaves == 16
     assert seen_roles == {
         "experiment-planner",
         "implementer",

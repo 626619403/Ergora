@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -559,7 +560,89 @@ def export_workflow(source: Path, result: Path, destination: Path, *, result_sha
                 'quality_evaluated': False, 'adoption_authorized': False, 'origin_authenticated': False}
 
 
-def observer_candidate(state: State, manifest: Path, scratch: Path, patch: dict, spec: dict) -> dict:
+def _editable_resources(definition: dict) -> set[str]:
+    return {r["path"] for r in definition["resources"] if r["kind"] == "instructions"} | {
+        r["path"] + "/SKILL.md" for r in definition["resources"] if r["kind"] == "skill"}
+
+
+def _sections(text: str):
+    """Yield exact source spans, leaving metadata, BOM and fenced examples intact."""
+    lines = text.removeprefix("\ufeff").splitlines(keepends=True)
+    start = 0
+    if lines and lines[0].rstrip("\r\n") == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
+        if end is None:
+            raise ValueError("Unterminated Markdown frontmatter")
+        start = end + 1
+    heading = None
+    seen = set()
+    fence = ""
+    for i in range(start, len(lines)):
+        line = lines[i].rstrip("\r\n")
+        if fence:
+            if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}[ \t]*", line):
+                fence = ""
+            continue
+        marker = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            fence = marker.group(1)
+            continue
+        match = re.fullmatch(r" {0,3}##(?:[ \t]+(.*)|$)", line)
+        if match:
+            title = re.sub(r"(?:^|[ \t]+)#+$", "", (match.group(1) or "").strip()).strip()
+            if not title or title in seen:
+                raise ValueError("Section deletion requires unique nonempty headings")
+            before = "".join(lines[start:i])
+            if before.strip():
+                yield heading, before
+            heading, start = title, i
+            seen.add(title)
+    before = "".join(lines[start:])
+    if before.strip():
+        yield heading, before
+
+
+def ablation_units(manifest: Path, spec: dict, *, baseline: Path | None = None) -> list[dict]:
+    """Inventory one-unit deletions from the complete candidate in stable source order."""
+    checked = workflow_definitions.inspect_manifest(manifest)
+    root = checked["manifest"]["root"]
+    original = workflow_definitions.library(manifest / "assets").get(root["id"], root["version"])
+    definition = original["definition"]
+    paths = spec["editable_text"]
+    editable = _editable_resources(definition)
+    declared = set(editable)
+    if baseline is not None:
+        incumbent = workflow_definitions.inspect_manifest(baseline)["manifest"]["root"]
+        prior = workflow_definitions.library(baseline / "assets").get(incumbent["id"], incumbent["version"])
+        declared.update(_editable_resources(prior["definition"]))
+    if (not isinstance(paths, list) or len(set(paths)) != len(paths)
+            or not set(paths) <= declared or root["id"] != spec["workflow"]):
+        raise ValueError("Ablation inventory differs from the declared editable root resources")
+    units = []
+    for path in sorted(editable.intersection(paths)):
+        text = (Path(original["path"]) / path).read_bytes().decode()
+        for heading, before in _sections(text):
+            if text.count(before) != 1 or original["files"][path]["executable_bits"]:
+                raise ValueError("Section deletion needs an unambiguous editable before image")
+            units.append({"selector": {"path": path, "section": heading,
+                                       "before_sha256": hashlib.sha256(before.encode()).hexdigest()},
+                          "patch": {"path": path, "before": before, "after": ""}})
+    nodes = {n["id"]: n for n in definition["nodes"]}
+    slots = spec["optional_nodes"]
+    if not isinstance(slots, dict):
+        raise ValueError("Expected a mapping of optional workflow nodes")
+    for name, slot in sorted(slots.items()):
+        if not isinstance(slot, dict) or not isinstance(slot.get("node"), dict) or slot["node"].get("id") != name:
+            raise ValueError("Optional node selector differs from its declared node ID")
+        if name in nodes:
+            if nodes[name] != slot["node"]:
+                raise ValueError("Optional node differs from its declared before image")
+            units.append({"selector": {"optional_node": name, "before_sha256": hashlib.sha256(_encoded(slot)).hexdigest()},
+                          "patch": {"operation": "remove", "optional_node": name}})
+    return units
+
+
+def observer_candidate(state: State | None, manifest: Path, scratch: Path, patch: dict, spec: dict) -> dict:
     checked = workflow_definitions.inspect_manifest(manifest, material=True)
     root = checked["manifest"]["root"]
     # Revision, compilation and publication happen against a private copy of the original assets.
@@ -575,8 +658,7 @@ def observer_candidate(state: State, manifest: Path, scratch: Path, patch: dict,
     library.export(root["id"], root["version"], bundle)
     if set(patch) == {"path", "before", "after"}:
         name, before, after = (patch[k] for k in ("path", "before", "after"))
-        eligible = {r["path"] for r in definition["resources"] if r["kind"] == "instructions"}
-        eligible.update(r["path"] + "/SKILL.md" for r in definition["resources"] if r["kind"] == "skill")
+        eligible = _editable_resources(definition)
         if name not in eligible.intersection(spec["editable_text"]) or original["files"][name]["executable_bits"]:
             raise ValueError("Patch target is outside declared editable instruction or Skill text")
         text = (Path(original["path"]) / name).read_bytes().decode()
@@ -591,6 +673,13 @@ def observer_candidate(state: State, manifest: Path, scratch: Path, patch: dict,
         if sum(tag != "equal" for tag, *_ in diff.get_opcodes()) != 1:
             raise ValueError("Patch must change a single contiguous text hunk")
         (bundle / name).write_bytes(raw)
+        # A headingless instruction is one unit. Its empty declaration cannot compile.
+        if not revised.removeprefix("\ufeff").strip() and not after:
+            matching = [r for r in definition["resources"] if r["path"] == name]
+            if len(matching) != 1 or matching[0]["kind"] != "instructions":
+                raise ValueError("Empty text would also remove protected material")
+            definition["resources"].remove(matching[0])
+            (bundle / name).unlink()
         for resource in definition["resources"]:
             if resource["path"] == name:
                 resource["sha256"] = hashlib.sha256(raw).hexdigest()
@@ -632,6 +721,8 @@ def observer_candidate(state: State, manifest: Path, scratch: Path, patch: dict,
                 nodes[consumer]["depends_on"].remove(name)
         elif patch["operation"] == "add" and name not in nodes:
             ref = node["ref"]
+            if state is None:
+                raise ValueError("Adding a node requires its installed definition")
             agent = agent_definitions.library(state.root).get(ref["id"], ref["version"])
             agent_definitions.library(scratch).import_bundle(Path(agent["path"]), expected_digest=ref["digest"])
             definition["nodes"].append(deepcopy(node))
@@ -656,7 +747,7 @@ def observer_source(state, project, run, snapshot, spec, read):
     current = workflow_definitions.library(state.root).lookup(root["id"], root["version"])
     if (current["digest"] if current else telemetry.get("frozen_incumbent")) != snapshot:
         raise ValueError("Installed workflow differs from the selected snapshot")
-    checked = workflow_definitions.inspect_manifest(Path(telemetry["manifest"]), include_inventory=True)
+    checked = workflow_definitions.inspect_manifest(Path(telemetry["manifest"]), material=True, include_inventory=True)
     if checked["manifest"]["root"] != root or checked["digest"] != telemetry["manifest_digest"]:
         raise ValueError("Telemetry differs from the exact frozen workflow manifest")
     return telemetry, checked

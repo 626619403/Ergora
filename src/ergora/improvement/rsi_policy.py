@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
@@ -16,7 +17,13 @@ from typing import Any, Literal
 
 from ergora.definitions import bundles, workflows
 from ergora.improvement import evaluation, retrospectives
-from ergora.storage.assets import canonical_json_bytes, check_input_path, fsync_directory, write_immutable_record
+from ergora.storage.assets import (
+    canonical_json_bytes,
+    check_input_path,
+    fsync_directory,
+    read_raw,
+    write_immutable_record,
+)
 from ergora.storage.state import State, file_lock
 
 RsiTrigger = Literal["per_deliverable_milestone"]
@@ -95,106 +102,8 @@ def check_milestone_rsi_admission(
     }
 
 
-def _canonical_input_key(case_input: Any) -> str:
-    try:
-        return evaluation.case_input_sha256(case_input)
-    except ValueError as error:
-        raise ValueError(f"Evaluation case input contains non-finite numeric value: {error}") from None
-
-
-def _extract_case_identity(
-    case: Any,
-    seen_ids: set[str],
-    valid_splits: frozenset[str],
-    *,
-    require_repo: bool,
-) -> tuple[str, str, str | None, str]:
-    if not isinstance(case, Mapping):
-        raise ValueError("Each evaluation case must be a mapping")
-    raw_id = case.get("id")
-    if not isinstance(raw_id, str) or not raw_id.strip():
-        raise ValueError(f"Evaluation case id must be a non-empty string: {raw_id!r}")
-    case_id = raw_id.strip()
-    if case_id in seen_ids:
-        raise ValueError(f"Duplicate evaluation case id: {case_id!r}")
-    raw_split = case.get("split")
-    if not isinstance(raw_split, str) or raw_split.strip() not in valid_splits:
-        raise ValueError(f"Case {case_id!r} has invalid split {raw_split!r}")
-    split = raw_split.strip()
-    if "input" not in case:
-        raise ValueError(f"Case {case_id!r} is missing required 'input' field")
-    seen_ids.add(case_id)
-
-    raw_lin = case.get("lineage")
-    if not isinstance(raw_lin, str) or not raw_lin.strip():
-        raise ValueError(f"Case {case_id!r} is missing required non-empty string 'lineage': {raw_lin!r}")
-    lineage = raw_lin.strip()
-
-    case_input = case["input"]
-    repo: str | None = None
-    if isinstance(case_input, Mapping) and "repo" in case_input and case_input["repo"] is not None:
-        raw_repo = case_input["repo"]
-        if not isinstance(raw_repo, str) or not raw_repo.strip():
-            raise ValueError(f"Case {case_id!r} has malformed input.repo: {raw_repo!r}")
-        repo = raw_repo.strip().lower()
-    elif require_repo:
-        raise ValueError(f"Case {case_id!r} is missing required non-empty input.repo for disjoint public suites")
-
-    return split, _canonical_input_key(case_input), repo, lineage
-
-
-def validate_disjoint_public_suite(
-    manifest: Mapping[str, Any],
-    *,
-    policy: RsiCadencePolicy | None = None,
-) -> dict[str, Any]:
-    """Verify public RSI evaluation cases are strictly disjoint by input, repository, and lineage."""
-    active_policy = policy or RsiCadencePolicy()
-    raw_cases = manifest.get("cases")
-    if not isinstance(raw_cases, list) or not raw_cases:
-        raise ValueError("Evaluation manifest must contain a non-empty cases list")
-
-    valid_splits = frozenset({"train", "validation", "holdout"})
-    split_inputs: dict[str, set[str]] = {name: set() for name in valid_splits}
-    split_repos: dict[str, set[str]] = {name: set() for name in valid_splits}
-    split_lineages: dict[str, set[str]] = {name: set() for name in valid_splits}
-    split_counts: dict[str, int] = {name: 0 for name in valid_splits}
-    seen_ids: set[str] = set()
-
-    for case in raw_cases:
-        split, input_key, repo, lineage = _extract_case_identity(
-            case,
-            seen_ids,
-            valid_splits,
-            require_repo=active_policy.require_disjoint_repositories,
-        )
-        split_counts[split] += 1
-        split_inputs[split].add(input_key)
-        if repo is not None:
-            split_repos[split].add(repo)
-        if lineage is not None:
-            split_lineages[split].add(lineage)
-
-    for left, right in (("train", "validation"), ("train", "holdout"), ("validation", "holdout")):
-        if split_inputs[left] & split_inputs[right]:
-            raise ValueError(f"Public RSI suite leaks identical case inputs across {left}/{right}")
-        if active_policy.require_disjoint_repositories and (split_repos[left] & split_repos[right]):
-            overlap = sorted(split_repos[left] & split_repos[right])
-            raise ValueError(f"Public RSI suite leaks repositories across {left}/{right}: {overlap}")
-        if split_lineages[left] & split_lineages[right]:
-            overlap = sorted(split_lineages[left] & split_lineages[right])
-            raise ValueError(f"Public RSI suite leaks lineages across {left}/{right}: {overlap}")
-
-    missing_splits = [name for name, count in split_counts.items() if count == 0]
-    if missing_splits:
-        raise ValueError(f"Public RSI suite is missing required splits: {missing_splits}")
-
-    return {
-        "valid": True,
-        "total_cases": len(seen_ids),
-        "split_counts": split_counts,
-        "repositories_by_split": {k: sorted(v) for k, v in split_repos.items()},
-    }
+def validate_disjoint_public_suite(manifest: Mapping[str, Any], *, policy: RsiCadencePolicy | None = None) -> dict:
+    return evaluation.validate_disjoint_cases(manifest, require_repo=(policy or RsiCadencePolicy()).require_disjoint_repositories)
 
 
 @dataclass
@@ -233,6 +142,10 @@ class ObserverBudget:
     def invoke(self, send, request: dict) -> dict:
         # The trusted data-only transport owns metering and enforces the total request cap.
         reply = send({**request, "max_total_tokens": self.tokens, "timeout_seconds": self.remaining()})
+        if "model_revision" in request:
+            if not isinstance(reply, dict) or reply.get("model_revision") != request["model_revision"]:
+                raise ValueError("Metered reply differs from the pinned model revision")
+            reply = {k: v for k, v in reply.items() if k != "model_revision"}
         if not isinstance(reply, dict) or set(reply) != {"response", "tokens"} or type(reply["tokens"]) is not int:
             raise ValueError("Incomplete data-only service cost receipt")
         if not 0 < reply["tokens"] <= self.tokens or not isinstance(reply["response"], dict):
@@ -243,18 +156,19 @@ class ObserverBudget:
         return reply["response"]
 
 
-def _suite(path, digest=None):
-    identity, spec = evaluation.workflow_suite(path, digest)
-    validate_disjoint_public_suite(spec)
-    return identity, spec
-
-
 def _observer_rows(owner: Path) -> list[dict]:
+    # A durable append intent owns the tail, which can still be partially written.
+    pending = owner / "pending.json"
+    intent = json.loads(pending.read_bytes()) if pending.exists() else None
     ledger = owner / "observer-results.jsonl"
-    if not ledger.exists():
-        return []
-    with ledger.open("rb") as stream:
-        return [bundles.parse_json(line.decode(), "Observer result") for line in stream]
+    rows = []
+    if ledger.exists():
+        with ledger.open("rb") as stream:
+            lines = stream if intent is None else stream.read(intent["offset"]).splitlines()
+            rows = [bundles.parse_json(line.decode(), "Observer result") for line in lines]
+    if intent is not None:
+        rows.append(intent["row"])
+    return rows
 
 
 def _finish_append(state: State, owner: Path) -> dict | None:
@@ -345,7 +259,10 @@ def _best(state: State, owner: Path, selection: dict) -> str:
             if "frozen_incumbent" in row:
                 _confirm_replay_selection(owner, row)
                 return row["selected_digest"]
-            return workflows.library(state.root).get(workflow, row["version"])["digest"]
+            published = workflows.library(state.root).get(workflow, row["version"])
+            if published["digest"] != row["selected_digest"]:
+                raise ValueError("Previously selected workflow version differs from its receipt")
+            break  # The ordinary library writer can install a newer immutable version.
     installed = [d for d in workflows.library(state.root).documents() if d["definition"]["id"] == workflow]
     if not installed:
         if selection.get("frozen_incumbent") == selection["snapshot"]:
@@ -393,7 +310,7 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
         try:
             started = time.monotonic()
             row["suite"] = evaluation.workflow_suite_digest(suite)
-            suite_digest, spec = _suite(suite, row["suite"])
+            suite_digest, spec = evaluation.workflow_suite(suite, row["suite"])
             row["workflow"] = spec["workflow"]
             telemetry, checked = retrospectives.observer_source(state, project, run, snapshot, spec, read)
             if "frozen_incumbent" in telemetry:
@@ -402,6 +319,7 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
             row["selected_digest"] = selected
             if selected != snapshot:
                 raise ValueError("Stale selected workflow head")
+            evaluation.replay_graph(checked, spec)
             admission = check_milestone_rsi_admission(run, completed_milestones=[telemetry["run"]], recorded_reviews=rows)
             if not admission["admitted"]:
                 raise ValueError(admission["reason"])
@@ -421,7 +339,7 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
                 raise ValueError("Complete observer input exceeds capacity")
             if attempt.exists():
                 raise ValueError("Previous reserved observer invocation has no confirmed reply")
-            _suite(suite, suite_digest)
+            evaluation.workflow_suite(suite, suite_digest)
             if _best(state, owner, row) != snapshot:
                 raise ValueError("Incumbent changed during observer admission")
             attempt.mkdir()
@@ -444,7 +362,7 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
                         "candidate": candidate["manifest"]["root"], "tokens": budget.tokens}
             if "frozen_incumbent" in row:
                 document["frozen_incumbent"] = snapshot
-            _suite(suite, suite_digest)
+            evaluation.workflow_suite(suite, suite_digest)
             if hashlib.sha256(canonical_json_bytes(read(state, project, run, snapshot))).hexdigest() != document["telemetry"]:
                 raise ValueError("Original run telemetry changed during observation")
             document["seconds"] = budget.remaining()
@@ -457,19 +375,171 @@ def observe(state: State, project: str, run: str, snapshot: str, suite: Path, *,
         return result
 
 
-def verify(state: State, project: str, proposal: str, suite: Path, expected_best: str, *, read, replay) -> dict:
+def _timing_repeats(results: dict, spec: dict) -> set[str]:
+    candidate = results["candidate"]
+    repeats = set()
+    if candidate["reason"] or not all(score == 1 for score in candidate["scores"]):
+        return repeats
+    for label, arm in results.items():
+        if not arm["reason"] and evaluation.timing_only(candidate["metrics"], arm["metrics"], spec):
+            repeats.update(("candidate", label))
+    return repeats
+
+
+def measure_template_trial(state: State, baseline: Path, candidate: Path, suite: Path, directory: Path,
+                           replay, budget: ObserverBudget, limits: dict, *, tool_attempts: dict,
+                           suite_sha256: str | None = None, source: dict | None = None) -> dict:
+    """Freeze every arm before replaying any case under the original shared allowance."""
+    suite_sha, spec = evaluation.workflow_suite(suite, suite_sha256)
+    if "pairs" not in spec:
+        raise ValueError("Template measurement needs a paired suite")
+    limits = {**limits, "model_revision": spec["model_revision"],
+              "max_prompt_bytes": min(limits["max_prompt_bytes"], spec.get("max_prompt_bytes", 16_384))}
+    if limits["max_leaf_tokens"] != spec["max_leaf_tokens"] or limits["endpoint"] != spec["replay_endpoint"]:
+        raise ValueError("Measurement requires the suite's frozen replay limits and endpoint")
+    check_input_path(directory.absolute(), directory.absolute().parent)
+    if any(directory.resolve().is_relative_to(path.resolve()) for path in (baseline, candidate)):
+        raise ValueError("Trial capture requires a new directory outside both input manifests")
+    directory.mkdir(mode=0o700)
+    manifests = {}
+    for label, path in (("baseline", baseline), ("candidate", candidate)):
+        budget.remaining()
+        original = workflows.inspect_manifest(path)
+        frozen = directory / label / "manifest"
+        shutil.copytree(path, frozen, symlinks=True)
+        manifests[label] = workflows.inspect_manifest(frozen)
+        if manifests[label]["digest"] != original["digest"]:
+            raise ValueError("Workflow changed during trial capture")
+    candidate = Path(manifests["candidate"]["path"])
+    original = manifests["baseline"]["manifest"]
+    if (original["root"]["id"] != spec["workflow"] or original["grant"] != manifests["candidate"]["manifest"]["grant"]
+            or (source is not None and (source["snapshot"] != original["root"]["digest"]
+                                        or source["manifest_sha256"] != manifests["baseline"]["digest"]))):
+        raise ValueError("Template trial requires matching workflow identity, snapshot and grants")
+    units = retrospectives.ablation_units(candidate, spec, baseline=Path(manifests["baseline"]["path"]))
+    arms = {label: {"manifest_sha256": checked["digest"], "root": checked["manifest"]["root"]}
+            for label, checked in manifests.items()}
+    for i, unit in enumerate(units):
+        label = f"deletion-{i}"
+        try:
+            budget.remaining()
+            with tempfile.TemporaryDirectory(dir=directory) as temp:
+                deletion = retrospectives.observer_candidate(state, candidate, Path(temp) / "assets", unit["patch"], spec)
+                frozen = directory / label / "manifest"
+                shutil.copytree(deletion["path"], frozen, symlinks=True)
+            manifests[label] = {**deletion, "path": str(frozen)}
+            arms[label] = {"manifest_sha256": deletion["digest"], "root": deletion["manifest"]["root"]}
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            arms[label] = {"error": str(error)}
+
+    def measure(label, sample):
+        evaluation.workflow_suite(suite, suite_sha)
+        result = evaluation.workflow_replay(Path(manifests[label]["path"]), spec, directory / label / sample,
+                                            replay, budget, limits, tool_attempts=tool_attempts)
+        arms[label][sample + "_sha256"] = result["ref"]
+        return result
+
+    # Freeze every deletion before spending tokens. A broken bypass gives no retention witness.
+    results = {}
+    if len(manifests) == len(arms):
+        for label in manifests:
+            results[label] = measure(label, "replay")
+            if not results[label]["complete"]:
+                break
+        else:
+            repeats = _timing_repeats(results, spec)
+            for label in reversed(manifests):
+                if label in repeats and not measure(label, "repeat")["complete"]:
+                    break
+    path = directory / "ablation.json"
+    index = {"format": "workflow-ablation", "suite_sha256": suite_sha, "evaluator_sha256": spec["evaluator_sha256"],
+             "source": source, "model_revision": spec["model_revision"], "limits": limits, "arms": arms,
+             "units": [unit["selector"] for unit in units]}
+    write_immutable_record(path, index)
+    raw = read_raw(path, 1_048_576)
+    if bundles.parse_json(raw.decode(), "Sealed ablation index") != index:
+        raise ValueError("Ablation index changed during capture")
+    return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def _measure_proposal(state, row, suite, spec, source, candidate, scratch, replay, budget, limits, telemetry):
+    attempts = telemetry["attempts"]
+    snapshot = row["snapshot"]
+    if "pairs" in spec:
+        sealed = measure_template_trial(state, source, Path(candidate["path"]), suite, scratch / "trial",
+                                        replay, budget, limits, tool_attempts=attempts, suite_sha256=row["suite"],
+                                        source={"project": row["project"], "run": row["run"], "proposal": row["proposal"],
+                                                "snapshot": snapshot, "manifest_sha256": telemetry["manifest_digest"]})
+        archive = Path(sealed["path"])
+        row["ablation"] = {**sealed, "path": archive.relative_to(scratch.parent).as_posix()}
+        report = evaluation.ablation_report(suite, archive, sealed["sha256"])
+        for label, digest in (("baseline", snapshot), ("candidate", candidate["manifest"]["root"]["digest"])):
+            arm = report["receipts"][label]
+            if arm["root"]["digest"] != digest or (label == "candidate" and arm["manifest_sha256"] != candidate["digest"]):
+                raise ValueError("Trial arm differs from the reserved proposal")
+            if "replay_sha256" in arm:
+                path = archive.parent / label / "replay" / "result.json"
+                row[label + "_replay"] = {"sha256": arm["replay_sha256"], "path": path.relative_to(scratch.parent).as_posix()}
+        row["paired"] = {label: {k: arm[k] for k in ("recall", "false_alarm_rate")}
+                         for label in ("baseline", "candidate") if "metrics" in (arm := report["arms"][label])}
+        return report["eligible"], report["reason"], report["deltas"]
+    results = []
+    for label, manifest in (("baseline", source), ("candidate", Path(candidate["path"]))):
+        evaluation.workflow_suite(suite, row["suite"])
+        result = evaluation.workflow_replay(manifest, spec, scratch / label, replay, budget, limits, tool_attempts=attempts)
+        results.append(result)
+        row[label + "_replay"] = {"sha256": result["ref"], "path": str(Path(result["path"]).relative_to(scratch.parent))}
+        if not result["complete"]:
+            raise ValueError(result["reason"] or "Incomplete replay")
+    evaluation.workflow_suite(suite, row["suite"])
+    baseline, revised = results
+    promote, reason, deltas = evaluation.workflow_verdict(baseline["metrics"], revised["metrics"], spec)
+    if baseline["reason"] or revised["reason"]:
+        return False, baseline["reason"] or revised["reason"], deltas
+    if any(new < old - spec["score_tolerance"] for old, new in zip(baseline["scores"], revised["scores"], strict=True)):
+        return False, "End-to-end case quality regressed", deltas
+    if promote:
+        evaluation.confirm_workflow_replay(baseline, spec, snapshot)
+        evaluation.confirm_workflow_replay(revised, spec, candidate["manifest"]["root"]["digest"])
+    return promote, reason, deltas
+
+
+def _check_verify_retry(prior: dict, document: dict, proposal: str, verification: dict) -> None:
+    candidate = document["candidate"]
+    if (prior["proposal"] != proposal or prior["suite"] != document["suite"]
+            or prior["snapshot"] != document["snapshot"] or prior["workflow"] != candidate["id"]):
+        raise ValueError("Verification retry conflicts with the settled proposal")
+    if prior["verdict"] == "promote" and (prior["selected_digest"], prior["version"]) != (candidate["digest"], candidate["version"]):
+        raise ValueError("Verification retry conflicts with the promoted candidate")
+    recorded = prior.get("verification")
+    if recorded is None and prior["baseline_replay"]:
+        # Earlier replay required both the pinned suite and an explicit incumbent digest.
+        recorded = {"suite": prior["suite"], "expected_best": prior["snapshot"]}
+    if verification != recorded:
+        raise ValueError("Verification retry conflicts with the settled suite or expected incumbent")
+
+
+def verify(state: State, project: str, proposal: str, suite: Path, expected_best: str | None = None, *, read, replay) -> dict:
     if not re.fullmatch("[a-f0-9]{64}", proposal):
         raise ValueError("Invalid observer proposal digest")
     owner = _owner(state, project)
     with file_lock(owner / ".lock"):
-        _finish_append(state, owner)
-        rows = _observer_rows(owner)
         document = json.loads((owner / (proposal + ".json")).read_bytes())
         if (document.pop("proposal") != proposal or document["project"] != project
                 or hashlib.sha256(canonical_json_bytes(document)).hexdigest() != proposal):
             raise ValueError("Proposal differs from the original reserved response")
         run, snapshot = document["run"], document["snapshot"]
-        prior = next((r for r in rows if r["run"] == run), None)
+        try:
+            submitted_suite = evaluation.workflow_suite_digest(suite)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Cannot identify verification suite: {error}") from error
+        verification = {"suite": submitted_suite, "expected_best": expected_best}
+        prior = next((r for r in _observer_rows(owner) if r["run"] == run), None)
+        if prior:
+            _check_verify_retry(prior, document, proposal, verification)
+        recovered = _finish_append(state, owner)
+        if recovered and recovered["run"] == run:
+            return recovered
         if prior:
             _confirm_replay_selection(owner, prior)
             return prior
@@ -478,13 +548,16 @@ def verify(state: State, project: str, proposal: str, suite: Path, expected_best
         if "frozen_incumbent" in document:
             row["frozen_incumbent"] = snapshot
         selected = _best(state, owner, row)
-        row.update(selected_digest=selected, proposal=proposal, patch=hashlib.sha256(canonical_json_bytes(document["patch"])).hexdigest())
+        row.update(selected_digest=selected, proposal=proposal, verification=verification,
+                   patch=hashlib.sha256(canonical_json_bytes(document["patch"])).hexdigest())
         scratch = owner / (proposal + "-replay")
         budget = ObserverBudget(time.monotonic() + document["seconds"], document["tokens"])
         try:
-            if expected_best != selected or snapshot != selected:
+            if snapshot != selected or (expected_best is not None and expected_best != selected):
                 raise ValueError("Stale expected incumbent")
-            _, spec = _suite(suite, document["suite"])
+            if submitted_suite != document["suite"]:
+                raise ValueError("Registered workflow suite or benchmark bytes changed")
+            _, spec = evaluation.workflow_suite(suite, submitted_suite)
             telemetry, _ = retrospectives.observer_source(state, project, run, snapshot, spec, read)
             if hashlib.sha256(canonical_json_bytes(telemetry)).hexdigest() != document["telemetry"]:
                 raise ValueError("Original run telemetry changed after observation")
@@ -498,34 +571,19 @@ def verify(state: State, project: str, proposal: str, suite: Path, expected_best
                 raise ValueError("Candidate differs from the original atomic patch")
             limits = {"max_prompt_bytes": telemetry["max_prompt_bytes"], "max_concurrency": telemetry["max_concurrency"],
                       "max_leaf_tokens": spec["max_leaf_tokens"], "endpoint": spec["replay_endpoint"]}
-            results = []
-            for label, manifest in (("baseline", source), ("candidate", Path(candidate["path"]))):
-                _suite(suite, document["suite"])
-                result = evaluation.workflow_replay(manifest, spec, scratch / label, replay, budget, limits,
-                                                    tool_attempts=telemetry["attempts"])
-                results.append(result)
-                row[label + "_replay"] = {"sha256": result["ref"], "path": str(Path(result["path"]).relative_to(owner))}
-                if not result["complete"]:
-                    raise ValueError(result["reason"] or "Incomplete replay")
-            _suite(suite, document["suite"])
-            baseline, candidate_result = results
-            promote, reason, deltas = evaluation.workflow_verdict(baseline["metrics"], candidate_result["metrics"], spec)
-            if baseline["reason"] or candidate_result["reason"]:
-                promote, reason = False, baseline["reason"] or candidate_result["reason"]
-            elif any(new < old - spec["score_tolerance"] for old, new in
-                     zip(baseline["scores"], candidate_result["scores"], strict=True)):
-                promote, reason = False, "End-to-end case quality regressed"
+            if "pairs" in spec:
+                row["project"] = project
+            promote, reason, deltas = _measure_proposal(state, row, suite, spec, source, candidate, scratch, replay,
+                                                       budget, limits, telemetry)
             row.update(reason=reason, deltas=deltas)
             if promote:
                 budget.remaining()
                 ref = document["candidate"]
-                evaluation.confirm_workflow_replay(baseline, spec, snapshot)
-                evaluation.confirm_workflow_replay(candidate_result, spec, ref["digest"])
                 if workflows.inspect_manifest(Path(candidate["path"]))["digest"] != candidate["digest"]:
                     raise ValueError("Replayed candidate manifest changed before publication")
                 if hashlib.sha256(canonical_json_bytes(read(state, project, run, snapshot))).hexdigest() != document["telemetry"]:
                     raise ValueError("Source telemetry changed during replay")
-                _suite(suite, document["suite"])
+                evaluation.workflow_suite(suite, document["suite"])
                 budget.remaining()
                 row.update(verdict="promote", selected_digest=ref["digest"], version=ref["version"])
                 if "frozen_incumbent" in row:

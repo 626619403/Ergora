@@ -32,6 +32,7 @@ from ergora.autopilot._types import (
 )
 from ergora.definitions.graph_contracts import fixed_check_review
 from ergora.definitions.workflows import PromptCapacityError
+from ergora.evidence import agent_sources
 from ergora.graph import kernel
 from ergora.storage.state import State, now
 
@@ -1072,6 +1073,14 @@ def next_batch_under_state_lock(
         return _advance_running_dag(ctx, run, run_id)
 
 
+def _isolated_review_failure(run: dict, outcome: LeafOutcome) -> bool:
+    return (
+        outcome.status in ("failed", "timed_out") and not outcome.needs_reconciliation
+        and outcome.timeout_reason != "wall_timeout"
+        and all(leaf["readonly_safe"] and leaf["role"] == "reviewer" and not leaf["depends_on"] for leaf in run["leaves"])
+    )
+
+
 class _SlidingWindowState:
     """Mutable coordination state for one bounded parallel sliding-window execution."""
 
@@ -1107,11 +1116,12 @@ class _SlidingWindowState:
             ticket = self.active_futures.pop(fut)
             outcome, leaf_elapsed = fut.result()
             self.outcomes[ticket.leaf["path"]] = outcome
-            if outcome.status != "succeeded" or outcome.needs_reconciliation:
-                self.batch_abort.set()
-                self.draining = True
             with _store.state_lock(ctx.run_dir):
                 _, latest = _store.load_run_state(ctx.state, run_id)
+                if outcome.status != "succeeded" or outcome.needs_reconciliation:
+                    self.draining = True
+                    if not _isolated_review_failure(latest, outcome):
+                        self.batch_abort.set()
                 commit_single_leaf_in_batch_locked(ctx, latest, ticket, outcome, leaf_elapsed)
 
     def backfill(self, ctx: ExecContext, run_id: str, slots: int) -> list[DispatchTicket]:
@@ -1229,10 +1239,25 @@ def _validate_retryable_run_locked(ctx: ExecContext, run: dict[str, Any]) -> tup
     return retryable, completed
 
 
+def _verify_retry_target(ctx: ExecContext, run: dict, path: str) -> None:
+    node = run["node_states"][path]
+    attempt, digest = node.get("last_run_id"), node.get("last_input_digest")
+    try:
+        record = agent_sources.record(ctx.state, run["project"], attempt)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot retry {path}: native attempt {attempt} is unavailable: {error}") from error
+    status = record.get("status")
+    if (not digest or record.get("input_digest") != digest or record.get("kind") != "composition-agent-run"
+            or status not in ("failed", "timed_out")):
+        raise ValueError(f"Cannot retry {path}: native attempt {attempt} lacks a matching terminal failure (status={status})")
+
+
 def _prepare_retry_failed_locked(ctx: ExecContext, run_id: str) -> None:
     with _store.state_lock(ctx.run_dir):
         _, run = _store.load_run_state(ctx.state, run_id)
         retryable, completed = _validate_retryable_run_locked(ctx, run)
+        for leaf in retryable:
+            _verify_retry_target(ctx, run, leaf["path"])
         for leaf in completed:
             if _store.live_runner_outcome(ctx, run, leaf["path"]) is None:
                 _receipts.verify_leaf(ctx.state, run, leaf, require_policy=True)

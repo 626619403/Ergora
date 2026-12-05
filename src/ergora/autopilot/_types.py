@@ -80,6 +80,7 @@ class StartOptions:
     review_packet: Path | None = None
     allowed_tools: tuple[str, ...] = ()
     owner_receipts: bool = False
+    leaf_skills: dict[str, str | list[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,7 @@ class DispatchTicket:
     leaf_cap_enforced: bool = False
     window_deadline: float | None = None
     owner_manifest_digest: str | None = None
+    leaf_skill_manifest_digest: str | None = None
 
 
 @dataclass(frozen=True)

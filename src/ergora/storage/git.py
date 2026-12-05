@@ -34,6 +34,10 @@ def text_blob(content: bytes) -> dict:
     return {"sha256": hashlib.sha256(content).hexdigest(), "text": content.decode("utf-8")}
 
 
+class GitMaterialSizeError(ValueError):
+    """The complete Git material exceeds its caller's byte limit."""
+
+
 class GitMaterials:
     """Read exact objects, never the worktree, filters or an implicit fetch."""
 
@@ -59,7 +63,7 @@ class GitMaterials:
                     while chunk := stream.read(65536):
                         if complete and len(content) + len(chunk) > budget:
                             process.kill()
-                            raise ValueError("Complete candidate material exceeds the input byte limit")
+                            raise GitMaterialSizeError("Complete candidate material exceeds the input byte limit")
                         content.extend(chunk[:max(0, budget - len(content))])
                     return bytes(content)
 
@@ -121,7 +125,7 @@ class GitMaterials:
             expected[oid] = int(fields[2])
             total += int(fields[2]) + len(header) + 2
         if total > self.max_bytes:
-            raise ValueError("Complete candidate material exceeds the input byte limit")
+            raise GitMaterialSizeError("Complete candidate material exceeds the input byte limit")
         raw = self.read("cat-file", "--batch", input_data=requests)
         offset, blobs = 0, {}
         for oid in ordered:

@@ -52,7 +52,7 @@ def test_cli_readonly_native_substitute_full_preview_and_exact_application(proje
     fake = bin_dir / 'codex'
     fake.write_text(f'#!{sys.executable}\n' + '''import json,pathlib,sys
 prompt=sys.stdin.read()
-task=json.loads(prompt.rsplit("Operator supplied task (workflow ports have not been executed):\\n",1)[1])
+task=json.loads(prompt.rsplit("Operator supplied task:\\n",1)[1])
 replacement=task['baseline']['file']['text'].replace('Temporary assumption.','Verify the current contract before changing it.')
 proposal={'schema_version':1,'request_sha256':task['request_sha256'],'candidate':{'lesson':'Verify current contracts.','applicability':'This project only.','replacement_text':replacement}}
 result={'summary':'Controlled deterministic substitute; no provider or model.','artifacts':{'response':json.dumps(proposal)}}

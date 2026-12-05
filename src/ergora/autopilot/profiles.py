@@ -100,6 +100,7 @@ _TOP_LEVEL_KEYS = frozenset({
     "workflow",
     "workflow_version",
     "specialist_groups",
+    "leaf_skills",
     "goal",
     "mode",
     "budget",
@@ -205,7 +206,7 @@ def _validate_mapping_children(mapping: dict[Any, Any], path: str, pending: list
     for key, child in mapping.items():
         if not isinstance(key, str):
             raise ValueError(f"{path} keys must be strings")
-        if path != "config.routing.node_overrides" and looks_like_credential_key(key):
+        if path not in ("config.routing.node_overrides", "config.leaf_skills") and looks_like_credential_key(key):
             raise ValueError(
                 f"Autopilot configs must not embed secret or credential fields: {path}.{key}"
             )
@@ -422,6 +423,22 @@ def _normalize_node_overrides(raw: Any) -> dict[str, dict[str, str]]:
             raise ValueError(f"Malformed leaf path in {label}: {path!r}")
         normalized[path] = _normalize_single_node_override(override, f"{label}[{path!r}]")
     return normalized
+
+
+def normalize_leaf_skills(raw: object) -> dict[str, list[str]]:
+    if not isinstance(raw, dict):
+        raise ValueError("leaf_skills must map full leaf paths to shared Skill IDs")
+    bindings = {}
+    for path, value in raw.items():
+        if not isinstance(path, str) or len(path) > _INSTANCE_PATH_SCHEMA["maxLength"] or not _INSTANCE_PATH_RE.fullmatch(path):
+            raise ValueError(f"Malformed leaf path in leaf_skills: {path!r}")
+        ids = [value] if isinstance(value, str) else value
+        if not isinstance(ids, list) or not ids or not all(
+            isinstance(item, str) and len(item) <= 64 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", item) for item in ids
+        ):
+            raise ValueError(f"leaf_skills[{path!r}] requires one or more shared Skill IDs")
+        bindings[path] = sorted(set(ids))
+    return dict(sorted(bindings.items()))
 
 
 def _normalize_backend_configs(raw: Any, codex_alias: str | None) -> dict[str, str]:
@@ -773,6 +790,8 @@ def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict
 
             validate_grant(rule)
         result["loop"] = dict(rule)
+    if "leaf_skills" in raw:
+        result["leaf_skills"] = normalize_leaf_skills(raw["leaf_skills"])
     if specialist_groups is not None:
         result["specialist_groups"] = specialist_groups
     return result
@@ -950,6 +969,8 @@ def export_profile_yaml(profile: dict[str, Any]) -> str:
         clean["workflow_version"] = normalized["workflow_version"]
     if normalized.get("specialist_groups"):
         clean["specialist_groups"] = list(normalized["specialist_groups"])
+    if normalized.get("leaf_skills"):
+        clean["leaf_skills"] = normalized["leaf_skills"]
     if normalized["name"]:
         clean["name"] = normalized["name"]
     if normalized["description"]:

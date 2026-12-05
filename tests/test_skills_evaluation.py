@@ -1626,21 +1626,16 @@ def test_retrospective_export_rejects_before_partial_output_or_changing_existing
     assert not list(target.parent.glob('.retrospective-skill-*'))
 
 
-@pytest.fixture
-def observer_run(tmp_path, monkeypatch, request):
+def _install_observer_workflow(state, tmp_path, variant):
     import hashlib
 
     from fixtures import workflow_support as ws
 
-    from ergora.agents import invocation
-    from ergora.autopilot import engine
     from ergora.definitions import agents, workflows
-    from ergora.interfaces import cli
 
-    state = State(tmp_path / "state")
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    projects.create(state, "demo", repo)
+    if variant == "template-forge":
+        return workflows.install_preset(state, "template-forge")["root"], {}
+
     def agent(name, role):
         source = tmp_path / name
         source.mkdir()
@@ -1653,13 +1648,13 @@ def observer_run(tmp_path, monkeypatch, request):
 
     producer = {**ws.leaf("produce", agent("producer", "implementer")), "role": "implementer"}
     optional = {**producer, "id": "explain"}
-    with_optional = getattr(request, "param", None) == "remove"
+    with_optional = variant == "remove"
     review = ws.leaf("review", agent("assessor", "reviewer"))
     review.update(depends_on=["produce", *(["explain"] if with_optional else [])],
                   inputs={"task": {"node": "produce", "output": "result"}})
-    if getattr(request, "param", None) == "advisory":
+    if variant == "advisory":
         review["review_requirement"] = "advisory"
-    connected = getattr(request, "param", None) in {"add", "remove"}
+    connected = variant in {"add", "remove"}
     consumers = ["review"]
     ports = {}
     nodes = [producer, review]
@@ -1671,10 +1666,10 @@ def observer_run(tmp_path, monkeypatch, request):
         review.update(depends_on=["consume"], inputs={"task": {"node": "consume", "output": "result"}})
         nodes = [producer, *([optional] if with_optional else []), consume, review]
         consumers, ports = ["consume"], {"consume": "task"}
+    if variant == "single-leaf":
+        nodes = [producer]
     doc = ws.definition("summarize", nodes)
-    selected_benchmark = getattr(request, "param", None) == "specialist"
-    has_job = getattr(request, "param", None) == "job"
-    if has_job:
+    if variant == "job":
         doc["inputs"].append("request")
         doc["permissions"]["shell"] = True
         tool = {"id": "benchmark", "operation": "tool", "capability": "job.local",
@@ -1684,7 +1679,43 @@ def observer_run(tmp_path, monkeypatch, request):
         producer.update(depends_on=["probe"], inputs={"task": {"node": "probe", "output": "result"}})
         doc["nodes"] = [tool, join, probe, producer, review]
     doc["outputs"]["answer"] = {"node": "produce", "output": "result"}
-    installed = workflows.import_bundle(state, ws.write_bundle(tmp_path / "bundle", doc, "Keep answer.\nRedundant rule.\n"))
+    instructions = "Keep answer.\nRedundant rule.\n"
+    if variant == "paired":
+        instructions = "## Evidence\r\nUse the old rule.\r\n## Scope\r\nPreserve valid inputs.\r\n"
+    source = ws.write_bundle(tmp_path / "bundle", doc, instructions)
+    if variant in ("skill-sections", "ambiguous"):
+        from ergora.storage.assets import digest_tree
+
+        folder = source / "guide"
+        folder.mkdir()
+        text = ("\ufeff---\r\nname: guide\r\ndescription: Read evidence.\r\n---\r\n"
+                "Read the packet.\r\n## Étape\r\n```md\r\n## Example\r\n```\r\n## Control\r\nKeep it.")
+        if variant == "ambiguous":
+            text += "\r\n## Étape\r\nAgain."
+        (folder / "SKILL.md").write_bytes(text.encode())
+        doc["resources"].append({"id": "guide", "kind": "skill", "path": "guide", "digest": digest_tree(folder)[0]})
+        (source / "workflow.json").write_text(json.dumps(doc))
+    return ws.ref(workflows.import_bundle(state, source), "workflow"), {
+        "explain": {"node": optional, "consumers": consumers, "ports": ports}}
+
+
+@pytest.fixture
+def observer_run(tmp_path, monkeypatch, request):
+    import hashlib
+
+    from ergora.agents import invocation
+    from ergora.autopilot import engine
+    from ergora.definitions import workflows
+    from ergora.interfaces import cli
+
+    state = State(tmp_path / "state")
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    projects.create(state, "demo", repo)
+    variant = getattr(request, "param", None)
+    installed, optional_nodes = _install_observer_workflow(state, tmp_path, variant)
+    selected_benchmark = variant == "specialist"
+    has_job = variant == "job"
     result = {"summary": "verified", "artifacts": {"response": "valid"}, "decision": "approve"}
 
     def native(binding, role, prompt, cwd, output, *args, **kwargs):
@@ -1710,7 +1741,7 @@ def observer_run(tmp_path, monkeypatch, request):
     # Simulate a long completed production task with a deterministic advancing clock,
     # independent of host OS timer resolution or replay speed.
     monkeypatch.setattr(agent_runs, "preflight_graph_leaf", lambda *a, **k: None)
-    config = {"project": "demo", "workflow": doc["id"], "goal": "Return JSON", "auto_accept": True}
+    config = {"project": "demo", "workflow": installed["id"], "goal": "Return JSON", "auto_accept": True}
     options = engine.StartOptions(clock=itertools.count(1_000_000.0, 20.0).__next__)
     if has_job:
         config["inputs"] = {"extra": {"request": {"command": [sys.executable, "-c", "print(42)"], "timeout_seconds": 10}}}
@@ -1737,8 +1768,8 @@ def observer_run(tmp_path, monkeypatch, request):
                                 options=engine.DecisionOptions(expected_decision_id=run["pending_decision"]["decision_id"]))
     assert run["status"] == "completed", run.get("stop_reason")
     suite = tmp_path / "suite.json"
-    spec = {"format": "workflow-replay", "workflow": doc["id"], "editable_text": ["instructions.md"],
-            "optional_nodes": {"explain": {"node": optional, "consumers": consumers, "ports": ports}},
+    spec = {"format": "workflow-replay", "workflow": installed["id"], "editable_text": ["instructions.md"],
+            "optional_nodes": optional_nodes,
             "evaluator_sha256": hashlib.sha256(Path(evaluation.__file__).read_bytes()).hexdigest(),
             "replay_endpoint": "https://replay.invalid/model", "max_leaf_tokens": 100, "score_tolerance": 0, "latency_tolerance_seconds": 30,
             "cases": [{"id": s, "lineage": s, "split": s, "input": {"repo": s, "task": s},
@@ -1832,7 +1863,10 @@ def test_observer_cli_full_workflow_ratchet(observer_run, change, verdict, monke
     observed = command(["observe", "demo", "--run", run["run_id"], "--snapshot", digest, "--suite", str(suite),
                         "--endpoint", "https://observer.invalid/model", "--wall-share", "1", "--cost-share", "0.001" if change == "over-budget" else "0.5"])
     if "verdict" in observed:
-        assert change in {"empty", "self", "verifier"}, observed
+        if change == "delete":
+            assert "independent required reviewer" in observed["reason"]
+        else:
+            assert change in {"empty", "self", "verifier"}, observed
         decided = observed
     else:
         if change == "new-version":
@@ -1870,8 +1904,26 @@ def test_observer_cli_full_workflow_ratchet(observer_run, change, verdict, monke
                 assert cli.main(args + verify) != 0
                 capsys.readouterr()
             assert seen.count("root/review") == 6
+            ledger, = state.root.rglob("observer-results.jsonl")
+            partial_row = ledger.read_bytes()
+            assert cli.main(args + verify[:-1] + ["f" * 64]) != 0
+            assert "conflict" in capsys.readouterr().err.lower()
+            assert ledger.read_bytes() == partial_row
         decided = command(verify)
+        ledger, = state.root.rglob("observer-results.jsonl")
+        settled = ledger.read_bytes()
         assert command(verify) == decided
+        assert ledger.read_bytes() == settled
+        if change in {"delete", "stale", "changed-suite"}:
+            other_suite = suite.with_name("other-suite.json")
+            other_suite.write_bytes(original_suite.removesuffix(b"\n") if change == "changed-suite" else original_suite + b"\n")
+            other_best = decided["selected_digest"] if change != "changed-suite" else "f" * 64
+            for option, value in (("--suite", str(other_suite)), ("--expected-best", other_best)):
+                conflict = verify.copy()
+                conflict[conflict.index(option) + 1] = value
+                assert cli.main(args + conflict) != 0
+                assert "conflict" in capsys.readouterr().err.lower()
+                assert ledger.read_bytes() == settled
     assert decided["verdict"] == verdict, decided
     assert suite.read_bytes() == original_suite and originals() == unchanged
     if verdict == "promote":
@@ -1900,6 +1952,8 @@ def test_observer_cli_full_workflow_ratchet(observer_run, change, verdict, monke
             "workflow_version": decided["version"], "goal": "Use selected revision", "auto_accept": True},
             options=engine.StartOptions(clock=itertools.count(1_000_000.0, 20.0).__next__))
         assert next_run["status"] == "completed"
+        from ergora.definitions import workflows
+
         def keep(request):
             assert request["snapshot"] == decided["selected_digest"] and request["history"] == [decided]
             request["history"].clear()
@@ -1908,6 +1962,33 @@ def test_observer_cli_full_workflow_ratchet(observer_run, change, verdict, monke
                                     wall_share=1, cost_share=.5, read=observer_input.read, send=keep)
         assert [json.loads(line) for line in ledger.read_bytes().splitlines()] == [decided, second]
         assert second["reason"] == "Observer proposed no change"
+        installed = workflows.library(state.root)
+        selected = installed.get(decided["workflow"], decided["version"])
+        newer = {**selected["definition"], "version": "2.0.0"}
+        current = installed.revise(decided["workflow"], decided["version"], decided["selected_digest"], newer, publish=True)
+        old_run = engine.start_run(state, raw_config={"project": "demo", "workflow": decided["workflow"],
+            "workflow_version": decided["version"], "goal": "Check the previously selected revision", "auto_accept": True},
+            options=engine.StartOptions(clock=itertools.count(1_000_000.0, 20.0).__next__))
+        stale = rsi_policy.observe(state, "demo", old_run["run_id"], decided["selected_digest"], suite,
+                                   wall_share=1, cost_share=.5, read=observer_input.read, send=keep)
+        assert stale["selected_digest"] == current["digest"] and stale["reason"] == "Stale selected workflow head"
+
+
+
+@pytest.mark.parametrize("observer_run", ["single-leaf"], indirect=True)
+def test_observe_single_leaf_spends_no_requests(observer_run):
+    from unittest.mock import Mock
+
+    from ergora.autopilot import observer_input
+    from ergora.improvement import rsi_policy
+
+    state, run, digest, suite, _ = observer_run
+    send = Mock(side_effect=AssertionError("Ineligible workflow contacted the observer"))
+    result = rsi_policy.observe(state, "demo", run["run_id"], digest, suite, wall_share=1, cost_share=1,
+                                read=observer_input.read, send=send)
+    assert result["verdict"] == "no-change"
+    assert "independent required reviewer" in result["reason"]
+    send.assert_not_called()
 
 
 @pytest.mark.parametrize("damage", ["terminal", "truncated", "excerpt", "receipt", "cost", "timing"])
@@ -2099,3 +2180,231 @@ def test_benchmark_observer_replays_only_pinned_tool_output(observer_run, change
     else:
         assert decided["verdict"] == "no-change" and decided["selected_digest"] == digest
         assert "tool" in decided["reason"] and not calls
+
+
+@pytest.mark.parametrize("name,terms", [
+    ("ergora-root-cause-diagnosis", ("caller", "probe", "matched control", "receipt", "unresolved")),
+    ("ergora-design-rfc-review", ("real caller", "failure path", "rollback", "accept, revise or defer")),
+])
+def test_lightweight_shared_skill(name, terms):
+    from importlib.resources import files
+
+    directory = Path(str(files("ergora") / "data" / "presets" / "skills" / name))
+    skill, = directory.iterdir()
+    assert skill.name == "SKILL.md" and not skill.is_symlink() and not skill.stat().st_mode & 0o111
+    raw = skill.read_bytes()
+    assert len(raw) <= 2048
+    text = raw.decode()
+    assert skill_assets.parse_metadata(text)["name"] == name
+    assert all(term in text for term in terms)
+
+
+def _pair_replay_cases(spec, port, response):
+    cases, pairs = [], []
+    for original in spec["cases"]:
+        pair = []
+        for action in ("intervene", "preserve"):
+            case_id = original["id"] + "-" + action
+            pair.append(case_id)
+            answer = {"summary": action, "artifacts": {"response": response}}
+            cases.append({**original, "id": case_id, "input": {**original["input"], "task": case_id},
+                          "quality": {port: answer}})
+        pairs.append(pair)
+    spec.update(cases=cases, pairs=pairs, model_revision="fixed-test-revision")
+    return cases, pairs
+
+
+@pytest.mark.parametrize("observer_run", ["template-forge"], indirect=True)
+@pytest.mark.parametrize("port", ["proposal", "result"])
+def test_stock_template_forge_paired_replay(observer_run, port, monkeypatch, capsys):
+    state, run, digest, suite, cli = observer_run
+    spec = json.loads(suite.read_bytes())
+    response = json.dumps({"action": "reuse", "base": digest, "change": "Use the installed template.",
+                           "alternative": "Keep the current wiring.", "pairs": ["fault and clean control"]})
+    cases, pairs = _pair_replay_cases(spec, port, response)
+    suite.write_text(json.dumps(spec))
+
+    def send(_endpoint, data):
+        assert port == "proposal", "Reviewer-sourced quality reached inference"
+        if data["operation"] == "observe":
+            patch = {"path": "instructions.md", "before": "Use the supplied task and frozen definitions.",
+                     "after": "Use the frozen definitions."}
+            return {"response": {"run": run["run_id"], "snapshot": digest, "patch": patch}, "tokens": 10}
+        if data["instance"] == "root/author-and-pack":
+            result = {"summary": "intervene" if "-intervene" in data["prompt"] else "preserve",
+                      "artifacts": {"response": response}}
+        else:
+            assert data["instance"] == "root/adversarial-stress-auditor"
+            result = cases[0]["required"]["result"]
+        return {"response": result, "tokens": 10, "model_revision": data["model_revision"]}
+
+    def command(*argv):
+        assert cli.main(["--home", str(state.root), "run", "retrospective", *argv]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(cli, "_observer_request", send)
+    observed = command("observe", "demo", "--run", run["run_id"], "--snapshot", digest, "--suite", str(suite),
+                       "--endpoint", "https://observer.invalid/test", "--wall-share", "1", "--cost-share", "1")
+    if port == "result":
+        assert observed["verdict"] == "no-change" and "must come from a producer" in observed["reason"]
+        return
+    assert observed["proposal"], observed
+    verified = command("verify", "demo", "--proposal", observed["proposal"], "--suite", str(suite))
+    ledger, = state.root.rglob("observer-results.jsonl")
+    archive = verified["ablation"]
+    monkeypatch.setattr(cli, "_observer_request", lambda *_: pytest.fail("Offline ablation invoked inference"))
+    report = command("ablate", "--suite", str(suite), "--archive", str(ledger.parent / archive["path"]),
+                     "--archive-sha256", archive["sha256"])
+    assert report["complete"] and report["units"]
+    for label in ("baseline", "candidate"):
+        arm = report["arms"][label]
+        assert arm["failed"] == [] and arm["hits"] == [fault for fault, _ in pairs]
+        assert arm["correct_controls"] == [control for _, control in pairs]
+        assert arm["undecidable"] == [] and verified["paired"][label] == {"recall": 1, "false_alarm_rate": 0}
+
+
+@pytest.mark.parametrize("observer_run,mode", [
+    ("paired", "quality"), ("paired", "redundant"), ("paired", "false-alarm"),
+    ("paired", "missing-meter"), ("paired", "byte-cap"), ("remove", "optional"),
+    ("paired", "timing"), ("paired", "wrong-evidence"), ("paired", "last-budget"), ("remove", "broken-bypass"),
+], indirect=["observer_run"])
+def test_paired_trial_and_offline_readback(observer_run, mode, monkeypatch, capsys, tmp_path):
+    from hashlib import sha256
+
+    state, run, digest, suite, cli = observer_run
+    spec = json.loads(suite.read_bytes())
+    cases, pairs = _pair_replay_cases(spec, "answer", "keyed evidence")
+    if mode == "broken-bypass":
+        spec["optional_nodes"]["explain"].update(consumers=[], ports={})
+    if mode == "byte-cap":
+        spec["max_prompt_bytes"] = 128
+    suite.write_text(json.dumps(spec))
+    seen = []
+    elapsed = [0.]
+    if mode == "timing":
+        monkeypatch.setattr(evaluation, "time", SimpleNamespace(monotonic=lambda: elapsed[0], perf_counter=lambda: elapsed[0]))
+    def send(_endpoint, data):
+        if data["operation"] == "observe":
+            patch = {"path": "instructions.md", "before": "Use the old rule.", "after": "Check the keyed evidence."}
+            if mode == "timing":
+                patch["after"] = "Use the new rule."
+            if mode in ("optional", "broken-bypass"):
+                patch["before"] = "Redundant rule."
+            return {"tokens": 10, "response": {"run": run["run_id"], "snapshot": digest, "patch": patch}}
+        assert data["model_revision"] == spec["model_revision"]
+        path, prompt = data["instance"], data["prompt"]
+        seen.append(path)
+        # Simulate a latency-only gain above the suite tolerance on both matched replays.
+        elapsed[0] += 10 if "Use the old rule." in prompt else 1
+        if len(seen) == 26 and mode == "missing-meter":
+            return {"response": {}, "model_revision": spec["model_revision"]}
+        if path == "root/review":
+            result = cases[0]["required"]["result"]
+        else:
+            faulty = "-intervene" in prompt
+            action = "intervene" if faulty and "Check the keyed evidence." in prompt else "preserve"
+            if mode == "timing" and faulty and ("Use the old rule." in prompt or "Use the new rule." in prompt):
+                action = "intervene"
+            if mode == "false-alarm" or (mode in ("quality", "timing") and "Preserve valid inputs." not in prompt):
+                action = "intervene"
+            evidence = "wrong citation" if mode == "wrong-evidence" and not faulty else "keyed evidence"
+            result = {"summary": action, "artifacts": {"response": evidence}}
+        return {"response": result, "tokens": 10, "model_revision": data["model_revision"]}
+
+    monkeypatch.setattr(cli, "_observer_request", send)
+    args = ["--home", str(state.root), "run", "retrospective"]
+    def command(argv, code=0):
+        status = cli.main(args + argv)
+        output = capsys.readouterr()
+        assert status == code, output
+        return json.loads(output.out)
+    observed = command(["observe", "demo", "--run", run["run_id"], "--snapshot", digest, "--suite", str(suite),
+                        "--endpoint", "https://observer.invalid/test", "--wall-share", "1", "--cost-share", ".0255" if mode == "last-budget" else "1"])
+    verify = ["verify", "demo", "--proposal", observed["proposal"], "--suite", str(suite)]
+    row = command(verify)
+    assert row["verdict"] == ("promote" if mode in ("quality", "timing") else "no-change"), row
+    ledger, = state.root.rglob("observer-results.jsonl")
+    assert [json.loads(line) for line in ledger.read_bytes().splitlines()] == [row]
+    archive = ledger.parent / row["ablation"]["path"]
+    pin = row["ablation"]["sha256"]
+    def offline(*args, **kwargs):
+        pytest.fail("Readback invoked an inference service or replay")
+    monkeypatch.setattr(cli, "_observer_request", offline)
+    monkeypatch.setattr(cli, "_replay_workflow_case", offline)
+    assert command(verify) == row
+    args[1] = str(tmp_path / "unused-home")
+    ablate = ["ablate", "--suite", str(suite), "--archive", str(archive), "--archive-sha256", pin]
+    report = command(ablate, 1 if mode in {"missing-meter", "byte-cap", "last-budget", "broken-bypass"} else 0)
+    assert report["eligible"] == (mode in ("quality", "timing")), report
+    assert not (tmp_path / "unused-home").exists()
+    if not report["complete"]:
+        if mode == "last-budget":
+            assert 36 < len(seen) < 48
+        elif mode in ("byte-cap", "broken-bypass"):
+            assert not seen
+        else:
+            assert len(seen) == 26
+        assert "inconclusive" in {item["verdict"] for item in report["units"]}
+        return
+    candidate = report["arms"]["candidate"]
+    assert candidate["recall"] == 1
+    assert candidate["false_alarm_rate"] == (1 if mode == "false-alarm" else 0)
+    repeats = 2 if mode == "timing" else 0
+    assert seen.count("root/review") == (2 + len(report["units"]) + repeats) * len(cases)
+    if mode == "timing":
+        assert candidate["repeat"]["metrics"]["latency"] < report["arms"]["baseline"]["repeat"]["metrics"]["latency"]
+    if mode == "wrong-evidence":
+        assert candidate["failed"] == [pair[1] for pair in pairs] and candidate["false_alarms"] == []
+    if mode == "quality":
+        assert row["paired"]["candidate"] == {"recall": 1, "false_alarm_rate": 0}
+        assert report["arms"]["baseline"]["recall"] == 0
+        assert report["deltas"]["prompt_bytes"] > 0
+        assert all(unit["verdict"] == "keep" and unit["witnesses"] for unit in report["units"])
+        assert command([*ablate[:-1], "0" * 64], 1)["eligible"] is False
+        index = json.loads(archive.read_bytes())
+        index["source"]["manifest_sha256"] = "0" * 64
+        foreign = archive.with_name("foreign.json")
+        foreign.write_text(json.dumps(index))
+        assert command([*ablate[:4], str(foreign), "--archive-sha256", sha256(foreign.read_bytes()).hexdigest()], 1)["eligible"] is False
+        index = json.loads(archive.read_bytes())
+        index["units"].pop()
+        truncated = archive.with_name("truncated.json")
+        truncated.write_text(json.dumps(index))
+        incomplete = [*ablate[:4], str(truncated), "--archive-sha256", sha256(truncated.read_bytes()).hexdigest()]
+        assert command(incomplete, 1)["eligible"] is False
+        obs = archive.parent / "deletion-0" / "replay" / "0" / "observed.json"
+        obs.write_text("{}")
+        damaged = command(ablate, 1)
+        assert damaged["units"][0]["verdict"] == "inconclusive"
+    if mode in ("redundant", "optional"):
+        pruned = [unit["selector"] for unit in report["units"] if unit["verdict"] == "prune"]
+        assert any(s.get("section") == "Scope" or s.get("optional_node") == "explain" for s in pruned)
+
+
+@pytest.mark.parametrize("observer_run", ["skill-sections", "ambiguous"], indirect=True)
+def test_ablate_root_skill_sections_preserves_exact_bytes(observer_run, tmp_path, request):
+    from ergora.definitions import workflows
+    from ergora.improvement import retrospectives
+
+    state, run, _, suite, _ = observer_run
+    manifest = state.root / "autopilot" / "runs" / run["run_id"] / "manifest"
+    spec = {**json.loads(suite.read_bytes()), "editable_text": ["guide/SKILL.md"]}
+    if request.node.callspec.params["observer_run"] == "ambiguous":
+        with pytest.raises(ValueError, match="unique"):
+            retrospectives.ablation_units(manifest, spec)
+        return
+    before = workflows.inspect_manifest(manifest)
+    with pytest.raises(ValueError, match="selector"):
+        retrospectives.ablation_units(manifest, {**spec, "optional_nodes": {"other": spec["optional_nodes"]["explain"]}})
+    units = retrospectives.ablation_units(manifest, spec)
+    assert [unit["selector"]["section"] for unit in units] == [None, "Étape", "Control"]
+    patch = units[1]["patch"]
+    assert patch["before"] == "## Étape\r\n```md\r\n## Example\r\n```\r\n"
+    deletion = retrospectives.observer_candidate(None, manifest, tmp_path / "scratch" / "assets", patch, spec)
+    assert deletion["manifest"]["grant"] == before["manifest"]["grant"]
+    root = deletion["manifest"]["root"]
+    bundle = workflows.library(Path(deletion["path"]) / "assets").get(root["id"], root["version"])
+    revised = (Path(bundle["path"]) / "guide" / "SKILL.md").read_bytes().decode()
+    assert revised == ("\ufeff---\r\nname: guide\r\ndescription: Read evidence.\r\n---\r\n"
+                       "Read the packet.\r\n## Control\r\nKeep it.")
+    assert workflows.inspect_manifest(manifest)["digest"] == before["digest"]

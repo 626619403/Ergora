@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "ergora-template-stress-auditor",
+  "version": "1.0.0",
+  "description": "Challenge a template proposal against a failure and its clean control.",
+  "roles": [
+    "reviewer"
+  ],
+  "specialties": [
+    "template-review"
+  ],
+  "backend": {
+    "tool": "codex",
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  },
+  "resources": [
+    {
+      "id": "ergora-template-stress-auditor-instructions",
+      "kind": "instructions",
+      "path": "instructions.md",
+      "sha256": "9ab98b4541f7669877eb8d3d0dd2e809997b68073107f66b472eef32a8836c3f"
+    }
+  ],
+  "invocation_minimum": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high"
+  }
+}

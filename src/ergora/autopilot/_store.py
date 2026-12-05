@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +14,7 @@ from types import MethodType
 from typing import Any
 from weakref import WeakKeyDictionary, WeakMethod, ref
 
-from ergora.autopilot import _owner_receipts, profiles, specialist_selection
+from ergora.autopilot import _events, _owner_receipts, profiles, specialist_selection
 from ergora.autopilot._types import (
     MAX_CONTEXT_FILE_BYTES,
     MAX_EVIDENCE_FILE_BYTES,
@@ -41,7 +42,7 @@ from ergora.storage.assets import (
     relative_input_path,
     write_atomic_bytes,
 )
-from ergora.storage.git import GitMaterials
+from ergora.storage.git import GitMaterials, GitMaterialSizeError
 from ergora.storage.state import State, file_lock, now
 
 EVIDENCE_TRUST_LEVEL_OPERATOR_ATTESTATION = "operator_attestation"
@@ -171,19 +172,44 @@ def read_stop_reason(directory: Path, run: dict[str, Any]) -> str | None:
     return "stopped by operator"
 
 
-def resource_summary(run: dict[str, Any]) -> dict[str, int | None]:
+def _attempt_wall_ms(run: dict, directory: Path, timings: dict) -> int | None:
+    counts = {path: node["attempts"] - int(node.get("status") == "dispatched")
+              for path, node in run.get("node_states", {}).items() if "attempts" in node}
+    observed = Counter(path for path, _ in timings)
+    if any(observed[path] < count for path, count in counts.items()):
+        # Same-round retries and cancelled sibling resets overwrite node projections.
+        try:
+            history = _events.settled_leaf_times(directory)
+        except (OSError, ValueError):
+            return None
+        for key, ms in history.items():
+            path, _ = key
+            if path in counts and key not in timings:
+                timings[key] = ms
+                observed[path] += 1
+    if any(observed[path] != count for path, count in counts.items()) or None in timings.values():
+        return None
+    return sum(timings.values())
+
+
+def resource_summary(run: dict[str, Any], directory: Path) -> dict[str, int | None]:
     """Count original attempts once, including completions retained across partial revisions."""
-    attempts = {}
+    attempts, timings = {}, {}
     for snapshot in (*run.get("round_history", ()), run):
         for path, node in snapshot.get("node_states", {}).items():
-            if node.get("status") == "completed":
+            status = node.get("status")
+            if status in ("completed", "failed", "cancelled") and (node.get("last_run_id") or status == "completed"):
                 attempt = node.get("last_run_id") or node.get("attempts") or node.get("completed_round")
-                attempts[path, attempt] = node
+                seconds = node.get("elapsed_seconds")
+                timings[path, attempt] = round(seconds * 1000) if seconds is not None else None
+                if status == "completed":
+                    attempts[path, attempt] = node
     completed = attempts.values()
     # Archived or reconciled attempts may lack a measurement. Preserve that distinction from zero.
     elapsed = [round(node["elapsed_seconds"] * 1000) for node in completed if node.get("elapsed_seconds") is not None]
     sizes = [node["prompt_bytes"] for node in completed if node.get("prompt_bytes") is not None]
     return {"total_leaf_wall_ms": sum(elapsed) if len(elapsed) == len(completed) else None,
+            "attempt_total_leaf_wall_ms": _attempt_wall_ms(run, directory, timings),
             "total_prompt_bytes": sum(sizes) if len(sizes) == len(completed) else None,
             "completed_leaves": len(completed), "round_index": run.get("round")}
 
@@ -191,7 +217,7 @@ def resource_summary(run: dict[str, Any]) -> dict[str, int | None]:
 def save_run_state(directory: Path, run: dict[str, Any], *, owner_opening: bool = False) -> dict[str, Any]:
     body = {k: v for k, v in run.items() if k != "state_sha256"}
     if "resource_meter" in run:
-        body["resource_meter"] = resource_summary(run)
+        body["resource_meter"] = resource_summary(run, directory)
     body["updated_at"] = now()
     digest = canonical_sha256(body)
     persisted = {**body, "state_sha256": digest}
@@ -363,8 +389,12 @@ def _read_committed_blob(
     commit: str,
     rel: str,
 ) -> tuple[str, str]:
+    size_error = (f"inputs.source_excerpts[{rel}] exceeds the {MAX_CONTEXT_FILE_BYTES:,} B full-blob cap. "
+                  "Requesting fewer lines still checks the complete blob.")
     try:
         loaded = materials.repository_sources({"target": commit}, [rel], authorize=lambda path: path == rel)
+    except GitMaterialSizeError as error:
+        raise ValueError(size_error) from error
     except UnicodeDecodeError as error:
         raise ValueError(f"inputs.source_excerpts[{rel}] must be UTF-8 text") from error
     except ValueError as error:
@@ -375,7 +405,7 @@ def _read_committed_blob(
     blob = loaded["blobs"][files[rel]["git_object"]]
     full_text = str(blob["text"])
     if len(full_text.encode("utf-8")) > MAX_CONTEXT_FILE_BYTES:
-        raise ValueError(f"inputs.source_excerpts[{rel}] exceeds {MAX_CONTEXT_FILE_BYTES} byte limit")
+        raise ValueError(size_error)
     return full_text, str(blob["sha256"])
 
 
@@ -475,7 +505,7 @@ def _snapshot_evidence_file(path: Path) -> dict[str, Any]:
 
 def _make_frozen_evidence_entry(name: str, text: str) -> dict[str, Any]:
     raw = text.encode("utf-8")
-    if not raw or len(raw) > MAX_CONTEXT_FILE_BYTES or "\x00" in text:
+    if len(raw) > MAX_CONTEXT_FILE_BYTES or "\x00" in text:
         raise ValueError(f"Review packet attachment {name} exceeds {MAX_CONTEXT_FILE_BYTES} byte limit or is invalid")
     return {"name": name, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "text": text}
 
@@ -503,6 +533,35 @@ def _split_utf8_chunks(text: str, max_bytes: int) -> list[str]:
     return chunks
 
 
+def _packet_context_entries(packet: dict, prefix: str) -> tuple[list[dict], list[str]]:
+    entries, index = [], []
+    source = packet["source"]
+    for number, path in enumerate(packet["context_paths"], 1):
+        # A path deleted on the candidate can still be explicitly selected as context.
+        revision = next(key for key in ("head", "diff_base", "base") if path in source[key]["files"])
+        oid = source[revision]["files"][path]["git_object"]
+        blob = source["blobs"][oid]
+        slug = SAFE_SLUG_RE.sub("_", path)[:80]
+        name = f"{prefix}-ctx{number:02d}-{slug}"
+        entries.append(_make_frozen_evidence_entry(name, blob["text"]))
+        index.append(f"- {path} ({revision}, sha256={blob['sha256']}): {name}")
+    return entries, index
+
+
+def _packet_head_diagnostics(documents: list[dict], head: str) -> list[dict]:
+    diagnostics = []
+    for doc in documents:
+        declared_heads = re.findall(r"(?<![\w-])HEAD=([a-fA-F0-9]{7,40})\b", doc["text"])
+        for declared in dict.fromkeys(declared_heads):
+            if not head.lower().startswith(declared.lower()):
+                diagnostics.append({
+                    "code": "evidence_head_mismatch", "severity": "warning", "head_mismatch": True,
+                    "name": doc["name"], "declared_head": declared, "admitted_head": head,
+                    "message": f"{doc['name']} declares HEAD={declared}, which differs from the admitted packet HEAD={head}.",
+                })
+    return diagnostics
+
+
 def _snapshot_review_packet(packet_dir: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     verified = review_packets.read(packet_dir)
     packet_sha = str(verified["packet_sha256"])
@@ -513,12 +572,17 @@ def _snapshot_review_packet(packet_dir: Path) -> tuple[list[dict[str, Any]], dic
     req = packet["requirements"]
     ev_docs = list(packet["evidence"])
     prefix = f"review-packet-{packet_sha[:12]}"
+    context_entries, context_index = _packet_context_entries(packet, prefix)
+    diagnostics = _packet_head_diagnostics(ev_docs, repo["head"])
     summary_lines = [
         f"# Verified Review Packet ({packet_sha})",
         f"- repository: `{repo['id']}` (`{repo['object_format']}`)",
         f"- comparison: `{repo['comparison']}` (`base={repo['base']}`, `diff_base={repo['diff_base']}`, `head={repo['head']}`)",
         "- changed_files: " + (", ".join(f"{item['status']}:{item['path']}" for item in changes) or "(none)"),
         "- context_paths: " + (", ".join(contexts) or "(none)"),
+        *context_index,
+        f"- checks: {packet['coverage']['checks']}",
+        *(f"- {item['code']}: {item['message']}" for item in diagnostics),
         "- evidence_docs: " + (", ".join(f"{doc['name']} (sha256={doc['sha256'][:12]})" for doc in ev_docs) or "(none)"),
         "",
         f"## Requirements ({req['name']}, sha256={req['sha256']})",
@@ -527,8 +591,8 @@ def _snapshot_review_packet(packet_dir: Path) -> tuple[list[dict[str, Any]], dic
     entries = [_make_frozen_evidence_entry(f"{prefix}-summary.md", "\n".join(summary_lines) + "\n")]
     for idx, doc in enumerate(ev_docs, start=1):
         safe_doc = SAFE_SLUG_RE.sub("_", str(doc["name"])).strip("._-")[:80] or f"doc-{idx}"
-        header = f"# Review Packet Evidence: {doc['name']} (sha256={doc['sha256']})\n\n"
-        entries.append(_make_frozen_evidence_entry(f"{prefix}-ev{idx:02d}-{safe_doc}", header + str(doc["text"])))
+        entries.append(_make_frozen_evidence_entry(f"{prefix}-ev{idx:02d}-{safe_doc}", doc["text"]))
+    entries.extend(context_entries)
     diff_text = str(packet["source"].get("diff") or "")
     if diff_text:
         diff_chunks = _split_utf8_chunks(diff_text, MAX_CONTEXT_FILE_BYTES)
@@ -540,6 +604,8 @@ def _snapshot_review_packet(packet_dir: Path) -> tuple[list[dict[str, Any]], dic
         "repository": dict(repo),
         "changed_paths": [str(item["path"]) for item in changes],
         "context_paths": contexts,
+        "checks": packet["coverage"]["checks"],
+        "diagnostics": diagnostics,
         "evidence_names": [str(doc["name"]) for doc in ev_docs],
     }
     return entries, metadata
@@ -761,6 +827,7 @@ def admission_report(
         context["evidence_files"] = [{key: item[key] for key in ("name", "sha256", "size")} for item in evidence]
     if isinstance(initial_context.get("review_packet"), dict):
         context["review_packet"] = dict(initial_context["review_packet"])
+        diagnostics.extend(context["review_packet"].get("diagnostics", ()))
     report: dict[str, Any] = {
         "mode": mode,
         "context": context,
@@ -792,6 +859,20 @@ def require_unique_leaf_paths(leaves: list[dict[str, Any]], label: str) -> None:
         raise ValueError(f"{label} contains duplicate leaf paths")
 
 
+def leaf_skill_bindings(checked: dict) -> dict[str, list[dict]]:
+    return {
+        path: [{**item, "relative_path": "manifest/" + item["relative_path"]} for item in items]
+        for path, items in checked["composition"].get("leaf_skills", {}).items()
+    }
+
+
+def verify_leaf_skill_bindings(checked: dict, run: dict) -> None:
+    bindings = leaf_skill_bindings(checked)
+    selection = {path: [item["skill_id"] for item in items] for path, items in bindings.items()}
+    if bindings != run.get("admission", {}).get("leaf_skills", {}) or selection != run.get("config", {}).get("leaf_skills", {}):
+        raise ValueError("Autopilot leaf_skills differ from the frozen manifest")
+
+
 def bind_frozen_review_requirements(
     run_dir: Path, run: dict[str, Any], *, complete: bool = False,
 ) -> list[dict[str, Any]]:
@@ -799,6 +880,7 @@ def bind_frozen_review_requirements(
     checked = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True)
     if checked["digest"] != run["manifest_digest"] or checked["manifest"]["preview_sha256"] != run["preview_sha256"]:
         raise ValueError(f"Autopilot run {run['run_id']} frozen manifest digest mismatch on disk")
+    verify_leaf_skill_bindings(checked, run)
     instances = [instance for instance in checked["composition"]["instances"] if instance["kind"] in {"agent", "tool"}]
     leaves = run["leaves"]
     require_unique_leaf_paths(instances, "Frozen Autopilot manifest")

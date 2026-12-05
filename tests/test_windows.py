@@ -24,6 +24,7 @@ import ergora.storage.assets as assets
 from ergora.autopilot import _store
 from ergora.storage.state import State
 
+_WINDOWS_BINARY = 0x8000
 _NATIVE_WINDOWS = pytest.mark.skipif(os.name != 'nt', reason='Native Windows contracts')
 
 
@@ -40,7 +41,7 @@ def windows_file_api(monkeypatch):
     monkeypatch.setattr(ctypes, 'WinDLL', Mock(return_value=api), raising=False)
     monkeypatch.setattr(ctypes, 'get_last_error', lambda: 5, raising=False)
     monkeypatch.setattr(ctypes, 'WinError', lambda code: OSError(code, 'Simulated Windows API failure'), raising=False)
-    monkeypatch.setattr(os, 'O_BINARY', 0x8000, raising=False)
+    monkeypatch.setattr(os, 'O_BINARY', _WINDOWS_BINARY, raising=False)
     platform = SimpleNamespace(platform='win32')
     monkeypatch.setattr(assets, 'sys', platform)
     return api, convert
@@ -67,7 +68,7 @@ def test_autopilot_event_journal_uses_binary_descriptors(tmp_path, monkeypatch):
     monkeypatch.setattr(autopilot_events, 'os', simulated_os)
 
     created = autopilot_events.append_event(run_dir, 'appended', {})
-    observed = autopilot_events.read_run_events(state, run_id)['events']
+    observed = autopilot_events.read_run_events(run_dir)['events']
 
     assert created['seq'] == 5
     assert [entry['seq'] for entry in observed] == [4, 5]
@@ -132,7 +133,7 @@ def test_windows_control_input_rejects_unsafe_handle_and_closes_it(tmp_path, win
     api.CreateFileW.assert_called_once_with(str(path), 0x80000000, 3, None, 3, 0x00200000, None)
     api.CloseHandle.assert_called_once_with(101)
     if failure == 'crt':
-        convert.assert_called_once_with(101, os.O_RDONLY | os.O_BINARY)
+        convert.assert_called_once_with(101, os.O_RDONLY | _WINDOWS_BINARY)
     else:
         convert.assert_not_called()
 
@@ -164,7 +165,7 @@ def test_windows_bounded_read_transfers_handle_to_crt(tmp_path, monkeypatch, win
     else:
         assert read() == raw
     api.CreateFileW.assert_called_once_with(str(path), 0x80000000, share_mode, None, 3, 0x00200000, None)
-    convert.assert_called_once_with(101, os.O_RDONLY | os.O_BINARY)
+    convert.assert_called_once_with(101, os.O_RDONLY | _WINDOWS_BINARY)
     api.CloseHandle.assert_not_called()
     with pytest.raises(OSError):
         os.fstat(opened[0])

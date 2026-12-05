@@ -64,6 +64,16 @@ All `ergora workflow autopilot` subcommands support unique prefix completion (fo
 
 A graph can share one digest-addressed copy of each frozen attachment across its leaves. A leaf's input identifies its permitted Skill attachments and operator evidence by URI, size, SHA-256 and provenance. Task MCP lists those URIs and serves bounded reads with `next_offset`. Keep the original inventory with the run for recovery. Standalone exports carry their own resources, as do the leaf-local inputs required by Antigravity's Landlock sandbox.
 
+For `engineering-review-orthogonal`, attach a bundled domain Skill to the correctness reviewer at admission.
+
+```bash
+ergora workflow autopilot start review.json --leaf-skill root/correctness=ergora-pretraining-reviewer
+```
+
+In a config or saved profile, use `"leaf_skills": {"root/correctness": "ergora-pretraining-reviewer"}`. Each full Agent leaf path accepts one ID or a list. Repeating the flag adds to the configured selection. Each leaf loads its distinct IDs in sorted order.
+
+The run freezes each complete tree once. Its admission record lists the Skill ID, tree digest and run-relative path for each selected leaf. Only that leaf receives the instructions and attachment handles under its read grant. Text-only and readonly-tools prompts inline supporting files. Task MCP exposes them by URI. Admission checks the complete prompt against the leaf’s byte limit. Advance and retry verify the frozen trees before dispatch. Standalone exports include the complete workflow for independent verification. The backend receives the selected prompt and, in Task MCP mode, its permitted URIs.
+
 ### Run a specialist benchmark
 
 Set `loop.feedback_node` to `root/measurement/review` and specify the metric, comparison and target. In `loop.benchmark`, freeze the job request, seed, allowed candidate digests, baseline, workload, quality oracle, constraints and unit. A local request pins the driver's SHA-256. A Kubernetes request pins the image digest and sets zero retries. At start, pass the matching `--allow-tool job.local` or `--allow-tool job.k8s`. This adds a single tool slot at `root/benchmark`. The specialist Agent leaves retain read-only permissions.

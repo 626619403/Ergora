@@ -64,6 +64,16 @@ ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.j
 
 图内各叶节点可以共用同一份按摘要寻址的冻结附件。叶节点输入用 URI、大小、SHA-256 和来源标识获准读取的 Skill 附件与操作者证据。任务 MCP 列出这些 URI，按字节限额读取，并通过 `next_offset` 续读。恢复运行需要保留原始清单及其附件。独立导出包自带资源，Antigravity 的 Landlock 沙箱也使用叶节点本地副本。
 
+运行 `engineering-review-orthogonal` 时，可以在准入阶段给正确性审查叶节点挂载随包提供的领域 Skill。
+
+```bash
+ergora workflow autopilot start review.json --leaf-skill root/correctness=ergora-pretraining-reviewer
+```
+
+配置文件和已保存的配置档都支持 `"leaf_skills": {"root/correctness": "ergora-pretraining-reviewer"}`。键为 Agent 叶节点的完整路径，值为单个 ID 或 ID 列表。可重复使用该命令行选项，向配置追加 Skill。每个叶节点按 ID 排序并去重后加载。
+
+每棵完整的 Skill 目录树在运行中只冻结一份。准入记录按叶节点列出 Skill ID、目录树摘要及相对于运行目录的路径。只有被选中的叶节点能在其读取授权内收到对应指令与附件句柄。文本模式及只读工具模式将附属文件内联到提示中，任务 MCP 模式通过 URI 提供读取。准入时检查完整提示的字节上限，推进和重试都会在派发前复核冻结目录树。独立导出包包含整个工作流，供操作者独立核验。后端仅接收所选叶节点的提示，任务 MCP 模式还会提供该叶获准读取的 URI。
+
 ### 运行专家基准测试
 
 将 `loop.feedback_node` 设为 `root/measurement/review`，指定指标、比较方向和目标。在 `loop.benchmark` 中冻结作业请求、初始候选、允许的候选摘要、基线、工作负载、质量判据、约束和单位。本地请求固定驱动文件的 SHA-256，Kubernetes 请求固定镜像摘要且重试次数为零。启动时传入匹配的 `--allow-tool job.local` 或 `--allow-tool job.k8s`，图中会增加一个 `root/benchmark` 工具节点。专家 Agent 叶节点保持只读权限。

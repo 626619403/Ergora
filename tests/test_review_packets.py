@@ -684,7 +684,7 @@ def test_finding_validation_binds_one_original_reply_to_a_cpu_case(expected, fau
     invalid_citation = False
 
     def native(argv, cwd, output, timeout, stdin, env, **kwargs):
-        task = json.loads(stdin.rsplit("Operator supplied task (workflow ports have not been executed):\n", 1)[1])
+        task = json.loads(stdin.rsplit("Operator supplied task:\n", 1)[1])
         calls.append(task["kind"])
         if task["kind"] == "source-bound-advisory-review":
             result = {"summary": "Original review", "decision": "request-changes", "artifacts": {"response": original_reply}}

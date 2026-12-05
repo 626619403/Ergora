@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from ergora.agents import flow_map, mcp
 from ergora.autopilot import _scheduler, specialist_selection
 from ergora.definitions import agents, skills, workflows
 from ergora.development.dags import ReviewDAG
+from ergora.improvement import retrospectives
 from ergora.interfaces.cli import main
 from ergora.storage.assets import canonical_sha256, digest_tree, inventory_tree
 from ergora.storage.state import State
@@ -21,10 +23,11 @@ _PRESETS_ROOT = workflows._PRESETS
 _SPECIALIST_PRESET = 'training-optimization-specialists'
 _PRESET_BUNDLE_DIGESTS = {
     _SPECIALIST_PRESET: '81e7b616dbd01d5afca591f9ceac5eee0db6220335b08473e68b30c0954e254f',
-    'engineering-review-orthogonal': '411abd13b8eed3a0ad95afcbbc3bf29cb0400de7251b7ff1528dd73eee9c0328',
-    'training-flow-map': 'bdd96a427b94ea241890bf942a90447b5268ff9ede5d3856eeff6df5b3a9de11',
+    'engineering-review-orthogonal': 'c080a746fc782c60b8d3375effc2affabf90cd712f595b91a59baecec91a979d',
+    'training-flow-map': 'cbdbc589a46deff2a4d70f8c3cdb73faeea275c9b299ae746af7c016f294a512',
     'evidence-report': '0e99ef3973922a3f05182da50c8eb54ed9329d7ac33cd2b43df6b2dda2e1b9f5',
     'optimization-report': '3005a87d8b17ae2c536ba4b1e10e732c861848e1fd2eb784716a322c1f576773',
+    'template-forge': '7a1491355ddaed4e31c9362000b2246577a897c5d6612d9e54c0d38d6f9704ad',
 }
 _HISTORICAL_COVERAGE_SHA256 = '47d15f6f3c2f9b0d86700e2b202121bc00e907d556d2308cf2b5a5b14a73d502'
 _HISTORICAL_ROOTS = {
@@ -37,6 +40,10 @@ _HISTORICAL_ROOTS = {
 }
 _REPORT_SKILL = 'ergora-evidence-report'
 _REPORT_SKILL_DIGEST = 'be26f7002a57717fbb6159af0256f00d643847fee5323158a2e7708c7024fb3d'
+_FORGE_ROOT = 'ergora-template-forge'
+_FORGE_METHOD = f'skills/{_FORGE_ROOT}/SKILL.md'
+_AUTHOR = 'author-and-pack'
+_AUDITOR = 'adversarial-stress-auditor'
 
 
 def _manifest(state: State, ref: dict, destination: Path) -> Path:
@@ -66,7 +73,7 @@ def test_catalog_contains_exact_release_bundles_and_installs_idempotently(tmp_pa
         refs = {kind: sorted(recipe[kind], key=lambda ref: ref['id']) for kind in ('agents', 'workflows')}
         assert canonical_sha256(refs) == _PRESET_BUNDLE_DIGESTS[name]
         assert workflows.install_preset(state, name) == recipe
-    for kind, count in (('agent', 14), ('workflow', 9)):
+    for kind, count in (('agent', 16), ('workflow', 10)):
         published = {ref['id'] for recipe in recipes for ref in recipe[f'{kind}s']}
         root = _PRESETS_ROOT / f'{kind}s'
         assert len(published) == count
@@ -116,6 +123,23 @@ def test_readonly_analysis_presets_freeze_complete_material(tmp_path, preset, le
     assert actual['composition'] == graph
     assert all(resource['text'] in actual['prompt'] for resource in leaf['resources'])
     assert {source['instance'] for resource in leaf['resources'] for source in resource['sources']} == {'root', leaf_path}
+
+
+def test_installed_flow_map_response_example_validates_with_original_task_identities(tmp_path):
+    state = State(tmp_path / "state")
+    root = workflows.install_preset(state, "training-flow-map")["root"]
+    manifest = _manifest(state, root, tmp_path / "manifest")
+    original = {"baseline": {"raw_sha256": "a" * 64}, "source": {"source_sha256": "b" * 64}}
+    task = json.dumps(original).encode()
+    prepared = workflows.prepare_input_from_manifest(manifest, "root/map", task, tmp_path / "input", 100_000)
+    prompt = (Path(prepared["path"]) / "prompt.txt").read_text()
+    example = next(line for line in prompt.splitlines() if line.startswith('{"schema_version":1,"kind":"training-flow-map"'))
+    response = (example.replace("<baseline.raw_sha256>", original["baseline"]["raw_sha256"])
+                .replace("<source.source_sha256>", original["source"]["source_sha256"]))
+    digest = sha256(task).hexdigest()
+    parsed = flow_map.validate_flow_map_payload(original, {"artifacts": {"response": response}},
+                                                expected_task_sha256=digest, producer_task_sha256=digest, producer=root)
+    assert parsed["map"] == "<Markdown map>"
 
 
 def test_report_authors_materialize_the_same_shared_skill(tmp_path):
@@ -256,6 +280,150 @@ def test_dev_refactor_skill_is_valid_and_within_lightweight_budget():
     text = raw.decode('utf-8')
     assert 'Refactoring parity' in text and 'Scope and subtraction' in text
 
+
+@pytest.fixture
+def template_forge(tmp_path):
+    state = State(tmp_path / 'state')
+    recipe = workflows.install_preset(state, 'template-forge')
+    manifest = _manifest(state, recipe['root'], tmp_path / 'manifest')
+    return state, recipe, manifest
+
+
+def test_template_forge_freezes_one_root_method_and_two_readonly_leaves(template_forge):
+    state, recipe, manifest = template_forge
+    root = recipe['root']
+    assert (recipe['runtime'], root['id'], root['version']) == ('proposal-leaves', _FORGE_ROOT, '1.0.0')
+    assert recipe['workflows'] == [root]
+    shared = _PRESETS_ROOT / 'skills' / _FORGE_ROOT
+    raw = (shared / 'SKILL.md').read_bytes()
+    assert skills.metadata(shared)['name'] == _FORGE_ROOT
+    assert len(raw) <= 2048 and raw.startswith(b'---\n') and raw.endswith(b'\n') and b'\r' not in raw
+    sections = raw.decode('utf-8').split('\n## ')[1:]
+    assert 3 <= len(sections) <= 4
+    assert len({section.splitlines()[0] for section in sections}) == len(sections)
+    assert all(section.partition('\n')[2].strip() for section in sections)
+
+    bundle = workflows.get(state, root['id'], root['version'])
+    skill_resource, = (item for item in bundle['resources'] if item['kind'] == 'skill')
+    assert skill_resource['path'] + '/SKILL.md' == _FORGE_METHOD
+    assert skill_resource['digest'] == digest_tree(shared)[0]
+    assert inventory_tree(Path(bundle['path']) / skill_resource['path']) == inventory_tree(shared)
+    assert workflows.import_bundle(state, Path(bundle['path']))['digest'] == root['digest']
+    _remove_definition_libraries(state)
+
+    workflow, author, audit = workflows.inspect_manifest(manifest, material=True)['composition']['instances']
+    task = {'input': 'task'}
+    proposal = {'node': _AUTHOR, 'output': 'result'}
+    assert workflow['ref'] == root and bundle['definition']['inputs'] == ['task']
+    assert workflow['outputs'] == {'proposal': proposal, 'result': {'node': _AUDITOR, 'output': 'result'}}
+    assert (author['path'], author['role'], author['depends_on']) == ('root/' + _AUTHOR, 'implementer', [])
+    assert author['inputs'] == {'task': task}
+    assert (audit['path'], audit['role'], audit['review_requirement']) == ('root/' + _AUDITOR, 'reviewer', 'required')
+    assert audit['depends_on'] == [author['path']]
+    assert audit['inputs'] == {'task': {'fields': {'task': task, 'proposal': proposal}}}
+    assert recipe['agents'] == [author['ref'], audit['ref']]
+    assert author['ref']['digest'] != audit['ref']['digest']
+    assert workflow['permissions'] == {'read': ['workspace', 'definitions'], 'write': [], 'shell': False, 'network': []}
+    for leaf, agent_id in ((author, 'ergora-template-author'), (audit, 'ergora-template-stress-auditor')):
+        assert (leaf['ref']['id'], leaf['ref']['version']) == (agent_id, '1.0.0')
+        assert leaf['permissions'] == workflow['permissions']
+        method, = (r for r in leaf['resources'] if r['kind'] == 'skill')
+        origin, = method['sources']
+        assert origin['instance'] == 'root' and origin['definition'] == root
+        assert leaf['material_bytes'] == len(leaf['prompt'].encode()) <= 12_000
+
+
+@pytest.mark.parametrize('node', [_AUTHOR, _AUDITOR])
+def test_template_forge_compiles_scoped_ports_and_delivers_the_method(template_forge, tmp_path, node):
+    _, _, manifest = template_forge
+    checked = workflows.inspect_manifest(manifest, material=True)
+    path = 'root/' + node
+    task = {'caller': 'Review a definition with an attachment-only rule.'}
+    # Fill the complete author response allowance, including JSON escaping at fan-in.
+    response = json.dumps({'change': '"' * 2041})
+    assert len(response.encode()) == 4096
+    author_result = {'summary': 'Inline the decisive rule.', 'artifacts': {'response': response}}
+    port = task if node == _AUTHOR else {'task': task, 'proposal': author_result}
+    payload = json.dumps(port, separators=(',', ':')).encode()
+    graph = checked['composition']
+    _, prompt = workflows.compile_input(graph, path, payload, 16_384, input_origin='workflow-port', leaf_scope_note=True)
+    assert workflows.LEAF_SCOPE_NOTE.encode() in prompt and prompt.endswith(payload)
+    with pytest.raises(workflows.PromptCapacityError, match='exceeds the input byte limit'):
+        workflows.compile_input(graph, path, payload, len(prompt) - 1, input_origin='workflow-port', leaf_scope_note=True)
+
+    # A single selected leaf can consume the same supplied prerequisites without running a sibling.
+    run_id = '1' * 32
+    source = tmp_path / f'{run_id}.input'
+    workflows.prepare_input_from_manifest(manifest, path, payload, source, 16_384,
+                                          inventory_root=tmp_path, manifest_digest=checked['digest'])
+    selected = workflows.inspect_input(source, material=True)
+    raw = (_PRESETS_ROOT / _FORGE_METHOD).read_bytes()
+    assert selected['request']['instance'] == path and selected['prompt'].endswith(payload.decode())
+    assert selected['prompt'].count(raw.decode()) == 1
+    scope = tmp_path / f'{run_id}.scope.json'
+    frozen = mcp.freeze(selected, run_id, scope)
+    view = mcp.ResourceView.load(scope, frozen['sha256'])
+    uri = f'definitions/workflow/{_FORGE_ROOT}/1.0.0/{_FORGE_METHOD}'
+    assert view.read(uri)['content'].encode() == raw
+    assert all(entry['inlined_in_prompt'] for entry in view.list()['files'])
+
+
+def test_template_forge_rejects_changed_shared_method_before_install(tmp_path, preset_copy):
+    with (preset_copy / _FORGE_METHOD).open('ab') as stream:
+        stream.write(b'\n')
+    with pytest.raises(ValueError, match='Bundled shared Skill digest mismatch'):
+        workflows.presets()
+    state = State(tmp_path / 'state')
+    with pytest.raises(ValueError, match='Bundled shared Skill digest mismatch'):
+        workflows.install_preset(state, 'template-forge')
+    assert all(not path.exists() for path in _definition_libraries(state))
+
+
+def test_template_forge_rejects_auditor_bound_to_author_digest(tmp_path, preset_copy):
+    file = preset_copy / 'workflows' / _FORGE_ROOT / 'workflow.json'
+    definition = json.loads(file.read_bytes())
+    author, audit = definition['nodes']
+    audit['ref']['digest'] = author['ref']['digest']
+    file.write_bytes(json.dumps(definition).encode())
+    state = State(tmp_path / 'state')
+    with pytest.raises(ValueError, match='Definition reference digest mismatch: ergora-template-stress-auditor'):
+        workflows.install_preset(state, 'template-forge')
+    assert workflows.library(state.root).lookup(_FORGE_ROOT, '1.0.0') is None
+
+
+@pytest.mark.parametrize('target', ['instructions.md', _FORGE_METHOD])
+def test_template_forge_observer_changes_only_selected_root_text(template_forge, tmp_path, target):
+    state, recipe, manifest = template_forge
+    root = recipe['root']
+    original = workflows.get(state, root['id'], root['version'])
+    original_raw = (Path(original['path']) / target).read_bytes()
+    before = original_raw.decode().splitlines()[-1]
+    after = before + ' Cite the supplied definition digest.'
+    scratch = tmp_path / 'scratch'
+    candidate = retrospectives.observer_candidate(
+        state, manifest, scratch, {'path': target, 'before': before, 'after': after},
+        {'workflow': _FORGE_ROOT, 'editable_text': [target], 'optional_nodes': {}},
+    )
+    checked = workflows.inspect_manifest(Path(candidate['path']), material=True)
+    ref = checked['manifest']['root']
+    assert ref['version'] == '1.0.1' and ref['digest'] != root['digest']
+    revised = workflows.library(scratch).get(ref['id'], ref['version'])
+    assert revised['files'].keys() == original['files'].keys()
+    assert {f for f in revised['files'] if revised['files'][f] != original['files'][f]} == {target, 'workflow.json'}
+    assert (Path(revised['path']) / target).read_bytes() == original_raw.replace(before.encode(), after.encode())
+    expected = deepcopy(original['definition'])
+    expected['version'] = ref['version']
+    for resource in expected['resources']:
+        if resource['path'] == target:
+            resource['sha256'] = revised['files'][target]['sha256']
+        elif resource['path'] + '/SKILL.md' == target:
+            resource['digest'] = digest_tree(Path(revised['path']) / resource['path'])[0]
+    assert revised['definition'] == expected
+    _, author, audit = checked['composition']['instances']
+    assert [author['ref'], audit['ref']] == recipe['agents']
+    assert all(after in leaf['prompt'] for leaf in (author, audit))
+    assert workflows.library(state.root).lookup(_FORGE_ROOT, ref['version']) is None
+    assert workflows.inspect_manifest(manifest)['manifest']['root'] == root
 
 
 def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_and_low_review_base(tmp_path):
@@ -424,7 +592,7 @@ def test_engineering_review_orthogonal_compiles_four_parallel_required_leaves(tm
     installed = workflows.install_preset(state, 'engineering-review-orthogonal')
     assert workflows.install_preset(state, 'engineering-review-orthogonal') == installed
     assert installed['runtime'] == 'review-leaves' and installed['execution_authorized'] is False
-    assert installed['root']['id'] == 'ergora-orthogonal-review' and installed['root']['version'] == '1.0.4'
+    assert installed['root']['id'] == 'ergora-orthogonal-review' and installed['root']['version'] == '1.0.5'
 
     root = workflows.get(state, installed['root']['id'], installed['root']['version'])['definition']
     assert root['limits']['concurrency'] == 4
@@ -451,7 +619,8 @@ def test_engineering_review_orthogonal_compiles_four_parallel_required_leaves(tm
         ),
         'root/correctness': (
             'ergora-correctness-quality-reviewer',
-            ('O_NOFOLLOW', 'all([])', 'recompute verdicts from frozen artifacts', 'Numerical, GPU, and distributed invariants'),
+            ('O_NOFOLLOW', 'all([])', 'recompute verdicts from frozen artifacts', 'Numerical, GPU, and distributed invariants',
+             'inner_dim != query_dim'),
             ('redundant, unreachable, or asymmetric defensive guards', 'negative regression tests proving empty-set', 'collected 0'),
         ),
         'root/test-quality': (
@@ -471,7 +640,7 @@ def test_engineering_review_orthogonal_compiles_four_parallel_required_leaves(tm
     assert all(not predecessors for predecessors in dag.predecessors.values())
     for path, (agent_id, markers, forbidden) in expected_leaves.items():
         leaf = dag.members[path]
-        expected_version = '1.0.3' if path == 'root/architecture' else '1.0.2'
+        expected_version = '1.0.3' if path in ('root/architecture', 'root/correctness') else '1.0.2'
         assert leaf['ref']['id'] == agent_id and leaf['ref']['version'] == expected_version
         assert leaf['role'] == 'reviewer' and leaf['review_requirement'] == 'required'
         assert leaf['backend_request'] == {'tool': 'codex', 'model': 'gpt-6.2-sol', 'reasoning_effort': 'high'}

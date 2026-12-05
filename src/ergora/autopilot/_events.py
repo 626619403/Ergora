@@ -13,7 +13,6 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from ergora.autopilot import _store
 from ergora.autopilot._types import (
     DEFAULT_EVENT_READ_LIMIT,
     MAX_EVENT_LINE_BYTES,
@@ -23,7 +22,7 @@ from ergora.autopilot._types import (
 )
 from ergora.graph import kernel
 from ergora.storage.assets import canonical_json_bytes, fsync_directory, is_link, parse_json
-from ergora.storage.state import State, file_lock, now
+from ergora.storage.state import file_lock, now
 
 _TAIL_SCAN_BYTES = MAX_EVENT_LINE_BYTES + 4096
 _RECENT_EVENT_BYTES = 524_288
@@ -303,6 +302,24 @@ def _iter_events(path: Path) -> Iterator[dict[str, Any]]:
         yield from _stream_events(stream)
 
 
+def settled_leaf_times(directory: Path) -> dict[tuple[str, str], int]:
+    times = {}
+    for event in _iter_events(_events_path(directory)):
+        if event.get("run_id", directory.name) != directory.name or event["event"] not in ("leaf_completed", "leaf_failed"):
+            continue
+        details = event.get("details")
+        if not isinstance(details, dict):
+            continue
+        node, attempt, elapsed = (details.get(key) for key in ("node", "agent_run_id", "elapsed_seconds"))
+        if (isinstance(node, str) and isinstance(attempt, str) and attempt
+                and isinstance(elapsed, int | float) and not isinstance(elapsed, bool) and elapsed >= 0):
+            try:
+                times[node, attempt] = round(elapsed * 1000)
+            except OverflowError:
+                continue
+    return times
+
+
 def _stream_events(stream: BinaryIO) -> Iterator[dict[str, Any]]:
     line_num = 0
     for raw_line in _iter_bounded_lines(stream):
@@ -322,14 +339,12 @@ def _validate_read_bounds(after_seq: int, limit: int) -> None:
 
 
 def read_run_events(
-    state: State,
-    run_id: str,
+    run_dir: Path,
     after_seq: int = 0,
     limit: int = DEFAULT_EVENT_READ_LIMIT,
 ) -> dict[str, Any]:
     """Read bounded structured progress events for an Autopilot run."""
     _validate_read_bounds(after_seq, limit)
-    run_dir, _ = _store.load_run_state(state, run_id)
     recent = after_seq == 0
     selected: deque[dict[str, Any]] = deque(maxlen=limit)
     total_events = matching = latest_seq = 0
@@ -343,7 +358,7 @@ def read_run_events(
     last_seq = int(selected[-1]["seq"]) if selected else after_seq
     return {
         "schema_version": 1,
-        "run_id": run_id,
+        "run_id": run_dir.name,
         "after_seq": after_seq,
         "limit": limit,
         "last_seq": last_seq,

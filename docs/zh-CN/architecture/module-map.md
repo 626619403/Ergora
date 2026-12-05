@@ -23,7 +23,7 @@
 
 ## 数据与依赖边界
 
-`data/` 保存打包资源。五个随包预设共用 `data/presets/skills/` 中的 Skill 库。顶层子包依赖图无环。`storage` 和 `runtime` 均不导入其他 Ergora 子包。[组件变更协议](component-change-protocols.md)
+`data/` 保存打包资源。其中包括六个预设和位于 `data/presets/skills/` 中的 Skill 库。顶层子包依赖图无环。`storage` 和 `runtime` 均不导入其他 Ergora 子包。[组件变更协议](component-change-protocols.md)
 
 从 `ergora.runtime.jobs` 导入 `JobSpec`、`JobHandle`、`JobObservation`、`JobArtifacts`、`JobState`、`JobRunner` 和 `get_job_runner`。选择 `local` 或 `k8s` 时才加载对应实现。
 

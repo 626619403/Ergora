@@ -412,6 +412,68 @@ def group_review_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]
     return ordered
 
 
+def _valid_finding(row: Any) -> bool:
+    if not isinstance(row, dict) or type(row.get("line")) is not int or row["line"] < 0:
+        return False
+    try:
+        for key in ("severity", "file", "summary", "fix"):
+            value = row.get(key)
+            if not isinstance(value, str):
+                return False
+            value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return bool(row["summary"].strip())
+
+
+def _review_findings(response: str) -> list[dict]:
+    if not response.lstrip().startswith("{"):
+        return []
+    try:
+        document = parse_json(response, "Review response", finite=True, bounded=True)
+    except (ValueError, RecursionError):
+        return []
+    rows = document.get("findings") if isinstance(document, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if _valid_finding(row)]
+
+
+def _review_response(run: dict, node: dict, state: State | None) -> str:
+    excerpt = node.get("response_excerpt") or ""
+    if state is None or not excerpt.startswith("{") or "\n[Response excerpt. Original length " not in excerpt:
+        return excerpt
+    from ergora.agents import runs
+
+    try:
+        observed = runs.inspect_run(state, run["project"], node["last_run_id"])
+    except (OSError, ValueError):
+        return excerpt
+    result = observed["result"]
+    if (result.get("available") and result["sha256"] == node["output_sha256"]
+            and observed["run"]["input_digest"] == node["last_input_digest"]):
+        return result["document"]["artifacts"]["response"]
+    return excerpt
+
+
+def _format_review_findings(run: dict, state: State | None) -> list[str]:
+    findings = []
+    for leaf in run.get("leaves") or ():
+        if not isinstance(leaf, dict):
+            continue
+        node = (run.get("node_states") or {}).get(leaf.get("path"), {})
+        if leaf.get("role") == "reviewer" and node.get("status") == "completed":
+            findings.extend({**row, "leaf": leaf["path"], "agent_run_id": node.get("last_run_id")}
+                            for row in _review_findings(_review_response(run, node, state)))
+    lines = []
+    for group in group_review_findings(findings):
+        lines.append(f"  {group['file']}")
+        for row in group["findings"]:
+            severity, summary, fix = (_clean_inline(row[key]) for key in ("severity", "summary", "fix"))
+            lines.append(f"    {severity} line {row['line']} ({_clean_inline(row['leaf'])}): {summary} | Fix: {fix}")
+    return ["Review findings:", *lines] if lines else []
+
+
 def _format_single_leaf_row(leaf: dict[str, Any], nstate: dict[str, Any]) -> tuple[str, str]:
     status = _clean_inline(nstate.get("status")) or "pending"
     label = _clean_inline(leaf.get("short_path")) or _clean_inline(leaf.get("path")) or "?"
@@ -453,6 +515,7 @@ def format_run_human(
     *,
     events: list[dict[str, Any]] | None = None,
     latest_event_seq: int | None = None,
+    state: State | None = None,
 ) -> str:
     """Render a concise human-readable Autopilot run summary including optional ``run.admission``."""
     lines = _format_run_overview_lines(run)
@@ -477,6 +540,7 @@ def format_run_human(
         elig_text = "yes" if elig is True else "no" if elig is False else "unknown"
         lines.append(f"  Trust    : stage={stage} | level={level} | measured_adoption_eligible={elig_text}")
     lines.extend(_format_leaf_summary_lines(run))
+    lines.extend(_format_review_findings(run, state))
     lines.extend(format_admission_lines(run.get("admission"), indent=""))
     lines.extend(format_advisory_blocker_lines(run.get("advisory_blocker_handoffs"), indent=""))
     if "handoff_summary" in run:
@@ -558,7 +622,7 @@ def _compact_run(run: dict[str, Any]) -> dict[str, Any]:
 
 def _emit_run(args: Any, run: dict[str, Any], code: int = 0) -> int:
     if getattr(args, "output_format", "json") == "human":
-        print(format_run_human(run))
+        print(format_run_human(run, state=State(getattr(args, "home", None), existing_only=True)))
         return code
     return _emit_json(_compact_run(run) if getattr(args, "compact", False) else run, code)
 
@@ -676,6 +740,8 @@ def _register_run_parsers(ops: Any) -> None:
     start_cmd = ops.add_parser("start", help="Launch an Autopilot run from a config file or saved profile")
     start_cmd.add_argument("config", nargs="?", type=Path, help="Optional YAML/TOML/JSON config file")
     start_cmd.add_argument("--profile", help="Saved Autopilot profile name")
+    start_cmd.add_argument("--leaf-skill", action="append", metavar="LEAF=SKILL_ID",
+                           help="Attach a bundled shared Skill to one full Agent leaf path (repeatable)")
     start_cmd.add_argument("--goal", help="Override or supply the run objective")
     start_cmd.add_argument(
         "--evidence-file", type=Path, action="append", metavar="PATH",
@@ -940,6 +1006,16 @@ def _handle_chat(state: State, args: Any) -> int:
             print(f"Error: {error}")
 
 
+def _parse_leaf_skills(values: list[str]) -> dict[str, str | list[str]]:
+    bindings: dict[str, list[str]] = {}
+    for value in values:
+        path, separator, skill = value.partition("=")
+        if not separator or not path or not skill or "=" in skill:
+            raise ValueError("--leaf-skill requires LEAF=SKILL_ID")
+        bindings.setdefault(path, []).append(skill)
+    return dict(bindings)
+
+
 def _handle_start(state: State, args: Any) -> int:
     if bool(args.config is not None) == bool(args.profile is not None):
         raise ValueError("Provide either a config file path or --profile NAME (not both)")
@@ -960,6 +1036,7 @@ def _handle_start(state: State, args: Any) -> int:
         on_event=on_event,
         evidence_files=tuple(args.evidence_file or ()),
         review_packet=getattr(args, "review_packet", None),
+        leaf_skills=_parse_leaf_skills(getattr(args, "leaf_skill", None) or []) or None,
         allowed_tools=tuple(getattr(args, "allow_tool", ())),
         owner_receipts=bool(getattr(args, "owner_receipts", False)),
     )
@@ -985,7 +1062,7 @@ def _handle_status(state: State, args: Any) -> int:
     if getattr(args, "events", False):
         events_doc = engine.read_run_events(state, args.run_id, after_seq=0, limit=int(args.events_limit))
         if human:
-            print(format_run_human(run, events=events_doc["events"], latest_event_seq=events_doc["latest_seq"]))
+            print(format_run_human(run, state=state, events=events_doc["events"], latest_event_seq=events_doc["latest_seq"]))
             return 0
         run = {
             **run,

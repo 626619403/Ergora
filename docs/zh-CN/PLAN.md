@@ -6,13 +6,17 @@
 
 ## 当前交付
 
+基准诊断提示词标明原始标准输出和冻结候选集的摘要。测量评审节点收到提议卡片的摘要，独立核查物理证据后决定是否批准。评审节点还收到用于跨轮比较的种子测量值与评分窗口。已验收的交接包提供核验后的停止原因和当前最优候选。[交付记录](delivery/graph-execution.md#基准轮次反馈与交接)
+
+审查恢复在重试前核对原始执行记录。材料包准入向审查节点提供冻结的上下文，并标记声明其他提交的检查日志。选定的 832 项源码测试全部通过。[源码交付记录](delivery/bundled-presets.md#审查恢复与源码证据)
+
 集成候选 `2659786c` 的双语站点与 Linux wheel 已通过本地验证。严格构建生成 80 对页面。六个安装态测试组共通过 3,340 项、跳过 22 项，完整收集的 3,362 项各运行组之间无遗漏或重叠。Ruff、Pyright 和独立安装冒烟检查通过。[交付记录](delivery/site-and-wheel.md) 两种语言的页内链接均已核对，能到达对应章节。
 
 [可移植性修复记录](delivery/site-and-wheel.md#图输入验证与-supervisor-关闭)记录了六个图用例的文件打开次数减少 56%，并验证了 Supervisor 清理套接字与 PID 文件期间的关闭确认。选定的八个 Linux 源码测试文件共通过 707 项，跳过一项原生平台测试。修复后源码在托管 Linux 和原生 Windows 上的结果仍待验证。
 
 [专家基准测试](operations/autopilot.md)根据原始作业回执重算配对测量值。图内各叶节点按各自读取权限共享冻结附件。已完成的运行可用于[只读观察与独立工作流回放](improvement/retrospectives.md)。[源码地图](architecture/module-map.md)列出公开作业接口及无环子包图中的职责归属。
 
-五项内置预设与共享技能库仍由[预设目录](delivery/bundled-presets.md)负责。独立审查与候选检查参见[开发执行变更记录](delivery/development-runtime-removal.md)。[作业运行器](delivery/job-runners.md)和[提示词度量](delivery/autopilot-prompts.md)保留先前验证的原范围。
+[预设目录](delivery/bundled-presets.md)现有六项预设。模板编写节点和必需的审查节点继承同一份可编辑的根级技能。独立审查与候选检查参见[开发执行变更记录](delivery/development-runtime-removal.md)。[作业运行器](delivery/job-runners.md)和[提示词度量](delivery/autopilot-prompts.md)保留先前验证的原范围。
 
 ## 必须保留的契约
 

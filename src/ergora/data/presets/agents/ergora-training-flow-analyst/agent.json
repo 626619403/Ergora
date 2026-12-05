@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-training-flow-analyst",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Readonly source-anchored training algorithm, dependency and lifetime analysis.",
   "roles": [
     "performance-analyst",
@@ -28,7 +28,7 @@
       "id": "ergora-training-flow-analyst-skill",
       "kind": "skill",
       "path": "skills/ergora-training-flow-map",
-      "digest": "e0c8b0f385a8090c2054f51b68c5a3b284ca7ac5753248594f8f343cdc0d2b71"
+      "digest": "12f411901bdd919292ac99cfa39cbc453d30fc1f9c0c9f1e71af6c66b4dfb552"
     }
   ],
   "invocation_minimum": {

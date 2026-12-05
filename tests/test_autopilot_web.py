@@ -1926,14 +1926,14 @@ def _assert_torn_event_log_recovery(tmp_path: Path) -> None:
 
     second = _events.append_event(run_dir, "second", {})
     assert second["seq"] == 2
-    assert _events.read_run_events(state, run_id, after_seq=1)["events"] == [second]
-    assert _events.read_run_events(state, run_id)["events"] == [first, second]
+    assert _events.read_run_events(run_dir, after_seq=1)["events"] == [second]
+    assert _events.read_run_events(run_dir)["events"] == [first, second]
     assert _events.read_recent_events(run_dir, limit=10) == [first, second]
     assert events_path.read_bytes() == original_bytes + b"\n" + canonical_json_bytes(second) + b"\n"
 
     third = _events.append_event(run_dir, "third", {})
     assert third["seq"] == 3
-    assert _events.read_run_events(state, run_id, after_seq=2)["events"] == [third]
+    assert _events.read_run_events(run_dir, after_seq=2)["events"] == [third]
 
 
 def test_event_append_recovers_torn_trailing_line(tmp_path: Path):

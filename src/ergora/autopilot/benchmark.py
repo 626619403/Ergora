@@ -20,6 +20,7 @@ import hashlib
 import re
 import statistics
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from ergora.autopilot.experiment_cards import validate_ceiling
@@ -28,6 +29,9 @@ from ergora.storage.assets import canonical_json_bytes, canonical_sha256, decode
 JOB = "root/benchmark"
 DESIGN = "root/design/synthesize"
 REVIEW = "root/measurement/review"
+_TRIAL_KEYS = {DESIGN: ["candidate"], REVIEW: ["candidate", "metrics"]}
+_TRIAL_KEYS_HEADING = b"Use these exact response keys when the Job parameters specify trial mode."
+
 _LIMIT = 16_384
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/%-]{0,63}")
@@ -94,13 +98,25 @@ def validate_grant(rule):
           or not re.search(r"@sha256:[a-f0-9]{64}$", req["image"]) or req.get("backoff_limit", 0) != 0):
         raise ValueError("Benchmark requires job.local or a digest-pinned Kubernetes image with zero retries")
     if "diagnostic" in grant:
-        diag = grant["diagnostic"]
-        model = "serial_floor" if rule["comparison"] == "at_most" else "throughput_cap"
-        if (not isinstance(diag, dict) or diag.keys() != {"model", "source", "constraint", "timeout_seconds"}
-                or diag["model"] not in (model, "live_capacity") or not _digest(diag["source"])
-                or not _name(diag["constraint"]) or diag["constraint"] not in constraints
-                or type(diag["timeout_seconds"]) is not int or not 180 <= diag["timeout_seconds"] <= 300):
-            raise ValueError("Invalid bounded benchmark diagnostic")
+        _validate_diagnostic(grant["diagnostic"], rule["comparison"], constraints)
+
+
+def _validate_diagnostic(diag, comparison, constraints):
+    prefix = "Invalid bounded benchmark diagnostic: "
+    model = "serial_floor" if comparison == "at_most" else "throughput_cap"
+    if not isinstance(diag, dict):
+        raise ValueError(prefix + "diagnostic must be an object")
+    if diag.get("model") not in (model, "live_capacity"):
+        raise ValueError(prefix + f"diagnostic.model must be {model} or live_capacity")
+    if not _digest(diag.get("source")):
+        raise ValueError(prefix + "diagnostic.source must be a lowercase 64-hex SHA-256 digest")
+    if not _name(diag.get("constraint")) or diag["constraint"] not in constraints:
+        raise ValueError(prefix + "diagnostic.constraint must name a granted constraint")
+    timeout = diag.get("timeout_seconds")
+    if type(timeout) is not int or not 180 <= timeout <= 300:
+        raise ValueError(prefix + "diagnostic.timeout_seconds must be an integer from 180 to 300 inclusive")
+    if diag.keys() - {"model", "source", "constraint", "timeout_seconds"}:
+        raise ValueError(prefix + "unexpected diagnostic keys")
 
 
 def read_round(directory, run, number):
@@ -111,6 +127,12 @@ def read_round(directory, run, number):
             or canonical_sha256(doc) != snapshot.get("benchmark_sha256")):
         raise ValueError("Benchmark verdict differs from the committed round")
     return doc
+
+
+def seed_reference(rule, seed):
+    return {"reference_baseline": seed["reference_baseline"], "window_sha256": seed["window_sha256"],
+            "baseline_relative_tolerance": rule["benchmark"].get("baseline_relative_tolerance", 0),
+            "seed_receipt": seed["receipt"]}
 
 
 def data_argument(rule, previous):
@@ -206,44 +228,85 @@ def _trial(observed):
     return statistics.mean(pair[1] for pair in pairs)
 
 
-def _ceiling(rule, best, observed, design, review):
-    """Check a single unavoidable resource bound across the entire admitted candidate set."""
-    card = design.get("ceiling_reached")
-    if not card or review.get("verdict") != "ceiling-reached":
-        return None
-    card = validate_ceiling(card)
+def candidates_sha256(grant):
+    return canonical_sha256(sorted(grant["candidates"]))
+
+
+def diagnostic_card_verification(rule, best, observed, proposal):
+    """Bind the normalized proposal to the original diagnostic without granting approval."""
+    grant = rule["benchmark"]
+    proof = observed["trial"].get("bound")
+    provenance = proof.get("provenance") if isinstance(proof, dict) else None
+    candidates = candidates_sha256(grant)
+    receipt = observed["receipt"]
+    bottleneck = proposal.get("physical_bottleneck") if isinstance(proposal, dict) else None
+    check = {"proposed_ceiling_sha256": None, "diagnostic_stdout_sha256": receipt, "candidates_sha256": candidates,
+             "physical_bottleneck_evidence_matches": isinstance(bottleneck, dict) and bottleneck.get("evidence") == receipt,
+             "candidates_sha256_verified": isinstance(provenance, dict) and provenance.get("candidates_sha256") == candidates,
+             "card_validation_error": None}
+    card = None
+    try:
+        card = validate_ceiling(proposal)
+        check["proposed_ceiling_sha256"] = canonical_sha256(card)
+        _validate_card_evidence(rule, best, proof, card, check)
+    except ValueError as error:
+        check["card_validation_error"] = str(error)
+    return card, check
+
+
+def _validate_card_evidence(rule, best, proof, card, check):
     grant = rule["benchmark"]
     diagnostic = grant["diagnostic"]
-    proof = observed["trial"].get("bound")
-    receipt = observed["receipt"]
-    if (review.get("ceiling_sha256") != canonical_sha256(card) or review.get("evidence") != receipt
-            or card["current_best"] != best or not card["relaxations"]
-            or not all(r["constraint"] in grant["constraints"] and r["source"] in (receipt, diagnostic["source"])
-                       for r in card["relaxations"])
-            or not isinstance(proof, dict) or proof.get("source") != diagnostic["source"]
-            or proof.get("model") != diagnostic["model"] or proof.get("scope") != "all_candidates"
-            or proof.get("overlap") != "single_resource"):
-        return None
+    if not check["physical_bottleneck_evidence_matches"]:
+        raise ValueError("physical_bottleneck.evidence must match diagnostic_stdout_sha256")
+    if card["current_best"] != best:
+        raise ValueError("current_best must match the committed incumbent")
+    if not card["relaxations"]:
+        raise ValueError("A ceiling requires at least one relaxation")
+    for relaxation in card["relaxations"]:
+        if relaxation["constraint"] not in grant["constraints"]:
+            raise ValueError("Relaxation constraint must be in the frozen grant")
+        if relaxation["source"] not in (check["diagnostic_stdout_sha256"], diagnostic["source"]):
+            raise ValueError("Relaxation source must match the diagnostic stdout or granted physical source")
+    if not isinstance(proof, dict):
+        raise ValueError("Diagnostic output lacks a physical bound")
+    for field, expected in (("source", diagnostic["source"]), ("model", diagnostic["model"]),
+                            ("scope", "all_candidates"), ("overlap", "single_resource")):
+        if proof.get(field) != expected:
+            raise ValueError(f"Diagnostic bound.{field} must match {expected}")
+    if not check["candidates_sha256_verified"]:
+        raise ValueError("Diagnostic provenance.candidates_sha256 must match the frozen candidate set")
+    value, unit = _physical_bound(rule, best, proof)
+    expected = {"observed_bound": value, "unit": unit, "model": diagnostic["model"], "evidence": check["diagnostic_stdout_sha256"]}
+    if card["physical_bottleneck"] != expected:
+        raise ValueError("physical_bottleneck must match the verified bound value, unit and model")
+
+
+def _physical_bound(rule, best, proof):
+    grant = rule["benchmark"]
+    diagnostic = grant["diagnostic"]
     model = diagnostic["model"]
     provenance = proof.get("provenance")
-    if (not isinstance(provenance, dict) or canonical_sha256(provenance) != diagnostic["source"]
-            or provenance.get("constraint") != diagnostic["constraint"] or provenance.get("model") != model
-            or provenance.get("candidates_sha256") != canonical_sha256(sorted(grant["candidates"]))
-            or provenance.get("workload") != grant["workload"] or provenance.get("constraints") != grant["constraints"]
-            or provenance.get("unit") != grant["unit"] or provenance.get("scope") != "all_candidates"
-            or provenance.get("overlap") != "single_resource" or not isinstance(provenance.get("assumptions"), str)
-            or not provenance["assumptions"].strip()):
-        return None
+    if canonical_sha256(provenance) != diagnostic["source"]:
+        raise ValueError("Diagnostic provenance digest differs from the granted source")
+    for field, expected in (("constraint", diagnostic["constraint"]), ("model", model), ("workload", grant["workload"]),
+                            ("constraints", grant["constraints"]), ("unit", grant["unit"]), ("scope", "all_candidates"),
+                            ("overlap", "single_resource")):
+        if provenance.get(field) != expected:
+            raise ValueError(f"Diagnostic provenance.{field} differs from the granted physical bound")
+    if not isinstance(provenance.get("assumptions"), str) or not provenance["assumptions"].strip():
+        raise ValueError("Diagnostic provenance lacks physical assumptions")
     lower, upper = (("required_live_bytes_at_target", "available_bytes") if model == "live_capacity"
                     else ("unavoidable_work", "maximum_rate"))
-    if any(not _positive(proof.get(k)) or proof[k] != provenance.get(k) for k in (lower, upper)):
-        return None
+    for field in (lower, upper):
+        if not _positive(proof.get(field)) or proof[field] != provenance.get(field):
+            raise ValueError(f"Diagnostic bound.{field} requires a positive operand matching its provenance")
     if model == "live_capacity":
         if provenance.get("target") != rule["target"]:
-            return None
+            raise ValueError("Diagnostic provenance.target differs from the granted target")
         minimum, maximum = proof[lower], proof[upper]
         if not all(type(v) is int and _positive(v) for v in (minimum, maximum)) or minimum <= maximum:
-            return None
+            raise ValueError("Live capacity requires integer byte counts with required bytes exceeding available bytes")
         value, unit = maximum, "bytes"
     else:
         work, rate = proof[lower], proof[upper]
@@ -251,42 +314,131 @@ def _ceiling(rule, best, observed, design, review):
         unit = grant["unit"]
         reachable = value <= rule["target"] if model == "serial_floor" else value >= rule["target"]
         if reachable or (best["value"] < value if model == "serial_floor" else best["value"] > value):
-            return None
-    bottleneck = {"observed_bound": value, "unit": unit, "model": model, "evidence": receipt}
-    return card if card["physical_bottleneck"] == bottleneck else None
+            raise ValueError("Physical bound must exclude the target and allow the incumbent")
+    return value, unit
 
 
-def verdict(rule, number, previous, observed, design, review, approved):
+def _review_ceiling_error(review, check):
+    if "ceiling_sha256" not in review:
+        return "Reviewer ceiling_sha256 is missing"
+    if review.get("ceiling_sha256") != check["proposed_ceiling_sha256"]:
+        return "Reviewer ceiling_sha256 differs from the normalized proposed card digest"
+    if review.get("evidence") != check["diagnostic_stdout_sha256"]:
+        return "Reviewer evidence must match diagnostic_stdout_sha256"
+    if review.get("verdict") != "ceiling-reached":
+        return "Reviewer verdict must be ceiling-reached to certify the proposed card"
+    return None
+
+
+def trial_response_contract(path):
+    return _TRIAL_KEYS_HEADING + b"\n" + canonical_json_bytes({"trial_response_keys": _TRIAL_KEYS[path]})
+
+
+def trial_key_error(task, path, response):
+    # Apply the key restriction issued with this leaf's original input.
+    lines = task.rstrip().rsplit(b"\n", 2)
+    if len(lines) < 2 or lines[-2] != _TRIAL_KEYS_HEADING:
+        return None
+    keys = decode_record(lines[-1]).get("trial_response_keys")
+    if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+        raise ValueError("Invalid trial response key declaration")
+    required = set(keys)
+    # The scorer classifies a missing review metric and records its falsification.
+    if path == REVIEW:
+        required.discard("metrics")
+    if required <= response.keys() <= set(keys):
+        return None
+    role = "design" if path == DESIGN else "review"
+    return f"Invalid benchmark {role} keys (expected {', '.join(keys)})"
+
+
+def design_error(design, candidates):
+    keys = design.keys()
+    if not keys or keys - {"candidate", "ceiling_reached"}:
+        return "Invalid benchmark design keys (expected candidate, ceiling_reached, or both)"
+    if "candidate" in design and (not _digest(design["candidate"]) or design["candidate"] not in candidates):
+        return "Design successor must be a granted candidate SHA-256"
+    return None
+
+
+def _selection_error(design, review, candidates):
+    # The committed decision depends on a ceiling claim only in diagnostic mode.
+    if error := design_error(design, candidates):
+        return error
+    allowed = {"candidate", "metrics", "ceiling_sha256", "verdict", "evidence"}
+    if review.keys() - allowed:
+        return "Unexpected benchmark review keys"
+    if ("candidate" in design) != ("candidate" in review) or design.get("candidate") != review.get("candidate"):
+        return "Review successor must match the candidate selected by design"
+    return None
+
+
+@dataclass(frozen=True)
+class RoundReview:
+    design: dict
+    review: dict
+    approved: bool
+    design_task: bytes = b""
+    review_task: bytes = b""
+
+    def assess(self, rule, observed, incumbent, score, comparable):
+        trial = observed["trial"]
+        diagnostic = trial["parameters"]["mode"] == "diagnostic"
+        error = _selection_error(self.design, self.review, rule["benchmark"]["candidates"])
+        if not diagnostic and not error:
+            error = (trial_key_error(self.design_task, DESIGN, self.design)
+                     or trial_key_error(self.review_task, REVIEW, self.review))
+        card = None
+        ceiling_error = None
+        if diagnostic and "ceiling_reached" in self.design:
+            card, check = diagnostic_card_verification(rule, incumbent, observed, self.design["ceiling_reached"])
+            ceiling_error = check["card_validation_error"] or _review_ceiling_error(self.review, check)
+        if error or not self.approved:
+            reason = error or "Measurement reviewer did not approve the round"
+            return "review_rejected", f"{reason}. {ceiling_error}" if ceiling_error else reason, None
+        metrics = self.review.get("metrics")
+        matched = (isinstance(metrics, dict) and (metrics == {} if score is None else
+                   _positive(metrics.get(rule["metric"])) and metrics[rule["metric"]] == score))
+        can_certify = matched and trial["quality_passed"] and (score is None or comparable)
+        if (diagnostic and can_certify and self.review.get("verdict") == "ceiling-reached"
+                and self.design.get("ceiling_reached") and card is None):
+            raise ValueError(ceiling_error)
+        if ceiling_error or not can_certify:
+            card = None
+        if "candidate" not in self.design and card is None:
+            return "review_rejected", ceiling_error or "A diagnostic without a verified ceiling requires a confirmed successor", None
+        if not matched:
+            return "metric_mismatch", None, None
+        return None, ceiling_error, card
+
+
+def _baseline_comparison(rule, trial, previous, score):
+    if previous and trial.get("window_sha256") and previous.get("window_sha256") not in (None, trial["window_sha256"]):
+        raise ValueError("Benchmark scoring window changed")
+    baseline = statistics.mean(pair[0] for pair in trial["paired_samples"]) if score is not None else None
+    reference = previous["reference_baseline"] if previous else baseline
+    tolerance = rule["benchmark"].get("baseline_relative_tolerance", 0)
+    comparable = baseline is not None and reference is not None and abs(baseline - reference) <= tolerance * reference
+    return baseline, reference, comparable
+
+
+def verdict(rule, number, previous, observed, responses: RoundReview):
     trial = observed["trial"]
     params = data_argument(rule, previous)
     if trial.get("parameters") != params:
         raise ValueError("Benchmark measurement differs from the committed candidate")
     score = _trial(observed)
-    baseline = statistics.mean(pair[0] for pair in trial["paired_samples"]) if score is not None else None
-    reference = previous["reference_baseline"] if previous else baseline
-    tolerance = rule["benchmark"].get("baseline_relative_tolerance", 0)
-    comparable = baseline is not None and reference is not None and abs(baseline - reference) <= tolerance * reference
+    baseline, reference, comparable = _baseline_comparison(rule, trial, previous, score)
     old = previous["current_best"] if previous else None
     diagnostic = params["mode"] == "diagnostic"
-    scoped = (approved and design.keys() <= {"candidate", "ceiling_reached"}
-                 and review.keys() <= {"candidate", "metrics", "ceiling_sha256", "verdict", "evidence"})
-    selected = (_digest(design.get("candidate")) and design["candidate"] == review.get("candidate")
-                 and design["candidate"] in rule["benchmark"]["candidates"])
-    metrics = review.get("metrics")
-    matched = (isinstance(metrics, dict) and (metrics == {} if score is None else
-               _positive(metrics.get(rule["metric"])) and metrics[rule["metric"]] == score))
-    card = None
-    ceiling_only = "candidate" not in design and "candidate" not in review
-    if diagnostic and scoped and matched and trial["quality_passed"] and (score is None or comparable) and (selected or ceiling_only):
-        card = _ceiling(rule, old, observed, design, review)
-    confirmed = scoped and (selected or card is not None)
-    trusted = confirmed and matched
+    rejection, error, card = responses.assess(rule, observed, old, score, comparable)
+    trusted = rejection is None
     direction = 1 if rule["comparison"] == "at_least" else -1
     gain = None
     best = old
     reason = trial["disposition"]
-    if not trusted:
-        reason = "review_rejected" if not confirmed else "metric_mismatch"
+    if rejection:
+        reason = rejection
     elif score is not None and not comparable:
         reason = "baseline_drift"
     elif score is not None and not diagnostic:
@@ -297,9 +449,7 @@ def verdict(rule, number, previous, observed, design, review, approved):
             reason = "improved" if old else "seed"
         else:
             reason = "tie" if gain == 0 else "regression"
-    if previous and trial.get("window_sha256") and previous.get("window_sha256") not in (None, trial["window_sha256"]):
-        raise ValueError("Benchmark scoring window changed")
-    if diagnostic and trusted and design.get("ceiling_reached") and not card:
+    if diagnostic and trusted and responses.design.get("ceiling_reached") and not card:
         reason = "unverified_ceiling"
     gap = direction * (rule["target"] - best["value"]) / rule["target"] if best else 0
     slow = bool(gain is not None and gain < .01 and gap > .1)
@@ -323,5 +473,5 @@ def verdict(rule, number, previous, observed, design, review, approved):
             "operation_id": observed["operation_id"], "stream": observed["stream"], "job_output_sha256": observed["job_output_sha256"],
             "window_sha256": trial.get("window_sha256") or (previous or {}).get("window_sha256"),
             "reference_baseline": reference, "baseline": baseline, "slow": slow, "wall": wall, "stall": stall, "decision_card": card,
-            "next_candidate": design["candidate"] if trusted and not card else None,
-            "experiment_cards": cards, "falsified_constraints": rows}
+            "next_candidate": responses.design["candidate"] if trusted and not card else None,
+            "experiment_cards": cards, "falsified_constraints": rows, **({"review_error": error} if error else {})}

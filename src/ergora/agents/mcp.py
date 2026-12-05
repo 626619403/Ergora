@@ -545,17 +545,23 @@ async def _cancel_probe_on_stop(scope, stop_requested, remaining) -> None:
         await anyio.sleep(.05)
 
 
-async def probe(configuration: dict, stderr: Path, *, stop_requested=None, remaining=None) -> dict:
-    try:
-        import anyio
-        from mcp import ClientSession
-        from mcp.client.stdio import StdioServerParameters, stdio_client
-        from mcp.shared.exceptions import MCPError
-    except ImportError as error:
-        raise ValueError("Task MCP requires a working mcp 2.3.0 installation; reinstall 'ergora[task-mcp]'") from error
+def _probe_error_detail(error: BaseException) -> str:
+    detail = f"{type(error).__name__}: {error}"
+    if isinstance(error, BaseExceptionGroup):
+        return "\n".join([detail, *(_probe_error_detail(child) for child in error.exceptions)])
+    return detail
 
+
+async def probe(configuration: dict, stderr: Path, *, stop_requested=None, remaining=None) -> dict:
     stopped = stop_requested or (lambda: False)
+    stage = "spawn"
     try:
+        try:
+            import anyio
+            from mcp import ClientSession
+            from mcp.client.stdio import StdioServerParameters, stdio_client
+        except ImportError as error:
+            raise ValueError("Task MCP requires a working mcp 2.3.0 installation; reinstall 'ergora[task-mcp]'") from error
         if stopped():
             raise ValueError('Parent stopped before task MCP preflight')
         limit = min(15, remaining()) if remaining is not None else 15
@@ -568,19 +574,30 @@ async def probe(configuration: dict, stderr: Path, *, stop_requested=None, remai
                         stdio_client(StdioServerParameters(**configuration), errlog=errors) as (reader, writer),
                         ClientSession(reader, writer, read_timeout_seconds=5) as session,
                     ):
+                        stage = "initialize"
                         await session.initialize()
+                        stage = "tools/list"
                         tools = await session.list_tools()
                         if sorted(tool.name for tool in tools.tools) != TOOLS:
                             raise ValueError("Task MCP did not expose exactly list/read")
+                        stage = "tools/call"
                         result = await session.call_tool("list", {})
                         if result.is_error:
                             raise ValueError("Task MCP resource probe failed")
+                        stage = "close"
                     group.cancel_scope.cancel()
+                if remaining is not None and remaining() <= 0:
+                    raise TimeoutError("Task MCP preflight deadline expired")
                 if stopped():
                     raise ValueError('Parent stopped during task MCP preflight')
                 return {"initialized": True, "tools": TOOLS, "read_only_probe": "succeeded"}
-    except (OSError, ValueError, TimeoutError, ExceptionGroup, MCPError) as error:
-        raise ValueError(f"Task MCP preflight failed; see {stderr.name}: {error}") from error
+    except (Exception, BaseExceptionGroup) as error:
+        message = f"Task MCP preflight failed at {stage} ({stderr.name}): {_probe_error_detail(error)}"
+        with stderr.open("a", encoding="utf-8") as errors:
+            errors.write("\n" + message + "\n")
+        if isinstance(error, BaseExceptionGroup) and not isinstance(error, Exception):
+            raise BaseExceptionGroup(message, error.exceptions) from error
+        raise ValueError(message) from error
 
 
 def _read_audit_bytes(audit: Path) -> bytes:

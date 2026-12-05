@@ -26,6 +26,7 @@ from ergora.autopilot import (
     _owner_receipts,
     _receipts,
     _store,
+    benchmark,
     profiles,
     tool_nodes,
 )
@@ -105,16 +106,15 @@ class LeafAdmissionRejectionError(ValueError):
 
 def _original_upstream_evidence(
     state: State, run: dict[str, Any], leaf: dict[str, Any], nstate: dict[str, Any], consumer: str,
-) -> tuple[dict[str, Any], str | None, dict[str, str]]:
+) -> tuple[_agent_receipts.VerifiedLeafReceipt, dict[str, str]]:
     run_id = nstate.get("last_run_id")
     detail = f"cannot verify upstream evidence from {leaf['path']} (Run {run_id})"
     try:
         original = _receipts.verify_leaf(state, run, leaf, require_policy=True)
     except _agent_receipts.ReceiptVerificationError as error:
         raise LeafAdmissionRejectionError(consumer, f"{detail}: {error}") from error
-    supplied = original.supplied_input
     ref = original.receipt
-    return original.document, supplied["request"].get("task_sha256"), {
+    return original, {
         "instance": ref["node"], "run_id": ref["agent_run_id"],
         "input_digest": ref["input_digest"], "result_sha256": ref["result_sha256"],
     }
@@ -123,8 +123,8 @@ def _original_upstream_evidence(
 def _original_upstream_document(
     state: State, run: dict[str, Any], leaf: dict[str, Any], nstate: dict[str, Any], consumer: str,
 ) -> dict[str, Any]:
-    document, _, _ = _original_upstream_evidence(state, run, leaf, nstate, consumer)
-    return document
+    original, _ = _original_upstream_evidence(state, run, leaf, nstate, consumer)
+    return original.document
 
 
 def extract_flow_map_identities(initial_context: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -301,7 +301,7 @@ def compute_initial_prompt_budgets(
     return {
         leaf["path"]: compute_leaf_prompt_budget(run, composition, leaf)
         for leaf in run["leaves"]
-        if leaf["readonly_safe"] and "capability" not in leaf
+        if "capability" not in leaf and (leaf["readonly_safe"] or leaf["path"] in run["config"].get("leaf_skills", {}))
     }
 
 
@@ -330,7 +330,7 @@ def _render_single_upstream_entry(
     leaf: dict[str, Any],
     producer_leaf: dict[str, Any],
     required_flow_producer: str | None,
-) -> tuple[list[str], dict[str, str] | None]:
+) -> tuple[list[str], dict[str, str] | None, _agent_receipts.VerifiedLeafReceipt | None]:
     path = producer_leaf["path"]
     nstate = run["node_states"][path]
     run_id = nstate.get("last_run_id")
@@ -345,13 +345,14 @@ def _render_single_upstream_entry(
         excerpt = synthetic.response_excerpt
         if isinstance(excerpt, str) and excerpt.strip() not in ("", "null"):
             evidence.extend(["  Unverified Custom Runner Response Excerpt:", excerpt])
-        return evidence, None
-    document, producer_task_sha256, reference = _original_upstream_evidence(
+        return evidence, None, None
+    original, reference = _original_upstream_evidence(
         ctx.state, run, producer_leaf, nstate, leaf["path"],
     )
     if required_flow_producer == path:
-        _validate_required_flow_map_response(run, leaf, producer_leaf, nstate, (document, producer_task_sha256))
-    return render_original_upstream(reference, document, producer_leaf["role"]), reference
+        task_digest = original.supplied_input["request"].get("task_sha256")
+        _validate_required_flow_map_response(run, leaf, producer_leaf, nstate, (original.document, task_digest))
+    return render_original_upstream(reference, original.document, producer_leaf["role"]), reference, original
 
 
 def render_original_upstream(reference: dict[str, str], document: dict[str, Any], role: str) -> list[str]:
@@ -400,7 +401,7 @@ def format_upstream_evidence(
     leaf: dict[str, Any],
     *,
     composition: dict[str, Any] | None = None,
-) -> tuple[list[str], list[dict[str, str]]]:
+) -> tuple[list[str], list[dict[str, str]], dict]:
     by_path = {item["path"]: item for item in run["leaves"]}
     required_flow_producer = _check_required_flow_map_producer(run, leaf, by_path)
     dependencies = list(leaf.get("depends_on", ()))
@@ -412,12 +413,13 @@ def format_upstream_evidence(
         )
     lines = ["", UPSTREAM_HEADING] if dependencies else []
     references = []
+    benchmark_receipts = {}
     validated_flow_map = False
     for path in dependencies:
         nstate = run["node_states"].get(path)
         if path not in by_path or nstate is None or nstate["status"] != "completed":
             raise LeafAdmissionRejectionError(leaf["path"], f"has no completed upstream evidence from {path}")
-        evidence, reference = _render_single_upstream_entry(
+        evidence, reference, original = _render_single_upstream_entry(
             ctx,
             run,
             leaf,
@@ -428,6 +430,8 @@ def format_upstream_evidence(
             validated_flow_map = True
         if reference is not None:
             references.append(reference)
+        if original is not None and path in (benchmark.JOB, benchmark.DESIGN):
+            benchmark_receipts[path] = original
         lines.extend(evidence)
         _check_upstream_byte_quota(run, leaf, lines, (path, nstate.get("last_run_id")), composition)
     if required_flow_producer is not None and not validated_flow_map:
@@ -436,7 +440,7 @@ def format_upstream_evidence(
             reason="unverified-producer",
             producer=None,
         )
-    return lines, references
+    return lines, references, _benchmark_diagnostic_context(run, leaf["path"], benchmark_receipts)
 
 
 def _render_source_excerpt_lines(excerpts: list[dict[str, Any]]) -> list[str]:
@@ -518,34 +522,97 @@ def _task_bytes(lines: list[str]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def _benchmark_context(run):
+def _benchmark_diagnostic_context(run, path, receipts):
+    rule = run["config"].get("loop", {})
+    if "benchmark" not in rule or path not in (benchmark.DESIGN, benchmark.REVIEW):
+        return {}
+    required = (benchmark.JOB, benchmark.DESIGN) if path == benchmark.REVIEW else (benchmark.JOB,)
+    if any(key not in receipts or receipts[key].dispatch_round != run["round"] for key in required):
+        raise LeafAdmissionRejectionError(path, "benchmark context requires original receipts from the current round")
+    observed = _agent_receipts.benchmark_response(receipts[benchmark.JOB])
+    diagnostic = observed["trial"]["parameters"]["mode"] == "diagnostic"
+    grant = rule["benchmark"]
+    context = {}
+    if diagnostic:
+        context = {"diagnostic_stdout_sha256": observed["receipt"], "candidates_sha256": benchmark.candidates_sha256(grant)}
+    if path == benchmark.REVIEW:
+        original = receipts[benchmark.DESIGN]
+        try:
+            design = _agent_receipts.benchmark_response(original)
+        except ValueError as error:
+            raise LeafAdmissionRejectionError(path, f"invalid design artifacts.response: {error}") from error
+        key_error = None if diagnostic else benchmark.trial_key_error(original.task, benchmark.DESIGN, design)
+        if problem := key_error or benchmark.design_error(design, grant["candidates"]):
+            raise LeafAdmissionRejectionError(path, problem)
+        if diagnostic and "ceiling_reached" in design:
+            _, context["diagnostic_card_verification"] = benchmark.diagnostic_card_verification(
+                rule, run["current_best"], observed, design["ceiling_reached"],
+            )
+    return context
+
+
+def _benchmark_context(run, diagnostic):
     rule = run["config"]["loop"]
     recent = run.get("loop_feedback")
     previous = [entry["loop_feedback"] for entry in run["round_history"]
-                if entry.get("loop_feedback", {}).get("falsified_constraints") and entry["loop_feedback"] != recent]
+                if entry.get("loop_feedback", {}).get("falsified_constraints") and entry["round"] != recent["round"]]
     return json.dumps({
         "candidates": rule["benchmark"]["candidates"], "metric": rule["metric"], "target": rule["target"],
-        "scoring": "Mean of candidate values (second column of paired_samples). Empty metrics for unscored trials.",
+        "scoring": "Mean of candidate values (second column of paired_samples). Empty metrics for unscored trials. "
+                   "Compare the mean of the first column to the seed: "
+                   "abs(paired_baseline_mean - reference_baseline) <= baseline_relative_tolerance * reference_baseline.",
         "comparison": rule["comparison"], "current_best": run.get("current_best"),
-        "recent_trial": recent, "previous_falsifications": previous[-2:],
+        "recent_trial": recent, "previous_falsifications": previous[-2:], **diagnostic,
     }, separators=(",", ":"))
 
 
-def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list[str] | None = None) -> LeafTask:
+def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list[str] | None = None,
+                    diagnostic: dict | None = None) -> LeafTask:
     opening = _opening_task(run, leaf, run["round"])
     lines = list(upstream or ())
     lines.extend(_render_advisory_blocker_lines(list(run.get("advisory_blocker_handoffs") or ())))
     notes = run["feedback_notes"]
-    if "benchmark" in run.get("config", {}).get("loop", {}):
-        lines.extend(["", _FEEDBACK_HEADING, _benchmark_context(run)])
-        if leaf["path"] in ("root/design/synthesize", "root/measurement/review"):
-            lines.append('Return artifacts.response as a JSON object. Design fields: candidate, optional ceiling_reached. '
-                         'Review fields: candidate, metrics, and for a verified ceiling, verdict, ceiling_sha256, evidence. '
-                         'A confirmed ceiling needs no successor candidate. Use the raw stream digest for evidence and SHA-256 of canonical compact sorted JSON for the card.')
+    receipt_backed = "benchmark" in run.get("config", {}).get("loop", {})
+    response_contract = receipt_backed and leaf["path"] in (benchmark.DESIGN, benchmark.REVIEW)
+    if receipt_backed:
+        lines.extend(["", _FEEDBACK_HEADING, _benchmark_context(run, diagnostic or {})])
+        if response_contract:
+            lines.append(
+                'Set artifacts.response to a JSON-encoded string containing one object with exactly the fields below. '
+                'This benchmark contract overrides generic Skill card fields. Omit prose, fences and wrappers. '
+                r'A trial design result looks like {"artifacts":{"response":"{\"candidate\":\"<64-hex-sha256>\"}"}}. '
+                'Select the granted successor '
+                'for the next Job. The review object is {"candidate":"<same successor>","metrics":{...}}. '
+                'Score the Job that just ran under the configured metric. Use {} for unscored trials. '
+                'In diagnostic mode use those same objects to continue. To report a ceiling, design supplies '
+                '{"ceiling_reached":<decision card>} and review supplies {"metrics":{...},"verdict":"ceiling-reached",'
+                '"ceiling_sha256":"<card digest>","evidence":"<raw stream digest>"}. Both may also include the same '
+                'candidate as a fallback successor. The card contains current_best (copy the incumbent), '
+                'physical_bottleneck (observed_bound, unit, model, evidence), and a nonempty relaxations array '
+                '(constraint, proposed_change, expected_headroom, unit, assumptions, source per entry). '
+                'The reviewer sets the outer decision to "approve" when the measurement, comparison and successor '
+                'selection (or verified ceiling) are valid, including seed, OOM and regression rounds. '
+                'Use "request-changes" for an invalid measurement, mismatched metric or invalid successor.'
+            )
+        if diagnostic:
+            lines.append("Use diagnostic_stdout_sha256 (the host-verified SHA-256 of raw diagnostic stdout) for physical_bottleneck.evidence. "
+                         "job_output_sha256 identifies the whole Job result. candidates_sha256 identifies the frozen sorted candidate list.")
+        if diagnostic and "diagnostic_card_verification" in diagnostic:
+            lines.append("Read diagnostic_card_verification as a read-only check. The host computed and verified these "
+                         "cryptographic digests over the frozen grant, diagnostic "
+                         "stdout stream, and designer's exact proposed card. Independently verify the physical assumptions, "
+                         "bound value vs target, incumbent, candidate coverage, and falsified constraints. To certify the "
+                         "ceiling, require a null card_validation_error and an independently warranted bound. Then set "
+                         "decision='approve' and echo proposed_ceiling_sha256 as ceiling_sha256 and diagnostic_stdout_sha256 "
+                         "as evidence. To approve only a valid measurement and confirmed fallback successor, set "
+                         "decision='approve' with just candidate and metrics. Otherwise set decision='request-changes'. "
+                         "A verified digest alone confers zero approval.")
         notes = [note for note in notes if note["source"] != "loop-feedback"][-1:]
     if notes:
         lines.extend(["", _FEEDBACK_HEADING])
         lines.extend(f"- [round {note['round']} / {note['source']}] {note['note']}" for note in notes)
+    if response_contract:
+        lines.append(benchmark.trial_response_contract(leaf["path"]).decode())
     return LeafTask(opening.content + _task_bytes(lines), opening.shared_size) if lines else opening
 
 
@@ -1153,6 +1220,10 @@ def _compile_leaf_tasks(
     limit: int,
 ) -> list[tuple[dict[str, Any], LeafTask, dict[str, Any] | None]]:
     tasks: list[tuple[dict[str, Any], LeafTask, dict[str, Any] | None]] = []
+    rule = run["config"].get("loop", {})
+    if "benchmark" in rule and run["round"] > 1:
+        seed = benchmark.read_round(ctx.run_dir, run, 1)
+        run["loop_feedback"].update(benchmark.seed_reference(rule, seed))
     for leaf in leaves:
         if "capability" in leaf:
             for path in leaf["depends_on"]:
@@ -1161,8 +1232,8 @@ def _compile_leaf_tasks(
                     _receipts.verify_leaf(ctx.state, run, producer, require_policy=True)
             tasks.append((leaf, LeafTask(b"", None), None))
             continue
-        upstream, references = format_upstream_evidence(ctx, run, leaf, composition=composition)
-        task = build_leaf_task(run, leaf, upstream=upstream)
+        upstream, references, diagnostic = format_upstream_evidence(ctx, run, leaf, composition=composition)
+        task = build_leaf_task(run, leaf, upstream=upstream, diagnostic=diagnostic)
         try:
             _check_compiled_prompt_capacity(run, composition, leaf["path"], task, limit)
         except workflow_definitions.PromptCapacityError as error:
@@ -1285,6 +1356,7 @@ def _dispatch_ticket(
         leaf_cap_enforced=leaf_cap_is_binding(budget, remaining),
         window_deadline=entry["window_deadline"],
         owner_manifest_digest=run["manifest_digest"] if "owner_clock" in run else None,
+        leaf_skill_manifest_digest=run["manifest_digest"] if run.get("admission", {}).get("leaf_skills") else None,
     )
 
 
@@ -1542,6 +1614,7 @@ def prepare_tickets_locked(
         run["run_id"] if owner_recorded else None
     ):
         raise ValueError("Frozen Autopilot manifest differs from the original admission")
+    _store.verify_leaf_skill_bindings(manifest, run)
     verified_leaves = verify_leaves(manifest, run, leaves)
     composition = manifest["composition"]
     _verify_frozen_flow_map_bindings(composition, leaves)
@@ -1564,7 +1637,7 @@ def prepare_tickets_locked(
         window_started + float(run["config"]["budget"]["wall_seconds"]) - float(run["execution_elapsed_seconds"])
         if window_started is not None else None
     )
-    if "tool_clock" in run["admission"]:
+    if "tool_clock" in run["admission"] or (window_deadline is None and run["admission"].get("leaf_skills")):
         window_deadline = measure_tick(ctx.clock) + remaining
     return _book_prepared_tickets(ctx, run, prepared_items, remaining, window_deadline)
 
@@ -1758,6 +1831,13 @@ def _ticket_at_launch(ticket: DispatchTicket, started: float) -> DispatchTicket 
     return replace(ticket, timeout=timeout, hard_timeout_seconds=remaining, leaf_cap_enforced=False)
 
 
+def _verify_launch_skills(ctx: ExecContext, ticket: DispatchTicket, stop_requested: Callable[[], bool]) -> None:
+    if ticket.leaf_skill_manifest_digest is not None and not stop_requested():
+        checked = workflow_definitions.inspect_manifest(ctx.run_dir / "manifest")
+        if checked["digest"] != ticket.leaf_skill_manifest_digest:
+            raise ValueError("Frozen shared Skill manifest differs from admission at launch")
+
+
 def execute_dispatch_unlocked(
     ctx: ExecContext,
     ticket: DispatchTicket,
@@ -1769,6 +1849,11 @@ def execute_dispatch_unlocked(
     def stop_fn() -> bool:
         return _store.stop_flag_present(ctx.run_dir) or (abort_event is not None and abort_event.is_set())
 
+    try:
+        _verify_launch_skills(ctx, ticket, stop_fn)
+    except (OSError, ValueError) as error:
+        return LeafOutcome(status="failed", summary=str(error), verdict=None, output_sha256=None,
+                           response_excerpt=None, error=str(error)), 0.0
     if stop_fn():
         return (
             LeafOutcome(

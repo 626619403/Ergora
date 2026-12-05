@@ -24,7 +24,7 @@ ergora --version
 ergora workflow presets
 ```
 
-目录列出五个组合预设。参阅[内置领域组合](definitions/workflows/compose.md#使用内置领域组合)。
+目录列出六个组合预设。参阅[内置领域组合](definitions/workflows/compose.md#使用内置领域组合)。
 
 默认 `control` 安装配置在 `~/.local/share/ergora-app/venv` 创建虚拟环境并安装 `web` 依赖，在 `~/.local/bin/ergora` 安装启动器。
 
@@ -66,7 +66,7 @@ cat > "$WORK_DIR/grant.json" <<'EOF'
   "limits": {"depth": 8, "instances": 16, "concurrency": 4, "material_bytes": 262144}
 }
 EOF
-ergora workflow preview ergora-training-flow-map 1.1.3 --grant "$WORK_DIR/grant.json" \
+ergora workflow preview ergora-training-flow-map 1.1.4 --grant "$WORK_DIR/grant.json" \
   > "$WORK_DIR/preview.json"
 ```
 
@@ -77,7 +77,7 @@ read_receipt_field() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"
 }
 PREVIEW_SHA="$(read_receipt_field "$WORK_DIR/preview.json" preview_sha256)"
-ergora workflow freeze-manifest ergora-training-flow-map 1.1.3 \
+ergora workflow freeze-manifest ergora-training-flow-map 1.1.4 \
   --grant "$WORK_DIR/grant.json" --preview-sha256 "$PREVIEW_SHA" \
   > "$WORK_DIR/manifest-receipt.json"
 MANIFEST_PATH="$(read_receipt_field "$WORK_DIR/manifest-receipt.json" path)"

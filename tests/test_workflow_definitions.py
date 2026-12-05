@@ -1537,3 +1537,85 @@ def test_interrupted_object_publication_retries_the_single_original_file(shared_
     assert body.read_bytes() == item.content
     assert os.path.samestat(before, body.stat()) and before.st_mtime_ns == body.stat().st_mtime_ns
     assert workflows.inspect_input(owner / "second")["digest"] == result["digest"]
+
+
+def test_bound_shared_skill_preserves_tree_and_scopes_handles_to_the_selected_instance(base, monkeypatch):
+    state, agent, directory = base
+    nodes = [leaf(name, agent) for name in ("inline", "indexed", "sibling")]
+    common = "Instructions for all three reviewers."
+    imported(base, definition("review", nodes), common)
+    presets = directory / "presets"
+    source = presets / "skills" / "guide"
+    (source / "refs" / "empty").mkdir(parents=True)
+    body = b"---\nname: guide\ndescription: Shared domain instructions\n---\nUse the exact reference.\n"
+    (source / "SKILL.md").write_bytes(body)
+    (source / "refs/common.md").write_text(common, encoding="utf-8")
+    attachment = source / "refs" / "sample.bin"
+    raw = b"\xff\x00example"
+    attachment.write_bytes(raw)
+    attachment.chmod(0o755)
+    monkeypatch.setattr(workflows, "_PRESETS", presets)
+    overlay = directory / "leaf-skills"
+    workflows.stage_leaf_skills(overlay, {"root/inline": ["guide"], "root/indexed": ["guide"]},
+                                indexed_leaves={"root/indexed"})
+    owner = directory / "run"
+    frozen = workflows.prepare_manifest(state.root, "review", "1.0.0", grant(), owner / "manifest", leaf_skill_root=overlay)
+    tree = owner / "manifest/assets/leaf-skills/guide"
+    digest = digest_tree(source)[0]
+    assert digest == digest_tree(tree)[0]
+    assert (tree / "refs/empty").is_dir()
+    shutil.rmtree(presets)
+    shutil.rmtree(overlay)
+
+    uri = f"definitions/shared-skills/guide/{digest}/refs/sample.bin"
+    for name in ("inline", "indexed", "sibling"):
+        save = owner / name
+        prepared = workflows.prepare_input_from_manifest(owner / "manifest", f"root/{name}", b"Review.", save, 30_000,
+                                                         inventory_root=owner, manifest_digest=frozen["digest"])
+        prompt = (save / "prompt.txt").read_bytes()
+        assert (body in prompt) == (name != "sibling")
+        assert (base64.b64encode(raw) in prompt) == (name == "inline")
+        handles = prepared["request"]["attachment_inventory"]["files"]
+        assert (uri in handles) == (name != "sibling")
+        if name == "sibling":
+            assert all("/leaf-skills/" not in item["relative_path"] for item in handles.values())
+        if uri in handles:
+            sources = handles[uri]["sources"]
+            assert any(item["uri"] == uri for item in sources) == (name == "inline")
+        if name == "indexed":
+            assert workflows.read_attachment(owner, handles[uri]) == raw
+            exported = workflows.export_input(save, directory / "export")
+            assert "attachment_inventory" not in exported["request"]
+            assert (directory / "export/prompt.txt").read_bytes() == prompt
+            assert digest_tree(directory / "export/assets/leaf-skills/guide")[0] == digest
+
+
+@pytest.mark.parametrize("target", ["root/job", "root/restricted"])
+def test_shared_skill_requires_an_agent_instance_and_its_existing_read_grant(base, target):
+    state, agent, directory = base
+    reviewer = leaf("restricted", agent)
+    reviewer["permissions"]["read"] = [f"definitions/agent/{agent['id']}/{agent['version']}"]
+    job = {"id": "job", "depends_on": [], "operation": "tool", "capability": "job.local",
+           "inputs": {"request": {"input": "task"}}}
+    imported(base, definition("review", [job, reviewer]))
+    overlay = directory / "leaf-skills"
+    workflows.stage_leaf_skills(overlay, {target: ["ergora-pretraining-reviewer"]}, indexed_leaves=set())
+    with pytest.raises(ValueError, match=r"existing Agent leaf: root/job|not readable at root/restricted"):
+        workflows.prepare_manifest(state.root, "review", "1.0.0", grant(), directory / "manifest", leaf_skill_root=overlay)
+    assert not (directory / "manifest").exists()
+
+
+def test_shared_skill_freeze_refuses_nonregular_source_member(base, monkeypatch):
+    _, _, directory = base
+    presets = directory / "presets"
+    skill = presets / "skills" / "guide"
+    skill.mkdir(parents=True)
+    original = directory / "external.md"
+    original.write_text("external", encoding="utf-8")
+    try:
+        (skill / "SKILL.md").symlink_to(original)
+    except OSError as error:
+        pytest.skip(f"Creating symlinks requires filesystem permission: {error}")
+    monkeypatch.setattr(workflows, "_PRESETS", presets)
+    with pytest.raises(ValueError, match="symlink"):
+        workflows.stage_leaf_skills(directory / "stage", {"root/review": ["guide"]}, indexed_leaves=set())

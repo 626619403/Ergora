@@ -77,7 +77,7 @@ __all__ = [
 ]
 
 
-def _copy_config_for_overrides(config: dict[str, Any]) -> dict[str, Any]:
+def _copy_config_for_overrides(config: dict[str, Any], options: StartOptions) -> dict[str, Any]:
     raw_inputs = config["inputs"]
     inputs_copy: dict[str, Any] = {
         **raw_inputs,
@@ -97,11 +97,16 @@ def _copy_config_for_overrides(config: dict[str, Any]) -> dict[str, Any]:
     }
     if "specialist_groups" in config:
         merged["specialist_groups"] = list(config["specialist_groups"])
+    if options.leaf_skills is not None:
+        bindings = dict(config.get("leaf_skills", {}))
+        for path, ids in profiles.normalize_leaf_skills(options.leaf_skills).items():
+            bindings[path] = [*bindings.get(path, ()), *ids]
+        merged["leaf_skills"] = bindings
     return merged
 
 
 def _apply_start_overrides(config: dict[str, Any], options: StartOptions) -> dict[str, Any]:
-    merged = _copy_config_for_overrides(config)
+    merged = _copy_config_for_overrides(config, options)
     if options.goal is not None:
         merged["goal"] = options.goal
     if options.mode is not None:
@@ -730,6 +735,33 @@ def _prepare_start_admission(
     }
 
 
+def _prepare_run_manifest(directory: Path, admitted: dict, config: dict, owner_run_id: str | None) -> dict:
+    root, identity, version = admitted["definitions_root"], admitted["root_id"], admitted["root_version"]
+    grant = admitted["grant"]
+    with ExitStack() as staging:
+        skills = None
+        expected = admitted["previewed"]
+        if selection := config.get("leaf_skills"):
+            skills = Path(staging.enter_context(TemporaryDirectory(prefix="ergora-leaf-skills-"))) / "leaf-skills"
+            indexed = {path for path in selection if _dispatch.effective_leaf_mode(config, path) == "task-mcp"}
+            workflow_definitions.stage_leaf_skills(skills, selection, indexed_leaves=indexed)
+            expected = workflow_definitions.preview(root, identity, version, grant, leaf_skill_root=skills)
+        manifest = workflow_definitions.prepare_manifest(
+            root, identity, version, grant, directory, owner_run_id=owner_run_id, leaf_skill_root=skills,
+        )
+    checked = workflow_definitions.inspect_manifest(directory, material=True, include_inventory=True)
+    if (
+        checked["manifest"]["preview_sha256"] != expected["preview_sha256"]
+        or checked["digest"] != manifest["digest"]
+        or checked["manifest"]["root"]["digest"] != admitted["coverage"]["root_digest"]
+        or checked.get("owner_run_id") != owner_run_id
+    ):
+        raise ValueError("Frozen Autopilot manifest differs from the admitted preview")
+    if selection:
+        admitted["admission"]["leaf_skills"] = _store.leaf_skill_bindings(checked)
+    return checked
+
+
 def _save_opening(run_dir: Path, run: dict[str, Any]) -> dict[str, Any]:
     if "owner_clock" not in run:
         return _store.save_run_state(run_dir, run)
@@ -758,25 +790,13 @@ def start_run(
         admitted = _prepare_start_admission(state, config, project, opts, staging)
         root_id, root_version, preset_id = admitted["root_id"], admitted["root_version"], admitted["preset_id"]
         owner_clock = admitted["owner_clock"]
-        grant, previewed = admitted["grant"], admitted["previewed"]
         admission = admitted["admission"]
 
         run_id = uuid.uuid4().hex[:16]
         run_dir = _store.run_dir(state, run_id, create=True)
         with _store.state_lock(run_dir):
             owner_run_id = run_id if owner_clock is not None else None
-            manifest_dir = run_dir / "manifest"
-            manifest = workflow_definitions.prepare_manifest(
-                admitted["definitions_root"], root_id, root_version, grant, manifest_dir, owner_run_id=owner_run_id,
-            )
-            checked = workflow_definitions.inspect_manifest(manifest_dir, material=True, include_inventory=True)
-            if (
-                checked["manifest"]["preview_sha256"] != previewed["preview_sha256"]
-                or checked["digest"] != manifest["digest"]
-                or checked["manifest"]["root"]["digest"] != admitted["coverage"]["root_digest"]
-                or checked.get("owner_run_id") != owner_run_id
-            ):
-                raise ValueError("Frozen Autopilot manifest differs from the admitted preview")
+            checked = _prepare_run_manifest(run_dir / "manifest", admitted, config, owner_run_id)
             workflow_meta = {"id": root_id, "version": root_version, "preset": preset_id}
             run = _build_initial_run_doc(
                 run_id,
@@ -809,6 +829,8 @@ def start_run(
                     "run_id": run_id, "manifest_digest": run["manifest_digest"], "project_revision": run["project_revision"],
                     "bindings": admission["tool_bindings"], "clock": admission["tool_clock"],
                     **tool_nodes.benchmark_grant(run)})
+            if admission.get("leaf_skills"):
+                workflow_definitions.seal_attachment_manifest(checked)
             persisted = _save_opening(run_dir, run)
             state_persisted = True
             _events.append_event(
@@ -817,7 +839,7 @@ def start_run(
                 {
                     "project": config["project"],
                     "workflow": workflow_meta,
-                    "manifest_digest": manifest["digest"],
+                    "manifest_digest": checked["digest"],
                     "mode": config["mode"],
                     "max_concurrency": config["budget"]["max_concurrency"],
                     "diagnostics": admission["diagnostics"],
@@ -1044,9 +1066,11 @@ def decide_run(
 def inspect_run(state: State, run_id: str, *, clock: ClockFn | None = None) -> dict[str, Any]:
     """Read the verified run and flag an overdue decision against its stored deadline."""
     directory, run = _store.load_run_state(state, run_id)
-    _checkpoints.verify_benchmark_history(state, directory, run)
-    if "resource_meter" not in run:
-        run["resource_meter"] = _store.resource_summary(run)
+    committed = _checkpoints.verify_benchmark_history(state, directory, run)
+    if committed is not None:
+        run["committed_loop_round"] = committed
+    if "attempt_total_leaf_wall_ms" not in run.get("resource_meter", {}):
+        run["resource_meter"] = _store.resource_summary(run, directory)
     if _checkpoints.checkpoint_is_due(run, clock):
         return {**run, "checkpoint_overdue": True}
     return run
@@ -1059,7 +1083,8 @@ def read_run_events(
     limit: int = DEFAULT_EVENT_READ_LIMIT,
 ) -> dict[str, Any]:
     """Return bounded structured progress events for an Autopilot run."""
-    return _events.read_run_events(state, run_id, after_seq=after_seq, limit=limit)
+    directory, _ = _store.load_run_state(state, run_id)
+    return _events.read_run_events(directory, after_seq=after_seq, limit=limit)
 
 
 def read_recent_run_events(

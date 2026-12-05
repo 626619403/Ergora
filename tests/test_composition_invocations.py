@@ -3775,7 +3775,10 @@ def test_existing_input_over_original_evidence_limit_remains_readable(prepared, 
     task = b"Review the selected proposal results."
     references = tuple(workflows.OriginalEvidenceRef(f"run-{i:04d}", "a" * 64, "b" * 64) for i in range(200))
     request, prompt = workflows.compile_input(composition, instance, task, 30000, original_evidence=references)
-    # Reconstruct the complete input format published by earlier releases.
+    # Reconstruct the exact scope label and request of the published input.
+    scope = request.pop("host_port_scope").encode() + b"\nOperator supplied task:"
+    prompt = prompt.replace(scope, b"Operator supplied task (workflow ports have not been executed):", 1)
+    request.update(prompt_sha256=hashlib.sha256(prompt).hexdigest(), prompt_bytes=len(prompt))
     archived = workflows._prepare_bundle(
         state.root, composition, target,
         {"request.json": canonical_json_bytes(request), "task.txt": task, "prompt.txt": prompt},

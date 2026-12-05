@@ -314,8 +314,9 @@ def _benchmark_verdict(state, run, leaves, previous):
     design = _agent_receipts.benchmark_response(receipts[benchmark.DESIGN])
     review = _agent_receipts.benchmark_response(reviewer)
     observed = _agent_receipts.benchmark_response(receipts[benchmark.JOB])
-    result = benchmark.verdict(rule, run["round"], previous, observed, design, review,
-                               required and reviewer.receipt["verdict"] == "approve")
+    responses = benchmark.RoundReview(design, review, required and reviewer.receipt["verdict"] == "approve",
+                                      receipts[benchmark.DESIGN].task, reviewer.task)
+    result = benchmark.verdict(rule, run["round"], previous, observed, responses)
     loop = LoopNode(run["config"]["budget"]["max_rounds"], rule["metric"], rule["comparison"], rule["target"])
     best = result["current_best"]
     if result["reason"] in ("metric_mismatch", "review_rejected"):
@@ -331,8 +332,9 @@ def _benchmark_verdict(state, run, leaves, previous):
                                      verified_stop_reason=reason)
     if result["decision"] != "continue":
         result["next_candidate"] = None
+    detail = result.pop("review_error", None)
     return {**result, "round": run["round"], "run_id": run["run_id"],
-            "sources": {path: orig.receipt["result_sha256"] for path, orig in receipts.items()}}
+            "sources": {path: orig.receipt["result_sha256"] for path, orig in receipts.items()}}, detail
 
 
 def verify_benchmark_history(state, directory, run):
@@ -347,10 +349,12 @@ def verify_benchmark_history(state, directory, run):
     if run["status"] in ("completed", "awaiting_acceptance") and "benchmark_sha256" not in run:
         raise ValueError("Benchmark final status lacks a committed verdict")
     previous = _replay_benchmark_rounds(state, directory, run)
-    if previous and (run.get("current_best") != previous["current_best"]
+    if previous and (canonical_sha256(run.get("current_best")) != canonical_sha256(previous["current_best"])
                      or run.get("decision_card") != previous["decision_card"]
+                     or run.get("committed_loop_round", previous["round"]) != previous["round"]
                      or run.get("loop_stop_reason") != previous["decision"]):
         raise ValueError("Benchmark status differs from its committed round")
+    return previous["round"] if previous else None
 
 
 def _replay_benchmark_rounds(state, directory, run):
@@ -363,7 +367,7 @@ def _replay_benchmark_rounds(state, directory, run):
         if snapshot["round"] != number:
             raise ValueError("Benchmark round order changed")
         saved = decode_record(read_raw(path, 65_536)) if unpublished else benchmark.read_round(directory, run, number)
-        expected = _benchmark_verdict(state, {**run, **snapshot}, run["leaves"], previous)
+        expected, _ = _benchmark_verdict(state, {**run, **snapshot}, run["leaves"], previous)
         _schedule_diagnostic(run["config"]["loop"], expected, saved["available_seconds"])
         if canonical_sha256(saved) != canonical_sha256(expected):
             raise ValueError("Benchmark history differs from its original job and decision receipts")
@@ -386,7 +390,7 @@ def _commit_benchmark(ctx, run, leaves):
     number = run["round"]
     rule = run["config"]["loop"]
     previous = benchmark.read_round(ctx.run_dir, run, number - 1) if number > 1 else None
-    verdict = _benchmark_verdict(ctx.state, run, leaves, previous)
+    verdict, detail = _benchmark_verdict(ctx.state, run, leaves, previous)
     path = ctx.run_dir / "benchmark" / f"round-{number}.json"
     available = tool_nodes.remaining_budget(run)
     cap = run["config"]["budget"]["leaf_timeout_seconds"]
@@ -396,15 +400,20 @@ def _commit_benchmark(ctx, run, leaves):
         saved = decode_record(read_raw(path, 65_536))
         available = saved["available_seconds"]
     _schedule_diagnostic(rule, verdict, max(0, int(available)))
+    seed = benchmark.read_round(ctx.run_dir, run, 1) if previous else verdict
     write_immutable_record(path, verdict)
     run["benchmark_sha256"] = canonical_sha256(verdict)
     run["loop_stop_reason"] = verdict["decision"]
+    run["committed_loop_round"] = number
     run["current_best"] = verdict["current_best"]
     if verdict["decision_card"]:
         run["decision_card"] = verdict["decision_card"]
-    run["loop_feedback"] = {k: verdict[k] for k in ("round", "reason", "receipt", "experiment_cards", "falsified_constraints")}
-    if "missing_evidence" in verdict:
-        run["loop_feedback"]["missing_evidence"] = verdict["missing_evidence"]
+    run["loop_feedback"] = {
+        **{k: verdict[k] for k in ("round", "reason", "receipt", "experiment_cards", "falsified_constraints")},
+        **({"missing_evidence": verdict["missing_evidence"]} if "missing_evidence" in verdict else {}),
+        **({"review_error": detail} if detail else {}),
+        **benchmark.seed_reference(rule, seed),
+    }
     return verdict["decision"], "See the committed benchmark round " + run["benchmark_sha256"]
 
 
@@ -427,6 +436,7 @@ def _round_decision(ctx, run, leaves, report, rejected):
     decision = loop.decide(run["round"], stopped=False, repeat=True, metrics=feedback["metrics"])
     run["loop_feedback"] = {"round": run["round"], **feedback}
     run["loop_stop_reason"] = decision
+    run["committed_loop_round"] = run["round"]
     return decision, carried
 
 
@@ -443,7 +453,8 @@ def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> dict[str, Any
     try:
         decision, carried = _round_decision(ctx, run, leaves, report, bool(rejected))
         if decision in ("review_rejected", "metric_mismatch", "no_incumbent"):
-            raise ValueError(decision)
+            detail = run["loop_feedback"].get("review_error")
+            raise ValueError(f"{decision}: {detail}" if detail else decision)
     except (OSError, ValueError, RecursionError) as error:
         run.update(status="failed", stop_reason=f"Invalid loop feedback: {error}", finished_at=now())
         _events.append_event(ctx.run_dir, "run_failed", {"reason": run["stop_reason"]}, on_event=ctx.on_event)

@@ -29,3 +29,19 @@ The final Linux run passed all 1,890 cases across 22 test files, including the F
 ## Receipt-backed specialist rounds
 
 At `e8151c74`, the specialist benchmark tests exercised a local CPU driver and a simulated Kubernetes boundary. A reviewer score of 400 conflicted with the original measurement of 110, so the incumbent stayed at 100. In the ceiling case, six ordinary jobs and one diagnostic stopped the loop in round seven of nine. Reopening the run and exporting its handoff preserved the card without submitting another job. The package-boundary and replay checks above belong to `67e8f233`. [Benchmark operation](../operations/autopilot.md)
+
+## Benchmark round feedback and handoff
+
+The benchmark prompt shows the encoded design response and identifies the successor separately from the candidate that produced the score. A malformed design stops before reviewer dispatch. Later prompts carry the original seed receipt, paired baseline mean, relative tolerance and window digest. A failed leaf leaves the last committed verdict associated with its round. Accepted handoffs carry the stop reason and incumbent from receipt replay, including when the round limit ends the run.
+
+A cross-revision check reopened an original handoff with its stored digest, exported a new handoff from the same accepted run and verified both packages. A paused second-round review resumed with the original seed receipt and committed `max_rounds`. Earlier packages retain the fields covered by their original digest.
+
+The five source suites passed 476 tests and skipped the optional Temporal worker replacement. That test passed separately with the local Temporal CLI. The benchmark regressions used a local CPU driver. Independent review checked the response contracts and receipt replay.
+
+Ruff and Pyright passed on the requested targets. The repository complexity checks and all changed Python files passed. Applying the same complexity rules across every source and test file reported 516 existing violations, down from 521. Top-level package cycle edges and cross-package private imports both remained at zero.
+
+During a diagnostic round, the designer receives the SHA-256 of raw stdout for `physical_bottleneck.evidence` and the canonical digest of the sorted candidate list. The reviewer receives the normalized card digest and the results of checking the same round's original design and Job receipts. The scorer recomputes these checks and requires an explicit reviewer approval with matching card and stream digests.
+
+Offline replay of an archived GPU diagnostic reproduced the original card digest and identified the whole-Job digest in its evidence field. Changing that field to the original stdout digest in memory cleared the provenance error. The archived decision remained `review_rejected`.
+
+All 500 cases in the six selected source suites passed, along with Ruff and Pyright. With a local CPU driver, a text-only reviewer echoing the host digests reached `ceiling_reached` on approval. An explicit request for changes with the same digests produced `review_rejected` and no card. A reviewer that approved only a valid fallback reached the round limit with no certified ceiling.

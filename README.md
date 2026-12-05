@@ -10,7 +10,7 @@ Ergora connects project goals, roles, permitted changes, trusted checks and inde
 
 The CLI and local console manage definitions, workflow runs and their receipts. [Documentation](docs/README.md) · [Current implementation](docs/PLAN.md)
 
-Five bundled presets use the Shared Skill Library in `src/ergora/data/presets/skills/`. Standalone graphs and checkpointed Autopilot runs share the `graph/` kernel. A bounded `LoopNode` governs repeated rounds. Granted jobs use the `local` or `k8s` runner. Registered experiments preserve their baseline, runner and original evidence. `RENDER_POLICY_V3` puts common prompt bytes first for KV prefix caching. Each measured attempt records elapsed time, prompt bytes, headroom and round in its `resource_meter`. [Framework tour](docs/architecture/framework-tour.md)
+The package includes six presets and the Shared Skill Library in `src/ergora/data/presets/skills/`. Standalone graphs and checkpointed Autopilot runs share the `graph/` kernel. A bounded `LoopNode` governs repeated rounds. Granted jobs use the `local` or `k8s` runner. Registered experiments preserve their baseline, runner and original evidence. `RENDER_POLICY_V3` puts common prompt bytes first for KV prefix caching. Each measured attempt records elapsed time, prompt bytes, headroom and round in its `resource_meter`. [Framework tour](docs/architecture/framework-tour.md)
 
 ## Quick start
 

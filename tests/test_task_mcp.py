@@ -287,6 +287,22 @@ def test_actual_official_sdk_stdio_roundtrip_and_missing_server(scoped, tmp_path
         asyncio.run(task_mcp.probe({"command": str(tmp_path / "missing"), "args": []}, tmp_path / "failed.stderr"))
 
 
+def test_probe_reports_nested_transport_error_and_failed_stage(scoped, tmp_path, monkeypatch):
+    from mcp import ClientSession
+
+    async def broken_list(self):
+        raise ExceptionGroup("transport", [ExceptionGroup("reader", [OSError("pipe closed")])])
+
+    monkeypatch.setattr(ClientSession, "list_tools", broken_list)
+    _, _, scope = scoped
+    stderr = tmp_path / "attempt.mcp-preflight.stderr"
+    with pytest.raises(ValueError) as error:
+        asyncio.run(task_mcp.probe(task_mcp.launch(scope, tmp_path / "preflight.jsonl"), stderr))
+    for detail in ("tools/list", "transport", "reader", "OSError", "pipe closed"):
+        assert detail in str(error.value)
+        assert detail in stderr.read_text()
+
+
 @pytest.mark.parametrize(("platform", "message"), [("win32", "Linux or WSL2"), ("linux", "Linux Landlock LSM")])
 def test_antigravity_task_mcp_requires_linux_landlock(monkeypatch, platform, message):
     backend = AntigravityBackend({"tool": "antigravity-cli"})

@@ -4,16 +4,38 @@ English · [简体中文](../zh-CN/improvement/retrospectives.md) · [Documentat
 
 ## Observe a completed run and verify a proposed workflow
 
-Select a settled Autopilot run, its installed root workflow bundle digest and a pinned `workflow-replay` suite. Supply a metered HTTPS inference endpoint and explicit shares of the original wall time and provider tokens. Both shares must be greater than zero and at most one. Observation and both replays share that allowance. The observer reads original receipts, prompts, resources and usage. It may propose one contiguous edit to declared instruction or Skill text, or add or remove one declared optional node.
+Select a settled Autopilot run, its installed root workflow bundle digest and a pinned `workflow-replay` suite. Supply a metered HTTPS inference endpoint and explicit shares of the original wall time and provider tokens. Both shares must be greater than zero and at most one. Observation and all replay arms share that allowance. The observer reads original receipts, prompts, resources and usage. It may propose one contiguous edit to declared instruction or Skill text, or add or remove one declared optional node.
 
 ```bash
 ergora run retrospective observe PROJECT --run RUN_ID --snapshot ROOT_DIGEST --suite suite.json --endpoint https://inference.example/observe --wall-share 0.1 --cost-share 0.1
 ergora run retrospective verify PROJECT --proposal PROPOSAL_DIGEST --suite suite.json --expected-best ROOT_DIGEST
 ```
 
-Pass the returned `proposal` digest to `verify`. The verifier runs the baseline and candidate graphs on the same training, validation and holdout cases and checks each manifest. For a benchmark Job, bind the compiled tool path to its original attempt ID in each case’s `tool_receipts`. Preserve the request port and value. Both graphs consume the same verified output without launching a Job. Missing or foreign receipts and changes to the protected tool request block replay.
+Pass the returned `proposal` digest to `verify`. Supply `--expected-best` to require a particular incumbent digest. If omitted, the proposal’s original snapshot must still be current at selection. The verifier runs the baseline and candidate graphs on the same training, validation and holdout cases and checks each manifest. For a benchmark Job, bind the compiled tool path to its original attempt ID in each case’s `tool_receipts`. Preserve the request port and value. Both graphs consume the same verified output without launching a Job. Missing or foreign receipts and changes to the protected tool request block replay.
 
 Promotion requires all required outputs and approvals, per-case quality within tolerance, and bounded cost and latency. At equivalent quality, a deletion can win by reducing prompt bytes or executed nodes under the suite's simplicity rule. The append-only `observer-results.jsonl` records the verdict, replay references, deltas and selected digest. A stale incumbent or incomplete evidence yields `no-change`. An ordinary workflow promotion publishes an immutable version. For a run-local specialist benchmark, the winning manifest is archived for replay. Live execution needs fresh authorization. [Autopilot](../operations/autopilot.md)
+
+Before contacting the observer, Ergora checks that the source graph contains a producer and a distinct required reviewer. An ineligible graph returns `no-change` without spending observer tokens. To retrieve a settled verification, repeat the proposal digest, suite bytes and original `--expected-best` choice. A conflicting retry exits with an error and leaves the ledger intact.
+
+## Grade faulty cases and clean controls
+
+Add `pairs` to a frozen workflow replay suite. Each entry lists the faulty case ID first and its clean control second, for example `["shape-fault", "shape-control"]`. Pair every case once. Each split needs a pair. Use different effective workflow inputs within a pair and the same repository and lineage. Keep repositories, lineages and effective inputs disjoint across training, validation and holdout.
+
+Use the same single workflow output port in every case’s `quality` map. It must carry a producing agent’s result. For `template-forge@1.0.0`, use `quality.proposal.summary`. For a workflow that exports `answer`, use `quality.answer.summary`. Set the expected summary to `intervene` for a fault and `preserve` for its control. The scorer compares complete port values, including evidence, and checks required outputs and independent reviewer approvals. The report lists exact hits, misses, false alarms and correct controls. An intervention on a clean input counts as a false alarm. A correct action with incorrect evidence still fails the case.
+
+Pin `model_revision` to the custodian’s fixed deployment revision. The metered replay service must confirm that revision in its reply alongside `response` and `tokens`. The per-leaf compiled UTF-8 limit is the smaller of the original grant and the suite’s `max_prompt_bytes` (default 16,384). Freeze `editable_text` and `optional_nodes` before revealing holdout inputs.
+
+The verifier replays the incumbent, the full candidate and one deletion per removable unit. A unit is a unique Markdown `##` section, a nonempty preamble or headingless body, or a present optional leaf with its declared bypass. Each deletion starts from the same full candidate and preserves frontmatter. A measured loss gives a `keep` witness. Equivalent outcomes with less work give `prune`. Missing measurements or an ambiguous deletion give `inconclusive`. Both latter verdicts block promotion. After pruning one unit, freeze and test the revised candidate again.
+
+Promotion requires every candidate pair correct, complete required outcomes in both full arms, no extra tokens, and latency within the suite tolerance. A strict quality gain can justify more prompt bytes within the cap. At equivalent quality the order is fewer executed nodes, fewer compiled bytes, then lower latency. A latency-only decision requires a matched repeat under the same remaining allowance. Only the trusted verifier publishes a selection.
+
+Read the archive path (relative to the ledger directory) and its SHA-256 from the decision’s `ablation` field. Keep the entire trial directory and the original suite. The following command recomputes the report locally without model calls, Jobs or ledger writes.
+
+```bash
+ergora run retrospective ablate --suite suite.json --archive trial/ablation.json --archive-sha256 INDEX_SHA256
+```
+
+A complete unfavorable comparison is a readable report. An invalid pin, missing receipt or incomplete capture returns a nonzero exit status.
 
 ## Propose a correction to one project document
 

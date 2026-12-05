@@ -717,7 +717,8 @@
       ],
       "workflows": [
         "ergora-training-flow-map"
-      ]
+      ],
+      "bundle_sha256": "cbdbc589a46deff2a4d70f8c3cdb73faeea275c9b299ae746af7c016f294a512"
     },
     "evidence-report": {
       "description": "Readonly source-linked evidence reports with Markdown and self-contained HTML; no collection, execution or release authority.",
@@ -753,6 +754,19 @@
       ],
       "workflows": [
         "ergora-orthogonal-review"
+      ],
+      "bundle_sha256": "c080a746fc782c60b8d3375effc2affabf90cd712f595b91a59baecec91a979d"
+    },
+    "template-forge": {
+      "description": "Read-only template proposals with a required adversarial audit of the failure and clean control.",
+      "runtime": "proposal-leaves",
+      "root": "ergora-template-forge",
+      "agents": [
+        "ergora-template-author",
+        "ergora-template-stress-auditor"
+      ],
+      "workflows": [
+        "ergora-template-forge"
       ]
     }
   }

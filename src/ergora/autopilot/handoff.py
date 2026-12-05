@@ -1216,6 +1216,15 @@ def _persist_handoff_bytes(
     return exported_path
 
 
+def _benchmark_handoff_fields(run: dict[str, Any]) -> dict[str, Any]:
+    if "benchmark" not in run["config"].get("loop", {}):
+        return {}
+    fields = {"loop_stop_reason": run["loop_stop_reason"], "current_best": run["current_best"]}
+    if "decision_card" in run:
+        fields["decision_card"] = run["decision_card"]
+    return fields
+
+
 def export_execution_handoff(
     state: State,
     run_id: str,
@@ -1270,10 +1279,8 @@ def export_execution_handoff(
         "receipts_sha256": receipts_sha256,
         "leaf_receipts": verified_receipts,
         "payload": kind_payload,
+        **_benchmark_handoff_fields(run),
     }
-    if "decision_card" in run:
-        body["decision_card"] = run["decision_card"]
-        body["loop_stop_reason"] = run["loop_stop_reason"]
     if acceptance.owner_head_sha256 is not None:
         body["owner_head_sha256"] = acceptance.owner_head_sha256
     handoff_sha256 = canonical_sha256(body)
@@ -1346,9 +1353,13 @@ def _verify_handoff_matches_run(
     owner_head_sha256: str | None,
 ) -> None:
     safe_run_id = str(run["run_id"])
+    benchmark_fields = {k: record[k] for k in ("decision_card", "loop_stop_reason", "current_best") if k in record}
+    expected = _benchmark_handoff_fields(run)
+    if "committed_loop_round" not in run and "current_best" not in record:
+        # Original packages sealed these fields only for a ceiling decision.
+        expected = {k: v for k, v in expected.items() if k != "current_best" and "decision_card" in expected}
     if (
-        record.get("decision_card") != run.get("decision_card")
-        or ("decision_card" in run and record.get("loop_stop_reason") != run["loop_stop_reason"])
+        canonical_json_bytes(benchmark_fields) != canonical_json_bytes(expected)
         or record.get("project") != run.get("project")
         or record.get("manifest_digest") != run.get("manifest_digest")
         or record.get("preview_sha256") != run.get("preview_sha256")

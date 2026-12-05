@@ -882,7 +882,7 @@ def test_saved_checkpoint_requires_a_numeric_expiry_without_blocking_stop(tmp_pa
 
     observed = engine.inspect_run(state, run_id, clock=clock)
     assert observed.pop("resource_meter") == {
-        "total_leaf_wall_ms": 0, "total_prompt_bytes": 0, "completed_leaves": 0, "round_index": 1,
+        "attempt_total_leaf_wall_ms": 0, "total_leaf_wall_ms": 0, "total_prompt_bytes": 0, "completed_leaves": 0, "round_index": 1,
     }
     assert observed == ({**saved, "checkpoint_overdue": True} if overdue else saved)
     assert state_path.read_bytes() == original
@@ -3545,9 +3545,18 @@ def test_archived_status_counts_retained_attempts_without_measured_prompt_sizes(
     })
     raw = (directory / "state.json").read_bytes()
     assert engine.inspect_run(state, run_id)["resource_meter"] == {
-        "completed_leaves": 2, "round_index": 2, "total_leaf_wall_ms": None, "total_prompt_bytes": None,
+        "completed_leaves": 2, "round_index": 2, "attempt_total_leaf_wall_ms": None, "total_leaf_wall_ms": None, "total_prompt_bytes": None,
     }
     assert (directory / "state.json").read_bytes() == raw
+
+
+def test_retry_meter_marks_missing_historical_measurements_unavailable(tmp_path):
+    node = {"status": "completed", "attempts": 2, "last_run_id": "second", "elapsed_seconds": 0.5}
+    run = {"node_states": {"root/map": node}}
+    (tmp_path / "events.jsonl").write_text('{"event":"leaf_failed","details":null}\n', encoding="utf-8")
+    meter = _store.resource_summary(run, tmp_path)
+    assert meter["total_leaf_wall_ms"] == 500
+    assert meter["attempt_total_leaf_wall_ms"] is None
 
 
 def test_event_page_preserves_legacy_sequences_and_journal_order(tmp_path: Path, capsys):
@@ -4628,6 +4637,7 @@ def test_sliding_window_round_transition_request_changes(tmp_path: Path):
                                             "round_index": entry["round"]}
     assert engine.inspect_run(state, loop_run["run_id"])["resource_meter"] == {
         "completed_leaves": len(sizes), "round_index": 2, "total_prompt_bytes": sum(sizes.values()),
+        "attempt_total_leaf_wall_ms": sum(entry["resource_meter"]["elapsed_wall_ms"] for entry in completed),
         "total_leaf_wall_ms": sum(entry["resource_meter"]["elapsed_wall_ms"] for entry in completed),
     }
     assert _live_scheduler_threads() == []
@@ -5205,10 +5215,11 @@ def test_source_excerpts_commit_blob_dirty_checkout_and_limits(tmp_path: Path):
         check=True,
         env=git_env,
     )
+    (repo / "large.txt").write_bytes(b"x" * 70_000)
     (repo / "binary.dat").write_bytes(b"abc\x00def\n")
     (repo / "sub").mkdir()
     (repo / "sub" / "nested.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "probe.txt", "binary.dat", "sub/nested.py"], cwd=repo, check=True, env=git_env)
+    subprocess.run(["git", "add", "probe.txt", "binary.dat", "sub/nested.py", "large.txt"], cwd=repo, check=True, env=git_env)
     subprocess.run(["git", "commit", "-q", "-m", "commit v2"], cwd=repo, check=True, env=git_env)
     head_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     assert head_commit != commit_v1
@@ -5301,6 +5312,13 @@ def test_source_excerpts_commit_blob_dirty_checkout_and_limits(tmp_path: Path):
                 },
                 options=engine.StartOptions(auto_advance=False),
             )
+
+
+    with pytest.raises(ValueError, match=r"large\.txt.*65,536 B full-blob cap.*fewer lines.*complete blob"):
+        _store.snapshot_initial_context(
+            {**run["config"], "inputs": {**run["config"]["inputs"],
+             "source_excerpts": [{"path": "large.txt", "start_line": 1, "end_line": 1}]}}, state.project("demo-proj"),
+        )
 
 
 def test_context_file_preserves_bom_and_trailing_bytes_in_the_leaf_task(tmp_path: Path):
@@ -6761,7 +6779,7 @@ def test_opening_leaf_scope_and_exact_prompt_boundary(tmp_path, workflow, scoped
                           f"{note}\nObjective:\n{goal}\n").encode()
             assert _dispatch.build_leaf_task(replay, leaf).content == historical
             _, prompt = workflow_definitions.compile_input(composition, path, historical, 262_144)
-            assert prompt == (static + "\n\nOperator supplied task (workflow ports have not been executed):\n").encode() + historical
+            assert prompt == (static + "\n\nHost invocation metadata: this invocation has not executed workflow ports.\nOperator supplied task:\n").encode() + historical
 
         task = _dispatch.build_leaf_task(run, leaf)
         request, prompt = workflow_definitions.compile_input(
@@ -7171,20 +7189,62 @@ def test_node_overrides_heterogeneous_backend_model_routing_and_preflight(tmp_pa
     assert started["admission"]["routes"]
 
 
+def _save_native_attempt(state, run, path, status, *, digest=None):
+    node = run["node_states"][path]
+    record = {"kind": "composition-agent-run", "project": run["project"], "id": node["last_run_id"],
+              "input_digest": digest or node["last_input_digest"], "status": status}
+    with state.connect() as db:
+        db.execute("INSERT OR REPLACE INTO agent_runs VALUES (?, ?, ?)",
+                   (record["id"], record["project"], json.dumps(record)))
+
+
+def test_retry_requires_verified_native_failure_before_dispatch(tmp_path, monkeypatch, capsys):
+    state, _ = _make_project(tmp_path)
+    failed = engine.start_run(
+        state,
+        raw_config={"project": "demo-proj", "workflow": "training-flow-map", "goal": "Retry an interrupted analysis"},
+        options=engine.StartOptions(leaf_runner=lambda req: {"status": "failed", "error": "process exited"}),
+    )
+    path = "root/map"
+    assert failed["node_states"][path]["status"] == "failed"
+    run_id = failed["run_id"]
+    events = engine.read_run_events(state, run_id)["events"]
+    monkeypatch.setattr(agent_runs, "run_input", lambda *a, **kw: pytest.fail("Unexpected dispatch"))
+    for status, digest in ((None, None), ("unknown", None), ("running", None), ("timed_out", "0" * 64)):
+        if status is not None:
+            _save_native_attempt(state, failed, path, status, digest=digest)
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "advance", run_id, "--retry-failed"]) == 2
+        assert "native attempt" in capsys.readouterr().err
+        assert engine.inspect_run(state, run_id)["node_states"] == failed["node_states"]
+        assert engine.read_run_events(state, run_id)["events"] == events
+
+
 def test_advance_retry_failed_preserves_completed_leaves_and_blocks_unsafe_retries(tmp_path: Path):
     state, _ = _make_project(tmp_path)
     calls: dict[str, int] = {}
+    failure_recorded = threading.Event()
+
+    def observe(event):
+        if event["event"] == "leaf_failed":
+            failure_recorded.set()
 
     def fail_correctness_once(req: dict[str, Any]) -> dict[str, Any]:
         path = req["leaf"]["path"]
         calls[path] = calls.get(path, 0) + 1
         if path == "root/correctness" and calls[path] == 1:
+            time.sleep(0.01)  # Ensure the failed attempt contributes measurable milliseconds.
             return {
                 "status": "timed_out",
                 "error": "Leaf timed out after 1200s without output",
                 "timeout_reason": "inactivity",
             }
-        return {"status": "succeeded", "result": {"summary": f"ok {path}", "verdict": "approve"}}
+        assert failure_recorded.wait(timeout=10)
+        if req["stop_requested"]():
+            return {"status": "cancelled"}
+        finding = {"severity": "P1", "file": "shape.py", "line": 12, "summary": "Width mismatch", "fix": "Use projected width"}
+        response = json.dumps({"findings": [finding, {**finding, "summary": "\ud800"}]}) if path == "root/architecture" else "Reviewed."
+        return {"status": "succeeded", "result": {"summary": f"ok {path}", "verdict": "approve",
+                                                  "artifacts": {"response": response}}}
 
     failed_run = engine.start_run(
         state,
@@ -7193,9 +7253,10 @@ def test_advance_retry_failed_preserves_completed_leaves_and_blocks_unsafe_retri
             "workflow": "engineering-review-orthogonal",
             "goal": "Retry single timed-out review leaf without rerunning completed siblings",
             "auto_accept": True,
+            "leaf_skills": {"root/correctness": "ergora-pretraining-reviewer"},
             "budget": {"max_concurrency": 4, "max_rounds": 1},
         },
-        options=engine.StartOptions(leaf_runner=fail_correctness_once),
+        options=engine.StartOptions(leaf_runner=fail_correctness_once, on_event=observe),
     )
     assert failed_run["status"] == "failed"
     assert failed_run["node_states"]["root/correctness"]["status"] == "failed"
@@ -7211,6 +7272,9 @@ def test_advance_retry_failed_preserves_completed_leaves_and_blocks_unsafe_retri
     assert f"advance {failed_run['run_id']} --retry-failed" in human
     assert "timeout=inactivity" in human
 
+    assert "shape.py" in human and "Width mismatch" in human and "Use projected width" in human
+    assert human.count("Use projected width") == 1 and human.encode("utf-8")
+
     # Retrying with unreconciled state must fail closed.
     run_dir, raw_doc = _store.load_run_state(state, failed_run["run_id"])
     raw_doc["reconciliation"] = {"reason": "unreconciled unknown attempt"}
@@ -7222,6 +7286,19 @@ def test_advance_retry_failed_preserves_completed_leaves_and_blocks_unsafe_retri
     with _store.state_lock(run_dir):
         _store.save_run_state(run_dir, raw_doc)
 
+    skill, = failed_run["admission"]["leaf_skills"]["root/correctness"]
+    member = run_dir / skill["relative_path"] / "SKILL.md"
+    original = member.read_bytes()
+    member.chmod(0o600)
+    member.write_bytes(original + b"changed")
+    attempts = dict(calls)
+    with pytest.raises(ValueError, match="shared Skill tree"):
+        engine.retry_failed_run(State(state.root), failed_run["run_id"], leaf_runner=fail_correctness_once)
+    assert calls == attempts
+    member.write_bytes(original)
+    member.chmod(0o400)
+
+    _save_native_attempt(state, failed_run, "root/correctness", "timed_out")
     resumed = engine.retry_failed_run(state, failed_run["run_id"], leaf_runner=fail_correctness_once)
     assert resumed["status"] == "completed", resumed["stop_reason"]
     assert calls["root/correctness"] == 2
@@ -7230,6 +7307,9 @@ def test_advance_retry_failed_preserves_completed_leaves_and_blocks_unsafe_retri
         assert resumed["node_states"][path]["last_run_id"] == orig_run_id
     events_doc = engine.read_run_events(state, failed_run["run_id"])
     retried_events = [ev for ev in events_doc["events"] if ev["event"] == "failed_leaves_retried"]
+    settled = [ev["details"] for ev in events_doc["events"] if ev["event"] in {"leaf_completed", "leaf_failed"}]
+    assert len(settled) == 5
+    assert resumed["resource_meter"]["attempt_total_leaf_wall_ms"] == sum(round(item["elapsed_seconds"] * 1000) for item in settled)
     assert len(retried_events) == 1
     assert retried_events[0]["details"]["retried_leaves"] == ["root/correctness"]
 
@@ -7237,7 +7317,18 @@ def test_advance_retry_failed_preserves_completed_leaves_and_blocks_unsafe_retri
         engine.retry_failed_run(state, failed_run["run_id"], leaf_runner=fail_correctness_once)
 
 
-def test_start_run_with_review_packet_verifies_and_freezes_candidate_evidence(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("mode", "mismatch"),
+    [
+        ("text-only", True),
+        pytest.param(
+            "task-mcp",
+            False,
+            marks=pytest.mark.skipif(sys.platform != "linux", reason="Task MCP scope admission requires Linux or WSL2"),
+        ),
+    ],
+)
+def test_start_run_with_review_packet_verifies_and_freezes_candidate_evidence(tmp_path: Path, mode, mismatch):
     from ergora.development.review import packets as review_packets
 
     state, repo = _make_project(tmp_path)
@@ -7249,22 +7340,24 @@ def test_start_run_with_review_packet_verifies_and_freezes_candidate_evidence(tm
         "GIT_COMMITTER_EMAIL": "tester@example.com",
     }
     subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True, env=env)
-    (repo / "AGENTS.md").write_text("# Repo guide\n", encoding="utf-8")
-    (repo / "app.py").write_text("def compute(x):\n    return x + 1\n", encoding="utf-8")
-    (repo / "caller.py").write_text("from app import compute\nVALUE = compute(1)\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("# Repo guide\n", encoding="utf-8", newline="\n")
+    (repo / "app.py").write_text("def compute(x):\n    return x + 1\n", encoding="utf-8", newline="\n")
+    (repo / "caller.py").write_text("from app import compute\nVALUE = compute(1)\n", encoding="utf-8", newline="\n")
     subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True, env=env)
     subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True, env=env)
     base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
-    (repo / "app.py").write_text("def compute(x):\n    return x * 2\n", encoding="utf-8")
+    (repo / "app.py").write_text("def compute(x):\n    return x * 2\n", encoding="utf-8", newline="\n")
     subprocess.run(["git", "add", "app.py"], cwd=repo, check=True, capture_output=True, env=env)
     subprocess.run(["git", "commit", "-m", "candidate"], cwd=repo, check=True, capture_output=True, env=env)
     head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
     req_file = tmp_path / "requirements.md"
-    req_file.write_text("Double x instead of adding 1.\n", encoding="utf-8")
+    req_file.write_text("Double x instead of adding 1.\n", encoding="utf-8", newline="\n")
     check_log = tmp_path / "pytest.log"
-    check_log.write_text("1 passed in 0.05s\n", encoding="utf-8")
+    declared = (base_sha if mismatch else head_sha)[:9]
+    log_text = f"HEAD={declared}\n1 passed in 0.05s\n"
+    check_log.write_text(log_text, encoding="utf-8", newline="\n")
     packet_dir = tmp_path / "review-packet"
     prepared = review_packets.prepare(
         repo,
@@ -7283,6 +7376,7 @@ def test_start_run_with_review_packet_verifies_and_freezes_candidate_evidence(tm
             "project": "demo-proj",
             "workflow": "engineering-review-orthogonal",
             "goal": "Review prepared local packet",
+            "mode": mode,
         },
         options=engine.StartOptions(auto_advance=False, review_packet=packet_dir),
     )
@@ -7296,6 +7390,33 @@ def test_start_run_with_review_packet_verifies_and_freezes_candidate_evidence(tm
     assert any(name.endswith("-diff.patch") for name in ev_names)
     assert any("pytest.log" in name for name in ev_names)
     assert started["admission"]["context"]["review_packet"]["packet_sha256"] == prepared["packet_sha256"]
+
+    diagnostics = [d for d in started["admission"]["diagnostics"] if d["code"] == "evidence_head_mismatch"]
+    assert len(diagnostics) == int(mismatch)
+    summary = next(item["text"] for item in started["initial_context"]["evidence_files"] if item["name"].endswith("-summary.md"))
+    if mismatch:
+        assert all(value in diagnostics[0]["message"] for value in ("pytest.log", declared, head_sha))
+        assert diagnostics[0]["message"] in summary
+    assert "operator-supplied-unverified" in summary
+    original = (repo / "caller.py").read_bytes()
+    (repo / "caller.py").unlink()
+    inspected = []
+
+    def inspect_material(attempt):
+        prepared = workflow_definitions.inspect_input(attempt["input_dir"], material=True)
+        if mode == "task-mcp":
+            request = prepared["request"]
+            entry, = (item for item in request["operator_evidence"] if item["name"].endswith("caller.py"))
+            handle = request["attachment_inventory"]["files"][entry["uri"]]
+            assert workflow_definitions.read_attachment(Path(prepared["inventory_root"]), handle) == original
+        else:
+            prompt = (attempt["input_dir"] / "prompt.txt").read_bytes()
+            assert original in prompt and log_text.encode() in prompt
+        inspected.append(attempt["leaf"]["path"])
+        return {"status": "succeeded", "result": {"summary": "checked", "verdict": "approve"}}
+
+    engine.advance_run(state, started["run_id"], leaf_runner=inspect_material)
+    assert len(inspected) == 4
 
     # Tampering with packet.json must fail closed before reserving any run.
     (packet_dir / "packet.json").write_text('{"tampered": true}\n', encoding="utf-8")
@@ -7323,3 +7444,152 @@ def test_group_review_findings_groups_by_file_and_severity_without_lossy_merge()
         ("P0", "correctness", "r3"),
         ("P1", "architecture", "r2"),
     ]
+
+
+_REVIEW_SKILL = "ergora-pretraining-reviewer"
+_REVIEW_CONFIG = {"project": "demo-proj", "workflow": "engineering-review-orthogonal",
+                  "goal": "Review candidate changes", "auto_accept": True}
+_CORRECTNESS = "root/correctness"
+
+
+@pytest.mark.parametrize("source", ["profile", "cli", "python"])
+def test_leaf_skill_survives_reopen_only_in_selected_prompt(tmp_path, capsys, monkeypatch, source):
+    from ergora.definitions.skills import digest_tree
+
+    state, _ = _make_project(tmp_path)
+    skill_source = workflow_definitions._PRESETS / "skills" / _REVIEW_SKILL
+    text = (skill_source / "SKILL.md").read_text(encoding="utf-8")
+    digest, _ = digest_tree(skill_source)
+    cfg = dict(_REVIEW_CONFIG)
+    expected_ids = [_REVIEW_SKILL]
+    if source == "cli":
+        cfg["leaf_skills"] = {_CORRECTNESS: "ergora-posttraining-reviewer"}
+        expected_ids = sorted([_REVIEW_SKILL, "ergora-posttraining-reviewer"])
+        config_path = tmp_path / "run.json"
+        config_path.write_text(json.dumps(cfg), encoding="utf-8")
+        binding = f"{_CORRECTNESS}={_REVIEW_SKILL}"
+        assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(config_path),
+                         "--leaf-skill", binding, "--leaf-skill", binding, "--no-advance"]) == 0
+        started = json.loads(capsys.readouterr().out)
+    elif source == "profile":
+        config = {**cfg, "leaf_skills": {_CORRECTNESS: _REVIEW_SKILL}}
+        saved = profiles.save_profile(state, "review", config)
+        assert profiles.parse_config_bytes(profiles.export_profile_yaml(saved).encode(), ".yaml") == saved["config"]
+        started = engine.start_run(state, profile_name="review", options=engine.StartOptions(auto_advance=False))
+    else:
+        started = engine.start_run(state, raw_config=cfg, options=engine.StartOptions(
+            leaf_skills={_CORRECTNESS: [_REVIEW_SKILL]}, auto_advance=False))
+    assert started["config"]["leaf_skills"] == {_CORRECTNESS: expected_ids}
+    records = started["admission"]["leaf_skills"][_CORRECTNESS]
+    assert [item["skill_id"] for item in records] == expected_ids
+    record = next(item for item in records if item["skill_id"] == _REVIEW_SKILL)
+    directory = _store.run_dir(state, started["run_id"])
+    assert record == {"skill_id": _REVIEW_SKILL, "tree_digest": digest, "relative_path": f"manifest/assets/leaf-skills/{_REVIEW_SKILL}"}
+    tree = directory / record["relative_path"]
+    assert digest_tree(tree)[0] == digest
+    assert not (tree / "SKILL.md").stat().st_mode & 0o222
+    monkeypatch.setattr(workflow_definitions.definition_bundles, "shared_skill_sources",
+                        lambda *_: pytest.fail("Resumed run consulted the live Skill library"))
+    prompts = {}
+    def inspect_prompt(request):
+        prompts[request["leaf"]["path"]] = (request["input_dir"] / "prompt.txt").read_text(encoding="utf-8")
+        return {"status": "succeeded", "result": {"summary": "Checked", "verdict": "approve"}}
+    reopened = engine.advance_run(State(state.root), started["run_id"], leaf_runner=inspect_prompt)
+    assert reopened["status"] == "completed", reopened["stop_reason"]
+    assert set(prompts) == {_CORRECTNESS, "root/architecture", "root/code-quality", "root/test-quality"}
+    for path, prompt in prompts.items():
+        assert (text in prompt) == (path == _CORRECTNESS)
+        assert (digest in prompt) == (path == _CORRECTNESS)
+
+
+@pytest.mark.parametrize(("path", "skill", "error"), [
+    (_CORRECTNESS, "missing-skill", "Unknown bundled shared Skill"),
+    (_CORRECTNESS, "../outside", "requires one or more shared Skill IDs"),
+    ("root/missing", _REVIEW_SKILL, "requires an existing Agent leaf"),
+    ("root/gather", _REVIEW_SKILL, "requires an existing Agent leaf"),
+])
+def test_leaf_skill_invalid_binding_refuses_dispatch(tmp_path, path, skill, error):
+    state, _ = _make_project(tmp_path)
+    with pytest.raises(ValueError, match=error):
+        engine.start_run(state, raw_config={**_REVIEW_CONFIG, "leaf_skills": {path: skill}},
+                         options=engine.StartOptions(leaf_runner=lambda _: pytest.fail("Dispatched rejected binding")))
+    assert engine.list_runs(state) == []
+
+
+@pytest.mark.parametrize("value", ["root/correctness", "=skill", "root/correctness=", "root/correctness=a=b"])
+def test_malformed_cli_leaf_skill_refuses_dispatch(tmp_path, capsys, value):
+    state, _ = _make_project(tmp_path)
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(_REVIEW_CONFIG), encoding="utf-8")
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", str(config_path),
+                     "--leaf-skill", value]) != 0
+    assert "LEAF=SKILL_ID" in capsys.readouterr().err
+    assert engine.list_runs(state) == []
+
+
+@pytest.mark.parametrize("damage", ["edit", "delete"])
+def test_leaf_skill_damage_refuses_entire_dispatch_batch(tmp_path, damage):
+    state, _ = _make_project(tmp_path)
+    started = engine.start_run(state, raw_config={**_REVIEW_CONFIG, "leaf_skills": {_CORRECTNESS: _REVIEW_SKILL}},
+                               options=engine.StartOptions(auto_advance=False))
+    directory = _store.run_dir(state, started["run_id"])
+    record, = started["admission"]["leaf_skills"][_CORRECTNESS]
+    member = directory / record["relative_path"] / "SKILL.md"
+    member.chmod(0o600)
+    if damage == "delete":
+        member.unlink()
+    else:
+        member.write_bytes(member.read_bytes() + b"modified")
+    with pytest.raises(ValueError, match="shared Skill tree"):
+        engine.advance_run(State(state.root), started["run_id"], leaf_runner=lambda _: pytest.fail("Dispatched with damage"))
+    assert not (directory / "inputs").exists()
+
+
+def test_leaf_skill_exceeding_compiled_prompt_budget_refuses_dispatch(tmp_path):
+    state, _ = _make_project(tmp_path)
+    cfg = {**_REVIEW_CONFIG, "leaf_skills": {_CORRECTNESS: _REVIEW_SKILL}}
+    started = engine.start_run(state, raw_config=cfg, options=engine.StartOptions(auto_advance=False))
+    size = started["admission"]["prompt_budgets"][_CORRECTNESS]["base_compiled_bytes"]
+    with pytest.raises(ValueError, match=r"root/correctness: .*exceeds the input byte limit"):
+        engine.start_run(state, raw_config={**cfg, "budget": {"max_prompt_bytes": size - 1}},
+                         options=engine.StartOptions(leaf_runner=lambda _: pytest.fail("Dispatched over budget")))
+
+def test_leaf_skill_change_after_reservation_blocks_backend_launch(tmp_path):
+    state, _ = _make_project(tmp_path)
+    started = engine.start_run(state, raw_config={**_REVIEW_CONFIG, "leaf_skills": {_CORRECTNESS: _REVIEW_SKILL}},
+                               options=engine.StartOptions(auto_advance=False))
+    directory = _store.run_dir(state, started["run_id"])
+    record, = started["admission"]["leaf_skills"][_CORRECTNESS]
+    member = directory / record["relative_path"] / "SKILL.md"
+
+    def damage_after_reservation(event):
+        if event["event"] == "leaf_dispatched" and member.exists():
+            member.chmod(0o600)
+            member.unlink()
+
+    failed = engine.advance_run(state, started["run_id"], on_event=damage_after_reservation,
+                                leaf_runner=lambda _: pytest.fail("Dispatched with damaged original Skills"))
+    assert failed["status"] == "failed"
+    assert "shared Skill" in str(failed["node_states"])
+
+
+def test_stop_during_leaf_skill_launch_verification_blocks_backend(tmp_path, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    verify = workflow_definitions.inspect_manifest
+    reserved = False
+
+    def stop_during_verification(path, **kwargs):
+        checked = verify(path, **kwargs)
+        if reserved and not kwargs:
+            _store.write_stop_flag(path.parent, path.parent.name, "stop during Skill verification")
+        return checked
+
+    def on_event(event):
+        nonlocal reserved
+        reserved |= event["event"] == "leaf_dispatched"
+
+    monkeypatch.setattr(workflow_definitions, "inspect_manifest", stop_during_verification)
+    run = engine.start_run(state, raw_config={**_REVIEW_CONFIG, "budget": {"max_concurrency": 1},
+                                              "leaf_skills": {_CORRECTNESS: _REVIEW_SKILL}},
+                           options=engine.StartOptions(on_event=on_event, leaf_runner=lambda _: pytest.fail("Sent after STOP")))
+    assert run["status"] == "stopped"

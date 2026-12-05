@@ -117,7 +117,7 @@ def resource_changes_from_directory(directory: Path) -> dict:
     return changes
 
 
-def _check_path_spellings(names: Iterable[str], label: str) -> None:
+def check_path_spellings(names: Iterable[str], label: str) -> None:
     spellings = {}
     for name in names:
         parts = relative_path(name, label).parts
@@ -131,7 +131,7 @@ def inspect_bundle(source: Path, filename: str, schemas: dict[int, dict], label:
     """Check the complete tree and declared resources without executing their content."""
     source = source.expanduser().absolute()
     digest, files, directories = inventory_tree(source, label=label, max_directories=500, max_depth=32)
-    _check_path_spellings([*directories, *files], f"{label} bundle")
+    check_path_spellings([*directories, *files], f"{label} bundle")
     if filename not in files:
         raise ValueError(f"{label} bundle requires {filename}")
     definition = read_json(source / filename, files[filename]["sha256"])
@@ -192,7 +192,7 @@ def shared_skill_sources(library: Path) -> dict[str, Path]:
     if linked or not library.is_dir():
         raise ValueError(f"{label} requires a real directory without symlinks or reparse points")
     sources = {path.name: path for path in library.iterdir()}
-    _check_path_spellings(sources, label)
+    check_path_spellings(sources, label)
     for name, path in sources.items():
         if is_link(path) or not path.is_dir():
             raise ValueError(f"{label} entries require real directories without symlinks or reparse points: {name}")

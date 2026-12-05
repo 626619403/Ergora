@@ -10,7 +10,7 @@ Ergora 将项目目标、角色、允许的变更、可信检查与独立审查�
 
 通过 CLI 和本地控制台管理定义、工作流运行及其回执。[文档](docs/README.zh-CN.md) · [当前实现](docs/zh-CN/PLAN.md)
 
-五个随包预设共用 `src/ergora/data/presets/skills/` 中的共享 Skill 库。独立运行图与带检查点的 Autopilot 共用 `graph/` 内核，重复轮次受有界 `LoopNode` 控制。获得授权的作业使用 `local` 或 `k8s` 运行器。登记实验保留基线、运行器与原始证据。`RENDER_POLICY_V3` 将共享字节放在提示词开头，可供 KV 前缀缓存复用。每次测量通过 `resource_meter` 记录耗时、提示词字节数、剩余容量与轮次。[框架导览](docs/zh-CN/architecture/framework-tour.md)
+软件包内含六个预设，并提供位于 `src/ergora/data/presets/skills/` 中的共享 Skill 库。独立运行图与带检查点的 Autopilot 共用 `graph/` 内核，重复轮次受有界 `LoopNode` 控制。获得授权的作业使用 `local` 或 `k8s` 运行器。登记实验保留基线、运行器与原始证据。`RENDER_POLICY_V3` 将共享字节放在提示词开头，可供 KV 前缀缓存复用。每次测量通过 `resource_meter` 记录耗时、提示词字节数、剩余容量与轮次。[框架导览](docs/zh-CN/architecture/framework-tour.md)
 
 ## 快速开始
 

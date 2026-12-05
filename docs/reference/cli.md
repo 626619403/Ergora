@@ -92,7 +92,7 @@ Read [Register a project](../projects/registration.md) and [Project issues](../p
 | `ergora workflow autopilot` | Run config-driven profiles, pluggable `auto`/`human` checkpoints, and Supervisor chat | `profile`, `start`, `advance`, `status`, `events`, `runs`, `decide`, `stop`, `checkpoint`, `chat`, `handoff` |
 | `ergora workflow autopilot init` | Write starter YAML to stdout or create a new config file | `--workflow PRESET`, `--out FILE` |
 | `ergora workflow agents list` | List stored Agent definitions | `--role`, `--specialty` |
-| `ergora workflow presets` | List the five bundled composition presets | — |
+| `ergora workflow presets` | List the bundled composition presets | — |
 | `ergora workflow lock` | Write the exact package digests and grant for a bundled preset or installed workflow | `--preset PRESET` or `ID VERSION --grant FILE`, `-o LOCKFILE` |
 | `ergora workflow sync` | Verify a lock and install its missing packages offline | `LOCKFILE`, `--source MANIFEST_DIR_OR_ZIP`, `--check` to verify without installing |
 | `ergora workflow install-preset` | Import a preset workflow and its versioned specialist agents | Preset ID |

@@ -6,12 +6,13 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import stat
 import tempfile
 from contextlib import ExitStack, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass
-from functools import partial
+from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, Unpack
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.bundles as definition_bundles
+import ergora.definitions.skills as skill_assets
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions.graph_contracts import fixed_check_review
@@ -437,6 +439,19 @@ class _PresetBundles:
             documents.append(self._cache[source])
         return documents
 
+    def recipe(self, entry: dict) -> tuple[list[dict], list[dict], dict]:
+        agents = self.resolve("agent", entry["agents"])
+        workflows = self.resolve("workflow", entry["workflows"])
+        root, = self.resolve("workflow", [entry["root"]])
+        if root not in workflows:
+            raise ValueError("Bundled preset workflow root must be a declared workflow")
+        if "bundle_sha256" in entry:
+            refs = {kind + "s": sorted((_reference(doc, kind) for doc in documents), key=lambda ref: ref["id"])
+                    for kind, documents in (("agent", agents), ("workflow", workflows))}
+            if canonical_sha256(refs) != entry["bundle_sha256"]:
+                raise ValueError("Bundled preset differs from its pinned definition closure")
+        return agents, workflows, root
+
 
 def presets() -> list[dict]:
     """List shipped recipes without creating State or probing execution tools."""
@@ -446,9 +461,7 @@ def presets() -> list[dict]:
     with ExitStack() as operation:
         bundles = _PresetBundles(operation)
         for identity, entry in catalog.items():
-            bundles.resolve("agent", entry["agents"])
-            bundles.resolve("workflow", entry["workflows"])
-            root, = bundles.resolve("workflow", [entry["root"]])
+            _, _, root = bundles.recipe(entry)
             item: dict[str, Any] = {
                 "id": identity,
                 "description": entry["description"],
@@ -614,11 +627,7 @@ def install_preset(state: State, identity: str) -> dict:
     entry = catalog[identity]
     with ExitStack() as operation:
         bundles = _PresetBundles(operation)
-        agents = bundles.resolve("agent", entry["agents"])
-        workflows = bundles.resolve("workflow", entry["workflows"])
-        root, = bundles.resolve("workflow", [entry["root"]])
-        if root not in workflows:
-            raise ValueError("Bundled preset workflow root must be a declared workflow")
+        agents, workflows, root = bundles.recipe(entry)
         agent_library, workflow_library = agent_definitions.library(state.root), library(state.root)
         imported_agents = [agent_library.import_bundle(Path(doc["path"]), expected_digest=doc["digest"])
                            for doc in agents]
@@ -766,17 +775,89 @@ def bundle_references(composition: dict) -> tuple[dict, ...]:
     return tuple({_ref_key(ref): ref for ref in ordered}.values())
 
 
-def _materials(inherited: list[dict], document: dict, kind: str, path: str) -> list[dict]:
+def stage_leaf_skills(directory: Path, selection: dict[str, list[str]], *, indexed_leaves: set[str]) -> None:
+    """Pin the selected bundled trees once, independently of the published Agent bundles."""
+    catalog = definition_bundles.shared_skill_sources(_PRESETS / "skills")
+    ids = sorted({skill for skills in selection.values() for skill in skills})
+    directory.mkdir()
+    pins = {}
+    for identity in ids:
+        if identity not in catalog:
+            raise ValueError(f"Unknown bundled shared Skill ID: {identity}")
+        source = catalog[identity]
+        original = inventory_tree(source, reject_symlink_ancestors=True, max_directories=500, max_depth=32)
+        target = directory / identity
+        shutil.copytree(source, target, symlinks=True, copy_function=copy_input_member)
+        if inventory_tree(target, reject_symlink_ancestors=True) != original:
+            raise ValueError(f"Shared Skill changed during admission: {identity}")
+        pins[identity] = {"tree_digest": original[0], "directories": original[2]}
+    (directory / "bindings.json").write_bytes(_encoded({
+        "leaves": selection, "trees": pins, "indexed_leaves": sorted(indexed_leaves),
+    }))
+
+
+def _skill_attachment_text(raw: bytes, name: str) -> str:
+    try:
+        text = raw.decode("utf-8")
+        if "\0" not in text:
+            return f"{name}\n{text}"
+    except UnicodeDecodeError:
+        pass
+    return f"{name} (base64)\n" + base64.b64encode(raw).decode("ascii")
+
+
+def _shared_skill_resource(directory: Path, identity: str, pin: dict, *, inline: bool) -> dict:
+    _cov_id(identity, "Shared Skill ID")
+    tree = directory / identity
+    digest, files, directories = inventory_tree(tree, reject_symlink_ancestors=True, max_directories=500, max_depth=32)
+    if pin != {"tree_digest": digest, "directories": directories} or "SKILL.md" not in files:
+        raise ValueError(f"Frozen shared Skill tree differs from admission: {identity}")
+    text = _bundle_member(tree, "SKILL.md", files).decode("utf-8-sig")
+    meta = skill_assets.parse_metadata(text)
+    if meta["name"] != identity or "\0" in text:
+        raise ValueError(f"Invalid frozen SKILL.md for {identity}")
+    definition_bundles.check_path_spellings([*directories, *files], "Shared Skill")
+    parts = [text]
+    for name in files:
+        if name != "SKILL.md" and inline:
+            parts.append(_skill_attachment_text(_bundle_member(tree, name, files), name))
+    return {"id": identity, "kind": "skill", "path": f"leaf-skills/{identity}",
+            "digest": digest, "skill": meta, "instruction_sha256": files["SKILL.md"]["sha256"], "text": "\n\n".join(parts),
+            "shared_uri": f"definitions/shared-skills/{identity}/{digest}", "inline_attachments": inline}
+
+
+def _leaf_skill_resources(directory: Path | None) -> dict[str, list[dict]]:
+    if directory is None:
+        return {}
+    raw = read_regular_bytes(directory / "bindings.json", max_bytes=MAX_TREE_BYTES, reject_symlink_ancestors=True)
+    bindings = parse_json(raw.decode("utf-8"), "Leaf Skill bindings")
+    if not isinstance(bindings, dict) or set(bindings) != {"trees", "leaves", "indexed_leaves"}:
+        raise ValueError("Invalid frozen shared Skill bindings")
+    trees, leaves, indexed = bindings["trees"], bindings["leaves"], bindings["indexed_leaves"]
+    if not isinstance(trees, dict) or not isinstance(leaves, dict) or not isinstance(indexed, list):
+        raise ValueError("Invalid frozen shared Skill inventory")
+    if not all(isinstance(ids, list) and ids and all(isinstance(skill, str) for skill in ids) for ids in leaves.values()):
+        raise ValueError("Invalid shared Skill IDs for a frozen leaf")
+    if not all(isinstance(path, str) for path in indexed):
+        raise ValueError("Invalid indexed shared Skill leaves")
+    if set(trees) != {skill for skills in leaves.values() for skill in skills} or set(indexed) - leaves.keys():
+        raise ValueError("Frozen shared Skill trees differ from their selected leaves")
+    if {item.name for item in directory.iterdir()} != {"bindings.json", *trees}:
+        raise ValueError("Frozen shared Skill inventory has missing or undeclared members")
+    @cache
+    def resource(identity: str, inline: bool) -> dict:
+        return _shared_skill_resource(directory, identity, trees[identity], inline=inline)
+
+    return {path: [resource(identity, path not in indexed) for identity in ids] for path, ids in leaves.items()}
+
+
+def _materials(inherited: list[dict], document: dict, kind: str, path: str, attached: tuple | list = ()) -> list[dict]:
     """Merge only the structural chain; preserve every origin even on deduplication."""
     result = deepcopy(inherited)
-    logical, skills = {}, {}
-    for item in result:
-        for identity in item["ids"]:
-            logical[identity] = item
-        if item["kind"] == "skill":
-            skills[item["skill"]["name"]] = item
+    logical = {identity: item for item in result for identity in item["ids"]}
+    skills = {item["skill"]["name"]: item for item in result if item["kind"] == "skill"}
     reference = _reference(document, kind)
-    for resource in document["resources"]:
+    for resource in (*document["resources"], *attached):
         digest = resource.get("digest", resource.get("sha256"))
         same = logical.get(resource["id"])
         if same is not None and (same["kind"], same["content_digest"]) != (resource["kind"], digest):
@@ -787,7 +868,7 @@ def _materials(inherited: list[dict], document: dict, kind: str, path: str) -> l
                 raise ValueError(f"Inherited Skill loading name conflict at {path}: {resource['skill']['name']}")
             same = loaded or same
         origin = {"instance": path, "definition": reference, "resource_id": resource["id"], "path": resource["path"],
-                  "uri": f"definitions/{kind}/{reference['id']}/{reference['version']}/{resource['path']}"}
+                  "uri": resource.get("shared_uri", f"definitions/{kind}/{reference['id']}/{reference['version']}/{resource['path']}")}
         if same is None:
             same = {**resource, "ids": [resource["id"]], "content_digest": digest, "sources": [origin]}
             result.append(same)
@@ -795,6 +876,8 @@ def _materials(inherited: list[dict], document: dict, kind: str, path: str) -> l
             if resource["id"] not in same["ids"]:
                 same["ids"].append(resource["id"])
             same["sources"].append(origin)
+            if resource.get("inline_attachments"):
+                same.update(inline_attachments=True, text=resource["text"])
         logical[resource["id"]] = same
         if resource["kind"] == "skill":
             skills[resource["skill"]["name"]] = same
@@ -828,9 +911,10 @@ class _ReferenceUnavailable(ValueError):
 class _Compilation:
     """One bounded traversal owns reference, graph, inheritance and budget checks."""
 
-    def __init__(self, root: Path, grant: dict, *, agent_admission=None, measure=False, replacement=None):
+    def __init__(self, root: Path, grant: dict, *, agent_admission=None, measure=False, replacement=None, leaf_skill_root=None):
         contracts.validate(grant, contracts.COMPOSITION_GRANT, "Composition preview grant")
         _permissions(grant["permissions"])
+        self.attached = _leaf_skill_resources(leaf_skill_root)
         self.root, self.grant = root, grant
         self.agent_admission = agent_admission
         self.measure, self.replacement = measure, replacement
@@ -1013,7 +1097,7 @@ class _Compilation:
                     if node["role"] not in child["definition"]["roles"]:
                         raise ValueError(f"Agent role not supported at {child_path}: {node['role']}")
                     _within(node["permissions"], permissions, child_path)
-                    selected = _materials(materials, child, "agent", child_path)
+                    selected = _materials(materials, child, "agent", child_path, self.attached.get(child_path, ()))
                     _readable(selected, node["permissions"], child_path)
                     prompt = self._prompt(selected)
                     size = len(prompt.encode("utf-8"))
@@ -1052,6 +1136,14 @@ class _Compilation:
                   "usage": {key: self.total[key] for key in ("instances", "material_bytes")},
                   "pending": ["project admission and approved manifest", "backend permission and resource enforcement",
                               "runtime port values, complete input capacity and durable execution"]}
+        if self.attached:
+            unknown = self.attached.keys() - {item["path"] for item in self.instances if item["kind"] == "agent"}
+            if unknown:
+                raise ValueError(f"leaf_skills requires an existing Agent leaf: {', '.join(sorted(unknown))}")
+            result["leaf_skills"] = {
+                path: [{"skill_id": item["id"], "tree_digest": item["digest"], "relative_path": "assets/" + item["path"]}
+                       for item in resources] for path, resources in self.attached.items()
+            }
         fixed_check_review(result)
         return {**result, "preview_sha256": hashlib.sha256(_encoded(result)).hexdigest()}
 
@@ -1307,10 +1399,10 @@ def export(state: State, identity: str, version: str, destination: Path) -> dict
     return library(state.root).export(identity, version, destination)
 
 
-def preview(root: Path, identity: str, version: str, grant: dict) -> dict:
+def preview(root: Path, identity: str, version: str, grant: dict, *, leaf_skill_root: Path | None = None) -> dict:
     """Read a library without constructing State or changing any project configuration."""
     document = library(root).get(identity, version, material=True)
-    return _Compilation(root, grant, agent_admission=agent_definitions.validate_admission).compile(document)
+    return _Compilation(root, grant, agent_admission=agent_definitions.validate_admission, leaf_skill_root=leaf_skill_root).compile(document)
 
 
 def verify_store(root: Path) -> int:
@@ -1382,6 +1474,14 @@ def _resolve_origin(
     definition_ref, raw_path = origin.get("definition"), origin.get("path")
     if not isinstance(definition_ref, dict) or not isinstance(raw_path, str):
         raise ValueError(f"Invalid {label} source metadata: {origin!r}")
+    if str(origin.get("uri", "")).startswith("definitions/shared-skills/"):
+        identity = _cov_id(origin["resource_id"], "Shared Skill ID")
+        if raw_path != f"leaf-skills/{identity}":
+            raise ValueError("Invalid frozen shared Skill path")
+        digest, members = skill_assets.digest_tree(check_input_path(root / raw_path, root))
+        if origin["uri"] != f"definitions/shared-skills/{identity}/{digest}":
+            raise ValueError(f"Frozen shared Skill tree differs from admission: {identity}")
+        return root, {f"{raw_path}/{name}": info for name, info in members.items()}, raw_path, origin["uri"], origin
     bundle, files = _verified_bundle_files(root, definition_ref, cache, label, reject_symlink_ancestors=for_scope)
     origin_path = definition_bundles.relative_path(raw_path, label).as_posix()
     if "uri" not in origin and not for_scope:
@@ -1428,8 +1528,11 @@ def projected_resources(
                 uri = base_uri + name[len(origin_path):]
                 definition_bundles.relative_path(uri, label)
                 entry = projected.setdefault(uri, {"bundle": bundle, "name": name, "sha256": files[name]["sha256"], "sources": []})
-                if source_entry not in entry["sources"]:
-                    entry["sources"].append(source_entry)
+                # MCP identifies an inlined file by its own source URI.
+                member_source = ({**source_entry, "uri": uri, "path": name}
+                                 if resource.get("inline_attachments") and name != origin_path + "/SKILL.md" else source_entry)
+                if member_source not in entry["sources"]:
+                    entry["sources"].append(member_source)
     return projected
 
 
@@ -1539,9 +1642,14 @@ def _render_request(composition: dict, document: dict, *, leaf_scope_note: bool 
     return LEAF_SCOPE_NOTE
 
 
+_HOST_PORT_SCOPE = "Host invocation metadata: this invocation has not executed workflow ports."
+
+
 def _task_label(selected: dict, document: dict, references: tuple[OriginalEvidenceRef, ...]) -> str:
     origin = document["input_origin"]
-    label = {"operator-supplied": "Operator supplied task (workflow ports have not been executed):",
+    operator_label = (document["host_port_scope"] + "\nOperator supplied task:" if "host_port_scope" in document
+                      else "Operator supplied task (workflow ports have not been executed):")
+    label = {"operator-supplied": operator_label,
              "workflow-port": "Workflow task port (JSON value):"}[origin]
     if references:
         if origin != "operator-supplied" or selected["role"] != "reviewer":
@@ -1574,10 +1682,16 @@ def _prefix_ordered_prompt(selected: dict, label: str, task: bytes, shared_size:
     return "\n\n".join([*root, label + "\n" + shared, *local, tail]).encode("utf-8")
 
 
-def compile_input(composition: dict, instance: str, task: bytes, max_prompt_bytes: int, *,
-                  input_origin: str = "operator-supplied", original_evidence: tuple[OriginalEvidenceRef, ...] = (),
-                  shared_task_bytes: int | None = None, **rendering: Unpack[_MaterialOptions]) -> tuple[dict, bytes]:
+def compile_input(composition: dict, instance: str, task: bytes, max_prompt_bytes: int,
+                  **options: Unpack[_InputOptions]) -> tuple[dict, bytes]:
     """Compile complete leaf prompt bytes without writing or authorizing a call."""
+    return _compile_input(composition, instance, task, max_prompt_bytes, host_port_scope=_HOST_PORT_SCOPE, **options)
+
+
+def _compile_input(composition: dict, instance: str, task: bytes, max_prompt_bytes: int, *, host_port_scope: str | None,
+                   **options: Unpack[_InputOptions]) -> tuple[dict, bytes]:
+    input_origin = options.get("input_origin", "operator-supplied")
+    shared_task_bytes = options.get("shared_task_bytes")
     contracts.validate(max_prompt_bytes, contracts.COMPOSITION_INPUT["properties"]["max_prompt_bytes"], "Input byte limit")
     contracts.validate(input_origin, contracts.COMPOSITION_INPUT["properties"]["input_origin"], "Input origin")
     if input_origin == "operator-supplied" and fixed_check_review(composition) is not None:
@@ -1594,7 +1708,11 @@ def compile_input(composition: dict, instance: str, task: bytes, max_prompt_byte
                 "root": composition["root"], "instance": instance, "grant": composition["grant"],
                 "input_origin": input_origin, "task_sha256": hashlib.sha256(task).hexdigest(),
                 "preview_sha256": composition["preview_sha256"], "max_prompt_bytes": max_prompt_bytes}
-    label = _render_request(composition, document, **rendering) + _task_label(selected, document, original_evidence)
+    if input_origin == "operator-supplied" and host_port_scope is not None:
+        document["host_port_scope"] = host_port_scope
+    scope = _render_request(composition, document, leaf_scope_note=options.get("leaf_scope_note", False),
+                            operator_evidence=options.get("operator_evidence", ()))
+    label = scope + _task_label(selected, document, options.get("original_evidence", ()))
     if shared_task_bytes is None:
         prompt = (selected["prompt"] + "\n\n" + label + "\n" + text).encode("utf-8")
     else:
@@ -1768,7 +1886,7 @@ def _seal_definition_member(path: Path, digest: str) -> None:
         os.close(descriptor)
 
 
-def _pin_attachment_manifest(manifest: dict, *, publishing_evidence: bool) -> None:
+def seal_attachment_manifest(manifest: dict, *, publishing_evidence: bool = False) -> None:
     """Seal the run-owned objects once. Full standalone manifests retain their own format."""
     directory = Path(manifest["path"])
     root = directory.parent
@@ -1782,7 +1900,7 @@ def _pin_attachment_manifest(manifest: dict, *, publishing_evidence: bool) -> No
             raise ValueError("Frozen attachment manifest differs from its selected digest or directories")
         if not pinned:
             for name, entry in manifest["inventory"].items():
-                if name.startswith("assets/") and "/objects/" in name:
+                if name.startswith("assets/") and ("/objects/" in name or name.startswith("assets/leaf-skills/")):
                     _seal_definition_member(directory / name, entry["sha256"])
             _publish_frozen_bytes(marker, expected)
         _verify_attachment_pin(root, expected)
@@ -1829,7 +1947,7 @@ def _attachment_files(manifest: dict, request: dict, evidence: tuple[OperatorEvi
     cache: dict[tuple[str, str], dict[str, Any]] = {}
     for name, details in manifest["inventory"].items():
         parts = name.split("/")
-        if len(parts) < 5 or parts[0] != "assets" or parts[2] != "objects":
+        if len(parts) < 5 or parts[0] != "assets" or parts[1] not in ("agent-definitions", "workflow-definitions") or parts[2] != "objects":
             continue
         kind = parts[1].removesuffix("-definitions")
         cache.setdefault((kind, parts[3]), {})["/".join(parts[4:])] = details
@@ -1840,7 +1958,8 @@ def _attachment_files(manifest: dict, request: dict, evidence: tuple[OperatorEvi
         raise ValueError("Attachment inventory requires an original Agent leaf")
     files = {}
     for uri, item in projected_resources(assets, leaf, cache, for_scope=True).items():
-        relative = objects[item["sha256"]]
+        path = (item["bundle"] / item["name"]).relative_to(root).as_posix()
+        relative = objects.setdefault(item["sha256"], path)
         raw, opened = _single_file(root / relative, MAX_TREE_BYTES)
         if opened.st_mode & 0o222 or hashlib.sha256(raw).hexdigest() != item["sha256"]:
             raise ValueError("Frozen definition attachment changed during projection")
@@ -1960,8 +2079,9 @@ def _recompile_input(source: Path, request: dict, composition: dict, files: dict
     references = tuple(OriginalEvidenceRef(**item) for item in request.get("original_evidence", ()))
     evidence = (_claimed_evidence(inventory_root, request["attachment_inventory"], request) if inventory_root is not None else
                 _sealed_evidence(source, request.get("operator_evidence", []), files, required))
-    return compile_input(composition, request["instance"], _bundle_member(source, "task.txt", files),
-                         request["max_prompt_bytes"], input_origin=request["input_origin"], original_evidence=references,
+    return _compile_input(composition, request["instance"], _bundle_member(source, "task.txt", files),
+                         request["max_prompt_bytes"], host_port_scope=request.get("host_port_scope"),
+                         input_origin=request["input_origin"], original_evidence=references,
                          shared_task_bytes=request.get("shared_task_bytes"),
                          leaf_scope_note=request.get("leaf_scope_note", False), operator_evidence=evidence)
 
@@ -2002,6 +2122,23 @@ class InputDigestMismatch(ValueError):
     """The selected input differs from the original run identity."""
 
 
+def _snapshot_composition(source: Path, request: dict, files: dict, required: set[str]) -> dict:
+    required.add("composition.json")
+    if "composition.json" not in files:
+        raise ValueError("Composition bundle requires composition.json")
+    assets = source / "assets"
+    root = request["root"]
+    document = library(assets).get(root["id"], root["version"], material=True)
+    skill_root = assets / "leaf-skills" if "assets/leaf-skills/bindings.json" in files else None
+    composition = _Compilation(assets, request["grant"], leaf_skill_root=skill_root).compile(document)
+    if skill_root is not None:
+        required.update(name for name in files if name.startswith("assets/leaf-skills/"))
+    stored = parse_json(_bundle_member(source, "composition.json", files).decode("utf-8-sig"), "composition.json")
+    if _encoded(stored) != _encoded(composition):
+        raise ValueError("Composition bundle differs from its complete stored material")
+    return composition
+
+
 def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool,
                       before: tuple[str, dict, list[str]] | None = None,
                       inventory_root: Path | None = None, expected_digest: str | None = None,
@@ -2035,16 +2172,7 @@ def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool,
         if set(files) != required or directories:
             raise ValueError("Referenced composition input contains undeclared files or directories")
     else:
-        required.add("composition.json")
-        if "composition.json" not in files:
-            raise ValueError("Composition bundle requires composition.json")
-        assets = source / "assets"
-        root = request["root"]
-        document = library(assets).get(root["id"], root["version"], material=True)
-        composition = _Compilation(assets, request["grant"]).compile(document)
-        stored = parse_json(_bundle_member(source, "composition.json", files).decode("utf-8-sig"), "composition.json")
-        if _encoded(stored) != _encoded(composition):
-            raise ValueError("Composition bundle differs from its complete stored material")
+        composition = _snapshot_composition(source, request, files, required)
         expected, prompt = (_recompile_input(source, request, composition, files, required)
                             if leaf_input else (_manifest_fields(composition), None))
         _verify_snapshot_assets(source, composition, files, required)
@@ -2137,8 +2265,11 @@ def restore_manifest(snapshot: dict, destination: Path, *, directories: list[str
     return {**checked, 'path': str(destination)}
 
 
-def _copy_definitions(root: Path, composition: dict, staged: Path) -> None:
+def _copy_definitions(root: Path, composition: dict, staged: Path, leaf_skill_root: Path | None) -> None:
     assets = staged / "assets"
+    if composition.get("leaf_skills"):
+        shutil.copytree(leaf_skill_root or root / "leaf-skills", assets / "leaf-skills",
+                        symlinks=True, copy_function=copy_input_member)
     for reference in bundle_references(composition):
         source = agent_definitions.library(root) if reference["kind"] == "agent" else library(root)
         target = agent_definitions.library(assets) if reference["kind"] == "agent" else library(assets)
@@ -2153,7 +2284,8 @@ def _copy_definitions(root: Path, composition: dict, staged: Path) -> None:
         inventory_tree(staged, label="Composition bundle", max_directories=1000, max_depth=48)
 
 
-def _prepare_bundle(root: Path | None, composition: dict, destination: Path, documents: dict[str, bytes], inspector) -> dict:
+def _prepare_bundle(root: Path | None, composition: dict, destination: Path, documents: dict[str, bytes], inspector, *,
+                    leaf_skill_root: Path | None = None) -> dict:
     """Publish precisely the graph's referenced assets and format-specific materials once."""
     destination = destination.expanduser().absolute()
     if destination.exists() or destination.is_symlink():
@@ -2177,7 +2309,7 @@ def _prepare_bundle(root: Path | None, composition: dict, destination: Path, doc
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
         if root is not None:
-            _copy_definitions(root, composition, staged)
+            _copy_definitions(root, composition, staged, leaf_skill_root)
         verified = inspector(staged)
         if destination.exists() or destination.is_symlink():
             raise ValueError("Composition bundle destination appeared; it was not replaced")
@@ -2209,13 +2341,13 @@ def prepare_input(root: Path, identity: str, version: str, instance: str, grant:
 
 
 def prepare_manifest(root: Path, identity: str, version: str, grant: dict, destination: Path, *,
-                     owner_run_id: str | None = None) -> dict:
+                     owner_run_id: str | None = None, leaf_skill_root: Path | None = None) -> dict:
     """Freeze the complete static composition without inventing future input/port values."""
-    composition = preview(root, identity, version, grant)
+    composition = preview(root, identity, version, grant, leaf_skill_root=leaf_skill_root)
     documents = {"manifest.json": _encoded(_manifest_fields(composition))}
     if owner_run_id is not None:
         documents[_OWNER_MANIFEST_MARKER] = _owner_marker_bytes(owner_run_id)
-    return _prepare_bundle(root, composition, destination, documents, inspect_manifest)
+    return _prepare_bundle(root, composition, destination, documents, inspect_manifest, leaf_skill_root=leaf_skill_root)
 
 
 def frozen_manifest(root: Path, preview_sha256: str, *, material: bool = False) -> dict:
@@ -2264,7 +2396,8 @@ def _stage_manifest_input(checked: dict, instance: str, task: bytes, destination
         raise ValueError("Composition input cannot be written inside its source manifest")
     root = Path(checked["path"]) / "assets"
     reference = checked["manifest"]["root"]
-    composition = preview(root, reference["id"], reference["version"], checked["manifest"]["grant"])
+    composition = preview(root, reference["id"], reference["version"], checked["manifest"]["grant"],
+                          leaf_skill_root=root / "leaf-skills" if checked["composition"].get("leaf_skills") else None)
     if _encoded(composition) != _encoded(checked["composition"]):
         raise ValueError("Composition manifest changed before input admission")
     documents = _input_documents(composition, instance, task, max_prompt_bytes, **options)
@@ -2278,7 +2411,7 @@ def _stage_manifest_input(checked: dict, instance: str, task: bytes, destination
             raise ValueError("Prepare referenced inputs under their retained inventory root")
         request = json.loads(documents["request.json"])
         evidence = options.get("operator_evidence", ())
-        _pin_attachment_manifest(checked, publishing_evidence=bool(evidence))
+        seal_attachment_manifest(checked, publishing_evidence=bool(evidence))
         entries = _attachment_files(checked, request, evidence)
         request["attachment_inventory"] = {"manifest_sha256": manifest_digest, "files": entries}
         documents = {name: raw for name, raw in documents.items() if not name.startswith("assets/")}

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from fixtures.workflow_support import definition, imported, leaf
@@ -141,14 +142,15 @@ def test_feedback_rejects_duplicate_claim_keys_and_oversized_utf8():
         experiment_cards.parse_loop_feedback(encoded.replace("fixed bandwidth", "界" * 44_000))
 
 
-@pytest.mark.parametrize(("stopped", "verified", "value", "repeat", "number", "expected"), [
-    (True, "ceiling_reached", 2, True, 1, "stopped"),
-    (False, "ceiling_reached", 2, True, 1, "ceiling_reached"),
-    (False, None, 2, False, 2, "target"),
-    (False, None, 1, False, 2, "complete"),
-    (False, None, 1, True, 2, "max_rounds"),
+@pytest.mark.parametrize(("stopped", "verified", "point", "repeat", "expected"), [
+    (True, "ceiling_reached", (1, 2), True, "stopped"),
+    (False, "ceiling_reached", (2, 1), True, "ceiling_reached"),
+    (False, None, (2, 2), False, "target"),
+    (False, None, (2, 1), False, "complete"),
+    (False, None, (2, 1), True, "max_rounds"),
 ])
-def test_committed_terminal_decision_skips_durable_wait(stopped, verified, value, repeat, number, expected):
+def test_committed_terminal_decision_skips_durable_wait(stopped, verified, point, repeat, expected):
+    number, value = point
     loop = LoopNode(2, "samples", target=2)
     decision = loop.decide(number, stopped=stopped, repeat=repeat, metrics={"samples": value},
                            verified_stop_reason=verified)
@@ -515,7 +517,7 @@ if max(sizes) <= len(workload):
             raise RuntimeError("Quality mismatch")
         return len(results)
     row.update(disposition="measured", quality_passed=True,
-               paired_samples=[[score(100), score(size)] for size in sizes], window_sha256="c"*64)
+               paired_samples=[[score(97), score(size)] for size in sizes], window_sha256="c"*64)
 else:
     child = subprocess.run([sys.executable, "-c", "raise MemoryError('fixture device capacity')"], capture_output=True)
     diagnostic = child.stderr.decode().strip().splitlines()[-1]
@@ -541,12 +543,19 @@ print(json.dumps(row))
                      "target": 200, "feedback_node": "root/measurement/review"}}
 
 
+def diagnostic_card(incumbent, receipt):
+    return {"current_best": incumbent, "physical_bottleneck": {
+        "model": "throughput_cap", "observed_bound": 150, "unit": "samples/window", "evidence": receipt},
+        "relaxations": [{"constraint": "devices", "proposed_change": "add one device",
+            "expected_headroom": [0, 150], "unit": "samples/window", "assumptions": "linear scaling estimate",
+            "source": receipt}]}
+
+
 def benchmark_agents(monkeypatch, config, scenario):
     """Replace just the model command. Exercise the native prompt and result-file protocol."""
     import re
 
     from ergora.agents.backend_adapters.codex import CodexBackend
-    from ergora.storage.assets import canonical_sha256
 
     prompts = []
     ids = config["loop"]["benchmark"]["candidates"]
@@ -555,7 +564,7 @@ def benchmark_agents(monkeypatch, config, scenario):
         prompt = request.prompt
         path = re.findall(r"^Target Leaf: (\S+)", prompt, re.M)[-1]
         number = int(re.findall(r"^Autopilot Run: \w+ \(round (\d+)/", prompt, re.M)[-1])
-        prompts.append((path, number, len(prompt.encode())))
+        prompts.append((path, number, prompt))
         response = {}
         decision = "approve"
         if path in {"root/design/synthesize", "root/measurement/review"}:
@@ -565,25 +574,32 @@ def benchmark_agents(monkeypatch, config, scenario):
             trial = measured["trial"]
             if number == 5:
                 assert context["recent_trial"]["falsified_constraints"][0]["stop_reason"] == "oom"
-            response["candidate"] = ids[3] if scenario == "wall" else ids[min(number, 5)]
+            repeat_oom = scenario in {"wall", "decline-ceiling", "wrong-stream", "wrong-stream-fallback"}
+            response["candidate"] = ids[3] if repeat_oom else ids[min(number, 5)]
             if trial["parameters"]["mode"] == "diagnostic":
-                if scenario == "wall":
-                    response.pop("candidate")
-                card = {"current_best": context["current_best"], "physical_bottleneck": {
-                    "model": "throughput_cap", "observed_bound": 150, "unit": "samples/window", "evidence": measured["receipt"]},
-                    "relaxations": [{"constraint": "devices", "proposed_change": "add one device",
-                        "expected_headroom": [0, 150], "unit": "samples/window", "assumptions": "linear scaling estimate",
-                        "source": measured["receipt"]}]}
+                if repeat_oom and scenario != "wrong-stream-fallback":
+                    response = {}
                 if path == "root/design/synthesize":
+                    card = diagnostic_card(context["current_best"], context["diagnostic_stdout_sha256"])
+                    if scenario in {"wrong-stream", "wrong-stream-fallback"}:
+                        card["physical_bottleneck"]["evidence"] = measured["job_output_sha256"]
                     response["ceiling_reached"] = card
-                else:
-                    response.update(verdict="ceiling-reached", ceiling_sha256=canonical_sha256(card), evidence=measured["receipt"])
+                elif scenario != "wrong-stream-fallback":
+                    verification = context["diagnostic_card_verification"]
+                    response.update(verdict="ceiling-reached", ceiling_sha256=verification["proposed_ceiling_sha256"],
+                                    evidence=verification["diagnostic_stdout_sha256"])
+                    if scenario == "decline-ceiling":
+                        decision = "request-changes"
+            if path == "root/design/synthesize" and scenario == "extra-design-key":
+                response["ceiling_reached"] = {}
             if path == "root/measurement/review":
+                if scenario == "wrong-successor":
+                    response["candidate"] = trial["parameters"]["candidate"]
                 samples = trial.get("paired_samples")
                 response["metrics"] = {"rate": sum(p[1] for p in samples) / len(samples)} if samples else {}
                 if number == 2 and scenario == "fabricated":
                     response["metrics"] = {"rate": 400}
-                if number == 2 and scenario == "rejected":
+                if scenario == "wrong-successor" or (number == 2 and scenario == "rejected"):
                     decision = "request-changes"
         doc = {"summary": path, "artifacts": {"response": json.dumps(response)}}
         if path == "root/measurement/review":
@@ -593,6 +609,66 @@ def benchmark_agents(monkeypatch, config, scenario):
 
     monkeypatch.setattr(CodexBackend, "command", command)
     return prompts
+
+
+@pytest.mark.parametrize("scenario", ["wall", "decline-ceiling", "wrong-stream", "wrong-stream-fallback"])
+def test_diagnostic_card_verification_in_text_only_prompts(base, monkeypatch, scenario):
+    from ergora.autopilot import benchmark
+    from ergora.storage.assets import canonical_sha256
+
+    state, _, _ = base
+    config = benchmark_config(base, rounds=4)
+    config["specialist_groups"] = ["parallel-memory"]
+    candidates = config["loop"]["benchmark"]["candidates"]
+    candidates[1], candidates[2] = candidates[2], candidates[1]
+    prompts = benchmark_agents(monkeypatch, config, scenario)
+    run = engine.start_run(state, raw_config=config, options=engine.StartOptions(allowed_tools=("job.local",)))
+    nodes = run["node_states"]
+    assert run["config"]["mode"] == "text-only"
+    job_dir = state.root / "graph-jobs" / nodes[benchmark.JOB]["last_run_id"]
+    output = json.loads((job_dir / "output.json").read_bytes())
+    stdout = hashlib.sha256(output["artifacts"]["stdout.txt"]["text"].encode()).hexdigest()
+    assert stdout != canonical_sha256(output)
+    expected_candidates = canonical_sha256(sorted(candidates))
+
+    def prompt_context(path):
+        prompt = next(p for leaf, number, p in prompts if leaf == path and number == 4)
+        return json.loads(next(line for line in prompt.splitlines() if line.startswith("{") and '"recent_trial":' in line)), prompt
+
+    design, instructions = prompt_context(benchmark.DESIGN)
+    assert design["diagnostic_stdout_sha256"] == stdout and design["candidates_sha256"] == expected_candidates
+    assert "physical_bottleneck.evidence" in instructions
+    assert "diagnostic_card_verification" not in design
+    design_run = state.root / "runs" / nodes[benchmark.DESIGN]["last_run_id"]
+    design_result = json.loads((design_run / "result.json").read_bytes())
+    card = json.loads(design_result["artifacts"]["response"])["ceiling_reached"]
+    review, _ = prompt_context(benchmark.REVIEW)
+    check = review["diagnostic_card_verification"]
+    assert check["proposed_ceiling_sha256"] == canonical_sha256(experiment_cards.validate_ceiling(card))
+    assert check["candidates_sha256"] == expected_candidates and check["candidates_sha256_verified"] is True
+    assert check["diagnostic_stdout_sha256"] == stdout
+    wrong_stream = scenario in {"wrong-stream", "wrong-stream-fallback"}
+    assert check["physical_bottleneck_evidence_matches"] is (not wrong_stream)
+    review_run = state.root / "runs" / nodes[benchmark.REVIEW]["last_run_id"]
+    review_result = json.loads((review_run / "result.json").read_bytes())
+    assert review_result["decision"] == ("request-changes" if scenario == "decline-ceiling" else "approve")
+    echo = json.loads(review_result["artifacts"]["response"])
+    if scenario == "wrong-stream-fallback":
+        assert set(echo) == {"candidate", "metrics"} and echo["candidate"] == candidates[3]
+        assert "physical_bottleneck.evidence" in check["card_validation_error"]
+        assert run["loop_feedback"]["reason"] == "unverified_ceiling"
+        assert run["loop_stop_reason"] == "max_rounds" and "decision_card" not in run
+        return
+    assert echo["ceiling_sha256"] == check["proposed_ceiling_sha256"] and echo["evidence"] == stdout
+    if scenario == "wrong-stream":
+        assert "physical_bottleneck.evidence" in check["card_validation_error"]
+        assert check["card_validation_error"] in run["stop_reason"]
+    else:
+        assert check["card_validation_error"] is None
+    if scenario == "wall":
+        assert run["loop_stop_reason"] == "ceiling_reached" and run["decision_card"] == card
+    else:
+        assert run["loop_stop_reason"] == "review_rejected" and "decision_card" not in run
 
 
 @pytest.mark.parametrize("scenario", ["ceiling", "fabricated", "rejected", "reachable"])
@@ -616,7 +692,7 @@ def test_specialist_benchmark_receipt_ratchet(base, monkeypatch, scenario):
     assert {node["path"] for node in frozen["instances"] if node["permissions"]["shell"]} == {"root", "root/benchmark"}
     assert all(leaf["permissions"]["shell"] is ("capability" in leaf) for leaf in run["leaves"])
     assert len(run["leaves"]) == (5 if scenario in {"reachable", "ceiling"} else 8)
-    assert prompts and max(size for _, _, size in prompts) <= config["budget"]["max_prompt_bytes"]
+    assert prompts and max(len(prompt.encode()) for _, _, prompt in prompts) <= config["budget"]["max_prompt_bytes"]
     decisions = [json.loads(p.read_bytes()) for p in sorted((directory / "benchmark").glob("round-*.json"))]
     jobs = list((state.root / "graph-jobs").glob("*/submit-attempt.json"))
     if scenario == "reachable":
@@ -790,6 +866,10 @@ def test_two_oom_receipts_select_one_diagnostic_and_close_grant(base, monkeypatc
     if late:
         assert run["current_best"]["value"] == 100 and len(jobs) == 3
         assert "180 seconds" in run["stop_reason"]
+        cold = engine.inspect_run(state, run["run_id"])
+        assert cold["status"] == "failed" and cold["round"] == 4
+        assert cold["committed_loop_round"] == 3 and cold["loop_stop_reason"] == "continue"
+        assert "benchmark_sha256" not in cold
         return
     assert len(jobs) == 4 and run["status"] == "awaiting_acceptance"
     assert run["loop_stop_reason"] == "ceiling_reached"
@@ -800,7 +880,8 @@ def test_two_oom_receipts_select_one_diagnostic_and_close_grant(base, monkeypatc
     assert len(list((state.root / "graph-jobs").glob("*/submit-attempt.json"))) == len(jobs)
 
 
-@pytest.mark.parametrize("invalid", ["workload", "overlap", "utilization", "unsupported-work", "contradicted", "review"])
+@pytest.mark.parametrize("invalid", ["workload", "overlap", "utilization", "unsupported-work", "contradicted",
+                                     "candidates", "structure", "review", "missing-hash", "review-evidence"])
 def test_ceiling_requires_corroborated_physical_operands(invalid):
     from ergora.autopilot import benchmark
     from ergora.storage.assets import canonical_sha256
@@ -828,15 +909,41 @@ def test_ceiling_requires_corroborated_physical_operands(invalid):
     elif invalid == "unsupported-work":
         bound["unavoidable_work"] = 690
         value = 69
-    observed = {"receipt": "f"*64, "trial": {"bound": bound}}
+    elif invalid == "candidates":
+        bound["provenance"]["candidates_sha256"] = "0"*64
+    observed = {"receipt": "f"*64, "trial": {"bound": bound, "parameters": {"mode": "diagnostic"}, "quality_passed": True}}
     card = {"current_best": best, "physical_bottleneck": {"model": "serial_floor", "unit": "ms",
             "observed_bound": value, "evidence": observed["receipt"]}, "relaxations": [{"constraint": "devices",
             "proposed_change": "increase bandwidth", "expected_headroom": 10, "unit": "ms",
             "assumptions": "same work per step", "source": source}]}
-    review = {"verdict": "ceiling-reached", "ceiling_sha256": canonical_sha256(card), "evidence": observed["receipt"]}
+    if invalid == "structure":
+        del card["physical_bottleneck"]["model"]
+    review = {"metrics": {}, "verdict": "ceiling-reached", "ceiling_sha256": canonical_sha256(card), "evidence": observed["receipt"]}
     if invalid == "review":
         review["ceiling_sha256"] = "0"*64
-    assert benchmark._ceiling(rule, best, observed, {"ceiling_reached": card}, review) is None
+    elif invalid == "missing-hash":
+        del review["ceiling_sha256"]
+    elif invalid == "review-evidence":
+        review["evidence"] = "0"*64
+    responses = benchmark.RoundReview({"ceiling_reached": card}, review, True)
+    if invalid == "structure":
+        _, check = benchmark.diagnostic_card_verification(rule, best, observed, card)
+        assert check["proposed_ceiling_sha256"] is None
+        with pytest.raises(ValueError) as invalid_card:
+            responses.assess(rule, observed, best, None, False)
+        assert str(invalid_card.value) == check["card_validation_error"]
+        return
+    rejection, error, accepted_card = responses.assess(rule, observed, best, None, False)
+    assert rejection == "review_rejected" and error and accepted_card is None
+    if invalid == "missing-hash":
+        assert error == "Reviewer ceiling_sha256 is missing"
+    elif invalid == "review":
+        assert "Reviewer ceiling_sha256 differs" in error
+    elif invalid == "review-evidence":
+        assert "Reviewer evidence" in error
+    elif invalid == "candidates":
+        _, check = benchmark.diagnostic_card_verification(rule, best, observed, card)
+        assert check["candidates_sha256_verified"] is False and check["card_validation_error"] == error
 
 
 def test_paired_baseline_drift_and_ungranted_selection_retain_incumbent():
@@ -845,7 +952,8 @@ def test_paired_baseline_drift_and_ungranted_selection_retain_incumbent():
     first, second = "a"*64, "b"*64
     rule = {"metric": "samples", "comparison": "at_least", "target": 300, "benchmark": {
         "baseline": first, "workload": "c"*64, "oracle": "d"*64, "constraints": {"devices": "one"},
-        "unit": "samples", "seed": first, "candidates": [first, second], "baseline_relative_tolerance": .01}}
+        "unit": "samples", "seed": first, "candidates": [first, second], "baseline_relative_tolerance": .01,
+        "request": {"timeout_seconds": 20}}}
     proposal = {"candidate": second}
 
     def measured(previous, baseline, candidate):
@@ -854,11 +962,99 @@ def test_paired_baseline_drift_and_ungranted_selection_retain_incumbent():
         return {"trial": trial, "receipt": "f"*64, "job": "local", "stream": "stdout.txt",
                 "operation_id": "a"*32, "job_output_sha256": "0"*64}
 
-    seed = benchmark.verdict(rule, 1, None, measured(None, 100, 110), proposal, {**proposal, "metrics": {"samples": 110}}, True)
+    seed_review = benchmark.RoundReview(proposal, {**proposal, "metrics": {"samples": 110}}, True)
+    seed = benchmark.verdict(rule, 1, None, measured(None, 100, 110), seed_review)
     seed["next_diagnostic"] = False
     observation = measured(seed, 200, 150)
     review = {**proposal, "metrics": {"samples": 150}}
-    drift = benchmark.verdict(rule, 2, seed, observation, proposal, review, True)
+    drift = benchmark.verdict(rule, 2, seed, observation, benchmark.RoundReview(proposal, review, True))
     assert drift["reason"] == "baseline_drift" and drift["current_best"] == seed["current_best"] and not drift["slow"]
-    rejected = benchmark.verdict(rule, 2, seed, observation, {**proposal, "command": ["extra"]}, review, True)
+    invalid = benchmark.RoundReview({**proposal, "command": ["extra"]}, review, True)
+    rejected = benchmark.verdict(rule, 2, seed, observation, invalid)
     assert rejected["current_best"] == seed["current_best"] and rejected["next_candidate"] is None
+    extra = benchmark.RoundReview(proposal, {**review, "evidence": "f"*64}, True,
+                                  review_task=b"\n" + benchmark.trial_response_contract(benchmark.REVIEW))
+    rejected = benchmark.verdict(rule, 2, seed, observation, extra)
+    assert rejected["reason"] == "review_rejected" and "review keys" in rejected["review_error"]
+    missing_score = benchmark.RoundReview(proposal, proposal, True, review_task=extra.review_task)
+    rejected = benchmark.verdict(rule, 2, seed, observation, missing_score)
+    assert rejected["reason"] == "metric_mismatch" and rejected["falsified_constraints"]
+
+
+@pytest.mark.parametrize(("scenario", "detail"), [
+    ("extra-design-key", "design keys"), ("wrong-successor", "successor"),
+])
+def test_benchmark_identifies_invalid_design_and_successor(base, monkeypatch, scenario, detail):
+    state, _, _ = base
+    config = benchmark_config(base, rounds=1)
+    config["specialist_groups"] = ["parallel-memory"]
+    prompts = benchmark_agents(monkeypatch, config, scenario)
+    run = engine.start_run(state, raw_config=config, options=engine.StartOptions(allowed_tools=("job.local",)))
+    assert run["status"] == "failed" and detail in run["stop_reason"]
+    if scenario == "extra-design-key":
+        assert all(path != "root/measurement/review" for path, _, _ in prompts)
+    else:
+        assert run["loop_stop_reason"] == "review_rejected"
+        assert run["committed_loop_round"] == 1
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("timeout_seconds", 179, r"diagnostic\.timeout_seconds.*180.*300"),
+    ("timeout_seconds", 301, r"diagnostic\.timeout_seconds.*180.*300"),
+    ("source", None, r"diagnostic\.source"), ("source", "unhashed", r"diagnostic\.source"),
+    ("model", None, r"diagnostic\.model"), ("constraint", "unknown", r"diagnostic\.constraint"),
+])
+def test_diagnostic_grant_reports_invalid_field(base, field, value, message):
+    from ergora.autopilot import benchmark
+
+    rule = benchmark_config(base)["loop"]
+    diagnostic = rule["benchmark"]["diagnostic"]
+    if value is None:
+        del diagnostic[field]
+    else:
+        diagnostic[field] = value
+    with pytest.raises(ValueError, match="Invalid bounded benchmark diagnostic: " + message):
+        benchmark.validate_grant(rule)
+
+
+def test_benchmark_review_and_handoff_use_committed_evidence(base, monkeypatch):
+    from ergora.autopilot import handoff
+    from ergora.storage.assets import canonical_sha256
+
+    state, _, _ = base
+    config = benchmark_config(base, rounds=3)
+    config["specialist_groups"] = ["parallel-memory"]
+    config["loop"]["benchmark"]["baseline_relative_tolerance"] = .02
+    prompts = benchmark_agents(monkeypatch, config, "measured")
+    run = engine.start_run(state, raw_config=config, options=engine.StartOptions(allowed_tools=("job.local",)))
+    assert run["status"] == "completed", run["stop_reason"]
+    run_id = run["run_id"]
+    seed = json.loads((state.root / "autopilot" / "runs" / run_id / "benchmark" / "round-1.json").read_bytes())
+    for path, number, prompt in prompts:
+        if number == 1 and path in ("root/design/synthesize", "root/measurement/review"):
+            example, _ = json.JSONDecoder().raw_decode(prompt.split("A trial design result looks like ", 1)[1])
+            assert json.loads(example["artifacts"]["response"]) == {"candidate": "<64-hex-sha256>"}
+    reviews = [prompt for path, number, prompt in prompts if path == "root/measurement/review" and number > 1]
+    assert len(reviews) == 2
+    for prompt in reviews:
+        context = next(json.loads(line) for line in prompt.splitlines() if line.startswith('{"candidates":'))
+        trial = context["recent_trial"]
+        assert trial["reference_baseline"] == seed["baseline"] == 97
+        assert trial["seed_receipt"] == seed["receipt"]
+        assert trial["window_sha256"] == seed["window_sha256"]
+        assert trial["baseline_relative_tolerance"] == .02
+
+    record = handoff.export_execution_handoff(state, run_id, kind="training-experiment")
+    inspected = handoff.inspect_handoff(state, run_id, record["handoff_id"])
+    assert record["loop_stop_reason"] == inspected["loop_stop_reason"] == "max_rounds"
+    assert record["current_best"] == inspected["current_best"] == run["current_best"]
+    assert run["current_best"]["value"] == 110 and run["current_best"] != seed["current_best"]
+
+    stored = Path(record["path"])
+    original = json.loads(stored.read_bytes())
+    for field, replacement in (("loop_stop_reason", "target"), ("current_best", seed["current_best"])):
+        modified = {**original, field: replacement}
+        del modified["handoff_sha256"]
+        stored.write_text(json.dumps({**modified, "handoff_sha256": canonical_sha256(modified)}), encoding="utf-8")
+        with pytest.raises(ValueError, match="does not match live completed run"):
+            handoff.inspect_handoff(state, run_id, record["handoff_id"])

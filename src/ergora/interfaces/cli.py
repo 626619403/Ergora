@@ -236,7 +236,11 @@ def _register_retrospective_parser(commands) -> None:
     verify.add_argument("project")
     verify.add_argument("--proposal", required=True)
     verify.add_argument("--suite", type=Path, required=True)
-    verify.add_argument("--expected-best", required=True)
+    verify.add_argument("--expected-best", help="Require this incumbent digest before replay and selection")
+    ablate = operations.add_parser("ablate", help="Grade a pinned paired replay archive offline")
+    ablate.add_argument("--suite", type=Path, required=True)
+    ablate.add_argument("--archive", type=Path, required=True)
+    ablate.add_argument("--archive-sha256", required=True)
     for name in ("prepare", "prepare-memory", "prepare-workflow"):
         preparing = operations.add_parser(name, help="Freeze complete evidence and the selected baseline for a proposal-producing leaf")
         preparing.add_argument("project")
@@ -1241,12 +1245,15 @@ def _replay_workflow_case(manifest, case, directory, budget, limits):
                 self.check_active()
                 result = allowance.invoke(lambda data: _observer_request(limits["endpoint"], data), {
                     "operation": "replay-leaf", "agent": node["ref"], "instance": path,
-                    "prompt": prompt.decode(), "response_schema": schema})
+                    "prompt": prompt.decode(), "response_schema": schema,
+                    **({"model_revision": limits["model_revision"]} if "model_revision" in limits else {})})
                 agent_definitions.validate_result(result, schema)
                 return result, allowance.tokens
             future = executor.submit(invoke)
             self.active_slots.update(scope["path"] for scope in node["concurrency_scopes"])
             self.running[future] = {"instance": path, "request": request, "status": "attempted"}
+            if "model_revision" in limits:
+                self.running[future]["paired_receipt"] = {"prompt": prompt.decode(), "model_revision": limits["model_revision"]}
 
         def finish_leaf(self, future, attempt):
             result, unused = future.result()
@@ -1255,7 +1262,8 @@ def _replay_workflow_case(manifest, case, directory, budget, limits):
             request = attempt["request"]
             leaves[attempt["instance"]] = {
                 "prompt_bytes": request["prompt_bytes"], "prompt_sha256": request["prompt_sha256"],
-                "result": result, "tokens": limits["max_leaf_tokens"] - unused, "result_sha256": canonical_sha256(result)}
+                "result": result, "tokens": limits["max_leaf_tokens"] - unused, "result_sha256": canonical_sha256(result),
+                **attempt.get("paired_receipt", {})}
             return {"result": result}
 
     receipt = {"manifest_digest": manifest["digest"], "max_prompt_bytes": limit, "render_policy": workflow_definitions.RENDER_POLICY_V3, "leaves": []}
@@ -1266,21 +1274,33 @@ def _replay_workflow_case(manifest, case, directory, budget, limits):
     return {"status": "completed", "outputs": outputs, "leaves": leaves, **({"tools": tools} if tools else {})}
 
 
+def _handle_retrospective_trial(args) -> int:
+    if args.operation == "ablate":
+        from ergora.improvement import evaluation
+
+        try:
+            report = evaluation.ablation_report(args.suite, args.archive, args.archive_sha256)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            return _emit({"complete": False, "eligible": False, "verdict": "inconclusive", "reason": str(error)}, 1)
+        return _emit(report, 0 if report["complete"] else 1)
+
+    from ergora.autopilot import observer_input
+    from ergora.improvement import rsi_policy
+
+    state = State(args.home, read_only=True)
+    if args.operation == "observe":
+        return _emit(rsi_policy.observe(state, args.project, args.run, args.snapshot, args.suite,
+            wall_share=args.wall_share, cost_share=args.cost_share, read=observer_input.read,
+            send=lambda data: _observer_request(args.endpoint, data)))
+    return _emit(rsi_policy.verify(state, args.project, args.proposal, args.suite, args.expected_best,
+                                   read=observer_input.read, replay=_replay_workflow_case))
+
+
 def _handle_retrospective(args) -> int:
     import ergora.improvement.retrospectives as retrospectives
 
-    if args.operation in {"observe", "verify"}:
-        from ergora.autopilot import observer_input
-        from ergora.improvement import rsi_policy
-
-        state = State(args.home, read_only=True)
-        if args.operation == "observe":
-            return _emit(rsi_policy.observe(state, args.project, args.run, args.snapshot, args.suite,
-                wall_share=args.wall_share, cost_share=args.cost_share, read=observer_input.read,
-                send=lambda data: _observer_request(args.endpoint, data)))
-        return _emit(rsi_policy.verify(state, args.project, args.proposal, args.suite, args.expected_best,
-                                           read=observer_input.read, replay=_replay_workflow_case))
-
+    if args.operation in {"observe", "verify", "ablate"}:
+        return _handle_retrospective_trial(args)
     document_ops = (
         "prepare-document", "check-document", "preview-document",
         "apply-document", "withdraw-document", "document-status",
