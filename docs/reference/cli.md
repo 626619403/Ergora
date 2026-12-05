@@ -134,6 +134,8 @@ Read the [experiment guide](../training/overview.md), [registered candidate chec
 | `ergora run review` | `prepare`, `collect`, `read-source`, `prepare-input`, `verify-input`, `prepare-finding`, `verify`, `read`, `report` | Build offline Git/PR review packets, check findings, and export evidence reports |
 | `ergora run handoff` | `verify`, `read` | Check and inspect structured handoff packets by SHA-256 |
 | `ergora run retrospective` | `prepare`, `prepare-memory`, `prepare-workflow`, `prepare-document`, `check*`, `export*`, `apply-document` | Convert checked findings into source-bound Skill, memory, workflow, or doc candidates |
+| `ergora run retrospective observe` | `PROJECT --run ID --snapshot DIGEST --suite FILE --endpoint URL --wall-share FRACTION --cost-share FRACTION` | Request one bounded hypothesis from a completed run. |
+| `ergora run retrospective verify` | `PROJECT --proposal DIGEST --suite FILE --expected-best DIGEST` | Replay both immutable workflows and record the selection. [Observer and replay](../improvement/retrospectives.md) |
 | `ergora project memory` | `list`, `catalog`, `search`, `save`, `history`, `delete`, `restore`, `sync`, `shared` | Store and retrieve project memory in SQLite or optional ReMe HTTP |
 | `ergora project skill` | `import`, `list`, `export`, `adopt`, `rollback`, `optimize`, `optimizations` | Manage versioned Skills and bounded GEPA candidate optimization |
 | `ergora run evaluation` | `register`, `run`, `list`, `show`, `compare` | Run paired evaluation suites and compare candidate metrics |

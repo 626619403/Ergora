@@ -15,10 +15,22 @@ import pytest
 from fixtures.gpu_support import _setup, fake_pool
 
 from ergora.runtime import processes
-from ergora.runtime.jobs.contract import JobHandle, JobRunner, JobSpec
+from ergora.runtime.jobs import JobHandle, JobRunner, JobSpec, get_job_runner
 from ergora.runtime.jobs.k8s import KubernetesJobRunner, render_manifest
 from ergora.runtime.jobs.local import GpuLease
-from ergora.runtime.jobs.registry import get_job_runner
+
+
+def test_public_job_contract_import_is_provider_independent():
+    script = """
+import sys
+import ergora.runtime.jobs as jobs
+
+expected = {"JobSpec", "JobHandle", "JobObservation", "JobArtifacts", "JobState", "JobRunner", "get_job_runner"}
+assert set(jobs.__all__) == expected
+assert all(hasattr(jobs, name) for name in expected)
+assert not {"ergora.runtime.jobs.local", "ergora.runtime.jobs.k8s", "ergora.runtime.gpu_guard"} & sys.modules.keys()
+"""
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 def terminal(runner: JobRunner, handle: JobHandle):

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-experiment-designer",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "description": "Design bounded cross-domain optimization experiments from a fixed workload, baseline and quality contract.",
   "roles": [
     "experiment-planner",
@@ -35,7 +35,7 @@
       "id": "ergora-experiment-designer-skill",
       "kind": "skill",
       "path": "skills/ergora-experiment-designer",
-      "digest": "01c2a0b57bfb72e5a032ec97ea5f3c91c16e898dd48811309ea717b26b67bc57"
+      "digest": "d4271be3e1abd625580d6f05894fc37890a7f7de4b9e14433d24819c116914ae"
     }
   ],
   "invocation_minimum": {

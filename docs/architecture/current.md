@@ -14,7 +14,7 @@ New runs freeze `RENDER_POLICY_V3` so sibling prompts can reuse their common pre
 
 ## Release, CI and governance gates
 
-The source has 15 top-level Python packages plus packaged data. Four directed cycle edges are allowed. The static checks, installed-wheel qualification, live Temporal job and bilingual site build have separate evidence. [Module map](module-map.md) · [Testing](testing.md)
+The source has 15 top-level Python packages plus packaged data. The package graph is acyclic. The static checks, installed-wheel qualification, live Temporal job and bilingual site build have separate evidence. [Module map](module-map.md) · [Testing](testing.md)
 
 ## Candidate checks and review
 

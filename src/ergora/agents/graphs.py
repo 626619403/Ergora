@@ -17,16 +17,17 @@ from pathlib import Path
 from sqlite3 import Error as StateError
 from threading import Event
 
-from ergora.agents import backends, check_operations, invocation, native_sources, runs, workflow_tools
+from ergora.agents import backends, check_operations, runs, workflow_tools
 from ergora.agents import packaging_consultation as packaging
 from ergora.configuration import catalog as components
 from ergora.configuration import routing as model_routing
 from ergora.configuration import validation as contracts
 from ergora.definitions import agents, bundles, workflows
 from ergora.definitions.graph_contracts import RouteBlocked, fixed_check_review
+from ergora.evidence import agent_sources
 from ergora.graph import kernel
 from ergora.runtime import action_observations, budget_clock
-from ergora.storage.assets import is_link, publish_directory, write_atomic_bytes
+from ergora.storage.assets import fsync_tree, is_link, publish_directory, write_atomic_bytes
 from ergora.storage.state import State, file_lock, resolve_home
 
 _RESULT_LIMIT = 8_388_608
@@ -88,7 +89,7 @@ def _verify_sources(composition, inputs):
 
 
 def _fixed_review_context(composition, inputs, manifest_digest):
-    from ergora.development.review.requests import task_identity
+    from ergora.agents.review_requests import task_identity
 
     selected = fixed_check_review(composition)
     if selected is None:
@@ -127,9 +128,9 @@ def _graph_authority_sha(receipt):
 
 
 def _write_recovery_record(directory, name, record, *, preserve_order=False):
-    encoded = _bounded_json(record, _RECEIPT_LIMIT) if preserve_order else native_sources.encode(record)
+    encoded = _bounded_json(record, _RECEIPT_LIMIT) if preserve_order else agent_sources.encode(record)
     write_atomic_bytes(directory / name, encoded + b'\n', exclusive=True)
-    native_sources.sync_directory_chain(directory)
+    agent_sources.sync_directory_chain(directory)
 
 
 def _enter_owner(stack, path):
@@ -145,7 +146,7 @@ def _owner_identity(stat_result):
 
 def _leaf_result_schema(node, *, flow_map_producer=False):
     routed = 'route_choices' in node
-    schema = invocation.result_schema(['response', 'route'] if routed else ['response'], review=node['role'] == 'reviewer')
+    schema = agents.result_schema(['response', 'route'] if routed else ['response'], review=node['role'] == 'reviewer')
     artifacts = schema['properties']['artifacts']
     if routed:
         artifacts['properties']['route'] = {'type': 'string', 'enum': node['route_choices']}
@@ -204,18 +205,18 @@ def _fixed_follow_up_binding(composition, selector, selection, max_prompt_bytes,
     root = child['instances'][0]
     projection = {'port': 'result', 'binding': root['outputs']['result'], 'producer': leaf['path']}
     return {'branch': selection.branch, 'manifest_digest': selection.manifest_digest, 'root': child['root'],
-            'grant_sha256': native_sources.sha(child['grant']), 'inputs': inputs, 'output_projection': projection}
+            'grant_sha256': agent_sources.sha(child['grant']), 'inputs': inputs, 'output_projection': projection}
 
 
 def _follow_up_invocation(receipt, checkpoint, decision, result_limit):
     binding = receipt['fixed_follow_up']
     return {'parent_recovery_sha256': receipt['recovery_sha256'], 'route_checkpoint_sha256': checkpoint,
-            'decision_sha256': decision, 'binding_sha256': native_sources.sha(binding),
+            'decision_sha256': decision, 'binding_sha256': agent_sources.sha(binding),
             'output_projection': binding['output_projection'], 'result_limit': result_limit}
 
 
 def _recovery_run_id(receipt, path):
-    return native_sources.sha([receipt['recovery_sha256'], path])[:32]
+    return agent_sources.sha([receipt['recovery_sha256'], path])[:32]
 
 
 def _reservation_witness(receipt, sequence, attempt):
@@ -224,20 +225,21 @@ def _reservation_witness(receipt, sequence, attempt):
 
 
 def _check_reservation(directory, receipt, sequence, attempt):
-    raw = native_sources.encode(_reservation_witness(receipt, sequence, attempt)) + b'\n'
+    raw = agent_sources.encode(_reservation_witness(receipt, sequence, attempt)) + b'\n'
     detail = f'Saved graph reservation witness differs from its original attempt: {attempt["instance"]}'
     try:
-        observed = native_sources.artifact(directory, f'reservation-{sequence}.json', len(raw))
+        observed = agent_sources.artifact(directory, f'reservation-{sequence}.json', len(raw))
     except (OSError, ValueError) as error:
-        raise native_sources.ArtifactIdentityError(detail) from error
+        raise agent_sources.ArtifactIdentityError(detail) from error
     if observed != raw:
-        raise native_sources.ArtifactIdentityError(detail)
+        raise agent_sources.ArtifactIdentityError(detail)
 
 
 class _GraphLeafInputs:
     """Compile, prepare and reconstruct workflow ports under the graph's opening policy."""
 
-    def __init__(self, composition: dict, limit: int, policy: object):
+    def __init__(self, composition: dict, limit: int, policy: object, manifest_digest: str | None = None):
+        self.manifest_digest = manifest_digest
         self.composition = composition
         self.limit = limit
         count = sum(node['kind'] == 'agent' for node in composition['instances'])
@@ -246,7 +248,7 @@ class _GraphLeafInputs:
 
     @classmethod
     def from_receipt(cls, composition: dict, receipt: dict):
-        return cls(composition, receipt['max_prompt_bytes'], receipt.get('render_policy'))
+        return cls(composition, receipt['max_prompt_bytes'], receipt.get('render_policy'), receipt['manifest_digest'])
 
     def compile(self, path: str, task: bytes) -> dict:
         request, _ = workflows.compile_input(self.composition, path, task, self.limit,
@@ -256,14 +258,19 @@ class _GraphLeafInputs:
 
     def prepare(self, manifest, path, task, destination, digest):
         return workflows.prepare_input_from_manifest(manifest, path, task, destination, self.limit,
-            manifest_digest=digest, input_origin='workflow-port', leaf_scope_note=self.scoped,
-                                             shared_task_bytes=len(task) if self.prefix else None)
+            manifest_digest=digest, inventory_root=manifest.parent, input_origin='workflow-port', leaf_scope_note=self.scoped,
+            shared_task_bytes=len(task) if self.prefix else None)
 
     def reconstruct(self, source, path, task):
         prepared = workflows.inspect_input(source)
         expected = self.compile(path, _bounded_json(task, self.limit))
-        if native_sources.encode(prepared['request']) != native_sources.encode(expected):
-            raise native_sources.ArtifactIdentityError(
+        request = dict(prepared['request'])
+        inventory = request.pop('attachment_inventory', None)
+        if inventory is not None and (prepared['inventory_root'] != str(source.parent.absolute())
+                                      or inventory['manifest_sha256'] != self.manifest_digest):
+            raise agent_sources.ArtifactIdentityError('Saved graph input differs from its original inventory')
+        if agent_sources.encode(request) != agent_sources.encode(expected):
+            raise agent_sources.ArtifactIdentityError(
                 f'Saved graph input differs from its reconstructed task or manifest: {path}')
         return prepared
 
@@ -273,7 +280,7 @@ class _GraphLeafInputs:
         expected = {key: self.composition[key] for key in ('root', 'grant', 'preview_sha256')}
         expected.update(instance=instance, input_origin='workflow-port', max_prompt_bytes=self.limit,
                         leaf_scope_note=True if self.scoped else None)
-        return native_sources.encode({key: request.get(key) for key in expected}) == native_sources.encode(expected)
+        return agent_sources.encode({key: request.get(key) for key in expected}) == agent_sources.encode(expected)
 
     def flow_map_task(self, path, original, result, task_sha256, producer):
         original_task = _bounded_json(original, self.limit)
@@ -327,7 +334,7 @@ def _matches_leaf_policy(original, node, receipt):
             and original.get('binding') == _expected_leaf_binding(node, receipt.get('leaf_bindings'))
             and isinstance(policy, dict) and policy.get('mode') == _leaf_mode(node['path'], receipt.get('leaf_bindings'), receipt.get('mode', 'text-only'))
             and (policy['mode'] != 'readonly-tools'
-                 or native_sources.encode(policy.get('workspace')) == native_sources.encode(receipt['workspace'])))
+                 or agent_sources.encode(policy.get('workspace')) == agent_sources.encode(receipt['workspace'])))
 
 
 def _matches_original_leaf(observed, attempt, node, receipt):
@@ -350,7 +357,7 @@ def _recover_agent_result(observed, node, attempt, receipt):
             or not result['available']
             or (('result_sha256' in attempt or attempt['status'] == 'succeeded')
                 and attempt.get('result_sha256') != result['sha256'])):
-        raise native_sources.ArtifactIdentityError(
+        raise agent_sources.ArtifactIdentityError(
             f'Graph recovery requires matching original Agent input, prompt and result evidence: {path}')
     return result
 
@@ -361,10 +368,10 @@ def _route_checkpoint_record(receipt, recommendation):
 
 def _checked_checkpoint_sha(receipt, recommendation):
     checkpoint = receipt.get('route_checkpoint')
-    if (recommendation['selected'] is None or native_sources.encode(checkpoint)
-            != native_sources.encode(_route_checkpoint_record(receipt, recommendation))):
-        raise native_sources.ArtifactIdentityError('Saved route checkpoint differs from its original analyzer evidence')
-    return native_sources.sha(checkpoint)
+    if (recommendation['selected'] is None or agent_sources.encode(checkpoint)
+            != agent_sources.encode(_route_checkpoint_record(receipt, recommendation))):
+        raise agent_sources.ArtifactIdentityError('Saved route checkpoint differs from its original analyzer evidence')
+    return agent_sources.sha(checkpoint)
 
 
 def _check_operator_decision(decision, checkpoint_sha, deadline_ns, timeout, *, now_ns=None):
@@ -374,7 +381,7 @@ def _check_operator_decision(decision, checkpoint_sha, deadline_ns, timeout, *, 
     if (not isinstance(decision, dict) or decision.keys() != fields
             or type(decision['schema_version']) is not int or decision['schema_version'] != 1
             or decision['checkpoint_sha256'] != checkpoint_sha or decision['action'] not in _ROUTE_ACTIONS):
-        raise native_sources.ArtifactIdentityError('Saved operator decision differs from the original route checkpoint')
+        raise agent_sources.ArtifactIdentityError('Saved operator decision differs from the original route checkpoint')
     accepted = decision['accepted_monotonic_ns']
     if (type(accepted) is not int or not deadline_ns - timeout * 1_000_000_000 <= accepted < deadline_ns
             or (now_ns is not None and accepted > now_ns)):
@@ -392,7 +399,7 @@ def _decided_route(node, recommendation, decision, *, fixed_follow_up=None):
         choice = branch.rsplit('/', 1)[1]
     else:
         choice = recommendation['choice'] if action == 'follow-up' else 'none'
-    return {**_route_record(node, choice, recommendation['source']), 'operator_decision_sha256': native_sources.sha(decision)}
+    return {**_route_record(node, choice, recommendation['source']), 'operator_decision_sha256': agent_sources.sha(decision)}
 
 
 def _fixed_read_attempt(receipt, recovery, review, path, source, started):
@@ -400,7 +407,7 @@ def _fixed_read_attempt(receipt, recovery, review, path, source, started):
     window = source['wait_seconds'] if waiting else check_operations.FIXED_CHECK_PROOF_TIMEOUT
     cutoff = min(recovery['deadline_monotonic_ns'], started + window * 1_000_000_000)
     return {'schema_version': 1, 'instance': path, 'recovery_sha256': receipt['recovery_sha256'],
-            'mode': 'wait' if waiting else 'completed', 'source': source, 'source_sha256': native_sources.sha(source),
+            'mode': 'wait' if waiting else 'completed', 'source': source, 'source_sha256': agent_sources.sha(source),
             'review': review, 'boot_id': recovery['clock']['boot_id'],
             'started_monotonic_ns': started, 'deadline_monotonic_ns': cutoff}
 
@@ -418,11 +425,11 @@ def _check_fixed_proof(receipt, review, source, evidence):
                    for key in digests)
             or not isinstance(evidence['fixed_check_ids'], list)
             or not all(isinstance(key, str) for key in evidence['fixed_check_ids'])):
-        raise native_sources.ArtifactIdentityError('Saved fixed-check proof differs from its original locator or review binding')
+        raise agent_sources.ArtifactIdentityError('Saved fixed-check proof differs from its original locator or review binding')
 
 
 def _fixed_read_completion(attempt, evidence, validated, result_limit):
-    return {'schema_version': 1, 'attempt_sha256': native_sources.sha(attempt), 'evidence': evidence,
+    return {'schema_version': 1, 'attempt_sha256': agent_sources.sha(attempt), 'evidence': evidence,
             'evidence_sha256': hashlib.sha256(_bounded_json(evidence, result_limit)).hexdigest(),
             'validated_monotonic_ns': validated}
 
@@ -433,16 +440,16 @@ def _fixed_attempt_progress(receipt, recovery, review, gate, source, attempt, *,
     detail = 'Saved fixed-check read attempt differs from its original cutoff or authorization'
     if type(started) is not int or started < graph_start or (now_ns is not None and started > now_ns):
         raise ValueError(detail)
-    if native_sources.encode(attempt) != native_sources.encode(_fixed_read_attempt(receipt, recovery, review, gate, source, started)):
-        raise native_sources.ArtifactIdentityError(detail)
-    return {'instance': gate, 'source': source, 'status': 'attempted', 'attempt_sha256': native_sources.sha(attempt)}
+    if agent_sources.encode(attempt) != agent_sources.encode(_fixed_read_attempt(receipt, recovery, review, gate, source, started)):
+        raise agent_sources.ArtifactIdentityError(detail)
+    return {'instance': gate, 'source': source, 'status': 'attempted', 'attempt_sha256': agent_sources.sha(attempt)}
 
 
 def _check_attempted_progress(receipt, record, expected):
     if receipt.get('leaves'):
-        raise native_sources.ArtifactIdentityError('Saved fixed-check read is still attempted with dependent work already recorded')
-    if native_sources.encode(record) != native_sources.encode(expected):
-        raise native_sources.ArtifactIdentityError('Saved verification progress differs from the original fixed-check witnesses')
+        raise agent_sources.ArtifactIdentityError('Saved fixed-check read is still attempted with dependent work already recorded')
+    if agent_sources.encode(record) != agent_sources.encode(expected):
+        raise agent_sources.ArtifactIdentityError('Saved verification progress differs from the original fixed-check witnesses')
 
 
 def _fixed_completion_tick(attempt, completion):
@@ -456,9 +463,9 @@ def _fixed_completed_progress(receipt, recovery, review, attempt, expected, comp
     evidence = completion.get('evidence')
     _check_fixed_proof(receipt, review, expected['source'], evidence)
     original = _fixed_read_completion(attempt, evidence, validated, recovery['result_limit'])
-    if native_sources.encode(completion) != native_sources.encode(original):
-        raise native_sources.ArtifactIdentityError('Saved fixed-check completion differs from its original proof')
-    return {**expected, 'status': 'validated', 'evidence': evidence, 'completion_sha256': native_sources.sha(completion)}
+    if agent_sources.encode(completion) != agent_sources.encode(original):
+        raise agent_sources.ArtifactIdentityError('Saved fixed-check completion differs from its original proof')
+    return {**expected, 'status': 'validated', 'evidence': evidence, 'completion_sha256': agent_sources.sha(completion)}
 
 
 def _join_executor(executor, futures):
@@ -577,7 +584,7 @@ def _original_branch_failure(observed, attempt, node, receipt):
             and original.get('result_sha256') is None and 'error' not in original
             and isinstance(original.get('finished'), str)
             and _matches_original_leaf(observed, attempt, node, receipt)):
-        return {'returncode': original['returncode'], 'run_sha256': native_sources.sha(original)}
+        return {'returncode': original['returncode'], 'run_sha256': agent_sources.sha(original)}
     return None
 
 
@@ -586,7 +593,7 @@ def _profile_result_identity(observed, attempt, node, receipt):
     if ('required_flow_map' in node and original['status'] == 'succeeded' and original.get('result_sha256')
             and attempt.get('result_sha256', original['result_sha256']) == original['result_sha256']
             and _matches_original_leaf(observed, attempt, node, receipt)):
-        return {'run_sha256': native_sources.sha(original), 'result_sha256': original['result_sha256']}
+        return {'run_sha256': agent_sources.sha(original), 'result_sha256': original['result_sha256']}
     return None
 
 
@@ -670,7 +677,7 @@ class _GraphRun:
         self.check_owner()
         write_atomic_bytes(self.directory / 'run.json', _bounded_json(self.receipt, _RECEIPT_LIMIT) + b'\n')
         if self.recovery is not None:
-            native_sources.sync_directory_chain(self.directory.parent)
+            agent_sources.sync_directory_chain(self.directory.parent)
 
     def stop_signalled(self):
         return self.stop.is_set() or (self.stop_requested is not None and self.stop_requested())
@@ -832,7 +839,7 @@ class _GraphRun:
         except (OSError, ValueError, RecursionError, KeyboardInterrupt, StateError) as error:
             # The caller can lose the outcome after the original owner stored it.
             try:
-                job = native_sources.record(self.state, self.project['id'], attempt['run_id'])
+                job = agent_sources.record(self.state, self.project['id'], attempt['run_id'])
                 if (job['kind'] != 'composition-agent-run' or job.get('input_digest') != attempt['input_digest']
                         or job['status'] in ('preparing', 'running')):
                     raise ValueError('No matching terminal Agent outcome')
@@ -850,8 +857,8 @@ class _GraphRun:
                 observed = runs.inspect_run(self.state, self.project['id'], attempt['run_id'])
                 original = observed['run']
                 failure = _original_branch_failure(observed, attempt, self.nodes[path], self.receipt)
-                if (failure is None or native_sources.encode(original)
-                        != native_sources.encode({key: job.get(key) for key in original})):
+                if (failure is None or agent_sources.encode(original)
+                        != agent_sources.encode({key: job.get(key) for key in original})):
                     raise ValueError(f'Workflow leaf lacks matching original ordinary failure evidence: {path}')
                 return self.record_branch_failure(attempt, failure)
             raise ValueError(f'Workflow leaf {path} reported {job["status"]}')
@@ -887,7 +894,7 @@ class _GraphRun:
                     # Reconstruct existing authority before resuming; later leaves may already be reserved.
                     return False
                 raise ValueError(f'Saved profile result block is missing its original witness: {path}')
-            saved = native_sources.packet(self.directory, marker, confirm_durable=True)
+            saved = agent_sources.packet(self.directory, marker, confirm_durable=True)
             if not isinstance(saved, dict) or (recorded is not None and saved.get('result') != recorded):
                 raise ValueError(f'Saved profile result block differs from its original witness: {path}')
         result = observed['result']
@@ -938,7 +945,7 @@ class _GraphRun:
             if self.recovery is not None:
                 attempt = _fixed_read_attempt(self.receipt, self.recovery, self.fixed_review, path, source, time.monotonic_ns())
                 _write_recovery_record(self.directory, _FIXED_READ_ATTEMPT, attempt)
-                record['attempt_sha256'] = native_sources.sha(attempt)
+                record['attempt_sha256'] = agent_sources.sha(attempt)
             reads.append(record)
             self.save()
         else:
@@ -976,7 +983,7 @@ class _GraphRun:
                 _check_fixed_proof(self.receipt, self.fixed_review, record['source'], evidence)
                 completion = _fixed_read_completion(attempt, evidence, self.check_fixed_read_cutoff(attempt), self.result_limit)
                 _write_recovery_record(self.directory, _FIXED_READ_COMPLETE, completion, preserve_order=True)
-                record['completion_sha256'] = native_sources.sha(completion)
+                record['completion_sha256'] = agent_sources.sha(completion)
         except TimeoutError:
             record['status'] = 'timed_out'
             raise
@@ -1002,7 +1009,7 @@ class _GraphRun:
         if len(reads) != 1:
             raise ValueError('Recovery requires the original completed fixed-check proof')
         try:
-            attempt = native_sources.packet(self.directory, _FIXED_READ_ATTEMPT, confirm_durable=True)
+            attempt = agent_sources.packet(self.directory, _FIXED_READ_ATTEMPT, confirm_durable=True)
         except FileNotFoundError as error:
             raise ValueError('Recovery requires the immutable original fixed-check read attempt') from error
         source = inputs['check']
@@ -1028,13 +1035,13 @@ class _GraphRun:
             self.resumed_wait = record, attempt
             return None
         # A present completion must corroborate the proof, including after an interrupted write.
-        completion = native_sources.packet(self.directory, _FIXED_READ_COMPLETE, confirm_durable=True)
+        completion = agent_sources.packet(self.directory, _FIXED_READ_COMPLETE, confirm_durable=True)
         validated = _fixed_completion_tick(attempt, completion)
         if validated > self.check_fixed_read_cutoff(attempt):
             raise ValueError('Saved fixed-check proof validation time is in the future')
         validated_record = _fixed_completed_progress(self.receipt, self.recovery, self.fixed_review,
                                                      attempt, expected, completion, validated)
-        if not pending and native_sources.encode(record) != native_sources.encode(validated_record):
+        if not pending and agent_sources.encode(record) != agent_sources.encode(validated_record):
             raise ValueError('Saved verification progress differs from the original fixed-check witnesses')
         evidence = validated_record['evidence']
         self.result_bytes += len(_bounded_json(evidence, self.result_limit - self.result_bytes))
@@ -1099,7 +1106,7 @@ class _GraphRun:
         self.publish_route_record(_ROUTE_DECISION, decision)
 
     def publish_route_record(self, name, record):
-        raw = native_sources.encode(record) + b'\n'
+        raw = agent_sources.encode(record) + b'\n'
         destination = self.directory / name
         staged = self.directory / f'.{name}.pending'
         # The original coordinator lock gives each retry exclusive use of this staging path.
@@ -1109,14 +1116,14 @@ class _GraphRun:
             with os.fdopen(descriptor, 'wb') as stream:
                 stream.write(raw)
                 stream.flush()
-                native_sources.sync_descriptor(stream.fileno())
+                agent_sources.sync_descriptor(stream.fileno())
             self.check_active()
             os.link(staged, destination)
         finally:
             staged.unlink(missing_ok=True)
-        saved = native_sources.artifact(self.directory, name, len(raw), confirm_durable=True)
+        saved = agent_sources.artifact(self.directory, name, len(raw), confirm_durable=True)
         if saved != raw:
-            raise native_sources.ArtifactIdentityError('Published route record differs from its complete packet')
+            raise agent_sources.ArtifactIdentityError('Published route record differs from its complete packet')
 
     def accept_route_action(self, checkpoint_sha, action, branch):
         if checkpoint_sha != self.checkpoint_sha:
@@ -1150,19 +1157,19 @@ class _GraphRun:
         selected = PinnedFixedReview(binding['branch'], manifest, binding['manifest_digest'], binding['inputs'])
         checked = _fixed_follow_up_binding(self.composition, self.pause_before_route, selected,
                                            self.receipt['max_prompt_bytes'])
-        if native_sources.encode(checked) != native_sources.encode(binding):
+        if agent_sources.encode(checked) != agent_sources.encode(binding):
             raise ValueError('Fixed review follow-up differs from the original binding')
         self.check_route_checkpoint(self.receipt['route_checkpoint']['recommendation'])
-        decision = native_sources.sha(self.operator_decision)
+        decision = agent_sources.sha(self.operator_decision)
         if self.operator_decision is None or self.operator_decision['action'] != 'follow-up' or route['operator_decision_sha256'] != decision:
             raise ValueError('Fixed review follow-up requires its original operator decision')
         invocation_record = _follow_up_invocation(
             self.receipt, self.checkpoint_sha, decision, self.result_limit - self.result_bytes)
-        child_id = native_sources.sha(invocation_record)
+        child_id = agent_sources.sha(invocation_record)
         child = self.directory / ('follow-up-' + child_id)
         marker = self.directory / _FOLLOW_UP_INVOCATION
         if os.path.lexists(marker):
-            observed = native_sources.packet(self.directory, _FOLLOW_UP_INVOCATION, confirm_durable=True)
+            observed = agent_sources.packet(self.directory, _FOLLOW_UP_INVOCATION, confirm_durable=True)
             if observed != invocation_record:
                 raise ValueError('Saved follow-up invocation differs from the original selected route')
         elif launch and not os.path.lexists(child):
@@ -1279,7 +1286,7 @@ class _GraphRun:
         _check_reservation(self.directory, self.receipt, sequence, attempt)
         prepared = workflows.inspect_input(self.directory / f'input-{sequence}', material=True)
         if prepared['digest'] != attempt['input_digest']:
-            raise native_sources.ArtifactIdentityError('Packaging graph input differs from its original reservation')
+            raise agent_sources.ArtifactIdentityError('Packaging graph input differs from its original reservation')
         runs.confirm_original_input(prepared, active=self.check_active)
         runs.confirm_original_result(self.state, observed, active=self.check_active)
         return result['document']
@@ -1352,7 +1359,7 @@ class _GraphRun:
         observed = runs.inspect_run(self.state, self.project['id'], run_id, max_result_bytes=remaining)
         if continuing and observed['run']['status'] == 'failed' and status in ('attempted', 'failed'):
             failure = _original_branch_failure(observed, attempt, node, self.receipt)
-            saved_failure_matches = (native_sources.encode(attempt.get('original_failure')) == native_sources.encode(failure)
+            saved_failure_matches = (agent_sources.encode(attempt.get('original_failure')) == agent_sources.encode(failure)
                                      if status == 'failed' else 'original_failure' not in attempt)
             if (failure is None or attempt.get('result_sha256') is not None
                     or not saved_failure_matches):
@@ -1365,7 +1372,7 @@ class _GraphRun:
             return
         result = _recover_agent_result(observed, node, attempt, self.receipt)
         flow_map_producer = path in self.flow_map_producer_paths
-        invocation.validate_result(result['document'], _leaf_result_schema(node, flow_map_producer=flow_map_producer),
+        agents.validate_result(result['document'], _leaf_result_schema(node, flow_map_producer=flow_map_producer),
                                    allow_omitted_response=flow_map_producer)
         self.result_bytes += result['bytes']
         attempt.update(status='succeeded', result_sha256=result['sha256'])
@@ -1390,7 +1397,7 @@ class _GraphRun:
         if checkpoint_saved and self.receipt['status'] == 'incomplete' and _ROUTE_DECISION not in names:
             raise ValueError('Saved graph progress is missing the original operator decision')
         if _ROUTE_DECISION in names:
-            self.operator_decision = native_sources.packet(self.directory, _ROUTE_DECISION, confirm_durable=True)
+            self.operator_decision = agent_sources.packet(self.directory, _ROUTE_DECISION, confirm_durable=True)
             if not isinstance(self.operator_decision, dict):
                 raise ValueError('Saved operator decision is invalid')
         self.check_reservations(names, leaves)
@@ -1421,7 +1428,7 @@ class _GraphRun:
                             if self.operator_decision is None:
                                 raise ValueError('Saved route depends on a missing original operator decision')
                             authority = 'operator decision'
-                        if native_sources.encode(record) != native_sources.encode(expected):
+                        if agent_sources.encode(record) != agent_sources.encode(expected):
                             raise ValueError(f'Saved route decision differs from its original {authority}: {selector["path"]}')
                         decisions.popleft()
                         del pending[selector['path']]
@@ -1478,7 +1485,7 @@ class _GraphRun:
             self.check_route_checkpoint(self.route_decision(selector, source))
         for path in agent_nodes.keys() - reserved:
             self.check_active()
-            if native_sources.run_id_exists(self.state, _recovery_run_id(self.receipt, path)):
+            if agent_sources.run_id_exists(self.state, _recovery_run_id(self.receipt, path)):
                 raise ValueError(f'An Agent run ID is already recorded outside the graph reservations: {path}')
         if next_slot in slots:
             source = self.directory / next_slot
@@ -1546,7 +1553,7 @@ class _GraphRun:
             return
         result = tool.finish(self.state, terminal, record_terminal)
         self.check_active()
-        record['result_sha256'] = native_sources.sha(result)
+        record['result_sha256'] = agent_sources.sha(result)
         self.completed[node['path']] = {'result': result}
 
     def workflow(self, inputs, project_limit):
@@ -1847,11 +1854,11 @@ def admit_tools(state, project, composition, inputs, allowed_tools):
             intent = tool.prepare(state, project['id'], project['revision'], inputs[port])
         except (OSError, ValueError) as error:
             raise RouteBlocked(path, str(error)) from error
-        identity = (capability, native_sources.sha(intent))
+        identity = (capability, agent_sources.sha(intent))
         if identity in selections:
             raise RouteBlocked(path, 'An original tool selection can supply only one instance per workflow')
         selections.add(identity)
-        bindings[path] = {'capability': capability, 'intent': intent, 'input_sha256': native_sources.sha(inputs[port])}
+        bindings[path] = {'capability': capability, 'intent': intent, 'input_sha256': agent_sources.sha(inputs[port])}
     return bindings
 
 
@@ -1995,10 +2002,10 @@ def _check_recovery_authority(receipt, recovery, directory, state_home, owner_id
             or type(recovery['schema_version']) is not int or recovery['schema_version'] != 2):
         raise ValueError(detail)
     if (recovery['directory'] != str(directory) or recovery['state_home'] != str(state_home)
-            or native_sources.encode(recovery['owner_identity']) != native_sources.encode(owner_identity)
+            or agent_sources.encode(recovery['owner_identity']) != agent_sources.encode(owner_identity)
             or recovery['authority_sha256'] != _graph_authority_sha(receipt)
-            or receipt.get('recovery_sha256') != native_sources.sha(recovery)):
-        raise native_sources.ArtifactIdentityError(detail)
+            or receipt.get('recovery_sha256') != agent_sources.sha(recovery)):
+        raise agent_sources.ArtifactIdentityError(detail)
 
 
 def _check_recovery_result_limit(recovery):
@@ -2108,14 +2115,15 @@ def _run_graph(state, project_id, manifest, manifest_digest, inputs, directory, 
                 lock = _enter_owner(owner, staged / '.owner.lock')
                 lock_fd = lock.fileno()
                 recovery['owner_identity'] = _owner_identity(os.fstat(lock_fd))
-                receipt['recovery_sha256'] = native_sources.sha(recovery)
+                receipt['recovery_sha256'] = agent_sources.sha(recovery)
                 _write_recovery_record(staged, 'recovery.json', recovery)
-            shutil.copytree(manifest, staged/'manifest', symlinks=True)
+            shutil.copytree(manifest, staged/'manifest', symlinks=True, copy_function=workflows.copy_input_member)
+            fsync_tree(staged / 'manifest')
             if workflows.inspect_manifest(staged/'manifest')['digest'] != manifest_digest:
                 raise ValueError('Workflow manifest changed while freezing the run')
             if fixed_follow_up is not None:
                 target = staged / _FOLLOW_UP_MANIFEST
-                shutil.copytree(fixed_follow_up.manifest, target, symlinks=True)
+                shutil.copytree(fixed_follow_up.manifest, target, symlinks=True, copy_function=workflows.copy_input_member)
                 if workflows.inspect_manifest(target)['digest'] != fixed_follow_up.manifest_digest:
                     raise ValueError('Fixed review follow-up manifest changed while freezing the run')
             run = _GraphRun(state, project, composition, staged, receipt, deadline, codex_config, stop_requested,
@@ -2125,7 +2133,7 @@ def _run_graph(state, project_id, manifest, manifest_digest, inputs, directory, 
             publish_directory(staged, directory)
         run.directory = directory
         if recoverable:
-            native_sources.sync_directory_chain(directory)
+            agent_sources.sync_directory_chain(directory)
         return _execute_graph(run, inputs, composition)
 
 
@@ -2157,7 +2165,7 @@ def resume_graph(home: Path | None, project_id: str, directory: Path, manifest_d
             raise ValueError('Saved graph progress differs from the supported incomplete recovery state')
         if any(field not in receipt for field in _RECOVERY_FIELDS):
             raise ValueError('Saved recovery is missing original graph authority')
-        recovery = native_sources.packet(directory, 'recovery.json')
+        recovery = agent_sources.packet(directory, 'recovery.json')
         _check_recovery_authority(receipt, recovery, directory, state_home, _owner_identity(os.fstat(original_lock.fileno())))
         contracts.validate(receipt['timeout'], {'type': 'integer', 'minimum': 1, 'maximum': 3600}, 'Receipt workflow timeout')
         contracts.validate(receipt['max_prompt_bytes'], contracts.COMPOSITION_INPUT['properties']['max_prompt_bytes'],
@@ -2177,7 +2185,7 @@ def resume_graph(home: Path | None, project_id: str, directory: Path, manifest_d
         _graph_inputs(composition, inputs, receipt['max_prompt_bytes'], recoverable=True,
                       leaf_bindings=receipt.get('leaf_bindings'), mode=receipt.get('mode', 'text-only'))
         if 'workspace' in receipt and runs.readonly_tools_workspace(project) != receipt['workspace']:
-            raise native_sources.ArtifactIdentityError('Registered workspace differs from the original graph authority')
+            raise agent_sources.ArtifactIdentityError('Registered workspace differs from the original graph authority')
         if ('packaging_consultation' in receipt and receipt['packaging_consultation']
                 != packaging.binding(composition, inputs, receipt['pause_before_route'], admit=False)):
             raise ValueError('Saved packaging consultation differs from its original selection')
@@ -2222,16 +2230,16 @@ def _observe_reserved_input(directory, attempt, leaf_inputs):
     try:
         checked = workflows.inspect_input(directory / f"input-{attempt['sequence']}")
         if checked['digest'] != attempt['input_digest'] or not leaf_inputs.matches(checked['request'], attempt['instance']):
-            raise native_sources.ArtifactIdentityError('Reserved input differs from its original attempt or graph manifest')
+            raise agent_sources.ArtifactIdentityError('Reserved input differs from its original attempt or graph manifest')
     except (ValueError, OSError, RecursionError) as error:
-        return native_sources.observation_failure(error)
+        return agent_sources.observation_failure(error)
     return {'state': 'available', 'digest': checked['digest'], 'task_sha256': checked['request']['task_sha256']}
 
 
 def _observe_leaf_run(state, project, receipt, leaf_inputs, attempt, node, remaining_result_bytes, *, flow_evidence=None):
     try:
         observed = runs.inspect_run(state, project, attempt['run_id'], max_result_bytes=max(1, remaining_result_bytes))
-    except native_sources.RunNotFound as error:
+    except agent_sources.RunNotFound as error:
         return {'state': 'missing', 'error': str(error)}, 0, None
     except (OSError, StateError) as error:
         return {'state': 'unknown', 'error': str(error)}, 0, None
@@ -2399,7 +2407,7 @@ def _observe_route_checkpoint(directory, receipt, selectors, attempts, choices, 
             deadline_ns = clock.get('deadline_monotonic_ns')
             if type(deadline_ns) is not int or clock['state'] == 'invalid':
                 return {**observation, 'state': 'invalid', 'proof': 'clock'}, None
-            decision = native_sources.packet(directory, _ROUTE_DECISION)
+            decision = agent_sources.packet(directory, _ROUTE_DECISION)
             now = time.monotonic_ns() if clock['state'] in ('within_deadline', 'expired') else None
             _check_operator_decision(decision, checkpoint_sha, deadline_ns, receipt['timeout'], now_ns=now)
             route = _decided_route(selector, recommendation, decision, fixed_follow_up=receipt.get('fixed_follow_up'))
@@ -2417,7 +2425,7 @@ def _observe_route_checkpoint(directory, receipt, selectors, attempts, choices, 
 
 def _read_graph_receipt(project, directory, manifest_digest):
     contracts.validate(manifest_digest, contracts.COMPOSITION_MANIFEST['$defs']['digest'], 'Manifest SHA256')
-    raw = native_sources.artifact(directory, 'run.json', _RECEIPT_LIMIT + 1)
+    raw = agent_sources.artifact(directory, 'run.json', _RECEIPT_LIMIT + 1)
     try:
         receipt = bundles.parse_json(raw.decode('utf-8'), 'Graph run receipt', finite=True)
     except RecursionError as error:
@@ -2443,7 +2451,7 @@ def _read_graph_receipt(project, directory, manifest_digest):
 
 
 def _local_evidence_state(error):
-    state = native_sources.observation_failure(error)['state']
+    state = agent_sources.observation_failure(error)['state']
     return 'invalid' if state == 'over_capacity' else state
 
 
@@ -2468,7 +2476,7 @@ def _observe_recovery_stop(directory):
     if not os.path.lexists(directory / 'stop.json'):
         return {'state': 'not_recorded'}
     try:
-        marker = native_sources.packet(directory, 'stop.json')
+        marker = agent_sources.packet(directory, 'stop.json')
     except (OSError, ValueError, RecursionError) as error:
         state = _local_evidence_state(error)
         return {'state': 'invalid' if state == 'missing' else state}
@@ -2483,7 +2491,7 @@ def _observe_fixed_recovery(directory, receipt, recovery, review, gate, record, 
     observation['progress_status'] = record['status']
     try:
         _saved_graph_deadline(recovery, receipt['timeout'])
-        attempt = native_sources.packet(directory, _FIXED_READ_ATTEMPT)
+        attempt = agent_sources.packet(directory, _FIXED_READ_ATTEMPT)
         if now is not None:
             now = time.monotonic_ns()
         expected = _fixed_attempt_progress(receipt, recovery, review, gate, receipt['inputs']['check'], attempt, now_ns=now)
@@ -2497,16 +2505,16 @@ def _observe_fixed_recovery(directory, receipt, recovery, review, gate, record, 
         if not os.path.lexists(directory / _FIXED_READ_COMPLETE):
             if record['status'] == 'validated':
                 return {**observation, 'state': 'missing'}
-            if native_sources.encode(record) != native_sources.encode({**expected, 'status': record['status']}):
-                raise native_sources.ArtifactIdentityError('Saved verification progress differs from the original attempt')
+            if agent_sources.encode(record) != agent_sources.encode({**expected, 'status': record['status']}):
+                raise agent_sources.ArtifactIdentityError('Saved verification progress differs from the original attempt')
             return {**observation, 'state': 'attempted'}
-        completion = native_sources.packet(directory, _FIXED_READ_COMPLETE)
+        completion = agent_sources.packet(directory, _FIXED_READ_COMPLETE)
         validated = _fixed_completion_tick(attempt, completion)
         if now is not None and validated > time.monotonic_ns():
             raise ValueError('Saved fixed-check proof validation time is in the future')
         completed = _fixed_completed_progress(receipt, recovery, review, attempt, expected, completion, validated)
-        if not pending and native_sources.encode(record) != native_sources.encode(completed):
-            raise native_sources.ArtifactIdentityError('Saved verification progress differs from the original fixed-check witnesses')
+        if not pending and agent_sources.encode(record) != agent_sources.encode(completed):
+            raise agent_sources.ArtifactIdentityError('Saved verification progress differs from the original fixed-check witnesses')
         return {**observation, 'state': 'recorded_complete', 'completion_sha256': completed['completion_sha256'],
                 'validated_monotonic_ns': validated}
     except (OSError, ValueError, OverflowError, TypeError, RecursionError) as error:
@@ -2528,7 +2536,7 @@ def _observe_graph_recovery(directory, state_home, receipt, selected_project, re
             ('recovery.json', '.owner.lock', 'stop.json', _FIXED_READ_ATTEMPT, _FIXED_READ_COMPLETE)):
         return {**observation, 'authorization': {'state': 'ordinary'}}
     try:
-        recovery = native_sources.packet(directory, 'recovery.json')
+        recovery = agent_sources.packet(directory, 'recovery.json')
         lock = directory / '.owner.lock'
         details = lock.stat(follow_symlinks=False)
         if is_link(lock) or not stat.S_ISREG(details.st_mode):
@@ -2557,9 +2565,9 @@ def _observe_branch_failure_reservation(directory, receipt, authorization, attem
     try:
         path = attempt['instance']
         if attempt['run_id'] != _recovery_run_id(receipt, path):
-            raise native_sources.ArtifactIdentityError(f'Saved branch failure differs from its allocated run ID: {path}')
+            raise agent_sources.ArtifactIdentityError(f'Saved branch failure differs from its allocated run ID: {path}')
         _check_reservation(directory, receipt, attempt['sequence'], attempt)
-    except native_sources.ArtifactIdentityError as error:
+    except agent_sources.ArtifactIdentityError as error:
         origin = error.__cause__
         state = _local_evidence_state(origin) if isinstance(origin, OSError) else 'mismatch'
         return {'state': state, 'error': str(error)}
@@ -2574,41 +2582,41 @@ def _read_fixed_follow_up(state, project, parent_receipt, parent_recovery, child
     if not os.path.lexists(child):
         return observation, None
     if is_link(child) or not child.is_dir():
-        raise native_sources.ArtifactIdentityError('Original follow-up directory was replaced')
+        raise agent_sources.ArtifactIdentityError('Original follow-up directory was replaced')
     raw, receipt = _read_graph_receipt(project, child, binding['manifest_digest'])
-    recovery = native_sources.packet(child, 'recovery.json')
+    recovery = agent_sources.packet(child, 'recovery.json')
     checked = workflows.inspect_manifest(child / 'manifest', material=True)
     composition = checked['composition']
     if (checked['digest'] != binding['manifest_digest'] or receipt.get('root') != binding['root']
             or receipt.get('follow_up_parent') != child_id or 'fixed_follow_up' in receipt
             or receipt.get('project_revision') != parent_receipt['project_revision']
-            or native_sources.encode(receipt.get('inputs')) != native_sources.encode(binding['inputs'])
+            or agent_sources.encode(receipt.get('inputs')) != agent_sources.encode(binding['inputs'])
             or receipt.get('timeout') != parent_receipt['timeout']
             or receipt.get('max_prompt_bytes') != parent_receipt['max_prompt_bytes']
             or recovery['clock'] != parent_recovery['clock']
             or recovery['deadline_monotonic_ns'] != parent_recovery['deadline_monotonic_ns']
             or recovery['result_limit'] != invocation_record['result_limit']):
-        raise native_sources.ArtifactIdentityError('Saved child receipt differs from the original follow-up authority')
+        raise agent_sources.ArtifactIdentityError('Saved child receipt differs from the original follow-up authority')
     fixed = fixed_check_review(composition)
     if fixed is None:
-        raise native_sources.ArtifactIdentityError('Original follow-up manifest lacks a fixed-check review pair')
+        raise agent_sources.ArtifactIdentityError('Original follow-up manifest lacks a fixed-check review pair')
     gate, leaf = fixed
     review = _fixed_review_context(composition, binding['inputs'], binding['manifest_digest'])
     reads = _observed_attempts(receipt, 'verification_reads', {gate['path']})
     authority = _observe_graph_recovery(child, state.root, receipt, {'revision': parent_receipt['project_revision']},
                                          review, gate['path'], reads)
     if authority['authorization']['state'] != 'corroborated':
-        raise native_sources.ArtifactIdentityError('Original follow-up graph authority is not corroborated')
+        raise agent_sources.ArtifactIdentityError('Original follow-up graph authority is not corroborated')
     status, outputs = receipt.get('status'), receipt.get('outputs')
     if (status not in ('incomplete', *_TERMINAL_STATUSES)
             or (status == 'succeeded' and (not isinstance(outputs, dict)
                 or outputs.keys() != composition['instances'][0]['outputs'].keys()))
             or (status != 'succeeded' and 'outputs' in receipt)):
-        raise native_sources.ArtifactIdentityError('Original follow-up status or output ports are inconsistent')
+        raise agent_sources.ArtifactIdentityError('Original follow-up status or output ports are inconsistent')
     terminal = status if status in _TERMINAL_STATUSES else None
     if (authority['stop']['state'] not in ('not_recorded', 'recorded')
             or (terminal is not None and (terminal == 'cancelled') != (authority['stop']['state'] == 'recorded'))):
-        raise native_sources.ArtifactIdentityError('Original follow-up STOP contradicts its saved outcome')
+        raise agent_sources.ArtifactIdentityError('Original follow-up STOP contradicts its saved outcome')
     observation.update(terminal_status=terminal, receipt_sha256=hashlib.sha256(raw).hexdigest(),
                        stop=authority['stop'], state='corroborated' if terminal is not None else 'unknown')
     leaves = _observed_attempts(receipt, 'leaves', {projection['producer']}, required=True)
@@ -2616,26 +2624,26 @@ def _read_fixed_follow_up(state, project, parent_receipt, parent_recovery, child
     if leaves:
         attempt, = leaves
         if attempt['run_id'] != _recovery_run_id(receipt, leaf['path']):
-            raise native_sources.ArtifactIdentityError('Original follow-up output producer differs from its reservation')
+            raise agent_sources.ArtifactIdentityError('Original follow-up output producer differs from its reservation')
         _check_reservation(child, receipt, 1, attempt)
         leaf_inputs = _GraphLeafInputs.from_receipt(composition, receipt)
         prepared = leaf_inputs.reconstruct(child / 'input-1', leaf['path'], binding['inputs']['task'])
         if prepared['digest'] != attempt['input_digest']:
-            raise native_sources.ArtifactIdentityError('Original follow-up input differs from its reservation')
+            raise agent_sources.ArtifactIdentityError('Original follow-up input differs from its reservation')
         observation['source'] = {key: attempt.get(key)
                                  for key in ('instance', 'run_id', 'input_digest', 'result_sha256', 'status')}
     if status != 'succeeded':
         return observation, None
     assert isinstance(outputs, dict)
     if (attempt is None or attempt['status'] != 'succeeded' or authority['fixed_check']['state'] != 'recorded_complete'
-            or len(reads) != 1 or native_sources.encode(outputs['proof']) != native_sources.encode(reads[0].get('evidence'))):
-        raise native_sources.ArtifactIdentityError('Original follow-up Agent and fixed-check receipts are not corroborated')
+            or len(reads) != 1 or agent_sources.encode(outputs['proof']) != agent_sources.encode(reads[0].get('evidence'))):
+        raise agent_sources.ArtifactIdentityError('Original follow-up Agent and fixed-check receipts are not corroborated')
     observed = runs.inspect_run(state, project, attempt['run_id'], max_result_bytes=invocation_record['result_limit'])
     result = _recover_agent_result(observed, leaf, attempt, receipt)
-    invocation.validate_result(result['document'], _leaf_result_schema(leaf))
+    agents.validate_result(result['document'], _leaf_result_schema(leaf))
     projected = {projection['producer']: {'result': result['document']}}
-    if native_sources.encode(projected) != native_sources.encode(outputs[projection['port']]):
-        raise native_sources.ArtifactIdentityError('Original follow-up output differs from its Agent result')
+    if agent_sources.encode(projected) != agent_sources.encode(outputs[projection['port']]):
+        raise agent_sources.ArtifactIdentityError('Original follow-up output differs from its Agent result')
     return observation, result
 
 
@@ -2654,18 +2662,18 @@ def _observe_fixed_follow_up(state, project, directory, composition, receipt, re
                                      binding['manifest_digest'], binding['inputs'])
         original = _fixed_follow_up_binding(composition, route['instance'], selected, receipt['max_prompt_bytes'])
         if original != binding:
-            raise native_sources.ArtifactIdentityError('Fixed review follow-up differs from the original binding')
+            raise agent_sources.ArtifactIdentityError('Fixed review follow-up differs from the original binding')
         if not os.path.lexists(marker):
             return {**observation, 'state': 'missing'}
-        parent = native_sources.packet(directory, 'recovery.json')
-        if native_sources.sha(parent) != recovery['authorization'].get('sha256'):
-            raise native_sources.ArtifactIdentityError('Original parent authority changed during follow-up readback')
+        parent = agent_sources.packet(directory, 'recovery.json')
+        if agent_sources.sha(parent) != recovery['authorization'].get('sha256'):
+            raise agent_sources.ArtifactIdentityError('Original parent authority changed during follow-up readback')
         analyzer = attempts[route['source']['instance']]['original_run']['result']
         expected = _follow_up_invocation(receipt, checkpoint['sha256'], route['operator_decision_sha256'],
                                         parent['result_limit'] - analyzer['bytes'])
-        if native_sources.packet(directory, _FOLLOW_UP_INVOCATION) != expected:
-            raise native_sources.ArtifactIdentityError('Saved follow-up invocation differs from the original selected route')
-        child_id = native_sources.sha(expected)
+        if agent_sources.packet(directory, _FOLLOW_UP_INVOCATION) != expected:
+            raise agent_sources.ArtifactIdentityError('Saved follow-up invocation differs from the original selected route')
+        child_id = agent_sources.sha(expected)
         child = directory / ('follow-up-' + child_id)
         observation.update(id=child_id, directory=str(child), projection=expected['output_projection'])
         readback, _ = _read_fixed_follow_up(state, project, receipt, parent, child, child_id, expected)
@@ -2684,7 +2692,7 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
     try:
         binding = packaging.binding(composition, receipt['inputs'], receipt.get('pause_before_route'), admit=False)
         if selected != binding or recovery['authorization']['state'] != 'corroborated':
-            raise native_sources.ArtifactIdentityError('Packaging consultation differs from the original graph authority')
+            raise agent_sources.ArtifactIdentityError('Packaging consultation differs from the original graph authority')
         recipient = attempts.get(binding['recipient'])
         selected_route = route is not None and route['selected'] == binding['recipient']
         if not has_request:
@@ -2692,18 +2700,18 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
                 return {'state': 'missing', 'proof': 'request'}
             return {'state': 'not_issued'}
         if not selected_route:
-            raise native_sources.ArtifactIdentityError('Packaging request lacks the original authorized route')
+            raise agent_sources.ArtifactIdentityError('Packaging request lacks the original authorized route')
         nodes = {node['path']: node for node in composition['instances']}
-        original = native_sources.packet(directory, 'recovery.json')
-        if native_sources.sha(original) != receipt['recovery_sha256']:
-            raise native_sources.ArtifactIdentityError('Packaging request differs from the original graph clock')
+        original = agent_sources.packet(directory, 'recovery.json')
+        if agent_sources.sha(original) != receipt['recovery_sha256']:
+            raise agent_sources.ArtifactIdentityError('Packaging request differs from the original graph clock')
         requester = attempts[binding['requester']]
         _check_reservation(directory, receipt, requester['sequence'], requester)
         leaf_inputs = _GraphLeafInputs.from_receipt(composition, receipt)
         requester_input = leaf_inputs.reconstruct(directory / f"input-{requester['sequence']}", requester['instance'],
                                                   packaging.requester_task(receipt['inputs']['task'], binding))
         if requester_input['digest'] != requester['input_digest']:
-            raise native_sources.ArtifactIdentityError('Saved packaging question differs from its original requester attempt')
+            raise agent_sources.ArtifactIdentityError('Saved packaging question differs from its original requester attempt')
         limit = original['result_limit']
         caller = runs.inspect_run(state, project, requester['run_id'], max_result_bytes=limit)
         result = _recover_agent_result(caller, nodes[binding['requester']], requester, receipt)
@@ -2717,12 +2725,12 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
                 return {**issued, 'state': 'missing', 'proof': 'reply'}
             return {**issued, 'state': 'issued'}
         if recipient is None:
-            raise native_sources.ArtifactIdentityError('Packaging reply has no original recipient attempt')
+            raise agent_sources.ArtifactIdentityError('Packaging reply has no original recipient attempt')
         _check_reservation(directory, receipt, recipient['sequence'], recipient)
         prepared = leaf_inputs.reconstruct(directory / f"input-{recipient['sequence']}", recipient['instance'],
                                            packaging.task(expected))
         if prepared['digest'] != recipient['input_digest']:
-            raise native_sources.ArtifactIdentityError('Saved packaging input differs from its original recipient attempt')
+            raise agent_sources.ArtifactIdentityError('Saved packaging input differs from its original recipient attempt')
         specialist = runs.inspect_run(state, project, recipient['run_id'], max_result_bytes=limit - result['bytes'])
         # The immutable reply may survive a coordinator loss before progress was written.
         attempt = {**recipient}
@@ -2732,10 +2740,10 @@ def _observe_packaging_consultation(state, project, directory, composition, rece
         attempt['result_sha256'] = reply['sha256']
         checked = packaging.verify(directory, packaging.REPLY, packaging.reply(expected, attempt, reply['document']))
         if receipt['status'] == 'succeeded' and checked['status'] != 'accepted':
-            raise native_sources.ArtifactIdentityError('Successful graph lacks an accepted original packaging reply')
+            raise agent_sources.ArtifactIdentityError('Successful graph lacks an accepted original packaging reply')
         return {**issued, 'state': 'corroborated', 'reply': checked}
     except (OSError, ValueError, TypeError, KeyError, RecursionError, StateError) as error:
-        return {**issued, **native_sources.observation_failure(error)}
+        return {**issued, **agent_sources.observation_failure(error)}
 
 
 def _tool_observations(state, project, receipt, nodes):
@@ -2769,14 +2777,14 @@ def _tool_observations(state, project, receipt, nodes):
         if (port is None or not isinstance(intent, dict) or not isinstance(operation_id, str)
                 or re.fullmatch(r'[a-f0-9]{32}', operation_id) is None or attempt.get('capability') != capability
                 or bindings[path] != {'capability': capability, 'intent': intent,
-                                      'input_sha256': native_sources.sha(receipt['inputs'][port])}
+                                      'input_sha256': agent_sources.sha(receipt['inputs'][port])}
                 or attempt.get('input_sha256') != bindings[path]['input_sha256']):
             raise ValueError('Saved tool attempt differs from its original selection')
         identity = workflow_tools.operation_identity(project, receipt['project_revision'], intent, operation_id)
         original = tool.observe(state, identity, receipt['inputs'][port])
         result = original.pop('result', None)
         if result is not None and digest is not None:
-            original[tool.observation_field] = {'status': 'corroborated' if native_sources.sha(result) == digest else 'mismatch'}
+            original[tool.observation_field] = {'status': 'corroborated' if agent_sources.sha(result) == digest else 'mismatch'}
         if receipt['status'] == 'succeeded' and (not digest or original['native_status'] != status):
             raise ValueError('Successful workflow differs from the original terminal tool receipt')
         observed.append({**attempt, **original})
@@ -2884,7 +2892,7 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
     if (continuing_branches and status == 'succeeded'
             and (attempts.keys() != agent_nodes.keys() - blocked_dependents
                  or any(attempt['status'] != 'succeeded' for path, attempt in attempts.items() if path not in branch_failures)
-                 or native_sources.encode(unavailable) != native_sources.encode(_unavailable_root_outputs(root, branch_blocks)))):
+                 or agent_sources.encode(unavailable) != agent_sources.encode(_unavailable_root_outputs(root, branch_blocks)))):
         raise ValueError('Saved successful outputs differ from the original workflow branch outcomes')
     reads = [_observe_verification(project, sequence, read, sources[read['instance']], fixed_review=fixed_review)
              for sequence, read in enumerate(verification_reads, 1)]
@@ -2903,10 +2911,10 @@ def inspect_graph(state: State, project: str, directory: Path, manifest_digest: 
         if witness['state'] == 'corroborated':
             expected = {**_reservation_witness(receipt, attempt['sequence'], attempt), 'result': block}
             try:
-                persisted = native_sources.packet(directory, f"profile-result-block-{attempt['sequence']}.json")
+                persisted = agent_sources.packet(directory, f"profile-result-block-{attempt['sequence']}.json")
                 witness['state'] = 'corroborated' if persisted == expected else 'mismatch'
             except (OSError, ValueError) as error:
-                witness = native_sources.observation_failure(error)
+                witness = agent_sources.observation_failure(error)
         current = original.get('result', {}).get('state')
         attempt['profile_result_block'] = {**block, 'original_witness': witness,
             'evidence_state': ('corroborated' if original.get('profile_result_identity') == 'corroborated'

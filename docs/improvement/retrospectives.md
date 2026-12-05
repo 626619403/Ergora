@@ -2,6 +2,19 @@
 
 English · [简体中文](../zh-CN/improvement/retrospectives.md) · [Documentation](../README.md)
 
+## Observe a completed run and verify a proposed workflow
+
+Select a settled Autopilot run, its installed root workflow bundle digest and a pinned `workflow-replay` suite. Supply a metered HTTPS inference endpoint and explicit shares of the original wall time and provider tokens. Both shares must be greater than zero and at most one. Observation and both replays share that allowance. The observer reads original receipts, prompts, resources and usage. It may propose one contiguous edit to declared instruction or Skill text, or add or remove one declared optional node.
+
+```bash
+ergora run retrospective observe PROJECT --run RUN_ID --snapshot ROOT_DIGEST --suite suite.json --endpoint https://inference.example/observe --wall-share 0.1 --cost-share 0.1
+ergora run retrospective verify PROJECT --proposal PROPOSAL_DIGEST --suite suite.json --expected-best ROOT_DIGEST
+```
+
+Pass the returned `proposal` digest to `verify` if observation produces a patch. The verifier executes the complete baseline and candidate graphs against the same train, validation and holdout cases. Each graph receipt binds its own inspected manifest. Replay supports data-only Agent, workflow and join nodes and requires an independent reviewer. The suite pins the evaluator digest, expected output ports, quality checks, replay endpoint and tolerances.
+
+Promotion requires all required outputs and approvals, per-case quality within tolerance, and bounded cost and latency. At equivalent quality, a deletion can win by reducing prompt bytes or executed nodes under the suite's simplicity rule. The append-only `observer-results.jsonl` records the verdict, replay references, deltas and selected digest. A stale incumbent or incomplete evidence yields `no-change`. A promotion publishes the next immutable workflow version for future runs. [Autopilot](../operations/autopilot.md)
+
 ## Propose a correction to one project document
 
 Use this explicit path when a behavioral correction should become a persistent project rule or lesson. Select one existing Markdown file in the registered project's repository, such as its `AGENTS.md`. Ordinary documentation edits already authorized by a development task keep that task's contract. Imported chat text is reported source material. Eligible ordinary [project-native sessions](../operations/services.md#project-native-sessions) can also suggest a concrete change during their existing turn, with a project opt-out; the same exact operator application gate follows.

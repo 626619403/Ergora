@@ -37,7 +37,17 @@ import ergora.agents.runs as agent_runs
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
 from ergora.agents.backend_adapters import headless
-from ergora.autopilot import _dispatch, _events, _receipts, _scheduler, _store, _types, engine, profiles, supervisor
+from ergora.autopilot import (
+    _agent_receipts,
+    _dispatch,
+    _events,
+    _scheduler,
+    _store,
+    _types,
+    engine,
+    profiles,
+    supervisor,
+)
 from ergora.configuration import projects
 from ergora.interfaces import autopilot_cli, cli, tui
 from ergora.runtime import landlock
@@ -2331,7 +2341,7 @@ def _check_stop_after_result_recovery(state, promo_dir, monkeypatch):
     assert clean_stop["reconciliation"] is None
     assert clean_stop["node_states"]["root/flow/map"]["status"] == "completed"
 
-    json_fallback_summary, _, _ = _receipts.extract_dict_fields({"payload": "z" * (engine.MAX_SUMMARY_CHARS + 500)})
+    json_fallback_summary, _, _ = _agent_receipts.extract_dict_fields({"payload": "z" * (engine.MAX_SUMMARY_CHARS + 500)})
     assert len(json_fallback_summary) == engine.MAX_SUMMARY_CHARS
     custom_out = _dispatch.outcome_from_custom_runner({"status": "succeeded", "summary": "q" * (engine.MAX_SUMMARY_CHARS + 200)}, "analyst")
     assert len(custom_out.summary) == engine.MAX_SUMMARY_CHARS
@@ -3254,16 +3264,15 @@ print(json.dumps({{"type": "turn.completed"}}))
     )
     run_dir = state.root / "autopilot" / "runs" / run["run_id"]
     ctx = _types.ExecContext(state, run_dir)
-    # Complete flow/map via single batch
-    _, wave1 = _scheduler.next_batch_under_state_lock(ctx, run["run_id"])
-    assert [t.leaf["short_path"] for t in wave1] == ["flow/map"]
-    keep_going, _ = _scheduler._execute_batch_and_commit(ctx, run["run_id"], wave1)
+    _, map_batch = _scheduler.next_batch_under_state_lock(ctx, run["run_id"])
+    assert [t.leaf["short_path"] for t in map_batch] == ["flow/map"]
+    keep_going, _ = _scheduler._execute_batch_and_commit(ctx, run["run_id"], map_batch)
     assert keep_going is True
 
-    # Pre-dispatch parallel wave 2 without executing analysis/profile (simulating lost parent mid-batch)
-    _, wave2 = _scheduler.next_batch_under_state_lock(ctx, run["run_id"])
-    assert [t.leaf["short_path"] for t in wave2] == ["analysis/design", "analysis/profile"]
-    design_ticket, profile_ticket = wave2
+    # Reserve both parallel leaves, then simulate losing the parent before the profile leaf runs.
+    _, parallel_batch = _scheduler.next_batch_under_state_lock(ctx, run["run_id"])
+    assert [t.leaf["short_path"] for t in parallel_batch] == ["analysis/design", "analysis/profile"]
+    design_ticket, profile_ticket = parallel_batch
     res_design = agent_runs.run_input(
         state,
         "ap-proj",
@@ -4633,10 +4642,10 @@ def test_w6_d28_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
     tick = [1000.0]
     slow_started = threading.Event()
     observed_fast_b: list[dict[str, Any]] = []
-    original_prepare = _dispatch.workflow_definitions.prepare_input_from_manifest
+    original_prepare = _dispatch.workflow_definitions._stage_manifest_input
 
-    def slow_prepare(manifest_dir: Path, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        result = original_prepare(manifest_dir, path, *args, **kwargs)
+    def slow_prepare(manifest: dict[str, Any], path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = original_prepare(manifest, path, *args, **kwargs)
         if path == "root/fast-b":
             tick[0] = 1011.0
         return result
@@ -4656,7 +4665,7 @@ def test_w6_d28_backfill_prepare_crossing_wall_budget_rejects_and_cleans_up(
             observed_fast_b.append({"hard_timeout_seconds": req["hard_timeout_seconds"]})
         raise AssertionError(f"Unexpected leaf launch after wall deadline crossed: {short}")
 
-    monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", slow_prepare)
+    monkeypatch.setattr(_dispatch.workflow_definitions, "_stage_manifest_input", slow_prepare)
     result = engine.start_run(
         state,
         raw_config={
@@ -4700,10 +4709,10 @@ def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
     slow_started = threading.Event()
     fast_b_launched = threading.Event()
     observed_timeouts: list[tuple[float, int | None]] = []
-    original_prepare = _dispatch.workflow_definitions.prepare_input_from_manifest
+    original_prepare = _dispatch.workflow_definitions._stage_manifest_input
 
-    def prepare_consuming_4s(manifest_dir: Path, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        result = original_prepare(manifest_dir, path, *args, **kwargs)
+    def prepare_consuming_4s(manifest: dict[str, Any], path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = original_prepare(manifest, path, *args, **kwargs)
         if path == "root/fast-b":
             tick[0] = 1008.0
         return result
@@ -4726,7 +4735,7 @@ def test_w6_d28_backfill_prepare_clamps_hard_timeout_to_live_remaining(
                 return {"status": "cancelled", "error": "stopped after the original sibling timed out"}
         return {"status": "succeeded", "result": {"summary": f"{short} ok", "verdict": "approve"}}
 
-    monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", prepare_consuming_4s)
+    monkeypatch.setattr(_dispatch.workflow_definitions, "_stage_manifest_input", prepare_consuming_4s)
     result = engine.start_run(
         state,
         raw_config={
@@ -4905,16 +4914,16 @@ def test_w6_d28_prepare_phase2_exception_cleans_up_staged_input_dirs(
     run_dir, run = _store.load_run_state(state, init_run["run_id"])
     ctx = _types.ExecContext(state, run_dir)
     initial_leaves = [leaf for leaf in run["leaves"] if leaf["short_path"] in ("fast-a", "slow-c")]
-    original_prepare = _dispatch.workflow_definitions.prepare_input_from_manifest
+    original_prepare = _dispatch.workflow_definitions._stage_manifest_input
     call_count = [0]
 
-    def fail_on_second(manifest_dir: Path, path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    def fail_on_second(manifest: dict[str, Any], path: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         call_count[0] += 1
         if call_count[0] == 1:
-            return original_prepare(manifest_dir, path, *args, **kwargs)
+            return original_prepare(manifest, path, *args, **kwargs)
         raise OSError("Simulated Phase-2 disk error")
 
-    monkeypatch.setattr(_dispatch.workflow_definitions, "prepare_input_from_manifest", fail_on_second)
+    monkeypatch.setattr(_dispatch.workflow_definitions, "_stage_manifest_input", fail_on_second)
     with pytest.raises(OSError, match="Simulated Phase-2 disk error"):
         _dispatch.prepare_tickets_locked(ctx, run, initial_leaves, verify_leaves=_scheduler.verify_dispatch_leaves)
 
@@ -6835,7 +6844,8 @@ def test_scoped_evidence_uses_frozen_files_and_reduces_compiled_bytes(tmp_path, 
             digest = hashlib.sha256(raw).hexdigest()
             uri = f"operator-evidence/{ordinal:04d}/{digest}.txt"
             expected.append({"ordinal": ordinal, "name": first.name, "size": len(raw), "sha256": digest, "uri": uri})
-            assert (attempt["input_dir"] / "assets" / uri).read_bytes() == raw
+            handle = request["attachment_inventory"]["files"][uri]
+            assert workflow_definitions.read_attachment(Path(prepared["inventory_root"]), handle) == raw
         assert index == expected == [json.loads(line) for line in task.splitlines() if line.startswith(b"{")]
         assert all(raw not in task for raw in bodies)
         assert str(first.parent).encode() not in task and b"changed on disk" not in task
@@ -7009,17 +7019,23 @@ def test_leaf_mode_override_enforces_adapter_prompt_capacity(tmp_path):
 def test_leaf_mode_override_pins_workspace_across_resume(tmp_path, monkeypatch):
     state, repo = _make_project(tmp_path)
     monkeypatch.setattr(landlock, "probe_landlock", lambda: landlock.LandlockProbe(True, 3, "linux", "fixture", 0, "fixture"))
+    monkeypatch.setattr(agent_runs.task_mcp, "check_available", lambda: None)
     path = "root/analysis/design"
+    review = "root/measurement/review"
     run = engine.start_run(state, raw_config={
         "project": "demo-proj", "workflow": install_training_dag(state, tmp_path, require_flow_map=False),
         "goal": "Inspect the registered checkout", "auto_accept": True,
-        "routing": {"node_overrides": {path: {"mode": "readonly-tools"}}},
+        "routing": {"node_overrides": {path: {"mode": "readonly-tools"}, review: {"mode": "task-mcp"}}},
     }, options=engine.StartOptions(auto_advance=False))
     workspace = agent_runs.readonly_tools_workspace(state.project("demo-proj"))
     assert run["workspace"] == workspace
     dispatched = {}
 
     def runner(request):
+        prepared = workflow_definitions.inspect_input(request["input_dir"])
+        local_files = request["leaf"]["path"] == review
+        assert (request["input_dir"] / "assets").is_dir() == local_files
+        assert ("attachment_inventory" in prepared["request"]) == (not local_files)
         dispatched[request["leaf"]["path"]] = (request["mode"], request["expected_workspace"])
         return {"status": "succeeded", "result": {"summary": "Reviewed", "verdict": "approve"}}
 
@@ -7033,8 +7049,9 @@ def test_leaf_mode_override_pins_workspace_across_resume(tmp_path, monkeypatch):
     finished = engine.advance_run(state, run["run_id"], leaf_runner=runner)
     assert finished["status"] == "completed", finished["stop_reason"]
     assert dispatched == {
-        leaf["path"]: ("readonly-tools", workspace) if leaf["path"] == path else ("text-only", None)
-        for leaf in run["leaves"]
+        **dict.fromkeys((leaf["path"] for leaf in run["leaves"]), ("text-only", None)),
+        path: ("readonly-tools", workspace),
+        review: ("task-mcp", None),
     }
 
 

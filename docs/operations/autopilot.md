@@ -16,7 +16,7 @@ budget:
   wall_seconds: 1800
 ```
 
-`training-optimization-specialists` (`ergora-training-specialist-proposal@1.0.3`) is the default preset for parallel bottleneck screening. Use `ergora workflow presets` to inspect the exact root and validated `coverage` offline.
+`training-optimization-specialists` (`ergora-training-specialist-proposal@1.0.4`) is the default preset for parallel bottleneck screening. Use `ergora workflow presets` to inspect the exact root and validated `coverage` offline.
 
 To focus on a known bottleneck subset instead of running all four domain groups (the default when `specialist_groups` is omitted), set top-level `specialist_groups`, optionally paired with `inputs.source_excerpts` and `inputs.carryover_blockers`:
 
@@ -59,6 +59,18 @@ ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.j
 `--evidence-file` is an explicit local operator CLI option (repeatable) for ordinary regular UTF-8 files: it rejects symlinks (including ancestor symlinks), NUL bytes, and oversized inputs (sharing the `64 KiB` per-file and `256 KiB` combined context snapshot limits). At start time it freezes the raw UTF-8 bytes, size, and SHA-256 into the run snapshot, while admission metadata records only the safe filename, size, and SHA-256—never an absolute host path. YAML `inputs.context_files` remains strictly repository-relative, and `ergora workflow autopilot handoff attach-evidence` remains reserved for post-execution handoff evidence.
 
 All `ergora workflow autopilot` subcommands support unique prefix completion (for example, `ergora wo au p l` runs `ergora workflow autopilot profile list`).
+
+### Frozen resources for each leaf
+
+A graph can share one digest-addressed copy of each frozen attachment across its leaves. A leaf's input identifies its permitted Skill attachments and operator evidence by URI, size, SHA-256 and provenance. Task MCP lists those URIs and serves bounded reads with `next_offset`. Keep the original inventory with the run for recovery. Standalone exports carry their own resources, as do the leaf-local inputs required by Antigravity's Landlock sandbox.
+
+### Run a specialist benchmark
+
+Set `loop.feedback_node` to `root/measurement/review` and specify the metric, comparison and target. In `loop.benchmark`, freeze the job request, seed, allowed candidate digests, baseline, workload, quality oracle, constraints and unit. A local request pins the driver's SHA-256. A Kubernetes request pins the image digest and sets zero retries. At start, pass the matching `--allow-tool job.local` or `--allow-tool job.k8s`. This adds a single tool slot at `root/benchmark`. The specialist Agent leaves retain read-only permissions.
+
+For each measured round, the checkpoint reads the original successful job output and recomputes the mean of the candidate column in the paired samples. It checks the independent review, quality result, scoring window and drift from the seed baseline before advancing the incumbent on a strict improvement. Baseline drift tolerance defaults to zero.
+
+Two consecutive gains below 1% with a target gap above 10%, or two consecutive out-of-memory trials hitting the same wall, flag a stall. An explicitly granted diagnostic can use the next ordinary round with a 180–300 second timeout, subject to the remaining budget. A verified diagnostic bound must cover every admitted candidate under the frozen constraints. When the design and independent review corroborate that bound, status and the accepted handoff carry `loop_stop_reason` set to `ceiling_reached` and a `decision_card` with the incumbent, physical bottleneck and possible constraint relaxations.
 
 ## 2. Default Automation, Concurrency, Timeout Semantics, and Checkpoints
 
@@ -203,7 +215,7 @@ The CLI uses the `ergora.autopilot.handoff` APIs below.
 
 - **Zero secrets in configs and metrics**: Autopilot rejects credential-named keys (such as `api_key`, `token`, `secret`, `password`, `authorization`) anywhere in configs, saved profiles, or attached evidence metrics, rejects YAML anchors/aliases, rejects non-JSON native types and non-finite `NaN`/`Infinity` numbers, and refuses symlinked paths.
 - **Repository-contained inputs**: `inputs.task_file` and `inputs.context_files` must be ordinary repository-relative paths with no `..` traversal or intermediate symlinks, bounded by per-file (`64 KiB`) and combined (`256 KiB`) limits.
-- **No silent privilege escalation**: Agent calls execute within read-only leaf admission (`text-only`, `task-mcp`, or `readonly-tools`). If a workflow reaches a leaf requesting workspace `write`, `shell`, or `network` permissions, Autopilot fails closed with `workspace_handoff_required` and offers the abort action. Obtain workspace authorization in the project’s development workflow. Graphs containing `tool`, `choose-agent`, `verify-evidence`, or `verify-fixed-check` nodes fail closed at start and should run via `ergora workflow run`.
+- **No silent privilege escalation**: Agent calls execute within read-only leaf admission (`text-only`, `task-mcp`, or `readonly-tools`). If a workflow reaches a leaf requesting workspace `write`, `shell`, or `network` permissions, Autopilot fails closed with `workspace_handoff_required` and offers the abort action. Obtain workspace authorization in the project’s development workflow. A granted job tool can execute its frozen request. Graphs containing `choose-agent`, `verify-evidence`, or `verify-fixed-check` nodes fail closed at start and should run via `ergora workflow run`.
 - **Explicit execution handoff gate**: Handoff bundles always record `execution_authorized: false` and reject any tampered or forged `execution_authorized: true` record on read. The operator authorizes execution separately through `ergora run experiment` or the project’s development workflow.
 - **Budget and TTL enforcement**: Neither Autopilot nor the Supervisor can exceed frozen `budget.wall_seconds`, `budget.inactivity_timeout_seconds`, `budget.leaf_timeout_seconds`, `budget.max_concurrency`, `budget.max_rounds`, or `budget.checkpoint_ttl_seconds`.
 - **Non-blocking live control and lost-parent recovery**: `stop` and `checkpoint` update run control state without waiting on in-flight leaf processes; `stop` signals active leaves through `stop_requested` (`stopping` → `stopped`) and permanently blocks further `advance`. Before spawning any leaf backend, Autopilot persists the exact `agent_run_id` and `input_digest` (`status: dispatched`); if the driver process exits unexpectedly, a later `advance` inspects only that original attempt and holds `needs_reconciliation` rather than blindly dispatching a duplicate backend process.

@@ -14,10 +14,11 @@ from typing import Any
 import ergora.definitions.bundles as definition_bundles
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
+from ergora.definitions import workflows
 from ergora.definitions.workflows import operator_evidence_uri
 from ergora.evidence.mcp_cleanup import MAX_AUDIT_BYTES, parse_audit_events
 from ergora.evidence.mcp_cleanup import verify_cleanup as verify_cleanup
-from ergora.storage.assets import inventory_tree, write_atomic_bytes
+from ergora.storage.assets import check_input_path, open_windows_nofollow_fd, read_regular_with_stat, write_atomic_bytes
 
 MAX_SCOPE_BYTES = 16_000_000
 _MAX_RESOURCE_BYTES = 10_000_000
@@ -28,100 +29,9 @@ _SCHEMA = json.loads((DATA_ROOT / "schemas/task-mcp-scope.json").read_text(encod
 
 def check_available() -> None:
     if sys.platform != "linux":
-        raise ValueError("Task MCP scope creation currently requires Linux no-follow file descriptors; use WSL2")
+        raise ValueError("Native task MCP currently requires Linux no-follow file descriptors; use WSL2")
     if importlib.util.find_spec("mcp") is None:
         raise ValueError("Task MCP requires the optional dependency: pip install 'ergora[task-mcp]'")
-
-
-def _verified_bundle_files(
-    store_root: Path,
-    ref: object,
-    cache: dict[tuple[str, str], dict[str, Any]],
-    label: str,
-    *,
-    reject_symlink_ancestors: bool,
-) -> tuple[Path, dict[str, Any]]:
-    if not isinstance(ref, dict):
-        raise ValueError(f"Unsupported definition reference for {label} lookup: {ref!r}")
-    kind = ref.get("kind")
-    digest_value = ref.get("digest")
-    if kind not in ("agent", "workflow") or not isinstance(digest_value, str):
-        raise ValueError(f"Unsupported definition reference for {label} lookup: {ref!r}")
-    digest_rel = definition_bundles.relative_path(digest_value, label)
-    if len(digest_rel.parts) != 1:
-        raise ValueError(f"Invalid definition digest for {label} lookup: {digest_value!r}")
-    key = (kind, digest_value)
-    bundle = store_root / f"{kind}-definitions" / "objects" / digest_value
-    cached = cache.get(key)
-    if cached is not None:
-        return bundle, cached
-    digest, files, _ = inventory_tree(
-        bundle, label=label, max_directories=500, max_depth=32,
-        reject_symlink_ancestors=reject_symlink_ancestors,
-    )
-    if digest != digest_value:
-        raise ValueError(f"{label} definition identity changed")
-    cache[key] = files
-    return bundle, files
-
-
-def _resolve_origin(
-    root: Path, origin: object, cache: dict[tuple[str, str], dict[str, Any]], label: str, for_scope: bool,
-) -> tuple[Path, dict[str, Any], str, str, dict[str, Any]]:
-    if not isinstance(origin, dict):
-        raise ValueError(f"Invalid {label} source entry: {origin!r}")
-    definition_ref, raw_path = origin.get("definition"), origin.get("path")
-    if not isinstance(definition_ref, dict) or not isinstance(raw_path, str):
-        raise ValueError(f"Invalid {label} source metadata: {origin!r}")
-    bundle, files = _verified_bundle_files(root, definition_ref, cache, label, reject_symlink_ancestors=for_scope)
-    origin_path = definition_bundles.relative_path(raw_path, label).as_posix()
-    if "uri" not in origin and not for_scope:
-        base_uri = f"definitions/{definition_ref['kind']}/{definition_ref['digest']}/{origin_path}"
-        return bundle, files, origin_path, base_uri, {**origin, "uri": base_uri}
-    raw_uri = origin.get("uri")
-    if not isinstance(raw_uri, str):
-        raise ValueError(f"Invalid {label} source metadata: {origin!r}")
-    return bundle, files, origin_path, definition_bundles.relative_path(raw_uri, label).as_posix(), origin
-
-
-def _origin_names(files: dict[str, Any], kind: str, origin_path: str, label: str) -> list[str]:
-    if kind == "skill":
-        prefix = origin_path + "/"
-        if prefix + "SKILL.md" not in files:
-            raise ValueError(f"{label} lookup missing required SKILL.md: {prefix}SKILL.md")
-        return [name for name in files if name.startswith(prefix)]
-    if origin_path not in files:
-        raise ValueError(f"{label} lookup missing resource file: {origin_path}")
-    return [origin_path]
-
-
-def _projected_resources(
-    store_root: Path, leaf: object, cache: dict[tuple[str, str], dict[str, Any]],
-    label: str = "Skill attachment", *, for_scope: bool = False,
-) -> dict[str, dict[str, Any]]:
-    if not isinstance(leaf, dict):
-        raise ValueError(f"Invalid leaf metadata for {label} lookup: {leaf!r}")
-    resources = leaf.get("resources")
-    if resources is None:
-        return {}
-    if not isinstance(resources, list):
-        raise ValueError(f"Invalid leaf resources for {label} lookup: {resources!r}")
-    projected: dict[str, dict[str, Any]] = {}
-    for resource in resources:
-        if not isinstance(resource, dict) or resource.get("kind") not in ("instructions", "context", "skill"):
-            raise ValueError(f"Invalid resource entry for {label} lookup: {resource!r}")
-        kind, sources = resource["kind"], resource.get("sources")
-        if not isinstance(sources, list) or not sources:
-            raise ValueError(f"{'Skill resource' if kind == 'skill' else 'Resource'} is missing a valid sources list: {resource!r}")
-        for origin in sources:
-            bundle, files, origin_path, base_uri, source_entry = _resolve_origin(store_root, origin, cache, label, for_scope)
-            for name in _origin_names(files, kind, origin_path, label):
-                uri = base_uri + name[len(origin_path):]
-                definition_bundles.relative_path(uri, label)
-                entry = projected.setdefault(uri, {"bundle": bundle, "name": name, "sha256": files[name]["sha256"], "sources": []})
-                if source_entry not in entry["sources"]:
-                    entry["sources"].append(source_entry)
-    return projected
 
 
 def _attachment_labels(uninlined: list[tuple[str, str]]) -> list[str]:
@@ -145,7 +55,7 @@ def uninlined_skill_attachments(
 ) -> list[str]:
     """Deterministically list non-inlined Skill attachment paths without Linux-only checks."""
     cache = {} if bundle_cache is None else bundle_cache
-    projected = _projected_resources(Path(store_root), leaf, cache)
+    projected = workflows.projected_resources(Path(store_root), leaf, cache)
     uninlined: list[tuple[str, str]] = [
         (uri, str(item["name"]))
         for uri, item in projected.items()
@@ -293,7 +203,7 @@ def _snapshot_assets(scope: Path, run_id: str) -> Path:
 
 
 def _scope_resources(assets: Path, leaf: dict, request: dict) -> dict:
-    projected = _projected_resources(assets, leaf, {}, "Task MCP", for_scope=True)
+    projected = workflows.projected_resources(assets, leaf, {}, "Task MCP", for_scope=True)
     for ordinal, evidence in enumerate(request.get("operator_evidence", ()), 1):
         uri = evidence["uri"]
         if (uri != operator_evidence_uri(ordinal, evidence["sha256"]) or evidence["ordinal"] != ordinal
@@ -305,10 +215,7 @@ def _scope_resources(assets: Path, leaf: dict, request: dict) -> dict:
     return projected
 
 
-def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: bool = False) -> dict:
-    """Consume an already-verified input and freeze only the selected structural chain."""
-    check_available()
-    leaf = next(item for item in prepared["composition"]["instances"] if item["path"] == prepared["request"]["instance"])
+def _local_scope_entries(prepared: dict, leaf: dict, run_id: str, destination: Path, reference_input: bool) -> dict:
     assets = Path(prepared["path"]) / "assets"
     if reference_input:
         if assets.absolute() != _snapshot_assets(destination, run_id).absolute():
@@ -328,9 +235,25 @@ def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: b
             content = _fixed_bytes(item["bundle"], item["name"], item["sha256"])
             entry = {"size": len(content), "content_base64": base64.b64encode(content).decode("ascii")}
         entries[uri] = {**entry, "sha256": item["sha256"], "sources": item["sources"]}
-    document = {"schema_version": 1, "kind": "task-mcp-scope", "run_id": run_id,
+    return entries
+
+
+def freeze(prepared: dict, run_id: str, destination: Path, *, reference_input: bool = False) -> dict:
+    """Consume an already-verified input and freeze only the selected structural chain."""
+    leaf = next(item for item in prepared["composition"]["instances"] if item["path"] == prepared["request"]["instance"])
+    inventory = prepared["request"].get("attachment_inventory")
+    if inventory is not None:
+        if Path(prepared["path"]).absolute() != _snapshot_assets(destination, run_id).parent.absolute():
+            raise ValueError("Shared task scope requires its original run input")
+        entries = inventory["files"]
+    else:
+        check_available()
+        entries = _local_scope_entries(prepared, leaf, run_id, destination, reference_input)
+    document = {"schema_version": 2 if inventory is not None else 1, "kind": "task-mcp-scope", "run_id": run_id,
                 "input_digest": prepared["digest"], "instance": leaf["path"], "tools": TOOLS,
                 "files": dict(sorted(entries.items()))}
+    if inventory is not None:
+        document["inventory_root"] = prepared["inventory_root"]
     ResourceView(document, scope=destination)
     encoded = json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_SCOPE_BYTES:
@@ -360,10 +283,28 @@ def _check_resource_sources(uri: str, details: dict) -> None:
         raise ValueError("Task MCP operator evidence differs from its sealed source")
 
 
+@contextmanager
+def _windows_file(root: Path, name: str):
+    path = check_input_path(root / definition_bundles.relative_path(name, "Task MCP"), root)
+    expected = path.lstat()
+    descriptor = open_windows_nofollow_fd(path, share_write=False)
+    try:
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            opened = os.fstat(descriptor)
+            check_input_path(path, root)
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink > 1
+                    or (expected.st_ino and not os.path.samestat(opened, expected))):
+                raise ValueError("Task MCP requires the original regular file without hard links")
+            yield stream, opened.st_size
+    finally:
+        os.close(descriptor)
+
+
 class _SnapshotResource:
     """Verify an entire asset once, then check only the blocks touched by each byte range."""
 
-    def __init__(self, root: Path, name: str, size: int, expected: str):
+    def __init__(self, root: Path, name: str, size: int, expected: str, *, sealed: bool = False):
+        self.sealed = sealed
         self.root, self.name, self.size = root, name, size
         self.blocks: list[bytes] = []
         digest = hashlib.sha256()
@@ -377,16 +318,23 @@ class _SnapshotResource:
 
     @contextmanager
     def _open(self):
-        with _fixed_file(self.root, self.name) as (stream, actual_size):
+        open_file = _windows_file if sys.platform == "win32" else _fixed_file
+        with open_file(self.root, self.name) as (stream, actual_size):
             if actual_size != self.size:
                 raise ValueError("Task MCP snapshot resource size changed")
+            if self.sealed and os.fstat(stream.fileno()).st_mode & 0o222:
+                raise ValueError("Published attachment is writable")
             yield stream
 
     def _block(self, stream, offset: int) -> bytes:
         remaining = min(_PAGE_BYTES, self.size - offset)
         chunks = []
         while remaining:
-            chunk = os.pread(stream.fileno(), remaining, offset)
+            if sys.platform == "win32":
+                stream.seek(offset)
+                chunk = stream.read(remaining)
+            else:
+                chunk = os.pread(stream.fileno(), remaining, offset)
             if not chunk:
                 raise ValueError("Task MCP snapshot resource size changed")
             chunks.append(chunk)
@@ -409,6 +357,18 @@ class _SnapshotResource:
         return b"".join(blocks)[start_in_block:start_in_block + end - start]
 
 
+def _claim_root(document: dict, scope: Path | None) -> Path:
+    if scope is None:
+        raise ValueError("Shared task scope requires its original run input")
+    snapshot = _snapshot_assets(scope, document["run_id"]).parent
+    prepared = workflows.inspect_input(snapshot, expected_digest=document["input_digest"], expected_owner=document["inventory_root"])
+    inventory = prepared["request"].get("attachment_inventory")
+    if (inventory is None or prepared["inventory_root"] != document["inventory_root"]
+            or prepared["request"]["instance"] != document["instance"] or inventory["files"] != document["files"]):
+        raise ValueError("Task scope differs from the authorized leaf input")
+    return Path(prepared["inventory_root"])
+
+
 class ResourceView:
     """A bounded, verified URI table. Tool arguments never address host files."""
 
@@ -416,6 +376,12 @@ class ResourceView:
         contracts.validate(document, _SCHEMA, "Task MCP scope")
         self.document = document
         self.contents: dict[str, bytes | _SnapshotResource] = {}
+        if document["schema_version"] == 2:
+            root = _claim_root(document, scope)
+            self.contents.update({uri: _SnapshotResource(root, handle["relative_path"], handle["size"],
+                                                         handle["sha256"], sealed=True)
+                                  for uri, handle in document["files"].items()})
+            return
         total = 0
         for uri, details in document["files"].items():
             definition_bundles.relative_path(uri, "Task MCP")
@@ -439,7 +405,12 @@ class ResourceView:
 
     @classmethod
     def load(cls, path: Path, expected: str):
-        encoded = _fixed_bytes(path.parent, path.name, expected, MAX_SCOPE_BYTES)
+        if sys.platform == "win32":
+            encoded, details = read_regular_with_stat(path, max_bytes=MAX_SCOPE_BYTES, reject_symlink_ancestors=True)
+            if details.st_nlink > 1 or hashlib.sha256(encoded).hexdigest() != expected:
+                raise ValueError("Task MCP scope identity changed")
+        else:
+            encoded = _fixed_bytes(path.parent, path.name, expected, MAX_SCOPE_BYTES)
         return cls(json.loads(encoded), scope=path)
 
     def _list_entry(self, name: str) -> dict:
@@ -530,6 +501,7 @@ def serve(path: Path, digest: str, audit: Path) -> None:
     os.environ.clear()
     os.environ.update(environment)
 
+    check_available()
     view = ResourceView.load(path, digest)
     def record(**fields):
         with audit.open("a", encoding="utf-8") as stream:
@@ -670,7 +642,7 @@ def _validated_read_range(files: dict, event: dict) -> tuple[str, tuple[int, int
     size, offset, count = read.get('size'), read.get('offset'), read.get('bytes')
     if (read.get('sha256') != expected['sha256'] or type(size) is not int or size != expected['size']
             or type(offset) is not int or type(count) is not int
-            or not 0 <= offset <= offset + count <= expected['size']):
+            or count > _PAGE_BYTES or not 0 <= offset <= offset + count <= expected['size']):
         raise ValueError('Native resource read differs from its fixed scope')
     return uri, (offset, offset + count)
 
@@ -685,7 +657,12 @@ def verify_reads(scope: dict, audit: bytes) -> dict:
     files = scope['files']
     required = {uri: details for uri, details in files.items() if not _is_inlined_in_prompt(uri, details)}
     ranges = {uri: [] for uri in required}
+    scope_digest = None
+    if "run_id" in scope:
+        scope_digest = hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     for event in parse_audit_events(audit, 'Native resource read audit'):
+        if scope_digest is not None and event.get("scope_sha256") != scope_digest:
+            raise ValueError("Read receipt belongs to a different task scope")
         delivered = _validated_read_range(files, event)
         if delivered is not None and delivered[0] in ranges:
             ranges[delivered[0]].append(delivered[1])

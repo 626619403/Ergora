@@ -12,6 +12,7 @@ import pytest
 import ergora.agents.backends as agent_backends
 import ergora.agents.invocation as agents
 from ergora.data.drivers import deepseek
+from ergora.definitions import agents as agent_definitions
 from ergora.runtime import processes
 
 
@@ -49,7 +50,7 @@ def test_native_completion_and_result_are_independent_acceptance_checks(tmp_path
         request_path = Path(argv[3])
         request = json.loads(request_path.read_text(encoding="utf-8"))
         assert request["binding"] == binding() and request["mode"] == "text-only" and request["task_mcp"] is None
-        assert request["prompt"] == "Review supplied material" and request["schema"] == agents.result_schema(["response"], True)
+        assert request["prompt"] == "Review supplied material" and request["schema"] == agent_definitions.result_schema(["response"], True)
         (request_path.parent / "native-result.json").write_text(json.dumps(native), encoding="utf-8")
         output.mkdir()
         # Even a valid stdout cannot mask a failed native receipt.
@@ -58,7 +59,7 @@ def test_native_completion_and_result_are_independent_acceptance_checks(tmp_path
 
     monkeypatch.setattr(processes, "run", run)
     result = agents.invoke(binding(), "reviewer", "Review supplied material", tmp_path, tmp_path / "output", 12,
-                           agents.result_schema(["response"], True), mode="text-only")
+                           agent_definitions.result_schema(["response"], True), mode="text-only")
     if case in ("complete", "zero-usage", "absent-usage", "invalid-usage"):
         assert result["status"] == "succeeded" and json.loads(Path(result["result"]).read_text()) == expected
     else:
@@ -214,7 +215,7 @@ def test_current_sdk_driver_runs_one_new_input_and_retains_mcp_and_notification_
     cwd.mkdir()
     expected = {'summary': 'one current input', 'artifacts': {'response': 'observed'}}
     request = {'binding': binding(), 'prompt': 'Read the selected evidence', 'cwd': str(cwd),
-               'schema': agents.result_schema(['response']), 'mode': 'task-mcp' if task_resources else 'text-only',
+               'schema': agent_definitions.result_schema(['response']), 'mode': 'task-mcp' if task_resources else 'text-only',
                'task_mcp': {'command': sys.executable, 'args': ['-I', '-m', 'ergora.agents.mcp', 'scope', 'digest', 'audit']}
                            if task_resources else None}
     source = protocol / 'request.json'

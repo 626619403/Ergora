@@ -20,7 +20,7 @@ import pytest
 from fixtures.autopilot_support import install_training_dag
 
 import ergora.definitions.workflows as workflow_definitions
-from ergora.agents import invocation, native_sources
+from ergora.agents import invocation
 from ergora.autopilot import (
     _checkpoints,
     _dispatch,
@@ -35,7 +35,9 @@ from ergora.autopilot import (
     specialist_selection,
 )
 from ergora.configuration import projects
+from ergora.definitions import agents as agent_definitions
 from ergora.definitions import packages
+from ergora.evidence import agent_sources
 from ergora.interfaces import cli
 from ergora.storage import assets
 from ergora.storage.assets import canonical_json_bytes, canonical_sha256
@@ -2290,19 +2292,21 @@ def test_owner_run_ticket_refuses_native_launch_when_owner_receipts_disappear(tm
         assert step["change"] == "reservation"
         assert ticket.owner_manifest_digest == admitted["manifest_digest"]
         attempted.append(ticket.agent_run_id)
-        control.rename(tmp_path / "unavailable-owner")
-        if not keep_marker:
-            marker.rename(tmp_path / "unavailable-marker.json")
-        try:
-            result = original_invoke(ctx, ticket, stop_fn)
-            assert result.status == "failed"
-            assert result.error is not None and "requires its original owner receipts" in result.error
-            assert not prompt_log.exists()
-            return result
-        finally:
-            (tmp_path / "unavailable-owner").rename(control)
+        # Expose the loss to the launch guard while the scheduler waits to read its checkpoint.
+        with _store.state_lock(run_dir):
+            control.rename(tmp_path / "unavailable-owner")
             if not keep_marker:
-                (tmp_path / "unavailable-marker.json").rename(marker)
+                marker.rename(tmp_path / "unavailable-marker.json")
+            try:
+                result = original_invoke(ctx, ticket, stop_fn)
+                assert result.status == "failed"
+                assert result.error is not None and "requires its original owner receipts" in result.error
+                assert not prompt_log.exists()
+                return result
+            finally:
+                (tmp_path / "unavailable-owner").rename(control)
+                if not keep_marker:
+                    (tmp_path / "unavailable-marker.json").rename(marker)
 
     monkeypatch.setattr(_dispatch, "_invoke_agent_backend", invoke_after_receipt_loss)
     failed = engine.advance_run(state, run_id)
@@ -2340,7 +2344,7 @@ def test_owner_run_loss_cannot_downgrade_to_legacy_handoff(tmp_path, monkeypatch
         replacement["acceptance_report"]["manifest_digest"] = ordinary_digest
     replacement["state_sha256"] = canonical_sha256(replacement)
     (run_dir / "state.json").write_text(json.dumps(replacement), encoding="utf-8")
-    error = "requires its original owner receipts" if keep_marker else "owner-bound input requires its original owner receipts"
+    error = "requires its original owner receipts" if keep_marker else "Frozen attachment manifest differs from its selected digest"
     with pytest.raises(ValueError, match=error):
         handoff.export_execution_handoff(state, run_id, kind="training-experiment")
     assert not (run_dir / "handoffs").exists()
@@ -2559,7 +2563,7 @@ def test_recommit_reservation_reads_committed_history_once(tmp_path, monkeypatch
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Original reservation recovery uses the Linux boot clock")
-@pytest.mark.parametrize("outcome", ["retry", "input-conflict", "native-conflict", "projection-drift", "expired"])
+@pytest.mark.parametrize("outcome", ["retry", "input-conflict", "native-conflict", "locator-conflict", "projection-drift", "expired"])
 def test_owner_run_retries_only_the_unchanged_unsent_reservation(tmp_path, monkeypatch, capsys, outcome):
     state, _ = _make_project(tmp_path)
     prompt_log = _install_stub_backends(tmp_path, monkeypatch)
@@ -2610,11 +2614,14 @@ def test_owner_run_retries_only_the_unchanged_unsent_reservation(tmp_path, monke
         if outcome == "input-conflict":
             task = Path(attempt["input_dir"]) / "task.txt"
             task.write_bytes(task.read_bytes() + b"Different local task\n")
-            error = "complete stored material, task or prompt"
-        elif outcome == "native-conflict":
+            error = "input differs from the explicitly selected digest"
+        elif outcome in ("native-conflict", "locator-conflict"):
             storage = state.root / "runs"
             storage.mkdir(exist_ok=True)
-            (storage / f"{attempt['agent_run_id']}.protocol").mkdir()
+            if outcome == "locator-conflict":
+                (storage / f"{attempt['agent_run_id']}.inventory.json").touch()
+            else:
+                (storage / f"{attempt['agent_run_id']}.protocol").mkdir()
             error = "already has native Agent evidence"
         elif outcome == "projection-drift":
             read_pending = _owner_receipts.pending_reservation
@@ -3128,7 +3135,7 @@ def test_owner_decision_journal_is_written_once_after_head(owner_at_final_gate, 
 def test_native_source_durability_requires_directory_descriptors(tmp_path, monkeypatch):
     monkeypatch.delattr(os, "O_DIRECTORY", raising=False)
     with pytest.raises(ValueError, match="platform directory descriptors"):
-        native_sources.sync_directory_chain(tmp_path)
+        agent_sources.sync_directory_chain(tmp_path)
 
 
 def test_native_source_rejects_dangling_artifact_link(tmp_path):
@@ -3138,7 +3145,7 @@ def test_native_source_rejects_dangling_artifact_link(tmp_path):
     except OSError:
         pytest.skip("Artifact symlinks are unavailable")
     with pytest.raises(ValueError, match="requires an ordinary file"):
-        native_sources.artifact(tmp_path, link.name, 1024)
+        agent_sources.artifact(tmp_path, link.name, 1024)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Owner openings require the Linux monotonic clock domain")
@@ -3155,9 +3162,104 @@ def test_owner_opening_binds_render_policy_before_dispatch(tmp_path, monkeypatch
         _store.save_run_state(run_dir, run)
 
 
+@pytest.fixture
+def source_task_mcp(monkeypatch):
+    from ergora._paths import IMPORT_ROOT
+    from ergora.agents import mcp
+
+    launch = mcp.launch
+
+    def launch_from_source(scope, audit):
+        server = launch(scope, audit)
+        # Isolated MCP subprocesses must exercise the same implementation as the coordinator.
+        entry = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('ergora.agents.mcp',run_name='__main__')"
+        server["args"] = ["-I", "-c", entry, str(IMPORT_ROOT), *server["args"][3:]]
+        return server
+
+    monkeypatch.setattr(mcp, "launch", launch_from_source)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Task MCP requires Linux or WSL2")
+def test_autopilot_leaves_share_frozen_attachments_after_reopen(tmp_path, monkeypatch, source_task_mcp):
+    import asyncio
+
+    pytest.importorskip("mcp")
+    from fixtures import workflow_support as ws
+    from fixtures.full_stage_resources import read_all
+
+    from ergora.agents import mcp
+    from ergora.autopilot import observer_input
+    from ergora.definitions import agents
+
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    nodes = []
+    for name, role in (("validation-implementer", "implementer"), ("architecture-reviewer", "reviewer")):
+        agent = agents.import_bundle(state, ws.EXAMPLES / "agents" / name)
+        nodes.append({**ws.leaf(role, ws.ref(agent, "agent")), "role": role})
+    workflow = ws.definition("shared-review", nodes)
+    bundle = tmp_path / "shared-review"
+    skill = bundle / "skills" / "shared"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: shared\ndescription: Shared reference\n---\nConsult the reference.\n")
+    reference = b"shared frozen reference\x00\xff"
+    (skill / "reference.bin").write_bytes(reference)
+    workflow["resources"] = [{"id": "shared", "kind": "skill", "path": "skills/shared", "digest": assets.digest_tree(skill)[0]}]
+    installed = workflow_definitions.import_bundle(state, ws.write_bundle(bundle, workflow))
+    config = _training_run_config(workflow=workflow["id"], auto_accept=True)
+    profiles.save_profile(state, "panel", {**config, "mode": "task-mcp"})
+    evidence = tmp_path / "metrics.txt"
+    metrics = b"frozen metric\r\n" * 2048  # Spans multiple read pages.
+    evidence.write_bytes(metrics)
+    assert cli.main(["--home", str(state.root), "workflow", "autopilot", "start", "--profile", "panel",
+                     "--no-advance", "--evidence-file", str(evidence)]) == 0
+    opening, = engine.list_runs(state)
+    run_id = opening["run_id"]
+    evidence.unlink()
+    backend = invocation.invoke
+
+    def model(*args, task_mcp, **kwargs):
+        asyncio.run(read_all(task_mcp))
+        return backend(*args, task_mcp=task_mcp, **kwargs)
+
+    monkeypatch.setattr(invocation, "invoke", model)
+    run = engine.advance_run(State(state.root), run_id)
+    assert run["status"] == "completed", run["stop_reason"]
+    owner = _store.run_dir(state, run_id)
+    observed = observer_input.read(State(state.root, read_only=True), "demo-proj", run_id, installed["digest"])
+    assert {row["node"] for row in observed["attempts"].values()} == {"root/implementer", "root/reviewer"}
+    bodies = {hashlib.sha256(body).hexdigest(): body for body in (reference, metrics)}
+    for attempt, row in observed["attempts"].items():
+        native = state.root / "runs" / attempt
+        scope_path = native.with_suffix(".scope.json")
+        scope = json.loads(scope_path.read_bytes())
+        view = mcp.ResourceView(scope, scope=scope_path)
+        sibling = "architecture-reviewer" if row["node"] == "root/implementer" else "validation-implementer"
+        with pytest.raises(ValueError, match="Unknown task resource"):
+            view.read(f"definitions/agent/{sibling}/1.0.0/instructions.md")
+        coverage = mcp.verify_reads(scope, native.with_suffix(".mcp-native.jsonl").read_bytes())["attachments"]
+        assert {item["sha256"] for item in coverage.values()} == bodies.keys()
+        for uri, item in coverage.items():
+            assert item["covered_bytes"] == row["resources"][uri]["size"] == len(bodies[item["sha256"]])
+        assert not (native.with_suffix(".input") / "assets").exists()
+    assert len(list((owner / "inputs").iterdir())) == 2
+    assert not list((owner / "inputs").glob("*/assets"))
+    for body in bodies.values():
+        copies = [p for root in (owner, state.root / "runs") for p in root.rglob("*")
+                  if p.is_file() and p.stat().st_size == len(body) and p.read_bytes() == body]
+        assert len(copies) == 1 and copies[0].is_relative_to(owner)
+
+    exported = tmp_path / "standalone"
+    workflow_definitions.export_input(next((owner / "inputs").iterdir()), exported)
+    owner.rename(tmp_path / "archived")
+    standalone = workflow_definitions.inspect_input(exported)
+    evidence_entry, = standalone["request"]["operator_evidence"]
+    assert (exported / "assets" / evidence_entry["uri"]).read_bytes() == metrics
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Task MCP requires Linux or WSL2")
 @pytest.mark.parametrize("omit_index", [False, True])
-def test_handoff_binds_scoped_evidence_to_original_attempt(tmp_path, monkeypatch, omit_index):
+def test_handoff_binds_scoped_evidence_to_original_attempt(tmp_path, monkeypatch, omit_index, source_task_mcp):
     import asyncio
 
     pytest.importorskip("mcp")
@@ -3183,7 +3285,7 @@ def test_handoff_binds_scoped_evidence_to_original_attempt(tmp_path, monkeypatch
 
     async def read_files(configuration):
         async with (
-            stdio_client(StdioServerParameters(**configuration)) as (reader, writer),
+            stdio_client(StdioServerParameters(**configuration), errlog=sys.stderr) as (reader, writer),
             ClientSession(reader, writer) as session,
         ):
             await session.initialize()
@@ -3281,7 +3383,7 @@ def test_checkpoint_release_uses_original_review_policy(tmp_path, monkeypatch, d
     workflow = _install_single_reviewer_workflow(state, tmp_path, requirement)
     config = _training_run_config(workflow=workflow)
     config["budget"]["max_rounds"] = 1
-    schema = invocation.result_schema
+    schema = agent_definitions.result_schema
 
     def historical_schema(names, review):
         result = schema(names, review)
@@ -3291,7 +3393,7 @@ def test_checkpoint_release_uses_original_review_policy(tmp_path, monkeypatch, d
 
     with monkeypatch.context() as writer:
         if decision == "undecided":
-            writer.setattr(invocation, "result_schema", historical_schema)
+            writer.setattr(agent_definitions, "result_schema", historical_schema)
         run = engine.start_run(state, raw_config=config)
     updated = engine.set_checkpoint(State(state.root), run["run_id"], "final_accept", mode="auto")
     assert updated["checkpoint_changes"][-1]["released_paused_checkpoint"] is released
@@ -3659,7 +3761,7 @@ def test_owner_acceptance_and_export_verify_native_provenance(owner_at_final_gat
     state, pending = owner_at_final_gate
     leaf = pending["leaves"][-1]
     run_id = pending["node_states"][leaf["path"]]["last_run_id"]
-    original = native_sources.record(state, pending["project"], run_id)
+    original = agent_sources.record(state, pending["project"], run_id)
     changed = {**original, field: {"mode": "task-mcp"} if field == "policy" else original["project_revision"] + 1}
 
     def write(record):
@@ -3696,7 +3798,7 @@ def test_native_provenance_at_acceptance_and_handoff(tmp_path, monkeypatch, fiel
     assert paused.get("render_policy") == (workflow_definitions.RENDER_POLICY_V3 if scoped else None) and "owner_clock" not in paused
     run_id = paused["run_id"]
     agent_id = paused["node_states"]["root/review"]["last_run_id"]
-    original = native_sources.record(state, paused["project"], agent_id)
+    original = agent_sources.record(state, paused["project"], agent_id)
     stripped = dict(original)
     del stripped[field]
 
@@ -3744,3 +3846,15 @@ def test_after_leaf_checkpoint_requires_the_original_result(tmp_path, monkeypatc
     result.write_bytes(original)
     released = engine.set_checkpoint(reopened, run_id, "review", mode="auto")
     assert released["status"] == "running" and released["node_states"]["root/review"]["after_approved_round"] == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable stub backends")
+def test_handoff_requires_original_ceiling_decision(tmp_path, monkeypatch):
+    state, _ = _make_project(tmp_path)
+    _install_stub_backends(tmp_path, monkeypatch)
+    run = _run_accepted_proposal(state)
+    _resign_run_state(state, run["run_id"], lambda doc: doc.update(
+        loop_stop_reason="ceiling_reached", decision_card={"relaxations": []},
+    ))
+    with pytest.raises(ValueError, match="original benchmark grant"):
+        handoff.export_execution_handoff(state, run["run_id"], kind="training-experiment")

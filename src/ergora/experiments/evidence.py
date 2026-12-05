@@ -524,7 +524,7 @@ def _managed_gpu_release(payload):
 
 
 def _observe_tracking(payload):
-    from ergora.experiments import tracking
+    from ergora.experiments import mlflow
     from ergora.experiments.runner_binding import _TrainingProject
 
     project = _TrainingProject(payload)
@@ -546,9 +546,9 @@ def _observe_tracking(payload):
     artifact = next((item for item in archive['evidence']['artifacts'] if item['path'] == payload['artifact']), None)
     if artifact is None:
         raise ValueError('Selected tracking artifact is absent from the original retained evidence index')
-    metric = tracking.selected_metric(archive['gate_result'], payload['metric'])
+    metric = mlflow.selected_metric(archive['gate_result'], payload['metric'])
     binding = experiment['binding']
-    provider = tracking.observe(project.project['id'], binding, retained['job_id'], payload['mlflow_run_id'],
+    provider = mlflow.observe(project.project['id'], binding, retained['job_id'], payload['mlflow_run_id'],
                                 payload['metric'], metric, artifact)
     return {'schema_version': 1, 'kind': 'training-tracking-observation', 'project': project.project['id'],
             'experiment_id': ident, 'binding': binding, 'job_id': retained['job_id'], 'native_run_id': retained['run_id'],

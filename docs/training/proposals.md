@@ -98,7 +98,7 @@ In `proposal-inputs.json`, put the complete request, original source, effective 
 
 ```bash
 ergora workflow install-preset training-optimization-specialists
-ergora workflow prepare-manifest ergora-training-specialist-proposal 1.0.3 \
+ergora workflow prepare-manifest ergora-training-specialist-proposal 1.0.4 \
   --grant ./proposal-grant.json --directory ./proposal-manifest
 ergora workflow run PROJECT ./proposal-manifest --manifest-digest MANIFEST_SHA256 \
   --inputs ./proposal-inputs.json --directory ./original-proposal-run \

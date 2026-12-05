@@ -6,9 +6,11 @@
 
 ## 当前交付
 
-当前候选的隔离测试环境及完整 Linux 重跑见[双语站点与 wheel 验证记录](delivery/site-and-wheel.md)。图实现已完成源码验证与独立集成评审。
+[站点与 wheel 交付记录](delivery/site-and-wheel.md)跟踪集成源码 `67e8f233` 及配套指南的本地验证。验证包标识两次构建及每个已安装 wheel 测试组使用的确切提交。站点检查已通过，本地 wheel 重跑包含并行恢复测试的命名修正。
 
-单次执行和带检查点的图共用就绪调度与工具执行接口。有界轮次保留证伪约束、指标决策与原始操作回执。实验准备和历史证据读取已迁至 `experiments`，本地与 Kubernetes 作业通过显式工具授权执行。[图执行交付记录](delivery/graph-execution.md)
+[可移植性修复记录](delivery/site-and-wheel.md#图输入验证与-supervisor-关闭)记录了六个图用例的文件打开次数减少 56%，并验证了 Supervisor 清理套接字与 PID 文件期间的关闭确认。选定的八个 Linux 源码测试文件共通过 707 项，跳过一项原生平台测试。修复后源码在托管 Linux 和原生 Windows 上的结果仍待验证。
+
+[专家基准测试](operations/autopilot.md)根据原始作业回执重算配对测量值。图内各叶节点按各自读取权限共享冻结附件。已完成的运行可用于[只读观察与独立工作流回放](improvement/retrospectives.md)。[源码地图](architecture/module-map.md)列出公开作业接口及无环子包图中的职责归属。
 
 五项内置预设与共享技能库仍由[预设目录](delivery/bundled-presets.md)负责。独立审查与候选检查参见[开发执行变更记录](delivery/development-runtime-removal.md)。[作业运行器](delivery/job-runners.md)和[提示词度量](delivery/autopilot-prompts.md)保留先前验证的原范围。
 

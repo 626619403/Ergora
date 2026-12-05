@@ -20,7 +20,7 @@ from ergora.storage.state import State
 _PRESETS_ROOT = workflows._PRESETS
 _SPECIALIST_PRESET = 'training-optimization-specialists'
 _PRESET_BUNDLE_DIGESTS = {
-    _SPECIALIST_PRESET: '79029c960addc1d718a9b074ed49f65bbee638244fe8fcdd06c26a94cd4638c4',
+    _SPECIALIST_PRESET: '81e7b616dbd01d5afca591f9ceac5eee0db6220335b08473e68b30c0954e254f',
     'engineering-review-orthogonal': '87ae151022346c6dc6757e2ccc58fdc2228c66be8baff21730f1b35ca5b3505f',
     'training-flow-map': 'bdd96a427b94ea241890bf942a90447b5268ff9ede5d3856eeff6df5b3a9de11',
     'evidence-report': '0e99ef3973922a3f05182da50c8eb54ed9329d7ac33cd2b43df6b2dda2e1b9f5',
@@ -32,6 +32,8 @@ _HISTORICAL_ROOTS = {
     '1.0.1': ('a8fb6cdf0ea7bd9e590eecc25ec727a3dae7a2c95f7623693e14744463494749', _HISTORICAL_COVERAGE_SHA256),
     '1.0.2': ('209d8a3f29a8c5aa9b6e09debd4b1807d2d5ddb2ad8d8ae01d3e98b8d882bedf',
               '64220e9dbe424520c42069adf9a7ecb8b097a77ddcadeb98ee40cd2a9544fa57'),
+    '1.0.3': ('c0e5aee7da0842488ffcf9209cde3e911f349a500a4c9d32efdc3010e11430a6',
+              '80dbf840f498948460ce5a72222d8e5d9f9c4d28ddfcbca2937951b201f3988f'),
 }
 _REPORT_SKILL = 'ergora-evidence-report'
 _REPORT_SKILL_DIGEST = 'be26f7002a57717fbb6159af0256f00d643847fee5323158a2e7708c7024fb3d'
@@ -257,7 +259,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
     graph = workflows.inspect_manifest(manifest, material=True)['composition']
     extracted = _scheduler.extract_leaves(graph)
     expected_leaves = [
-        ('root/probe/inventory', 'ergora-runtime-probe-analyst', '1.0.1', 'performance-analyst', []),
+        ('root/probe/inventory', 'ergora-runtime-probe-analyst', '1.0.2', 'performance-analyst', []),
         ('root/specialists/kernels-compile', 'ergora-domain-kernels-compile-analyst', '1.0.1', 'kernel-tuner', ['root/probe/inventory']),
         ('root/specialists/moe-comm', 'ergora-domain-moe-comm-analyst', '1.0.1', 'performance-analyst', ['root/probe/inventory']),
         ('root/specialists/parallel-memory', 'ergora-domain-parallel-memory-analyst', '1.0.1', 'performance-analyst', ['root/probe/inventory']),
@@ -265,7 +267,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
         (
             'root/design/synthesize',
             'ergora-experiment-designer',
-            '2.1.5',
+            '2.1.6',
             'experiment-planner',
             [
                 'root/probe/inventory',
@@ -278,7 +280,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
         (
             'root/measurement/review',
             'ergora-measurement-reviewer',
-            '2.0.6',
+            '2.0.7',
             'reviewer',
             [
                 'root/probe/inventory',
@@ -297,7 +299,7 @@ def test_training_optimization_specialists_compiles_seven_leaf_four_stage_dag_an
 
     coverage = workflows.preset_coverage(_SPECIALIST_PRESET)
     assert coverage is not None and len(coverage['canonical_directions']) == 19
-    assert canonical_sha256(coverage) == '80dbf840f498948460ce5a72222d8e5d9f9c4d28ddfcbca2937951b201f3988f'
+    assert canonical_sha256(coverage) == 'd46abfb7d2e05b0d0c582457eb6fa09126eb4560a93e88f42ab96df4b33144fb'
     declared = {
         leaf['path']: (leaf['agent_id'], leaf['agent_version'], leaf['role'], leaf['depends_on'])
         for leaf in coverage['required_leaves']
@@ -387,7 +389,7 @@ def test_specialist_subset_freezes_only_selected_groups_and_dependencies(tmp_pat
 
     stage = State(tmp_path / 'selected')
     selected, _ = specialist_selection.stage_selected_workflow(
-        state.root, stage.root, full, coverage, ['kernels-compile', 'moe-comm'],
+        state.root, stage.root, full, coverage, {'specialist_groups': ['kernels-compile', 'moe-comm']},
     )
     assert selected['root']['digest'] != root['digest']
     manifest = _manifest(stage, selected['root'], tmp_path / 'manifest')

@@ -6,12 +6,12 @@ The 15 top-level Python packages under `src/ergora/` have the following owners. 
 
 |Package|Responsibility|
 |---|---|
-|[agents](../../src/ergora/agents/)|Backend adapters, leaf admission, graph dispatch and original Agent Runs|
+|[agents](../../src/ergora/agents/)|Backend adapters, leaf admission, graph dispatch and original Agent Runs and source-bound review requests|
 |[autopilot](../../src/ergora/autopilot/)|Checkpointed runs, profiles, operator decisions and handoffs|
 |[configuration](../../src/ergora/configuration/)|Project registration, role bindings and trusted verification settings|
-|[definitions](../../src/ergora/definitions/)|Versioned Agents, Workflows and Skills, grants, manifests and prompt rendering|
+|[definitions](../../src/ergora/definitions/)|Agent result schemas, versioned Agents, Workflows and Skills, grants, manifests and prompt rendering|
 |[development](../../src/ergora/development/)|Review material, review DAGs and source packets|
-|[evidence](../../src/ergora/evidence/)|Portable handoff verification, original Job evidence and MCP cleanup|
+|[evidence](../../src/ergora/evidence/)|Portable handoff verification, original Agent and Job evidence and MCP cleanup|
 |[execution](../../src/ergora/execution/)|Registered fixed candidate checks and their executor|
 |[experiments](../../src/ergora/experiments/)|Frozen baselines and runners, submission, bounded selection, paired evidence, archives and approval|
 |[graph](../../src/ergora/graph/)|Ready-node window, tool lifecycle, bounded LoopNode, STOP, original decisions and receipts|
@@ -24,4 +24,8 @@ The 15 top-level Python packages under `src/ergora/` have the following owners. 
 
 ## Data and dependency boundaries
 
-`data/` contains package resources. Five bundled presets share the Skill library in `data/presets/skills/`. The package cycle ratchet permits four directed edges, in both directions between `agents` and each of `development` and `improvement`. Neither `storage` nor `runtime` imports another Ergora package. [Component change protocols](component-change-protocols.md)
+`data/` contains package resources. Five bundled presets share the Skill library in `data/presets/skills/`. The top-level package graph is acyclic. Both `storage` and `runtime` have zero outgoing package dependencies. [Component change protocols](component-change-protocols.md)
+
+Import `JobSpec`, `JobHandle`, `JobObservation`, `JobArtifacts`, `JobState`, `JobRunner` and `get_job_runner` from `ergora.runtime.jobs`. Selecting `local` or `k8s` loads the corresponding provider on demand.
+
+`agents.review_requests` binds source packets to Agent Runs. `evidence.agent_sources` reads original Agent artifacts, and `definitions.agents` owns `result_schema` and `validate_result`. Autopilot verifies Agent receipts in `autopilot._agent_receipts` and scores Job evidence in `autopilot.benchmark`. Experiment evidence uses `experiments.mlflow` to read tracking data.

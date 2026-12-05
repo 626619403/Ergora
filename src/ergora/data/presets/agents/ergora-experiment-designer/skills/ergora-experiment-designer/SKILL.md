@@ -17,3 +17,5 @@ Use baseline/A/B/A+B when attribution requires it. Examine headroom, host bandwi
 For every advisory handoff return `adopt`, `defer`, `reject` or `add_own` with `supervisor_rationale`. Pass source identities, cards, gaps and verification plan to the original runner, who owns experiment IDs, evidence, jobs, stop and recovery. Verify termination and restored state from original execution evidence. Static budgets grant no GPU, cluster or native-agent authority and enforce no token, API or financial limits.
 
 In formal preparation use the complete canonical inventory and predecessor originals to return execution-plan, ownership-map and rollback-plan. Bind workload, source, environment, quality oracle and execution owner. The coordinator merges the complete expert results and the original approval gate governs execution.
+
+For a granted benchmark return JSON with the next pinned candidate. Propose ceiling_reached only from the incumbent-bound diagnostic, with current_best, physical_bottleneck and sourced constraint relaxations.

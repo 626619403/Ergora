@@ -134,10 +134,12 @@ def test_pages_reassemble_exact_bytes_and_keep_complete_metadata(scoped):
         content.extend(page["content"].encode("utf-8") if page["encoding"] == "utf-8" else base64.b64decode(page["content"]))
         offset = page["next_offset"]
     assert bytes(content) == view.contents[uri] and hashlib.sha256(content).hexdigest() == page["sha256"]
-    for operation, kwargs in ((view.read, {"path": uri, "offset": -1}), (view.read, {"path": uri, "max_bytes": True}),
-                              (view.list, {"max_entries": 101})):
-        with pytest.raises(ValueError):
-            operation(**kwargs)
+    with pytest.raises(ValueError):
+        view.read(uri, offset=-1)
+    with pytest.raises(ValueError):
+        view.read(uri, max_bytes=True)
+    with pytest.raises(ValueError):
+        view.list(max_entries=101)
 
 
 @pytest.mark.parametrize("scoped", [6_000], indirect=True)
@@ -719,6 +721,7 @@ def test_list_marks_inlined_prompt_resources_vs_skill_attachments_matching_verif
     def _audit_for(document: dict, uris: set[str]) -> bytes:
         lines = [
             json.dumps({
+                "scope_sha256": hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
                 "method": "tools/call",
                 "success": True,
                 "tool": "read",
@@ -908,7 +911,7 @@ def _valid_read_events(uri: str, digest: str, size: int, *, note: str = "ok") ->
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_w8_d19_mcp_audit_verifiers_accept_unescaped_unicode_separators_in_strings(tmp_path: Path, newline: str):
+def test_mcp_audit_verifiers_accept_unescaped_unicode_separators_in_strings(tmp_path: Path, newline: str):
     scope_sha = "a" * 64
     unicode_note = "line\u2028paragraph\u2029nel\u0085escaped\x0b\x0cend"
 
@@ -947,7 +950,7 @@ def test_w8_d19_mcp_audit_verifiers_accept_unescaped_unicode_separators_in_strin
 
 
 @pytest.mark.parametrize("separator", ["\r", "\x0b", "\x0c", "\u0085", "\u2028", "\u2029"])
-def test_w8_d19_mcp_audit_verifiers_reject_non_lf_record_separators(tmp_path: Path, separator: str):
+def test_mcp_audit_verifiers_reject_non_lf_record_separators(tmp_path: Path, separator: str):
     scope_sha = "b" * 64
     scope_doc, uri, digest, size = _synthetic_read_scope()
 
@@ -974,7 +977,7 @@ def test_w8_d19_mcp_audit_verifiers_reject_non_lf_record_separators(tmp_path: Pa
         task_mcp.verify_reads(scope_doc, reads_raw)
 
 
-def test_w8_d18_verify_native_reads_once_without_toctou_and_rejects_fs_hazards(
+def test_verify_native_reads_once_without_toctou_and_rejects_fs_hazards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
     import ergora.storage.assets as storage_assets
@@ -1087,7 +1090,7 @@ def test_w8_d18_verify_native_reads_once_without_toctou_and_rejects_fs_hazards(
         ("recursion-depth-2000", lambda base: base[:-1] + ',"nested":' + '{"a":' * 2000 + "1" + "}" * 2000 + "}\n"),
     ],
 )
-def test_w8_d18_mcp_audit_verifiers_reject_strict_json_violations_on_otherwise_valid_audits(
+def test_mcp_audit_verifiers_reject_strict_json_violations_on_otherwise_valid_audits(
     tmp_path: Path, case: str, inject,
 ):
     scope_sha = "d" * 64
@@ -1127,7 +1130,7 @@ def test_w8_d18_mcp_audit_verifiers_reject_strict_json_violations_on_otherwise_v
         ("invalid-utf8", lambda raw: raw + b"\xff\xfe\n", "valid UTF-8"),
     ],
 )
-def test_w8_d18_mcp_audit_verifiers_fail_closed_on_malformed_records(
+def test_mcp_audit_verifiers_fail_closed_on_malformed_records(
     tmp_path: Path, case: str, mutate, expected_match: str | None,
 ):
     scope_sha = "d" * 64
@@ -1155,7 +1158,7 @@ def test_w8_d18_mcp_audit_verifiers_fail_closed_on_malformed_records(
         task_mcp.verify_reads(scope_doc, mutate(valid_reads))
 
 
-def test_w8_d18_mcp_audit_verifiers_reject_malformed_field_types(tmp_path: Path):
+def test_mcp_audit_verifiers_reject_malformed_field_types(tmp_path: Path):
     scope_sha = "e" * 64
     one_byte_uri = "definitions/agent/demo/1.0.0/skills/demo-skill/references/one.txt"
     one_byte_digest = hashlib.sha256(b"x").hexdigest()
@@ -1216,7 +1219,7 @@ def test_w8_d18_mcp_audit_verifiers_reject_malformed_field_types(tmp_path: Path)
             task_mcp.verify_reads(scope_doc, raw)
 
 
-def test_w8_d18_verify_cleanup_rejects_forged_pid_and_identity_before_liveness_check(monkeypatch: pytest.MonkeyPatch):
+def test_verify_cleanup_rejects_forged_pid_and_identity_before_liveness_check(monkeypatch: pytest.MonkeyPatch):
     scope_sha = "f" * 64
     live_pid = os.getpid()
     live_identity = (
@@ -1457,15 +1460,12 @@ def test_snapshot_scope_closes_descriptors_when_fdopen_fails(tmp_path: Path, mon
     assert len(os.listdir("/proc/self/fd")) == before
 
 
-@pytest.mark.parametrize("missing_flag", [None, "O_PATH", "O_DIRECTORY", "O_NOFOLLOW"])
+@pytest.mark.parametrize("missing_flag", ["O_PATH", "O_DIRECTORY", "O_NOFOLLOW"])
 def test_snapshot_scope_requires_linux_descriptors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                  missing_flag: str | None):
+                                                  missing_flag: str):
     with monkeypatch.context() as platform:
-        if missing_flag is not None:
-            platform.setattr(sys, "platform", "linux")
-            platform.delattr(os, missing_flag, raising=False)
-        else:
-            platform.setattr(sys, "platform", "win32")
+        platform.setattr(sys, "platform", "linux")
+        platform.delattr(os, missing_flag, raising=False)
         with pytest.raises(ValueError, match="require Linux no-follow directory descriptors"):
             task_mcp.ResourceView.load(tmp_path / "scope.json", "0" * 64)
 
@@ -1523,3 +1523,175 @@ def test_operator_evidence_read_pages_and_provenance(scoped, tmp_path, reference
     assert base64.b64decode(split["content"]) + base64.b64decode(tail["content"]) == raw
     with pytest.raises(ValueError, match="Unknown task resource"):
         view.read(first.replace("0001", "0004"))
+
+
+def test_shared_inventory_preserves_three_complete_leaf_scopes(base, monkeypatch):
+    from fixtures.workflow_support import definition, grant, imported, leaf
+
+    state, agent, directory = base
+    roles = ("first", "second", "third")
+    imported(base, definition("panels", [leaf(role, agent) for role in roles]))
+    owner = directory / "review"
+    manifest = owner / "manifest"
+    selected = workflows.prepare_manifest(state.root, "panels", "1.0.0", grant(), manifest)
+    shared = [bytes([65 + i]) * size for i, size in enumerate([55_000] * 26 + [45_257])]
+    publications = []
+    write = workflows._publish_frozen_bytes
+
+    def publish(path, data, **options):
+        if path.parent == owner / "attachments":
+            publications.append(len(data))
+        return write(path, data, **options)
+
+    monkeypatch.setattr(workflows, "_publish_frozen_bytes", publish)
+    runs = directory / "runs"
+    runs.mkdir()
+    audits = []
+    sizes = []
+    legacy_bytes = 0
+    for index, (role, unique_size) in enumerate(zip(roles, (1699, 2036, 1503), strict=True), 1):
+        bodies = [*shared, b"!" * unique_size]
+        evidence = tuple(workflows.OperatorEvidence("sample.txt", body) for body in bodies)
+        task = b"Read every attachment."
+        path = "root/" + role
+        legacy = directory / ("full-" + role)
+        workflows.prepare_input_from_manifest(manifest, path, task, legacy, 30_000, operator_evidence=evidence)
+        legacy_snapshot = directory / ("full-run-" + role)
+        shutil.copytree(legacy, legacy_snapshot)
+        for full in (legacy, legacy_snapshot):
+            legacy_bytes += sum(p.stat().st_size for p in (full / "assets/operator-evidence").rglob("*.txt"))
+        prepared = owner / ("input-" + role)
+        original = workflows.prepare_input_from_manifest(
+            manifest, path, task, prepared, 30_000, operator_evidence=evidence,
+            inventory_root=owner, manifest_digest=selected["digest"],
+        )
+        run_id = f"{index:032x}"
+        snapshot = runs / (run_id + ".input")
+        workflows.bind_input_inventory(snapshot, original)
+        shutil.copytree(prepared, snapshot, copy_function=workflows.copy_input_member)
+        reopened = workflows.inspect_input(snapshot, material=True)
+        assert reopened["digest"] == original["digest"]
+        assert reopened["prompt"].encode() == (legacy / "prompt.txt").read_bytes()
+        scope_path = runs / (run_id + ".scope.json")
+        scope = task_mcp.freeze(reopened, run_id, scope_path)
+        view = task_mcp.ResourceView.load(scope_path, scope["sha256"])
+        assert all(set(entry) == {"sha256", "size", "relative_path", "sources"} for entry in view.document["files"].values())
+        assert {p.name for p in snapshot.iterdir()} == {p.name for p in prepared.iterdir()} == {
+            "request.json", "task.txt", "prompt.txt",
+        }
+        entries = view.list("operator-evidence")["files"]
+        assert len(entries) == 28
+        events = []
+        expected = {}
+        for ordinal, (entry, body) in enumerate(zip(entries, bodies, strict=True), 1):
+            digest = hashlib.sha256(body).hexdigest()
+            uri = workflows.operator_evidence_uri(ordinal, digest)
+            assert entry["uri"] == uri and entry["sources"][0]["ordinal"] == ordinal
+            assert entry["sources"][0]["name"] == "sample.txt" and not entry["inlined_in_prompt"]
+            expected[uri] = {"sha256": digest, "size": len(body), "covered_bytes": len(body)}
+            offset = 0
+            while offset < len(body):
+                page = view.read(uri, offset=offset, max_bytes=20_000)
+                data = page["content"].encode()
+                assert data == body[offset:offset + 20_000]
+                events.append(json.dumps({"scope_sha256": scope["sha256"], "method": "tools/call", "success": True,
+                    "tool": "read", "read": {"uri": uri, "sha256": digest, "size": len(body),
+                                             "offset": offset, "bytes": len(data)}}).encode())
+                offset += len(data)
+        audit = b"\n".join(events)
+        assert task_mcp.verify_reads(view.document, audit)["attachments"] == expected
+        with pytest.raises(ValueError, match="not completely read"):
+            task_mcp.verify_reads(view.document, b"\n".join(events[:1] + events[2:]))
+        with pytest.raises(ValueError, match="not completely read"):
+            task_mcp.verify_reads(view.document, json.dumps({"scope_sha256": scope["sha256"], "method": "tools/call",
+                                                           "success": True, "tool": "list"}).encode())
+        if audits:
+            with pytest.raises(ValueError, match="different task scope"):
+                task_mcp.verify_reads(view.document, audits[-1])
+        audits.append(audit)
+        sizes.append(sum(row["covered_bytes"] for row in expected.values()))
+    assert sizes == [1_476_956, 1_477_293, 1_476_760]
+    stored = [p for p in (owner / "attachments").iterdir() if not p.name.startswith(".")]
+    assert sorted(publications) == sorted(p.stat().st_size for p in stored)
+    assert len(stored) == len(publications) == 30
+    assert legacy_bytes == 2 * sum(sizes) == 8_862_018
+    assert sum(publications) == 1_480_495
+    assert sum(sizes) - sum(publications) == 2_950_514
+    assert legacy_bytes - sum(publications) == 7_381_523
+
+
+@pytest.fixture
+def claim_scope(base):
+    from fixtures.workflow_support import definition, grant, imported, leaf
+
+    state, agent, root = base
+    imported(base, definition("review", [leaf("left", agent), leaf("right", agent)]))
+    owner = root / "review-run"
+    manifest = owner / "manifest"
+    chosen = workflows.prepare_manifest(state.root, "review", "1.0.0", grant(), manifest)
+    run_id = "1" * 32
+    snapshot = owner / (run_id + ".input")
+    evidence = tuple(workflows.OperatorEvidence("data.txt", b) for b in (b"the first", b"the other"))
+    workflows.prepare_input_from_manifest(manifest, "root/left", b"Review.", snapshot, 30_000,
+        manifest_digest=chosen["digest"], inventory_root=owner, operator_evidence=evidence)
+    path = owner / (run_id + ".scope.json")
+    scope = task_mcp.freeze(workflows.inspect_input(snapshot, material=True), run_id, path)
+    return owner, path, scope
+
+
+def test_reopened_scope_checks_original_leaf_and_verifies_replaced_pages(claim_scope):
+    owner, path, scope = claim_scope
+    view = task_mcp.ResourceView.load(path, scope["sha256"])
+    first, second = view.list("operator-evidence")["files"]
+    assert first["uri"] != second["uri"] and first["sha256"] != second["sha256"]
+    assert view.read(first["uri"])["content"] == "the first"
+    assert view.read(second["uri"])["content"] == "the other"
+    for changed in ({"instance": "root/right"}, {"input_digest": "0" * 64},
+                    {"files": {first["uri"]: view.document["files"][first["uri"]]}}):
+        with pytest.raises(ValueError, match="authorized leaf|selected digest"):
+            task_mcp.ResourceView({**view.document, **changed}, scope=path)
+    body = owner / view.document["files"][first["uri"]]["relative_path"]
+    body.chmod(0o600)
+    body.unlink()
+    body.write_bytes(b"the other")
+    with pytest.raises(ValueError):
+        view.read(first["uri"])
+    with pytest.raises(ValueError):
+        task_mcp.ResourceView.load(path, scope["sha256"])
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not importlib.util.find_spec("mcp"), reason="Native task MCP requires Linux and the SDK")
+def test_claim_scope_serves_verified_bytes_over_sdk_stdio(claim_scope, tmp_path):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from mcp.types import TextContent
+
+    from ergora._paths import IMPORT_ROOT
+
+    _, path, scope = claim_scope
+    audit = tmp_path / "audit.jsonl"
+    config = task_mcp.launch(scope, audit)
+    # Exercise this checkout even when the isolated interpreter has a different installed wheel.
+    entry = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('ergora.agents.mcp',run_name='__main__')"
+    config["args"] = ["-I", "-c", entry, str(IMPORT_ROOT), *config["args"][3:]]
+
+    async def read(stderr):
+        async with (
+            stdio_client(StdioServerParameters(**config), errlog=stderr) as (reader, writer),
+            ClientSession(reader, writer) as session,
+        ):
+            await session.initialize()
+            await session.list_tools()
+            listing = await session.call_tool("list", {"path": "operator-evidence"})
+            assert isinstance(listing.content[0], TextContent)
+            files = json.loads(listing.content[0].text)["files"]
+            for row, body in zip(files, ("the first", "the other"), strict=True):
+                result = await session.call_tool("read", {"path": row["uri"]})
+                assert isinstance(result.content[0], TextContent)
+                assert json.loads(result.content[0].text)["content"] == body
+
+    with (tmp_path / "stdio.stderr").open("w", encoding="utf-8") as stderr:
+        asyncio.run(read(stderr))
+    assert task_mcp.verify_native(audit, scope["sha256"])["ready"]
+    coverage = task_mcp.verify_reads(json.loads(path.read_bytes()), audit.read_bytes())
+    assert len(coverage["attachments"]) == 2

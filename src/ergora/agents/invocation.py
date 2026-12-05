@@ -10,12 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import ergora.agents.backends as agent_backends
-from ergora.agents import native_sources
 from ergora.agents.backend_adapters.antigravity import audit_readonly_tool_step
 from ergora.agents.backend_adapters.base import AgentBackend, Invocation, ReadonlyEvidenceFiles
 from ergora.configuration import bindings as layer_bindings
 from ergora.configuration import catalog as components
-from ergora.configuration import validation as contracts
 from ergora.configuration.catalog import (
     CHOICES as CHOICES,
 )
@@ -28,6 +26,8 @@ from ergora.configuration.catalog import (
 from ergora.configuration.catalog import (
     TOOL_CAPABILITIES as TOOL_CAPABILITIES,
 )
+from ergora.definitions import agents as agent_definitions
+from ergora.evidence import agent_sources
 from ergora.runtime import processes
 from ergora.storage.assets import write_atomic_bytes
 
@@ -853,25 +853,6 @@ def available(binding: dict, cwd: Path) -> bool:
     return agent_backends.for_binding(binding).available(cwd)
 
 
-def result_schema(names: list[str], review: bool = False) -> dict:
-    properties = {"summary": {"type": "string", "pattern": r"\S"}, "artifacts": {"type": "object", "properties":
-                  {name: {"type": "string", "pattern": r"\S"} for name in names}, "required": names, "additionalProperties": False}}
-    if review:
-        properties["decision"] = {"type": "string", "enum": ["approve", "request-changes"]}
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-
-
-def validate_result(result: dict, schema: dict, *, allow_omitted_response: bool = False) -> dict:
-    candidate = result
-    if allow_omitted_response:
-        artifacts = result.get("artifacts") if isinstance(result, dict) else None
-        if isinstance(artifacts, dict) and "response" not in artifacts:
-            # Validate missing evidence through the declared nullable field, preserving the original result.
-            candidate = {**result, "artifacts": {**artifacts, "response": None}}
-    contracts.validate(candidate, schema, "Agent result")
-    return result
-
-
 def _cleanup_invocation(backend: AgentBackend, request: Invocation) -> None:
     try:
         backend.cleanup_invocation(request)
@@ -992,7 +973,7 @@ def _invoke_body(
             if stop_requested is not None and stop_requested():
                 raise ValueError('Parent stopped before structured result synchronization')
             result = backend.read_result(output, request)
-            validate_result(result, schema, allow_omitted_response=allow_omitted_response)
+            agent_definitions.validate_result(result, schema, allow_omitted_response=allow_omitted_response)
             content = json.dumps(result, ensure_ascii=False, sort_keys=True).encode()
             write_atomic_bytes(output / "result.json", content)
             if stop_requested is not None and stop_requested():
@@ -1026,7 +1007,7 @@ def _invoke_body(
         try:
             usage = backend.native_usage(protocol, mode)
         except (OSError, ValueError, RecursionError) as error:
-            usage = {"available": False, **native_sources.observation_failure(error)}
+            usage = {"available": False, **agent_sources.observation_failure(error)}
         if usage is not None:
             document["native_usage"] = usage
     _publish_stage_timing(document, output, tracker)

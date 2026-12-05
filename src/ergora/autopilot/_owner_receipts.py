@@ -13,10 +13,10 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from ergora.agents.native_sources import artifact
 from ergora.autopilot._types import MAX_RUN_STATE_BYTES, StartOptions
 from ergora.autopilot.profiles import FINAL_ACCEPT_GATE
 from ergora.definitions.workflows import has_owner_manifest_marker
+from ergora.evidence.agent_sources import artifact
 from ergora.runtime import budget_clock
 from ergora.storage.assets import (
     canonical_json_bytes,

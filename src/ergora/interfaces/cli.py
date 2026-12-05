@@ -216,6 +216,26 @@ def _register_retrospective_parser(commands) -> None:
     retrospective = commands.add_parser("retrospective", help="Propose or apply project improvements")
     operations = retrospective.add_subparsers(dest="operation", required=True)
     _register_retrospective_document_parsers(operations)
+    observe = operations.add_parser("observe", help="Request one bounded post-run workflow hypothesis")
+    observe.epilog = (
+        "Supply a workflow-replay JSON suite with workflow, editable_text, optional_nodes, replay_endpoint, "
+        "max_leaf_tokens, evaluator_sha256 (installed evaluation.py), score_tolerance, latency_tolerance_seconds "
+        "and cases. Each train, validation and holdout case declares id, split, lineage, input {repo, task}, "
+        "required outputs and quality outputs as exact JSON values keyed by workflow output port. "
+        "The service enforces max_total_tokens including input and output, and returns independently metered tokens."
+    )
+    observe.add_argument("project")
+    observe.add_argument("--run", required=True)
+    observe.add_argument("--snapshot", required=True, help="Installed root workflow bundle digest")
+    observe.add_argument("--suite", type=Path, required=True, help="Pinned workflow replay benchmark JSON")
+    observe.add_argument("--endpoint", required=True, help="HTTPS service accepting JSON with max_total_tokens and timeout_seconds and returning {response,tokens}")
+    observe.add_argument("--wall-share", type=float, required=True)
+    observe.add_argument("--cost-share", type=float, required=True)
+    verify = operations.add_parser("verify", help="Replay both workflows and select the next immutable version")
+    verify.add_argument("project")
+    verify.add_argument("--proposal", required=True)
+    verify.add_argument("--suite", type=Path, required=True)
+    verify.add_argument("--expected-best", required=True)
     for name in ("prepare", "prepare-memory", "prepare-workflow"):
         preparing = operations.add_parser(name, help="Freeze complete evidence and the selected baseline for a proposal-producing leaf")
         preparing.add_argument("project")
@@ -1129,7 +1149,7 @@ def _handle_gpu_pool(args) -> int:
 
 
 def _handle_review_request(args) -> int:
-    import ergora.development.review.requests as review_requests
+    import ergora.agents.review_requests as review_requests
 
     operations = {
         "prepare-input": lambda: review_requests.prepare(
@@ -1264,8 +1284,124 @@ def _handle_retrospective_prepare(args, retrospectives) -> int:
     return _emit(operations[args.operation]())
 
 
+def _observer_request(endpoint: str, data: dict) -> dict:
+    """Send one bounded JSON request to the operator's metered inference service."""
+    from http.client import HTTPException, HTTPSConnection
+    from socket import SHUT_RDWR
+    from threading import Timer
+    from time import monotonic
+    from urllib.parse import urlsplit
+
+    url = urlsplit(endpoint)
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("Select an HTTPS data-only inference endpoint without embedded credentials")
+    deadline = monotonic() + data["timeout_seconds"]
+    payload = json.dumps(data, allow_nan=False).encode()
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise ValueError("Inference deadline expired before connection")
+    connection = HTTPSConnection(url.hostname, url.port, timeout=remaining)
+    timer = None
+    try:
+        connection.connect()
+        sock = connection.sock
+        assert sock is not None
+        def expire():
+            with suppress(OSError):
+                sock.shutdown(SHUT_RDWR)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise ValueError("Inference deadline expired before dispatch")
+        timer = Timer(remaining, expire)
+        timer.start()
+        connection.request("POST", url.path or "/", payload,
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError(f"Inference service returned HTTP {response.status}")
+        raw = response.read(1_048_577)
+        if len(raw) > 1_048_576:
+            raise ValueError("Inference response exceeded capacity")
+        return definition_bundles.parse_json(raw.decode(), "Metered inference response", finite=True, bounded=True)
+    except HTTPException as error:
+        raise ValueError("Unconfirmed inference service reply") from error
+    finally:
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+        connection.close()
+
+
+def _replay_workflow_case(manifest, case, directory, budget, limits):
+    from ergora.agents import graphs
+    from ergora.storage.assets import canonical_sha256
+
+    composition = manifest["composition"]
+    limit = limits["max_prompt_bytes"]
+    inputs = case.get("ports", {"task": case["task"]})
+    nodes = composition["instances"]
+    root = next(n for n in nodes if n["path"] == "root")
+    if not isinstance(inputs, dict) or set(inputs) != set(root["inputs"]):
+        raise ValueError("Replay inputs differ from the complete workflow ports")
+    if any(n["kind"] not in {"agent", "workflow", "join"} or n.get("required_flow_map")
+           or n.get("permissions", {}).get("write") or n.get("permissions", {}).get("shell")
+           or n.get("permissions", {}).get("network") for n in nodes):
+        raise ValueError("This graph requires capabilities outside data-only replay")
+    directory.mkdir()
+    leaves = {}
+
+    class Replay(graphs._GraphRun):
+        def dispatch_leaf(self, executor, node, task):
+            path = node["path"]
+            task_bytes = graphs._bounded_json(task, limit)
+            request, prompt = workflow_definitions.compile_input(
+                composition, path, task_bytes, limit, input_origin="workflow-port",
+                shared_task_bytes=len(task_bytes), leaf_scope_note=self.leaf_inputs.scoped)
+            schema = graphs._leaf_result_schema(node)
+            allowance = budget.reserve(limits["max_leaf_tokens"])
+            def invoke():
+                self.check_active()
+                result = allowance.invoke(lambda data: _observer_request(limits["endpoint"], data), {
+                    "operation": "replay-leaf", "agent": node["ref"], "instance": path,
+                    "prompt": prompt.decode(), "response_schema": schema})
+                agent_definitions.validate_result(result, schema)
+                return result, allowance.tokens
+            future = executor.submit(invoke)
+            self.active_slots.update(scope["path"] for scope in node["concurrency_scopes"])
+            self.running[future] = {"instance": path, "request": request, "status": "attempted"}
+
+        def finish_leaf(self, future, attempt):
+            result, unused = future.result()
+            budget.tokens += unused
+            self.result_bytes += len(graphs._bounded_json(result, self.result_limit - self.result_bytes))
+            request = attempt["request"]
+            leaves[attempt["instance"]] = {
+                "prompt_bytes": request["prompt_bytes"], "prompt_sha256": request["prompt_sha256"],
+                "result": result, "tokens": limits["max_leaf_tokens"] - unused, "result_sha256": canonical_sha256(result)}
+            return {"result": result}
+
+    receipt = {"manifest_digest": manifest["digest"], "max_prompt_bytes": limit, "render_policy": workflow_definitions.RENDER_POLICY_V3, "leaves": []}
+    graph = Replay(None, {}, composition, directory, receipt, budget.deadline, None, None, None)
+    outputs = graph.workflow(inputs, limits["max_concurrency"])
+    if outputs is None:
+        raise ValueError("Replay did not reach the complete workflow outputs")
+    return {"status": "completed", "outputs": outputs, "leaves": leaves}
+
+
 def _handle_retrospective(args) -> int:
     import ergora.improvement.retrospectives as retrospectives
+
+    if args.operation in {"observe", "verify"}:
+        from ergora.autopilot import observer_input
+        from ergora.improvement import rsi_policy
+
+        state = State(args.home, read_only=True)
+        if args.operation == "observe":
+            return _emit(rsi_policy.observe(state, args.project, args.run, args.snapshot, args.suite,
+                wall_share=args.wall_share, cost_share=args.cost_share, read=observer_input.read,
+                send=lambda data: _observer_request(args.endpoint, data)))
+        return _emit(rsi_policy.verify(state, args.project, args.proposal, args.suite, args.expected_best,
+                                           read=observer_input.read, replay=_replay_workflow_case))
 
     document_ops = (
         "prepare-document", "check-document", "preview-document",

@@ -16,7 +16,7 @@ budget:
   wall_seconds: 1800
 ```
 
-`training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.3`）是默认预设，用于并行瓶颈筛选。通过 `ergora workflow presets` 离线查看准确根版本与经校验的 `coverage`。
+`training-optimization-specialists`（`ergora-training-specialist-proposal@1.0.4`）是默认预设，用于并行瓶颈筛选。通过 `ergora workflow presets` 离线查看准确根版本与经校验的 `coverage`。
 
 如需针对已知瓶颈显式筛选领域子集，可配置顶层可选字段 `specialist_groups`（省略时默认运行全部 4 组），并可按需配合 `inputs.source_excerpts` 与 `inputs.carryover_blockers` 使用：
 
@@ -59,6 +59,18 @@ ergora workflow autopilot start --profile opt-train --evidence-file ./baseline.j
 `--evidence-file` 是面向本地操作者的显式 CLI 选项（可重复传入），仅接受普通 UTF-8 文本文件：拒绝符号链接（含任意祖先符号链接）、NUL 字节及超限文件（与上下文快照共享单文件 `64 KiB` 与总计 `256 KiB` 上限）。启动时会将原始 UTF-8 字节内容、大小与 SHA-256 冻结进运行快照，而准入元数据仅记录安全文件名、大小与 SHA-256，绝不记录宿主机绝对路径。YAML 中的 `inputs.context_files` 仍严格限定为仓库内相对路径，`ergora workflow autopilot handoff attach-evidence` 也仍专用于执行后的交接证据回传。
 
 `ergora workflow autopilot` 的全部子命令均支持唯一前缀补全（例如 `ergora wo au p l` 等价于 `ergora workflow autopilot profile list`）。
+
+### 各叶节点的冻结资源
+
+图内各叶节点可以共用同一份按摘要寻址的冻结附件。叶节点输入用 URI、大小、SHA-256 和来源标识获准读取的 Skill 附件与操作者证据。任务 MCP 列出这些 URI，按字节限额读取，并通过 `next_offset` 续读。恢复运行需要保留原始清单及其附件。独立导出包自带资源，Antigravity 的 Landlock 沙箱也使用叶节点本地副本。
+
+### 运行专家基准测试
+
+将 `loop.feedback_node` 设为 `root/measurement/review`，指定指标、比较方向和目标。在 `loop.benchmark` 中冻结作业请求、初始候选、允许的候选摘要、基线、工作负载、质量判据、约束和单位。本地请求固定驱动文件的 SHA-256，Kubernetes 请求固定镜像摘要且重试次数为零。启动时传入匹配的 `--allow-tool job.local` 或 `--allow-tool job.k8s`，图中会增加一个 `root/benchmark` 工具节点。专家 Agent 叶节点保持只读权限。
+
+每个测量轮次结束时，检查点读取成功作业的原始输出，按配对样本的候选列重算均值。只有独立评审、质量判据、评分窗口和相对初始基线的漂移检查均通过，且指标严格改善，才更新当前最优候选。基线漂移容差默认为零。
+
+连续两轮改善不足 1% 且距目标超过 10%，或连续两轮因同一资源限制发生内存不足，会触发停滞判定。若已显式授权诊断，可在剩余预算内使用下一个普通轮次运行微基准，超时为 180–300 秒。诊断证明的物理界限必须适用于冻结约束下的所有候选。当设计与独立评审均佐证该界限时，状态与已验收的交接包将 `loop_stop_reason` 记为 `ceiling_reached`，并在 `decision_card` 中记录当前最优候选、物理瓶颈及可能放宽的约束。
 
 ## 2. 默认全自动、受控并发、超时语义与可插拔检查点
 
@@ -203,7 +215,7 @@ CLI 使用以下 `ergora.autopilot.handoff` API。
 
 - **配置与指标零密钥**：严禁在配置文件、已保存配置档或挂载的实测指标中写入密钥字段（如 `api_key`、`token`、`secret`、`password`、`authorization`）；同时拒绝 YAML 锚点/别名、非 JSON 原生类型、`NaN` / `Infinity` 非有限数值与符号链接路径。
 - **上下文文件限仓内读取**：`inputs.task_file` 与 `inputs.context_files` 必须为仓库内普通相对路径，禁止 `..` 越界与中间符号链接，并受单文件（`64 KiB`）与总计（`256 KiB`）大小限制。
-- **绝不静默扩权**：Autopilot 仅执行只读叶准入（`text-only`、`task-mcp` 或 `readonly-tools`）。遇到申请工作区 `write`、`shell` 或 `network` 权限的叶节点时会自动 fail-closed（`workspace_handoff_required`），此时可中止运行，通过项目自身的开发流程取得工作区授权。包含 `tool`、`choose-agent`、`verify-evidence` 或 `verify-fixed-check` 节点的图会在启动前拒收，需改用 `ergora workflow run`。
+- **绝不静默扩权**：Autopilot 仅执行只读叶准入（`text-only`、`task-mcp` 或 `readonly-tools`）。遇到申请工作区 `write`、`shell` 或 `network` 权限的叶节点时会自动 fail-closed（`workspace_handoff_required`），此时可中止运行，通过项目自身的开发流程取得工作区授权。获授权的作业工具可以执行冻结的请求。包含`choose-agent`、`verify-evidence` 或 `verify-fixed-check` 节点的图会在启动前拒收，需改用 `ergora workflow run`。
 - **显式执行交接门禁**：交接单始终固定 `execution_authorized: false`，读取时拒绝任何被篡改或伪造 `execution_authorized: true` 的记录。操作者需通过 `ergora run experiment` 或项目自身的开发流程另行授权执行。
 - **预算与超时硬约束**：Autopilot 与模板监管者均不能绕过冻结的 `budget.wall_seconds`、`budget.inactivity_timeout_seconds`、`budget.leaf_timeout_seconds`、`budget.max_concurrency`、`budget.max_rounds` 与 `budget.checkpoint_ttl_seconds` 上限。
 - **运行中无阻塞控制与失联恢复**：`stop` 与 `checkpoint` 均在推进锁之外立即登记控制意图，不会被正在运行的叶进程阻塞；`stop` 通过 `stop_requested` 通知底层回收子进程（`stopping` → `stopped`）并永久禁止再次推进。每次派发后端前，Autopilot 会先持久化具体 `agent_run_id` 与 `input_digest`（`status: dispatched`）；若驱动进程异常失联，后续 `advance` 仅只读核验该原尝试，在状态未明时保留 `needs_reconciliation`，绝不盲目重复拉起第二个后端进程。

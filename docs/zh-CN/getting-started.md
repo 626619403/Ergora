@@ -220,7 +220,7 @@ ergora ui web
 
 Ergora 将三类决定彼此隔离，因此任何 Agent 消息都不会自动授予批准。
 
-1. **提案**：`ergora-training-specialist-proposal@1.0.3` 在只读权限下给出优化建议（`training-flow-map`、实验方案与测量审查）。
+1. **提案**：`ergora-training-specialist-proposal@1.0.4` 在只读权限下给出优化建议（`training-flow-map`、实验方案与测量审查）。
 2. **执行**：已登记的可信运行器按单份批准后的实验 manifest 执行。
 3. **采用**：操作员审阅归档证据包，并按精确 `evidence_sha256` 决定采用或拒绝。
 

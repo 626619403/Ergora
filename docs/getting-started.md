@@ -220,7 +220,7 @@ The console uses first-party assets with no Node build and no external CDN. Open
 
 Ergora keeps three decisions separate so an agent message never grants approval.
 
-1. **Proposal**: `ergora-training-specialist-proposal@1.0.3` recommends changes under readonly permissions (`training-flow-map`, plans, and reviews).
+1. **Proposal**: `ergora-training-specialist-proposal@1.0.4` recommends changes under readonly permissions (`training-flow-map`, plans, and reviews).
 2. **Execution**: A registered trusted runner executes one approved experiment manifest.
 3. **Promotion**: An operator inspects the archived evidence bundle and adopts or rejects the exact `evidence_sha256`.
 

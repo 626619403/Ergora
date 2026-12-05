@@ -13,7 +13,7 @@ from types import MethodType
 from typing import Any
 from weakref import WeakKeyDictionary, WeakMethod, ref
 
-from ergora.autopilot import _owner_receipts, _receipts, profiles
+from ergora.autopilot import _owner_receipts, profiles, specialist_selection
 from ergora.autopilot._types import (
     MAX_CONTEXT_FILE_BYTES,
     MAX_EVIDENCE_FILE_BYTES,
@@ -727,7 +727,7 @@ def bind_frozen_review_requirements(
     if complete:
         missing = agents.keys() - {leaf["path"] for leaf in leaves}
         if missing:
-            allowed = (_receipts.historical_selection(run, agents, checked["manifest"]["root"]).skipped_paths
+            allowed = (specialist_selection.historical_selection(run, agents, checked["manifest"]["root"]).skipped_paths
                        if run["config"].get("specialist_groups") else set())
             if missing != allowed:
                 raise ValueError(f"Autopilot run {run['run_id']} completed leaves do not match the frozen manifest selection")

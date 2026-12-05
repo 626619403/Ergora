@@ -18,9 +18,9 @@ from types import SimpleNamespace
 import pytest
 from fixtures.agents_support import create_agent_project
 
-from ergora.agents import native_sources
 from ergora.agents import runs as agent_runs
 from ergora.autopilot import engine, handoff, profiles
+from ergora.evidence import agent_sources
 from ergora.interfaces import animation_importer, animations, brand, cli, keybindings, tui, ui_cli
 from ergora.storage.state import State
 
@@ -792,9 +792,9 @@ def test_autopilot_handoff_human_format_and_default_json(
 
 def test_session_observation_distinguishes_missing_records_from_turn_limit(tmp_path, monkeypatch):
     state, _ = create_agent_project(tmp_path)
-    with pytest.raises(native_sources.RunNotFound):
+    with pytest.raises(agent_sources.RunNotFound):
         agent_runs.output(state, "demo", "missing")
-    with pytest.raises(native_sources.RunNotFound):
+    with pytest.raises(agent_sources.RunNotFound):
         agent_runs.inspect_session(state, "demo", "missing")
 
     monkeypatch.setattr(agent_runs, "_MAX_SESSION_TURNS", 1)

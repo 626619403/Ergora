@@ -77,12 +77,12 @@ def _context(state: State, project_id: str) -> tuple[dict, dict, Path]:
     return project, execution, Path(execution["state_directory"]) / "ergora-services"
 
 
-def _snapshot(folder: Path) -> dict:
+def _snapshot(folder: Path, *, timeout: float = 1) -> dict:
     path = folder / "s.sock"
     if not path.exists():
         return {"daemon": "unconfirmed" if (folder / "supervisord.pid").exists() else "not_running", "services": []}
     try:
-        processes = _rpc(path, "getAllProcessInfo")
+        processes = _rpc(path, "getAllProcessInfo", timeout=timeout)
         return {"daemon": "running", "services": [
             {key: item[key] for key in ("name", "statename", "pid", "exitstatus", "start", "stop")}
             for item in processes if item["name"] in NAMES]}
@@ -260,7 +260,7 @@ def _operate(folder: Path, project_id: str, action: str, names: list[str], ident
     before = _snapshot(folder)
     if before["daemon"] == "running" and owner_record is None:
         raise ValueError("Managed socket has no ownership record; reconcile the existing daemon before managing services")
-    if before["daemon"] == "unconfirmed" or (before["daemon"] == "stopping" and action != "shutdown"):
+    if before["daemon"] in {"unconfirmed", "stopping"} and action != "shutdown":
         return {"project": project_id, "action": action, "outcome": "unconfirmed", **before}
     if before["daemon"] == "not_running" and action != "start":
         return {"project": project_id, "action": action, "outcome": "confirmed", **before}
@@ -275,8 +275,10 @@ def _operate(folder: Path, project_id: str, action: str, names: list[str], ident
         if launched.returncode:
             raise ValueError("Supervisor did not start; inspect the managed supervisord.log and installed Supervisor package")
     try:
-        if action == "shutdown" and before["daemon"] != "stopping":
-            _rpc(path, "shutdown")
+        if action == "shutdown" and before["daemon"] == "running":
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                _rpc(path, "shutdown", timeout=min(1, remaining))
         elif action != "shutdown":
             current = {item["name"]: item["statename"] for item in _snapshot(folder)["services"]}
             for name in names:
@@ -290,25 +292,37 @@ def _operate(folder: Path, project_id: str, action: str, names: list[str], ident
                         _rpc(path, "startProcess", name, False, timeout=max(.01, min(1, deadline - time.monotonic())))
                 elif action == "stop" and current[name] not in _STOPPED | {"STOPPING"}:
                     _rpc(path, "stopProcess", name, False, timeout=max(.01, min(1, deadline - time.monotonic())))
-        while time.monotonic() < deadline:
-            observed = _snapshot(folder)
-            statuses = {item["name"]: item["statename"] for item in observed["services"]}
-            confirmed = observed["daemon"] == "not_running" if action == "shutdown" else (
-                observed["daemon"] == "running" and all(statuses.get(name) == "RUNNING" if action == "start"
-                                                        else statuses.get(name) in _STOPPED for name in names))
-            if confirmed:
-                return {"project": project_id, "action": action, "selected": names, "outcome": "confirmed",
-                        "task_readiness": "not_checked", **observed}
-            if action == "start" and any(statuses.get(name) == "FATAL" for name in names):
-                return {"project": project_id, "action": action, "selected": names, "outcome": "failed",
-                        "task_readiness": "not_checked", **observed}
-            time.sleep(.1)
     except _COMMUNICATION_ERRORS:
-        pass  # A request may have reached Supervisor; only observation can confirm it.
+        if action != "shutdown":
+            return {"project": project_id, "action": action, "selected": names, "outcome": "unconfirmed",
+                    "task_readiness": "not_checked", **_snapshot(folder)}
+        # The daemon can close the connection before replying to shutdown.
     except xmlrpc.client.Fault as error:
-        raise ValueError(f"Supervisor rejected the service operation (fault {error.faultCode})") from error
+        if action != "shutdown" or error.faultCode != 6:  # Supervisor's SHUTDOWN_STATE
+            raise ValueError(f"Supervisor rejected the service operation (fault {error.faultCode})") from error
+
+    observed = before
+    while (remaining := deadline - time.monotonic()) > 0:
+        sample = _snapshot(folder, timeout=min(1, remaining))
+        if time.monotonic() > deadline:
+            break
+        observed = sample
+        statuses = {item["name"]: item["statename"] for item in observed["services"]}
+        confirmed = observed["daemon"] == "not_running" if action == "shutdown" else (
+            observed["daemon"] == "running" and all(statuses.get(name) == "RUNNING" if action == "start"
+                                                    else statuses.get(name) in _STOPPED for name in names))
+        if confirmed:
+            return {"project": project_id, "action": action, "selected": names, "outcome": "confirmed",
+                    "task_readiness": "not_checked", **observed}
+        if action == "start" and any(statuses.get(name) == "FATAL" for name in names):
+            return {"project": project_id, "action": action, "selected": names, "outcome": "failed",
+                    "task_readiness": "not_checked", **observed}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(.1, remaining))
     return {"project": project_id, "action": action, "selected": names, "outcome": "unconfirmed",
-            "task_readiness": "not_checked", **_snapshot(folder)}
+            "task_readiness": "not_checked", **observed}
 
 
 

@@ -391,6 +391,26 @@ def test_inventory_tree_strict_derives_executable_bits_from_opened_fd(tmp_path, 
     }
 
 
+@pytest.mark.parametrize("limit", [4, 5])
+def test_bounded_member_read_checks_growth_after_fstat(tmp_path, monkeypatch, limit):
+    path = tmp_path / "member"
+    path.write_bytes(b"a")
+    fstat = os.fstat
+
+    def grow(fd):
+        details = fstat(fd)
+        with path.open("ab") as stream:
+            stream.write(b"bcde")
+        return details
+
+    monkeypatch.setattr(os, "fstat", grow)
+    if limit == 4:
+        with pytest.raises(ValueError, match="byte limit"):
+            assets.read_regular_bytes(path, max_bytes=limit)
+    else:
+        assert assets.read_regular_bytes(path, max_bytes=limit) == b"abcde"
+
+
 @pytest.mark.skipif(not assets._supports_pinned_open(), reason="Requires descriptor-relative directory enumeration")
 @pytest.mark.parametrize(("target_name", "symlink"), [(".", False), ("nested", True), ("empty", False)])
 def test_inventory_tree_pinned_enumeration_survives_directory_swap(tmp_path, monkeypatch, target_name, symlink):

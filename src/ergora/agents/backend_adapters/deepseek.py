@@ -8,11 +8,11 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ergora._paths import DATA_ROOT
-from ergora.agents import native_sources
 from ergora.agents.backend_adapters.base import AgentBackend, Invocation, restricted_policy
 from ergora.agents.backend_adapters.headless import HeadlessCliBackend, check_headless_cwd, headless_turn, read_events
 from ergora.data.drivers.deepseek import native_history_page
 from ergora.definitions.bundles import parse_json
+from ergora.evidence import agent_sources
 from ergora.runtime import processes
 from ergora.storage.urls import parse_http_url
 
@@ -81,10 +81,10 @@ class DeepSeekHarnessBackend(AgentBackend):
     def native_usage(self, protocol: Path, mode: str, *, expected_sha256: str | None = None) -> dict | None:
         if mode != "text-only" or self.binding.get("api", "openai-completions") != "openai-completions":
             return None
-        raw = native_sources.artifact(protocol, "native-result.json", 8_388_608)
+        raw = agent_sources.artifact(protocol, "native-result.json", 8_388_608)
         digest = hashlib.sha256(raw).hexdigest()
         if expected_sha256 is not None and digest != expected_sha256:
-            raise native_sources.ArtifactIdentityError("DeepSeek Harness native result differs from its recorded SHA256")
+            raise agent_sources.ArtifactIdentityError("DeepSeek Harness native result differs from its recorded SHA256")
         try:
             native = parse_json(raw.decode("utf-8"), "DeepSeek Harness native result", finite=True, bounded=True)
         except (ValueError, RecursionError):

@@ -4,9 +4,11 @@ import base64
 import hashlib
 import ipaddress
 import json
+import os
 import re
+import stat
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -21,12 +23,18 @@ from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
 from ergora.definitions.graph_contracts import fixed_check_review
 from ergora.storage.assets import (
+    MAX_TREE_BYTES,
     canonical_json_bytes,
     canonical_sha256,
+    check_input_path,
+    fsync_directory,
+    fsync_tree,
     inventory_tree,
+    open_windows_nofollow_fd,
     parse_json,
     publish_directory,
     read_regular_bytes,
+    read_regular_with_stat,
 )
 from ergora.storage.state import State, file_lock
 
@@ -1334,6 +1342,97 @@ def uses_scoped_rendering(policy: object, *, latest: int = RENDER_POLICY_V2) -> 
     return policy >= RENDER_POLICY_V2
 
 
+def _verified_bundle_files(
+    store_root: Path,
+    ref: object,
+    cache: dict[tuple[str, str], dict[str, Any]],
+    label: str,
+    *,
+    reject_symlink_ancestors: bool,
+) -> tuple[Path, dict[str, Any]]:
+    if not isinstance(ref, dict):
+        raise ValueError(f"Unsupported definition reference for {label} lookup: {ref!r}")
+    kind = ref.get("kind")
+    digest_value = ref.get("digest")
+    if kind not in ("agent", "workflow") or not isinstance(digest_value, str):
+        raise ValueError(f"Unsupported definition reference for {label} lookup: {ref!r}")
+    digest_rel = definition_bundles.relative_path(digest_value, label)
+    if len(digest_rel.parts) != 1:
+        raise ValueError(f"Invalid definition digest for {label} lookup: {digest_value!r}")
+    key = (kind, digest_value)
+    bundle = store_root / f"{kind}-definitions" / "objects" / digest_value
+    cached = cache.get(key)
+    if cached is not None:
+        return bundle, cached
+    digest, files, _ = inventory_tree(
+        bundle, label=label, max_directories=500, max_depth=32,
+        reject_symlink_ancestors=reject_symlink_ancestors,
+    )
+    if digest != digest_value:
+        raise ValueError(f"{label} definition identity changed")
+    cache[key] = files
+    return bundle, files
+
+
+def _resolve_origin(
+    root: Path, origin: object, cache: dict[tuple[str, str], dict[str, Any]], label: str, for_scope: bool,
+) -> tuple[Path, dict[str, Any], str, str, dict[str, Any]]:
+    if not isinstance(origin, dict):
+        raise ValueError(f"Invalid {label} source entry: {origin!r}")
+    definition_ref, raw_path = origin.get("definition"), origin.get("path")
+    if not isinstance(definition_ref, dict) or not isinstance(raw_path, str):
+        raise ValueError(f"Invalid {label} source metadata: {origin!r}")
+    bundle, files = _verified_bundle_files(root, definition_ref, cache, label, reject_symlink_ancestors=for_scope)
+    origin_path = definition_bundles.relative_path(raw_path, label).as_posix()
+    if "uri" not in origin and not for_scope:
+        base_uri = f"definitions/{definition_ref['kind']}/{definition_ref['digest']}/{origin_path}"
+        return bundle, files, origin_path, base_uri, {**origin, "uri": base_uri}
+    raw_uri = origin.get("uri")
+    if not isinstance(raw_uri, str):
+        raise ValueError(f"Invalid {label} source metadata: {origin!r}")
+    return bundle, files, origin_path, definition_bundles.relative_path(raw_uri, label).as_posix(), origin
+
+
+def _origin_names(files: dict[str, Any], kind: str, origin_path: str, label: str) -> list[str]:
+    if kind == "skill":
+        prefix = origin_path + "/"
+        if prefix + "SKILL.md" not in files:
+            raise ValueError(f"{label} lookup missing required SKILL.md: {prefix}SKILL.md")
+        return [name for name in files if name.startswith(prefix)]
+    if origin_path not in files:
+        raise ValueError(f"{label} lookup missing resource file: {origin_path}")
+    return [origin_path]
+
+
+def projected_resources(
+    store_root: Path, leaf: object, cache: dict[tuple[str, str], dict[str, Any]],
+    label: str = "Skill attachment", *, for_scope: bool = False,
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(leaf, dict):
+        raise ValueError(f"Invalid leaf metadata for {label} lookup: {leaf!r}")
+    resources = leaf.get("resources")
+    if resources is None:
+        return {}
+    if not isinstance(resources, list):
+        raise ValueError(f"Invalid leaf resources for {label} lookup: {resources!r}")
+    projected: dict[str, dict[str, Any]] = {}
+    for resource in resources:
+        if not isinstance(resource, dict) or resource.get("kind") not in ("instructions", "context", "skill"):
+            raise ValueError(f"Invalid resource entry for {label} lookup: {resource!r}")
+        kind, sources = resource["kind"], resource.get("sources")
+        if not isinstance(sources, list) or not sources:
+            raise ValueError(f"{'Skill resource' if kind == 'skill' else 'Resource'} is missing a valid sources list: {resource!r}")
+        for origin in sources:
+            bundle, files, origin_path, base_uri, source_entry = _resolve_origin(store_root, origin, cache, label, for_scope)
+            for name in _origin_names(files, kind, origin_path, label):
+                uri = base_uri + name[len(origin_path):]
+                definition_bundles.relative_path(uri, label)
+                entry = projected.setdefault(uri, {"bundle": bundle, "name": name, "sha256": files[name]["sha256"], "sources": []})
+                if source_entry not in entry["sources"]:
+                    entry["sources"].append(source_entry)
+    return projected
+
+
 def operator_evidence_uri(ordinal: int, digest: str) -> str:
     return f"operator-evidence/{ordinal:04d}/{digest}.txt"
 
@@ -1602,13 +1701,208 @@ def _sealed_evidence(source: Path, entries: list[dict], files: dict, required: s
         stored = files.get(member)
         if stored != {"sha256": entry["sha256"], "executable_bits": 0}:
             raise ValueError("Sealed operator evidence member is missing or differs from its manifest")
-        raw = read_regular_bytes(source / member, max_bytes=entry["size"], reject_symlink_ancestors=True)
+        raw, _ = _single_file(source / member, entry["size"])
         item = OperatorEvidence(entry["name"], raw)
         if item.entry(ordinal) != entry:
             raise ValueError("Sealed operator evidence differs from its ordered manifest")
         required.add(member)
         items.append(item)
     return tuple(items)
+
+
+def input_assets(prepared: dict) -> Path:
+    inventory = prepared["request"].get("attachment_inventory")
+    if inventory is not None:
+        return Path(prepared["inventory_root"]) / "manifest" / "assets"
+    return Path(prepared["path"]) / "assets"
+
+
+def _single_file(path: Path, limit: int) -> tuple[bytes, os.stat_result]:
+    raw, details = read_regular_with_stat(path, max_bytes=limit, reject_symlink_ancestors=True)
+    if details.st_nlink > 1:
+        raise ValueError(f"Frozen attachments cannot be hard links: {path.name}")
+    return raw, details
+
+
+def copy_input_member(source: str, destination: str) -> str:
+    raw, details = _single_file(Path(source), MAX_TREE_BYTES)
+    with Path(destination).open("xb") as stream:
+        stream.write(raw)
+    os.chmod(destination, 0o600 | (details.st_mode & 0o111))
+    return destination
+
+
+def _publish_frozen_bytes(path: Path, raw: bytes) -> None:
+    """Rename a complete, read-only file without an interval with two hard links."""
+    with tempfile.TemporaryDirectory(prefix=".attachment-", dir=path.parent) as scratch:
+        member = Path(scratch) / "member"
+        with member.open("xb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.chmod(member, stat.S_IRUSR)
+            os.fsync(stream.fileno())
+        # The same no-replace rename publishes ordinary files and directories.
+        publish_directory(member, path)
+
+
+def _seal_definition_member(path: Path, digest: str) -> None:
+    raw, original = _single_file(path, MAX_TREE_BYTES)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Frozen definition changed before attachment publication")
+    if not original.st_mode & 0o222:
+        return
+    descriptor = (open_windows_nofollow_fd(path, share_write=True) if os.name == "nt"
+                  else os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+    try:
+        opened = os.fstat(descriptor)
+        if not os.path.samestat(original, opened) or opened.st_nlink > 1:
+            raise ValueError("Definition member changed while sealing the attachment inventory")
+        if os.name == "nt":
+            # The open Windows handle excludes deletion while changing its read-only attribute.
+            check_input_path(path, path.parent)
+            os.chmod(path, stat.S_IREAD)
+        else:
+            os.fchmod(descriptor, stat.S_IMODE(opened.st_mode) & ~0o222)
+            os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _pin_attachment_manifest(manifest: dict, *, publishing_evidence: bool) -> None:
+    """Seal the run-owned objects once. Full standalone manifests retain their own format."""
+    directory = Path(manifest["path"])
+    root = directory.parent
+    marker = root / ".attachment-manifest"
+    expected = manifest["digest"].encode("ascii")
+    with file_lock(check_input_path(root / ".attachment-inventory.lock", root)):
+        pinned = os.path.lexists(marker)
+        expected_tree = (manifest["digest"], manifest["inventory"], manifest["directories"])
+        # Recheck the dispatch snapshot before sealing files or publishing operator evidence.
+        if (not pinned or publishing_evidence) and _bundle_inventory(directory) != expected_tree:
+            raise ValueError("Frozen attachment manifest differs from its selected digest or directories")
+        if not pinned:
+            for name, entry in manifest["inventory"].items():
+                if name.startswith("assets/") and "/objects/" in name:
+                    _seal_definition_member(directory / name, entry["sha256"])
+            _publish_frozen_bytes(marker, expected)
+        _verify_attachment_pin(root, expected)
+        fsync_directory(root, nofollow_ancestors=True)
+
+
+def _verify_attachment_pin(root: Path, expected: bytes) -> None:
+    raw, details = _single_file(root / ".attachment-manifest", len(expected))
+    if raw != expected or details.st_mode & 0o222:
+        raise ValueError("Attachment inventory differs from its original frozen manifest")
+
+
+def read_attachment(root: Path, handle: dict) -> bytes:
+    relative = definition_bundles.relative_path(handle["relative_path"], "Attachment")
+    size = handle["size"]
+    if type(size) is not int or not 0 <= size <= MAX_TREE_BYTES:
+        raise ValueError("Attachment size exceeds the inventory limit")
+    raw, details = _single_file(root / relative, size)
+    if details.st_mode & 0o222:
+        raise ValueError("Published attachment is writable")
+    if len(raw) != handle["size"] or hashlib.sha256(raw).hexdigest() != handle["sha256"]:
+        raise ValueError("Frozen attachment differs from its handle")
+    return raw
+
+
+def _publish_attachment(root: Path, handle: dict, content: bytes) -> None:
+    path = check_input_path(root / handle["relative_path"], root)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    fsync_directory(root, nofollow_ancestors=True)
+    lock = check_input_path(root / ".attachment-inventory.lock", root)
+    with file_lock(lock):
+        if not os.path.lexists(path):
+            with suppress(FileExistsError):
+                _publish_frozen_bytes(path, content)
+        read_attachment(root, handle)
+        fsync_directory(path.parent, nofollow_ancestors=True)
+
+
+def _attachment_files(manifest: dict, request: dict, evidence: tuple[OperatorEvidence, ...] = ()) -> dict:
+    """Project URIs from the original leaf. Only the verified manifest selects object paths."""
+    assets = Path(manifest["path"]) / "assets"
+    root = assets.parent.parent
+    objects = {}
+    cache: dict[tuple[str, str], dict[str, Any]] = {}
+    for name, details in manifest["inventory"].items():
+        parts = name.split("/")
+        if len(parts) < 5 or parts[0] != "assets" or parts[2] != "objects":
+            continue
+        kind = parts[1].removesuffix("-definitions")
+        cache.setdefault((kind, parts[3]), {})["/".join(parts[4:])] = details
+        objects.setdefault(details["sha256"], "manifest/" + name)
+    leaf = next((item for item in manifest["composition"]["instances"]
+                 if item["kind"] == "agent" and item["path"] == request["instance"]), None)
+    if leaf is None:
+        raise ValueError("Attachment inventory requires an original Agent leaf")
+    files = {}
+    for uri, item in projected_resources(assets, leaf, cache, for_scope=True).items():
+        relative = objects[item["sha256"]]
+        raw, opened = _single_file(root / relative, MAX_TREE_BYTES)
+        if opened.st_mode & 0o222 or hashlib.sha256(raw).hexdigest() != item["sha256"]:
+            raise ValueError("Frozen definition attachment changed during projection")
+        files[uri] = {"sha256": item["sha256"], "size": len(raw), "relative_path": relative, "sources": item["sources"]}
+    for index, entry in enumerate(request.get("operator_evidence", ())):
+        digest = entry["sha256"]
+        if entry["ordinal"] != index + 1 or entry["uri"] != operator_evidence_uri(index + 1, digest):
+            raise ValueError("Operator evidence differs from its ordered URI")
+        handle = {"sha256": digest, "size": entry["size"], "relative_path": objects.get(digest, "attachments/" + digest)}
+        if evidence and digest not in objects:
+            _publish_attachment(root, handle, evidence[index].content)
+        else:
+            read_attachment(root, handle)
+        source = {key: entry[key] for key in ("ordinal", "name", "sha256", "size")}
+        files[entry["uri"]] = {**handle, "sources": [{"kind": "operator_evidence", **source}]}
+    if sum(row["size"] for row in files.values()) > MAX_TREE_BYTES:
+        raise ValueError("Leaf attachment inventory exceeds 10 MB")
+    return files
+
+
+def bind_input_inventory(snapshot: Path, prepared: dict) -> None:
+    """Bind a native snapshot in run storage to its original graph-owned inventory."""
+    locator = check_input_path(snapshot.with_suffix(".inventory.json"), snapshot.parent)
+    raw = canonical_json_bytes({"root": prepared["inventory_root"], "input_digest": prepared["digest"]})
+    try:
+        _publish_frozen_bytes(locator, raw)
+    except FileExistsError:
+        stored, details = _single_file(locator, len(raw))
+        if stored != raw or details.st_mode & 0o222:
+            raise ValueError("Existing locator differs from the original attachment inventory") from None
+        fsync_directory(locator.parent, nofollow_ancestors=True)
+
+
+def _inventory_owner(source: Path, digest: str) -> Path:
+    if source.suffix == ".input":
+        locator = source.with_suffix(".inventory.json")
+        if os.path.lexists(locator):
+            raw, details = _single_file(locator, 8192)
+            if details.st_mode & 0o222:
+                raise ValueError("Native attachment inventory locator is writable")
+            location = parse_json(raw.decode("utf-8"), "Native attachment inventory", bounded=True)
+            if (not isinstance(location, dict) or location.keys() != {"root", "input_digest"}
+                    or location["input_digest"] != digest or not isinstance(location["root"], str)):
+                raise ValueError("Native attachment inventory differs from its original input")
+            return Path(location["root"])
+    parent = source.parent
+    return parent.parent if parent.name == "inputs" and not os.path.lexists(parent / ".attachment-manifest") else parent
+
+
+def _bound_manifest(root: Path, inventory: dict) -> dict:
+    if not root.is_absolute() or ".." in root.parts:
+        raise ValueError("Attachment inventory requires an absolute frozen root without traversal")
+    _verify_attachment_pin(root, inventory["manifest_sha256"].encode("ascii"))
+    checked = inspect_manifest(root / "manifest", material=True, include_inventory=True)
+    if checked["digest"] != inventory["manifest_sha256"]:
+        raise ValueError("Frozen attachment manifest differs from its selected digest")
+    return checked
+
+
+def _claimed_evidence(root: Path, inventory: dict, request: dict) -> tuple[OperatorEvidence, ...]:
+    return tuple(OperatorEvidence(entry["name"], read_attachment(root, inventory["files"][entry["uri"]]))
+                 for entry in request.get("operator_evidence", ()))
 
 
 def _check_evidence_directories(directories: list[str], required: set[str]) -> None:
@@ -1620,10 +1914,19 @@ def _check_evidence_directories(directories: list[str], required: set[str]) -> N
         raise ValueError("Composition bundle contains undeclared operator evidence directories")
 
 
-def _recompile_input(source: Path, request: dict, composition: dict, files: dict, required: set[str]) -> tuple[dict, bytes]:
+def _bundle_member(source: Path, name: str, files: dict) -> bytes:
+    raw, _ = _single_file(source / name, MAX_TREE_BYTES)
+    if hashlib.sha256(raw).hexdigest() != files[name]["sha256"]:
+        raise ValueError(f"Composition bundle changed during verification: {name}")
+    return raw
+
+
+def _recompile_input(source: Path, request: dict, composition: dict, files: dict, required: set[str],
+                     inventory_root: Path | None = None) -> tuple[dict, bytes]:
     references = tuple(OriginalEvidenceRef(**item) for item in request.get("original_evidence", ()))
-    evidence = _sealed_evidence(source, request.get("operator_evidence", []), files, required)
-    return compile_input(composition, request["instance"], (source / "task.txt").read_bytes(),
+    evidence = (_claimed_evidence(inventory_root, request["attachment_inventory"], request) if inventory_root is not None else
+                _sealed_evidence(source, request.get("operator_evidence", []), files, required))
+    return compile_input(composition, request["instance"], _bundle_member(source, "task.txt", files),
                          request["max_prompt_bytes"], input_origin=request["input_origin"], original_evidence=references,
                          shared_task_bytes=request.get("shared_task_bytes"),
                          leaf_scope_note=request.get("leaf_scope_note", False), operator_evidence=evidence)
@@ -1648,54 +1951,116 @@ def _verify_snapshot_assets(source: Path, composition: dict, files: dict, requir
         raise ValueError("Composition bundle contains unreferenced assets or undeclared files")
 
 
-def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool, include_inventory: bool = False) -> dict:
+def _bundle_inventory(source: Path) -> tuple[str, dict, list[str]]:
+    inventory = inventory_tree(source, label="Composition bundle", max_directories=1000, max_depth=48,
+                               reject_symlink_ancestors=True)
+    if any((source / name).lstat().st_nlink > 1 for name in inventory[1]):
+        raise ValueError("Composition bundle cannot contain hard links")
+    return inventory
+
+
+def _require_stable_bundle(source: Path, before: tuple[str, dict, list[str]]) -> None:
+    if _bundle_inventory(source) != before:
+        raise ValueError("Composition bundle changed during verification; retry a stable directory")
+
+
+class InputDigestMismatch(ValueError):
+    """The selected input differs from the original run identity."""
+
+
+def _inspect_snapshot(source: Path, *, leaf_input: bool, material: bool,
+                      before: tuple[str, dict, list[str]] | None = None,
+                      inventory_root: Path | None = None, expected_digest: str | None = None,
+                      expected_owner: str | None = None) -> dict:
     """One complete-tree verifier for a static graph and its prepared leaf inputs."""
     source = source.expanduser().absolute()
-    before = inventory_tree(source, label="Composition bundle", max_directories=1000, max_depth=48)
+    if before is None:
+        before = _bundle_inventory(source)
     digest, files, directories = before
     filename = "request.json" if leaf_input else "manifest.json"
-    required = {filename, "composition.json", *(["task.txt", "prompt.txt"] if leaf_input else [])}
+    required = {filename, *(["task.txt", "prompt.txt"] if leaf_input else [])}
     if not required.issubset(files):
         raise ValueError("Composition bundle requires " + ", ".join(sorted(required)))
-    request = definition_bundles.read_json(source / filename, files[filename]["sha256"])
+    request = parse_json(_bundle_member(source, filename, files).decode("utf-8-sig"), filename)
     contracts.validate(request, contracts.COMPOSITION_INPUT if leaf_input else contracts.COMPOSITION_MANIFEST, "Composition bundle")
     envelope = _input_envelope(source, files, directories, request, required) if leaf_input else None
     owner_run_id = _manifest_owner(source, files, directories, required) if not leaf_input else None
-    assets = source / "assets"
-    root = request["root"]
-    document = library(assets).get(root["id"], root["version"], material=True)
-    composition = _Compilation(assets, request["grant"]).compile(document)
-    stored = definition_bundles.read_json(source / "composition.json", files["composition.json"]["sha256"])
-    expected, prompt = (_recompile_input(source, request, composition, files, required)
-                        if leaf_input else (_manifest_fields(composition), None))
-    if (_encoded(stored) != _encoded(composition) or _encoded(request) != _encoded(expected) or
-            (leaf_input and (source / "prompt.txt").read_bytes() != prompt)):
+    inventory = request.get("attachment_inventory")
+    if inventory is not None:
+        if expected_digest is not None and digest != expected_digest:
+            raise InputDigestMismatch("Composition input differs from the explicitly selected digest")
+        inventory_root = inventory_root or _inventory_owner(source, digest)
+        if expected_owner is not None and str(inventory_root) != expected_owner:
+            raise ValueError("Attachment inventory owner differs from the original run")
+        manifest = _bound_manifest(inventory_root, inventory)
+        composition = manifest["composition"]
+        if _encoded(_attachment_files(manifest, request)) != _encoded(inventory["files"]):
+            raise ValueError("Attachment handles differ from the original leaf and manifest")
+        expected, prompt = _recompile_input(source, request, composition, files, required, inventory_root)
+        expected["attachment_inventory"] = inventory
+        if set(files) != required or directories:
+            raise ValueError("Referenced composition input contains undeclared files or directories")
+    else:
+        required.add("composition.json")
+        if "composition.json" not in files:
+            raise ValueError("Composition bundle requires composition.json")
+        assets = source / "assets"
+        root = request["root"]
+        document = library(assets).get(root["id"], root["version"], material=True)
+        composition = _Compilation(assets, request["grant"]).compile(document)
+        stored = parse_json(_bundle_member(source, "composition.json", files).decode("utf-8-sig"), "composition.json")
+        if _encoded(stored) != _encoded(composition):
+            raise ValueError("Composition bundle differs from its complete stored material")
+        expected, prompt = (_recompile_input(source, request, composition, files, required)
+                            if leaf_input else (_manifest_fields(composition), None))
+        _verify_snapshot_assets(source, composition, files, required)
+    if (_encoded(request) != _encoded(expected) or
+            (leaf_input and _bundle_member(source, "prompt.txt", files) != prompt)):
         raise ValueError("Composition bundle differs from its complete stored material, task or prompt")
-    _verify_snapshot_assets(source, composition, files, required)
     if leaf_input:
         _check_evidence_directories(directories, required)
-        assert prompt is not None
-        for name, data in (("task.txt", (source / "task.txt").read_bytes()), ("prompt.txt", prompt)):
-            if hashlib.sha256(data).hexdigest() != files[name]["sha256"]:
-                raise ValueError(f"Composition bundle changed during verification: {name}")
-    if inventory_tree(source, label="Composition bundle", max_directories=1000, max_depth=48) != before:
-        raise ValueError("Composition bundle changed during verification; retry a stable directory")
+    _require_stable_bundle(source, before)
+    if expected_digest is not None and digest != expected_digest:
+        raise InputDigestMismatch("Composition input differs from the explicitly selected digest")
     return {"digest": digest, "request" if leaf_input else "manifest": request, "path": str(source),
             **({"composition": composition} if material else {}),
-            **({"inventory": files, "directories": directories} if include_inventory else {}),
+            **({"inventory_root": str(inventory_root)} if inventory is not None else {}),
             **({"owner_run_id": owner_run_id} if owner_run_id is not None else {}),
             **({"leaf_envelope": envelope} if material and envelope is not None else {}),
             **({"prompt": prompt.decode("utf-8")} if material and leaf_input and prompt is not None else {})}
 
 
-def inspect_input(source: Path, *, material: bool = False) -> dict:
+def inspect_input(source: Path, *, material: bool = False, expected_digest: str | None = None,
+                  expected_owner: str | None = None) -> dict:
     """Verify a saved input and all its assets without today's backend admission."""
-    return _inspect_snapshot(source, leaf_input=True, material=material)
+    return _inspect_snapshot(source, leaf_input=True, material=material, expected_digest=expected_digest,
+                             expected_owner=expected_owner)
+
+
+_last_manifest: tuple[tuple[str, str, tuple[str, ...]], bytes] | None = None
 
 
 def inspect_manifest(source: Path, *, material: bool = False, include_inventory: bool = False) -> dict:
     """Verify a complete static graph and optionally return its verified files and directories."""
-    return _inspect_snapshot(source, leaf_input=False, material=material, include_inventory=include_inventory)
+    global _last_manifest
+    source = source.expanduser().absolute()
+    before = _bundle_inventory(source)
+    digest, files, directories = before
+    # The file digest includes paths and executable bits. Empty directories need their own binding.
+    key = (str(source), digest, tuple(directories))
+    previous = _last_manifest
+    if previous is not None and previous[0] == key:
+        checked = json.loads(previous[1])
+        _require_stable_bundle(source, before)
+    else:
+        checked = _inspect_snapshot(source, leaf_input=False, material=True, before=before)
+        # Keep only static compilation, detached from mutable results returned to callers.
+        _last_manifest = (key, json.dumps(checked, ensure_ascii=False).encode("utf-8"))
+    if not material:
+        del checked["composition"]
+    if include_inventory:
+        checked.update(inventory=files, directories=directories)
+    return checked
 
 
 def _validated_manifest_executable_bits(files: dict) -> dict[str, int]:
@@ -1738,38 +2103,52 @@ def restore_manifest(snapshot: dict, destination: Path, *, directories: list[str
     return {**checked, 'path': str(destination)}
 
 
-def _prepare_bundle(root: Path, composition: dict, destination: Path, documents: dict[str, bytes], inspector) -> dict:
+def _copy_definitions(root: Path, composition: dict, staged: Path) -> None:
+    assets = staged / "assets"
+    for reference in bundle_references(composition):
+        source = agent_definitions.library(root) if reference["kind"] == "agent" else library(root)
+        target = agent_definitions.library(assets) if reference["kind"] == "agent" else library(assets)
+        original = source.get(reference["id"], reference["version"])
+        if _bundle_inventory(Path(original["path"]))[0] != reference["digest"]:
+            raise ValueError("Composition definition changed while preparing its input")
+        imported = target.import_bundle(Path(original["path"]))
+        if imported["digest"] != reference["digest"]:
+            raise ValueError("Composition definition changed while copying its input")
+        # This private staging library has one writer; locks are not published input assets.
+        (assets / f".{target.kind}-definitions.lock").unlink()
+        inventory_tree(staged, label="Composition bundle", max_directories=1000, max_depth=48)
+
+
+def _prepare_bundle(root: Path | None, composition: dict, destination: Path, documents: dict[str, bytes], inspector) -> dict:
     """Publish precisely the graph's referenced assets and format-specific materials once."""
     destination = destination.expanduser().absolute()
     if destination.exists() or destination.is_symlink():
         raise ValueError("Choose a new composition bundle directory")
-    for store in (agent_definitions.library(root), library(root)):
+    if ".." in destination.parts:
+        raise ValueError("Composition bundle destination cannot contain traversal segments")
+    check_input_path(destination, destination.parent)
+    for store in ((agent_definitions.library(root), library(root)) if root is not None else ()):
         if destination.resolve().is_relative_to(store.store.resolve()):
             raise ValueError("Composition bundle cannot be written inside an immutable definition library")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".composition-bundle-", dir=destination.parent) as temporary:
         staged = Path(temporary) / "bundle"
         assets = staged / "assets"
-        assets.mkdir(parents=True, mode=0o700)
-        for name, content in {"composition.json": _encoded(composition), **documents}.items():
+        staged.mkdir(mode=0o700)
+        if root is not None:
+            assets.mkdir(mode=0o700)
+            documents = {"composition.json": _encoded(composition), **documents}
+        for name, content in documents.items():
             path = staged / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        for reference in bundle_references(composition):
-            source = agent_definitions.library(root) if reference["kind"] == "agent" else library(root)
-            target = agent_definitions.library(assets) if reference["kind"] == "agent" else library(assets)
-            original = source.get(reference["id"], reference["version"])
-            if original["digest"] != reference["digest"]:
-                raise ValueError("Composition definition changed while preparing its input")
-            imported = target.import_bundle(Path(original["path"]))
-            if imported["digest"] != reference["digest"]:
-                raise ValueError("Composition definition changed while copying its input")
-            # This private staging library has one writer; locks are not published input assets.
-            (assets / f".{target.kind}-definitions.lock").unlink()
-            inventory_tree(staged, label="Composition bundle", max_directories=1000, max_depth=48)
+        if root is not None:
+            _copy_definitions(root, composition, staged)
         verified = inspector(staged)
         if destination.exists() or destination.is_symlink():
             raise ValueError("Composition bundle destination appeared; it was not replaced")
+        if root is None or "manifest.json" in documents:
+            fsync_tree(staged)
         publish_directory(staged, destination)
     return {**verified, "path": str(destination)}
 
@@ -1828,12 +2207,23 @@ def freeze_manifest(root: Path, identity: str, version: str, grant: dict, previe
             {"manifest.json": _encoded(_manifest_fields(composition))}, inspect_manifest)
 
 
-def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destination: Path, max_prompt_bytes: int, *,
-                                input_origin: str = "operator-supplied", manifest_digest: str | None = None,
-                                original_evidence: tuple[OriginalEvidenceRef, ...] = (),
-                                leaf_envelope: dict | None = None, **rendering: Unpack[_RenderOptions]) -> dict:
+class _ManifestInputOptions(_InputOptions, total=False):
+    manifest_digest: str | None
+    leaf_envelope: dict | None
+    inventory_root: Path | None
+
+
+def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destination: Path, max_prompt_bytes: int,
+                                **options: Unpack[_ManifestInputOptions]) -> dict:
     """Use a complete static package only after fresh admission of its original graph."""
-    checked = inspect_manifest(source, material=True)
+    checked = inspect_manifest(source, material=True, include_inventory=options.get("inventory_root") is not None)
+    return _stage_manifest_input(checked, instance, task, destination, max_prompt_bytes, **options)
+
+
+def _stage_manifest_input(checked: dict, instance: str, task: bytes, destination: Path, max_prompt_bytes: int, *,
+                         manifest_digest: str | None = None, leaf_envelope: dict | None = None,
+                         inventory_root: Path | None = None, **options: Unpack[_InputOptions]) -> dict:
+    """Stage from inspect_manifest's material and independently verify the prepared input before publication."""
     if manifest_digest is not None and checked["digest"] != manifest_digest:
         raise ValueError("Composition manifest differs from the explicitly selected digest")
     if destination.expanduser().resolve().is_relative_to(Path(checked["path"]).resolve()):
@@ -1843,8 +2233,38 @@ def prepare_input_from_manifest(source: Path, instance: str, task: bytes, destin
     composition = preview(root, reference["id"], reference["version"], checked["manifest"]["grant"])
     if _encoded(composition) != _encoded(checked["composition"]):
         raise ValueError("Composition manifest changed before input admission")
-    documents = _input_documents(composition, instance, task, max_prompt_bytes, input_origin=input_origin,
-                                 original_evidence=original_evidence, **rendering)
+    documents = _input_documents(composition, instance, task, max_prompt_bytes, **options)
     if leaf_envelope is not None:
         documents[_LEAF_ENVELOPE] = canonical_json_bytes(leaf_envelope)
+    if inventory_root is not None:
+        owner = inventory_root.absolute()
+        if Path(checked["path"]) != owner / "manifest" or manifest_digest is None:
+            raise ValueError("Shared inputs require their run's frozen manifest and selected digest")
+        if destination.absolute().parent not in (owner, owner / "inputs"):
+            raise ValueError("Prepare referenced inputs under their retained inventory root")
+        request = json.loads(documents["request.json"])
+        evidence = options.get("operator_evidence", ())
+        _pin_attachment_manifest(checked, publishing_evidence=bool(evidence))
+        entries = _attachment_files(checked, request, evidence)
+        request["attachment_inventory"] = {"manifest_sha256": manifest_digest, "files": entries}
+        documents = {name: raw for name, raw in documents.items() if not name.startswith("assets/")}
+        documents["request.json"] = _encoded(request)
+        return _prepare_bundle(None, composition, destination, documents,
+                               partial(_inspect_snapshot, leaf_input=True, material=False, inventory_root=owner))
     return _prepare_bundle(root, composition, destination, documents, inspect_input)
+
+
+def export_input(source: Path, destination: Path) -> dict:
+    """Materialize a verified leaf, including its frozen definitions and ordered evidence."""
+    saved = inspect_input(source, material=True)
+    request = dict(saved["request"])
+    inventory = request.pop("attachment_inventory", None)
+    documents = {"request.json": _encoded(request), "task.txt": _single_file(source / "task.txt", MAX_TREE_BYTES)[0],
+                 "prompt.txt": saved["prompt"].encode("utf-8")}
+    if "leaf_envelope" in saved:
+        documents[_LEAF_ENVELOPE] = canonical_json_bytes(saved["leaf_envelope"])
+    for entry in request.get("operator_evidence", ()):
+        name = "assets/" + entry["uri"]
+        documents[name] = (read_attachment(Path(saved["inventory_root"]), inventory["files"][entry["uri"]])
+                           if inventory is not None else _single_file(source / name, entry["size"])[0])
+    return _prepare_bundle(input_assets(saved), saved["composition"], destination, documents, inspect_input)

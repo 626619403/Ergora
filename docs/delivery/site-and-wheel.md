@@ -2,13 +2,33 @@
 
 English · [简体中文](../zh-CN/delivery/site-and-wheel.md)
 
+The current candidate pairs the operator guides with the integrated graph, attachment and retrospective interfaces at `67e8f233`. Its local qualification bundle binds the candidate commit, single wheel digest, Linux collection and static checks. [Qualification procedure](../architecture/testing.md)
+
+Source governance and architecture checks passed 79 cases. Strict MkDocs rendered 87 page pairs. The rendered-site audit resolved every local page, asset and fragment reference. Vale reported zero alerts. The candidate-bound bundle records the installed-wheel verdict and group coverage.
+
+At `4bfed086`, both builds matched and the fresh install passed the CLI, five-preset and lazy-import smoke checks. The public naming check flagged two batch variables and a comment in the parallel-recovery fixture. The correction uses the scheduler’s batch terminology and preserves every original test node ID.
+
+## Graph input verification and Supervisor shutdown
+
+On native Windows, repeated receipt checks walked and recompiled the same frozen graph. Shared input staging now starts from the manifest verified for the current dispatch batch. Each independent inspection still checks the complete tree before and after verification. Static compilation can be reused when the path, content digest, executable bits and directory list match. Admission, attachment pins, leaf grants and original receipts retain their own checks. Bounded descriptor reads size the first read to the file and check any growth against the original limit. On CPython 3.12.11, a 4 KiB read with a 10 MB limit took 9,810 bytes of peak traced memory, down from 10,005,714.
+
+Supervisor shutdown now observes socket and PID cleanup through the original deadline after a lost reply, a shutdown fault or an initially unconfirmed observation. The service issues at most one shutdown RPC and confirms only after both files disappear. Four deterministic cases reproduced the early exits on `8166a787`, including the stale PID case. The corrected service passed all four cases and the original real-Supervisor test with its five-second timeout.
+
+On Linux with CPython 3.12.11, the six OOM and specialist benchmark cases took 254.56 seconds on `8166a787` and 89.17 seconds after the corrections. File opens fell from 694,824 to 304,102 and inventory member hashes from 386,620 to 198,778. The OOM case that dispatches the diagnostic took 10.72 seconds, down from 26.52. The ceiling case took 34.11 seconds, down from 114.64. Each timing includes setup and teardown. Open counts cover Python pathname opens in pytest and its worker threads, excluding directory descriptors and child processes. Native Windows timing requires a hosted run of the corrected source.
+
+During source qualification, the handoff fixture temporarily removed the owner receipts while a scheduler thread read the checkpoint. The fixture now holds the state lock through removal and restoration so the native launch guard sees the injected loss. Both marker variants verify that the backend was never invoked.
+
+The eight selected source suites passed 707 tests on Linux, with one platform skip. Additional package, manifest and Windows fixture checks passed 65 tests, with five native Windows skips. Ruff passed on production and test code. Pyright passed on production code and all five modified test files. The wheel provenance records the committed source, build toolchain and artifact digest.
+
+## Historical qualification recorded in `752be9c4`
+
 The English and Chinese guides describe the same graph, job, experiment and candidate-check interfaces. The module map enumerates the 15 packages and four allowed cycle edges. Historical implementation evidence remains bound to its original revision.
 
 The local qualification builds twice from the committed source, compares wheel bytes, and runs the registered Linux groups against that single installed wheel. The external qualification bundle records the exact commit, digest, group outcomes and collection coverage. [Verification procedure](../architecture/testing.md)
 
 The source governance and architecture suites passed all 79 cases. The strict build rendered 87 page pairs with both home pages in their selected language. The local link audit checked pages, assets and fragments. The terminology check found no glossary violations. These site checks precede the installed-wheel run.
 
-## Installed-wheel fixture correction
+### Installed-wheel fixture correction
 
 At `802b8ac0` the two builds matched, but six tests failed across three Linux groups. Collection covered all 3,848 nodes exactly once. Two tests exposed the parent environment's optional SDK to an isolated child. Four launcher cases linked to a copied virtual-environment binary that could not locate its standard library under an alias. The corrected fixtures expose only the Ergora package to the child and link launcher aliases to the base Python executable. All 13 affected cases passed against the installed package and from source. The final qualification bundle records the complete rerun against the corrected commit.
 

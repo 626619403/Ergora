@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 from ergora.definitions import agents, workflows
 from ergora.definitions.bundles import DefinitionLibrary
@@ -33,14 +35,18 @@ def _fanout_node(definition: dict) -> dict:
     return node
 
 
-def _selection(source: dict, coverage: dict | None, groups: list[str]) -> dict:
+def _selection(source: dict, coverage: dict | None, config: dict) -> dict:
     if coverage is None or coverage["kind"] != "specialist-fanout":
         raise ValueError("Specialist selection requires authoritative preset coverage")
     available = coverage["optional_domain_groups"]
+    benchmark = benchmark_binding(config)
+    groups = config.get("specialist_groups", list(available))
     if (not isinstance(groups, list) or any(not isinstance(group, str) or group not in available for group in groups)
-            or not coverage["min_specialists"] <= len(groups) < len(available) or len(set(groups)) != len(groups)):
+            or not coverage["min_specialists"] <= len(groups) <= len(available) or len(set(groups)) != len(groups)):
         raise ValueError("specialist_groups must select a valid nonempty subset of the original preset groups")
-    return {"source_root": source, "coverage_sha256": canonical_sha256(coverage), "selected_groups": sorted(groups)}
+    if len(groups) == len(available) and benchmark is None:
+        raise ValueError("Specialist selection requires a proper subset")
+    return {**({"benchmark": benchmark} if benchmark else {}), "source_root": source, "coverage_sha256": canonical_sha256(coverage), "selected_groups": sorted(groups)}
 
 
 def _selected_id(definition: dict, selection: dict) -> str:
@@ -69,10 +75,24 @@ def _selected_fanout(definition: dict, coverage: dict, selection: dict) -> dict:
 
 def _selected_root(definition: dict, fanout: dict, selection: dict) -> dict:
     _fanout_node(definition)
-    return {**definition, "id": _selected_id(definition, selection),
-            "description": "Read-only proposal for the selected specialist groups.",
-            "nodes": [{**node, "ref": fanout} if node["id"] == "specialists" else node
-                      for node in definition["nodes"]]}
+    nodes = [{**node, "ref": fanout} if node["id"] == "specialists" else node for node in definition["nodes"]]
+    root = {**definition, "id": _selected_id(definition, selection),
+            "description": "Read-only proposal for the selected specialist groups.", "nodes": nodes}
+    if grant := selection.get("benchmark"):
+        root["description"] = "Benchmark and proposal for the selected specialist groups."
+        root["permissions"] = {**definition["permissions"], "shell": True}
+        root["inputs"] = [*definition["inputs"], "benchmark-request"]
+        # Joins inherit their parent permission ceiling. Export the stage results directly.
+        gather = next(node for node in nodes if node["id"] == "gather" and node.get("join") == "all")
+        nodes.remove(gather)
+        root["outputs"] = {("result" if stage == "measurement" else stage): {"node": stage, "output": "result"}
+                           for stage in gather["depends_on"]}
+        for index, node in enumerate(nodes):
+            if node["id"] in {"probe", "design", "measurement"}:
+                nodes[index] = {**node, "depends_on": ["benchmark", *node["depends_on"]]}
+        nodes.insert(0, {"id": "benchmark", "operation": "tool", "capability": grant["capability"],
+                         "depends_on": [], "inputs": {"request": {"input": "benchmark-request"}}})
+    return root
 
 
 def _copy_packages(source: Path, stage: Path, composition: dict) -> None:
@@ -92,13 +112,13 @@ def _source_definition(state: State, ref: dict) -> str:
 
 
 def stage_selected_workflow(
-    home: Path, stage: Path, source_preview: dict, coverage: dict, groups: list[str],
+    home: Path, stage: Path, source_preview: dict, coverage: dict, config: dict,
 ) -> tuple[dict, str]:
     """Stage exact ordinary v1 packages for a validated selection."""
     state = State(stage)
     _copy_packages(home, state.root, source_preview)
     source = source_preview["root"]
-    selection = _selection(source, coverage, groups)
+    selection = _selection(source, coverage, config)
     parent = workflows.get(state, source["id"], source["version"])["definition"]
     old_fanout = _fanout_node(parent)["ref"]
     fanout = workflows.get(state, old_fanout["id"], old_fanout["version"])["definition"]
@@ -119,7 +139,8 @@ def stage_selected_workflow(
     root = _reference(workflows.revise(
         *args, resource_changes=changes, accepted_candidate=candidate["candidate"], publish=True,
     ))
-    preview = workflows.preview(state.root, root["id"], root["version"], source_preview["grant"])
+    grant = {**source_preview["grant"], "permissions": args[-1]["permissions"]}
+    preview = workflows.preview(state.root, root["id"], root["version"], grant)
     return preview, sha256(encoded).hexdigest()
 
 
@@ -153,7 +174,7 @@ def _selection_proof(path: Path, details: dict, expected_sha: str) -> dict:
     except RecursionError as error:
         raise ValueError("Invalid frozen specialist selection provenance") from error
     if (not isinstance(proof, dict) or type(proof.get("schema_version")) is not int or proof["schema_version"] != 1
-            or set(proof) != {"schema_version", "source_root", "coverage_sha256", "selected_groups",
+            or set(proof) - {"benchmark"} != {"schema_version", "source_root", "coverage_sha256", "selected_groups",
                               "source_root_definition", "source_fanout_definition"}
             or not isinstance(proof["source_root_definition"], str)
             or not isinstance(proof["source_fanout_definition"], str)
@@ -177,6 +198,14 @@ def _admission_fields(run: dict) -> tuple[dict, dict, str | None]:
     return config, coverage or {}, preset
 
 
+def benchmark_binding(config: dict) -> dict | None:
+    loop = config.get("loop", {})
+    if "benchmark" in loop:
+        return {"capability": loop["benchmark"]["capability"],
+                "sha256": canonical_sha256({"loop": loop, "budget": config["budget"]})}
+    return None
+
+
 def _verified_selection(proof: dict, config: dict, preset: str | None) -> tuple[dict, dict]:
     source = proof["source_root"]
     if (not isinstance(source, dict) or set(source) != {"kind", "id", "version", "digest"}
@@ -185,7 +214,10 @@ def _verified_selection(proof: dict, config: dict, preset: str | None) -> tuple[
     coverage = workflows.preset_coverage_for_root(source, preset_id=preset, include_historical=True)
     if coverage is None:
         raise ValueError("Frozen specialist selection has no authoritative source coverage")
-    selection = _selection(source, coverage, config.get("specialist_groups", []))
+    benchmark = benchmark_binding(config)
+    selection = _selection(source, coverage, config)
+    if proof.get("benchmark") != benchmark:
+        raise ValueError("Benchmark selection differs from the frozen grant")
     if any(proof[key] != value for key, value in selection.items()):
         raise ValueError("Frozen specialist selection does not match the original preset coverage or specialist_groups")
     if (config.get("workflow") != (preset or source["id"])
@@ -221,6 +253,10 @@ def _verify_coverage(
     omitted = available.keys() - active
     leaves = [leaf["path"] for leaf in frozen_leaves]
     expected = {item["path"] for item in coverage["required_leaves"]} | {available[name]["leaf_path"] for name in active}
+    if "root/benchmark" in leaves:
+        expected.add("root/benchmark")
+        if admitted_leaves != frozen_leaves:
+            raise ValueError("Benchmark leaf permissions or bindings differ from the frozen selection")
     counts = {"active_specialist_leaves": len(active), "total_available_specialists": len(available),
               "min_specialists": coverage["min_specialists"]}
     if (coverage_doc.get("kind") != "specialist-fanout" or coverage_doc.get("coverage_status") != "specialist-fanout"
@@ -251,14 +287,14 @@ def verify_frozen_selection(
     member = library.store / "objects" / root["digest"] / _SELECTION_FILE
     details = checked["inventory"].get(member.relative_to(manifest_dir).as_posix())
     if details is None:
-        if expected_sha is not None:
+        if expected_sha is not None or benchmark_binding(config):
             raise ValueError("Invalid frozen specialist selection admission")
         if preset is not None:
             coverage = workflows.preset_coverage(preset)
             if coverage is not None and coverage["kind"] == "specialist-fanout":
                 workflows.preset_coverage_for_root(root, preset_id=preset, include_historical=True)
         return None
-    if (not isinstance(expected_sha, str) or not isinstance(config.get("specialist_groups"), list)
+    if (not isinstance(expected_sha, str) or not (benchmark_binding(config) or isinstance(config.get("specialist_groups"), list))
             or coverage_doc.get("root_digest") != root["digest"]):
         raise ValueError("Invalid frozen specialist selection admission")
     if coverage_doc.get("skipped_leaf_paths") != []:
@@ -269,7 +305,113 @@ def verify_frozen_selection(
     if selected["digest"] != root["digest"]:
         raise ValueError("Frozen specialist selection root differs from its manifest")
     parent = _verified_parent(library, selected, proof, coverage, selection)
-    if manifest["grant"] != {"schema_version": 1, "permissions": parent["permissions"], "limits": parent["limits"]}:
+    if manifest["grant"] != {"schema_version": 1, "permissions": selected["definition"]["permissions"], "limits": parent["limits"]}:
         raise ValueError("Frozen specialist selection differs from its exact source grant")
     frozen_leaves = extract_leaves(checked["composition"])
     return _verify_coverage(coverage_doc, coverage, selection["selected_groups"], frozen_leaves, run.get("leaves"))
+
+
+@dataclass(frozen=True)
+class SpecialistSelection:
+    allowed_optional_paths: set[str]
+    min_specialists: int
+    selected_groups: set[str]
+    skipped_groups: set[str]
+    skipped_paths: set[str]
+
+
+def _authoritative_required_paths(
+    coverage: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+) -> set[str]:
+    required: set[str] = {
+        path for path, inst in manifest_agents.items() if inst.get("role") == "reviewer"
+    }
+    for entry in coverage.get("required_leaves") or ():
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            required.add(entry["path"])
+    for key in ("probe_leaf", "design_leaf", "review_leaf"):
+        entry = coverage.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            required.add(entry["path"])
+    return required
+
+
+def _authoritative_optional_groups(
+    coverage: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+    run_id: str,
+) -> tuple[dict[str, str], int]:
+    optional_groups = coverage.get("optional_domain_groups")
+    if not isinstance(optional_groups, dict) or not optional_groups:
+        raise ValueError(f"Autopilot run {run_id} authoritative coverage lacks optional_domain_groups")
+    min_specialists = coverage.get("min_specialists")
+    if type(min_specialists) is not int or not (1 <= min_specialists <= len(optional_groups)):
+        raise ValueError(f"Autopilot run {run_id} authoritative coverage has invalid min_specialists")
+    required_paths = _authoritative_required_paths(coverage, manifest_agents)
+    group_to_leaf: dict[str, str] = {}
+    for group_id, spec in optional_groups.items():
+        if not isinstance(group_id, str) or not isinstance(spec, dict) or not isinstance(spec.get("leaf_path"), str):
+            raise ValueError(f"Autopilot run {run_id} authoritative coverage has malformed optional group {group_id!r}")
+        leaf_path = spec["leaf_path"]
+        if leaf_path not in manifest_agents or leaf_path in required_paths:
+            raise ValueError(f"Autopilot run {run_id} authoritative optional group points to invalid leaf: {leaf_path!r}")
+        group_to_leaf[group_id] = leaf_path
+    return group_to_leaf, min_specialists
+
+
+def _resolve_specialist_selection(
+    raw_groups: Any,
+    auth_coverage: dict[str, Any],
+    manifest_agents: dict[str, dict[str, Any]],
+    run_id: str,
+) -> SpecialistSelection:
+    group_to_leaf, min_specialists = _authoritative_optional_groups(
+        auth_coverage, manifest_agents, run_id
+    )
+    if not isinstance(raw_groups, list) or not raw_groups:
+        raise ValueError(f"Autopilot run {run_id} config.specialist_groups must be a non-empty list")
+    selected: set[str] = set()
+    for entry in raw_groups:
+        if not isinstance(entry, str) or entry not in group_to_leaf or entry in selected:
+            raise ValueError(
+                f"Autopilot run {run_id} config.specialist_groups contains invalid or duplicate group: {entry!r}"
+            )
+        selected.add(entry)
+    if len(selected) < min_specialists:
+        raise ValueError(
+            f"Autopilot run {run_id} selects {len(selected)} specialist group(s), "
+            f"below authoritative minimum {min_specialists}"
+        )
+    allowed_optional_paths = set(group_to_leaf.values())
+    skipped_groups = set(group_to_leaf) - selected
+    skipped_paths = {group_to_leaf[group] for group in skipped_groups}
+    if len(allowed_optional_paths - skipped_paths) < min_specialists:
+        raise ValueError(
+            f"Autopilot run {run_id} leaves fewer active specialists than authoritative minimum {min_specialists}"
+        )
+    return SpecialistSelection(
+        allowed_optional_paths=allowed_optional_paths,
+        min_specialists=min_specialists,
+        selected_groups=selected,
+        skipped_groups=skipped_groups,
+        skipped_paths=skipped_paths,
+    )
+
+
+def historical_selection(run: dict, manifest_agents: dict, manifest_root: dict) -> SpecialistSelection:
+    """Identify exactly which optional leaves an original full manifest allowed a run to omit."""
+    run_id = run["run_id"]
+    workflow_meta = run.get("workflow")
+    declared_preset = workflow_meta.get("preset") if isinstance(workflow_meta, dict) else None
+    if declared_preset is not None and not isinstance(declared_preset, str):
+        raise ValueError(f"Autopilot run {run_id} has invalid workflow.preset metadata")
+    auth_coverage = workflows.preset_coverage_for_root(
+        manifest_root, preset_id=declared_preset, include_historical=True,
+    )
+    if not isinstance(auth_coverage, dict) or auth_coverage.get("kind") != "specialist-fanout":
+        raise ValueError(
+            f"Autopilot run {run_id} declares specialist_groups outside an authoritative specialist-fanout preset"
+        )
+
+    return _resolve_specialist_selection(run["config"]["specialist_groups"], auth_coverage, manifest_agents, run_id)

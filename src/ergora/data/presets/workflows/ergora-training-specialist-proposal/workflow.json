@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-training-specialist-proposal",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Readonly seven-leaf four-stage specialist optimization proposal covering all nineteen canonical directions with lossless routing and two-stage measurement review.",
   "resources": [
     {
@@ -41,8 +41,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-specialist-probe",
-        "version": "1.0.1",
-        "digest": "076354de057bf5e36c547f939cddf7c5a5e1de1878106be19a1c2c93ad71da5f"
+        "version": "1.0.2",
+        "digest": "cb7187c266d9a773e121716ada4ea676f94944dbcaf649a2fb88b501b6e06ced"
       },
       "depends_on": [],
       "inputs": {
@@ -77,8 +77,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-specialist-design",
-        "version": "1.0.2",
-        "digest": "7617a62b5d1ba8106e90aec063eb7df2b3b9b419d5bb49c704f72b0f926aa02e"
+        "version": "1.0.3",
+        "digest": "c25e4d1bf369ceb94516a942f1c3771cc3089782db1a059efc5c8c4c6ae5421b"
       },
       "depends_on": [
         "probe",
@@ -107,8 +107,8 @@
       "ref": {
         "kind": "workflow",
         "id": "ergora-specialist-measurement-review",
-        "version": "1.0.3",
-        "digest": "42117c846200de45d6c7b02bf12059f2103fe973398f5fb8f37c7bb09c9b452d"
+        "version": "1.0.4",
+        "digest": "ccc71124bc076bc332249b80c2a0f39b0b81461a29bb8d0770abec7ec403df54"
       },
       "depends_on": [
         "probe",

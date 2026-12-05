@@ -44,7 +44,7 @@ Read these six chapters from small to large to understand why Ergora's layers, c
 |Immutable Skills, Agents, nested workflows, grants and frozen manifests|[Modular composition](design/composition-and-definitions.md)|
 |Ready-node scheduling, job handles, measured prompt bytes and bounded rounds|[Execution and data plane](design/execution-and-data-plane.md)|
 |Authoritative Owner Receipts, independent review gates, evidence handoffs, and crash recovery|[Authority, evidence, and recovery](design/authority-evidence-and-handoff.md)|
-|15 packages, four permitted cycle edges and explicit adoption of improvements|[Code organization, governance, and RSI](design/interfaces-governance-and-rsi.md)|
+|15 acyclic packages and explicit adoption of improvements|[Code organization, governance, and RSI](design/interfaces-governance-and-rsi.md)|
 
 ## Review an existing candidate
 

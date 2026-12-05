@@ -4,8 +4,6 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from ergora.storage.assets import parse_json
-
 
 @dataclass(frozen=True)
 class LoopNode:
@@ -25,21 +23,21 @@ class LoopNode:
                                         or not isinstance(self.target, int | float) or isinstance(self.target, bool) or (isinstance(self.target, float) and not math.isfinite(self.target))):
             raise ValueError("A metric loop requires a named finite target")
 
-    def feedback(self, response, format_cards):
-        """Validate the selected metric and freeze the card document supplied to the next round."""
-        if not isinstance(response, str):
-            raise ValueError("Loop feedback requires a structured response")
-        document = parse_json(response, "Loop feedback", finite=True, bounded=True)
-        if not isinstance(document, dict) or document.keys() != {"experiment_cards", "falsified_constraints", "metrics"}:
-            raise ValueError("Loop feedback requires metrics, experiment_cards and falsified_constraints")
-        cards = {key: document[key] for key in ("experiment_cards", "falsified_constraints")}
-        return document, format_cards(cards)
+    def feedback(self, response, parse_feedback):
+        """Use the checkpoint owner's parser to prepare feedback for the next round."""
+        return parse_feedback(response)
 
-    def decide(self, round_number: int, *, stopped: bool, repeat: bool, metrics=None) -> str:
+    def decide(self, round_number: int, *, stopped: bool, repeat: bool, metrics=None,
+               verified_stop_reason: str | None = None) -> str:
+        """Only the checkpoint owner supplies an independently verified stop reason."""
         if type(round_number) is not int or not 1 <= round_number <= self.max_rounds:
             raise ValueError("Round number is outside the original loop budget")
         if stopped:
             return "stopped"
+        if verified_stop_reason is not None:
+            if not verified_stop_reason.strip() or verified_stop_reason == "continue":
+                raise ValueError("A verified stop reason must name a terminal decision")
+            return verified_stop_reason
         if self.metric is not None and self.target is not None:
             value = metrics.get(self.metric) if isinstance(metrics, dict) else None
             if not isinstance(value, int | float) or isinstance(value, bool) or (isinstance(value, float) and not math.isfinite(value)):
@@ -66,4 +64,7 @@ class LoopNode:
         """Delegate a committed boundary to the selected durable workflow clock."""
         if stopped():
             return "stopped"
+        decision = checkpoint.get("loop_stop_reason")
+        if decision is not None and decision != "continue":
+            return decision
         return await hook(self, checkpoint, stopped=stopped, wake_at=wake_at, continue_as_new=continue_as_new)

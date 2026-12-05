@@ -23,6 +23,7 @@ import ergora.definitions.workflows as workflows
 import ergora.interfaces.cli as cli
 import ergora.operations.tools as tools
 from ergora.agents.backend_adapters.base import Invocation
+from ergora.definitions import agents as agent_definitions
 from ergora.interfaces.tui import TuiLaunchConfig, TuiSession
 from ergora.interfaces.web import create_app
 from ergora.runtime import processes
@@ -142,7 +143,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "statu
         encoding="utf-8",
     )
     cli_path.chmod(0o700)
-    schema = agents.result_schema(["response"], review=True)
+    schema = agent_definitions.result_schema(["response"], review=True)
     report = agents.invoke(
         {"tool": "antigravity-cli", "executable": str(cli_path), "model": "gemini-2.5-pro", "effort": "high"},
         "reviewer",

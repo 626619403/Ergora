@@ -8,13 +8,13 @@ from jsonschema import Draft7Validator, Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError
 from referencing import Registry, Resource
 
-import ergora.agents.invocation as agents
 import ergora.configuration.bindings as bindings
 import ergora.configuration.projects as projects
 import ergora.experiments.search_space as training_search
 import ergora.improvement.evaluation as evaluation
 from ergora.configuration import catalog as components
 from ergora.configuration import validation as contracts
+from ergora.definitions import agents as agent_definitions
 from ergora.storage.state import State
 
 _DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
@@ -23,7 +23,7 @@ _DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 def test_shipped_schemas_are_valid_and_validation_does_not_supply_defaults():
     for component in components.COMPONENTS.values():
         contracts.StrictValidator.check_schema(component["configuration"])
-    for schema in (contracts.EVALUATION_MANIFEST, contracts.EVALUATION_RESULT, agents.result_schema(["review"], True)):
+    for schema in (contracts.EVALUATION_MANIFEST, contracts.EVALUATION_RESULT, agent_definitions.result_schema(["review"], True)):
         contracts.StrictValidator.check_schema(schema)
     binding = {"tool": "mini-swe-agent", "model": "provider/model"}
     before = deepcopy(binding)
@@ -246,10 +246,10 @@ def test_binding_rejects_non_numeric_nonfinite_and_out_of_budget_values(value):
 
 
 def test_structured_results_keep_strict_fields_and_show_json_pointer():
-    schema = agents.result_schema(["review/report~v1"], True)
+    schema = agent_definitions.result_schema(["review/report~v1"], True)
     valid = {"summary": "审查结果", "artifacts": {"review/report~v1": "证据"}, "decision": "approve"}
     before = deepcopy(valid)
-    assert agents.validate_result(valid, schema) is valid and valid == before
+    assert agent_definitions.validate_result(valid, schema) is valid and valid == before
     invalid = [
         ({**valid, "unexpected": "field"}, "/"),
         ({**valid, "summary": " \n\t"}, "/summary"),
@@ -258,7 +258,7 @@ def test_structured_results_keep_strict_fields_and_show_json_pointer():
     ]
     for result, path in invalid:
         with pytest.raises(ValueError) as error:
-            agents.validate_result(result, schema)
+            agent_definitions.validate_result(result, schema)
         assert f"at {path}:" in str(error.value)
     result = {"score": 0.5, "cost": 0, "passed": True, "feedback": "", "upstream_metadata": {"kept": True}}
     contracts.validate(result, contracts.EVALUATION_RESULT, "Evaluator result")

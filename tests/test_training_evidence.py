@@ -1,7 +1,7 @@
 """Saved training evidence, selected content and local tickets are distinct facts."""
 
 import hashlib
-import importlib
+import importlib.util
 import io
 import json
 import os
@@ -9,6 +9,7 @@ import subprocess
 import sys
 from contextlib import redirect_stdout
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -29,10 +30,10 @@ def installation(tmp_path_factory):
 @pytest.mark.parametrize('case, outcome', [('bound', 'bound_run_observed'), ('foreign', 'foreign_run'),
     ('metric_disconnected', 'bound_run_observed'), ('artifact_disconnected', 'bound_run_observed'),
     ('multiple', 'multiple_manifest_matches'), ('other_run', 'selected_run_mismatch'), ('deleted', 'run_inactive')])
-def test_training_tracking_observation_reads_effects_only_for_the_original_run(monkeypatch, case, outcome):
-    from http.client import RemoteDisconnected
+def test_training_tracking_observation_reads_effects_only_for_the_original_run(case, outcome):
+    from http.client import HTTPConnection, RemoteDisconnected
 
-    from ergora.experiments import tracking
+    from ergora.experiments import mlflow
 
     run_id, other = 'a' * 32, 'b' * 32
     binding = {'manifest_sha': '1' * 64, 'experiment_id': 'alpha', 'baseline_sha': '2' * 40, 'candidate_sha': '3' * 40}
@@ -50,16 +51,15 @@ def test_training_tracking_observation_reads_effects_only_for_the_original_run(m
             {'key': 'gate_passed', 'step': 0, 'timestamp': 3, 'value': 1, 'dataset_name': 'other'},
             {'key': 'gate_passed', 'step': 0, 'timestamp': 2, 'value': 1},
             {'key': 'gate_passed', 'step': 0, 'timestamp': 1, 'value': 1}]}}
-    request = tracking._read
     lost_reads = []
 
-    class Disconnected:
+    class Disconnected(HTTPConnection):
         def __init__(self, host, port, timeout):
             assert (host, port, timeout) == ('127.0.0.1', 5000, 3)
 
-        def request(self, method, path):
+        def request(self, method, url, *args, **kwargs):
             assert method == 'GET'
-            lost_reads.append(path)
+            lost_reads.append(url)
 
         def getresponse(self):
             raise RemoteDisconnected('Controlled loss of the original loopback reply')
@@ -67,32 +67,28 @@ def test_training_tracking_observation_reads_effects_only_for_the_original_run(m
         def close(self):
             pass
 
-    monkeypatch.setattr(tracking, 'HTTPConnection', Disconnected)
-
     def read_document(endpoint, *, query=None, search=None):
         if endpoint == 'runs/search':
             assert search == {'experiment_ids': ['7'], 'max_results': 2, 'run_view_type': 'ALL',
                               'filter': f"tags.manifest_sha = '{binding['manifest_sha']}'"}
         if endpoint in ('runs/get', 'metrics/get-history'):
-            assert query['run_id'] == run_id
+            assert query is not None and query['run_id'] == run_id
         if endpoint == 'metrics/get-history':
             assert outcome == 'bound_run_observed'
             if case == 'metric_disconnected':
-                return request('/api/2.0/mlflow/metrics/get-history', 1_048_576, query=query)
+                return mlflow.document(endpoint, query=query, read=partial(mlflow.read_response, connect=Disconnected))
         return responses[endpoint]
 
     def read_artifact(path, limit):
         assert outcome == 'bound_run_observed' and limit == 16 * 1_048_576
         assert path == f'/api/2.0/mlflow-artifacts/artifacts/7/{run_id}/artifacts/immutable-evidence/my%20score'
         if case == 'artifact_disconnected':
-            return request(path, limit)
+            return mlflow.read_response(path, limit, connect=Disconnected)
         return b'original bytes'
 
-    monkeypatch.setattr(tracking, '_document', read_document)
-    monkeypatch.setattr(tracking, '_read', read_artifact)
     sha = hashlib.sha256(b'original bytes').hexdigest()
-    result = tracking.observe('demo', binding, job_id, run_id, 'gate_passed', 1,
-                              {'path': 'my score', 'sha256': sha})
+    result = mlflow.observe('demo', binding, job_id, run_id, 'gate_passed', 1,
+                              {'path': 'my score', 'sha256': sha}, read_document=read_document, read_bytes=read_artifact)
     assert result['status'] == outcome
     if outcome != 'bound_run_observed':
         assert result['metric'] is result['artifact'] is None
@@ -113,47 +109,49 @@ def test_training_tracking_observation_reads_effects_only_for_the_original_run(m
             assert artifact['status'] == 'matching_bytes' and artifact['observed_sha256'] == sha
 
 
-def test_training_tracking_observation_refuses_invalid_chunked_effect(monkeypatch):
-    from http.client import HTTPResponse
-    from types import SimpleNamespace
+def test_training_tracking_observation_refuses_invalid_chunked_effect():
+    from http.client import HTTPConnection, HTTPResponse
+    from socket import socketpair
 
-    from ergora.experiments import tracking
+    from ergora.experiments import mlflow
 
-    class InvalidChunkConnection:
+    class InvalidChunkConnection(HTTPConnection):
         def __init__(self, *args, **kwargs):
             pass
 
-        def request(self, method, path):
-            assert method == 'GET' and path.startswith('/api/2.0/mlflow/metrics/get-history?')
+        def request(self, method, url, *args, **kwargs):
+            assert method == 'GET' and url.startswith('/api/2.0/mlflow/metrics/get-history?')
 
         def getresponse(self):
             raw = b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n'
-            response = HTTPResponse(SimpleNamespace(makefile=lambda mode: io.BytesIO(raw)))
+            reader, writer = socketpair()
+            with reader, writer:
+                writer.sendall(raw)
+                response = HTTPResponse(reader)
             response.begin()
             return response
 
         def close(self):
             pass
 
-    monkeypatch.setattr(tracking, 'HTTPConnection', InvalidChunkConnection)
+    read_document = partial(mlflow.document, read=partial(mlflow.read_response, connect=InvalidChunkConnection))
     with pytest.raises(ValueError, match='Original local MLflow read failed: IncompleteRead'):
-        tracking._metric_history('a' * 32, 'gate_passed', 1)
+        mlflow.metric_history('a' * 32, 'gate_passed', 1, read_document)
 
 
-def test_training_tracking_observation_refuses_partial_metric_history(monkeypatch):
-    from ergora.experiments import tracking
+def test_training_tracking_observation_refuses_partial_metric_history():
+    from ergora.experiments import mlflow
 
     def paged_history(endpoint, *, query):
         assert endpoint == 'metrics/get-history' and query['max_results'] == 257
         return {'next_page_token': 'more'}
 
-    monkeypatch.setattr(tracking, '_document', paged_history)
     with pytest.raises(ValueError, match='capacity_exceeded: original MLflow metric history'):
-        tracking._metric_history('a' * 32, 'gate_passed', 1)
+        mlflow.metric_history('a' * 32, 'gate_passed', 1, paged_history)
 
 
-def test_training_tracking_observation_refuses_duplicate_run_identity_before_effects(monkeypatch):
-    from ergora.experiments import tracking
+def test_training_tracking_observation_refuses_duplicate_run_identity_before_effects():
+    from ergora.experiments import mlflow
 
     run_id, other = 'a' * 32, 'b' * 32
     binding = {'manifest_sha': '1' * 64, 'experiment_id': 'alpha', 'baseline_sha': '2' * 40, 'candidate_sha': '3' * 40}
@@ -174,10 +172,10 @@ def test_training_tracking_observation_refuses_duplicate_run_identity_before_eff
         assert path == '/api/2.0/mlflow/' + endpoint
         return raw.encode()
 
-    monkeypatch.setattr(tracking, '_read', read_response)
     with pytest.raises(ValueError, match='Duplicate execution record key: run_id'):
-        tracking.observe('demo', binding, 'local-perf-alpha', run_id, 'gate_passed', 1,
-                         {'path': 'notes.txt', 'sha256': '4' * 64})
+        mlflow.observe('demo', binding, 'local-perf-alpha', run_id, 'gate_passed', 1,
+                         {'path': 'notes.txt', 'sha256': '4' * 64}, read_document=partial(mlflow.document, read=read_response),
+                         read_bytes=read_response)
     assert next(itinerary, None) is None
 
 
@@ -1066,7 +1064,8 @@ def cpu_profile_capture(tmp_path, monkeypatch):
     chain = ExecutionRecords.__new__(ExecutionRecords)
     chain.root = tmp_path
     chain.folder = output.parent / 'managed-execution'
-    chain.records = {'ack': {}}
+    chain.records = {}
+    chain.records['ack'] = {}
     chain.originals = {chain.folder / 'attempt.json': b'original CPU profile fixture attempt'}
 
     def active(current, original):
@@ -1328,23 +1327,28 @@ def test_managed_cpu_wrapper_freezes_one_baseline_and_independent_screen_profile
     original_receipt = output / 'profile-receipt.json'
     original_raw = original_receipt.read_bytes()
     raw_capture = output / 'profile/screen-0-0.json'
-    selection = {'profile_attempt_sha256': hashlib.sha256((managed / 'attempt.json').read_bytes()).hexdigest(),
-                 'profile_capture_sha256': hashlib.sha256(raw_capture.read_bytes()).hexdigest()}
-    profile = training.evidence(item['state'], 'demo', screen['experiment_id'], **selection)['profile_recovery']
+    attempt_sha = hashlib.sha256((managed / 'attempt.json').read_bytes()).hexdigest()
+    capture_sha = hashlib.sha256(raw_capture.read_bytes()).hexdigest()
+
+    def read_profile():
+        return training.evidence(item['state'], 'demo', screen['experiment_id'],
+                                 profile_attempt_sha256=attempt_sha, profile_capture_sha256=capture_sha)['profile_recovery']
+
+    profile = read_profile()
     assert profile['original_profile_receipt']['sha256'] == hashlib.sha256(original_raw).hexdigest()
     assert profile['native_result_state'] == 'SCREEN_COMPLETED'
     assert profile['derived']['text'] == (output / 'profile/screen-0-0.txt').read_text()
     original_receipt.write_bytes(original_raw + b'\n')
     try:
         with pytest.raises(ValueError, match='digest differs'):
-            training.evidence(item['state'], 'demo', screen['experiment_id'], **selection)
+            read_profile()
     finally:
         original_receipt.write_bytes(original_raw)
     hidden = original_receipt.with_suffix('.hidden')
     original_receipt.rename(hidden)
     try:
         with pytest.raises(ValueError):
-            training.evidence(item['state'], 'demo', screen['experiment_id'], **selection)
+            read_profile()
     finally:
         hidden.rename(original_receipt)
     markers = [json.loads(line) for line in (item['markers'] / 'profile.jsonl').read_text().splitlines()]

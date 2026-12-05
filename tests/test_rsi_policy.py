@@ -156,3 +156,34 @@ class TestDisjointPublicSuite:
         }
         with pytest.raises(ValueError, match="leaks lineages across train/holdout"):
             validate_disjoint_public_suite(leaked_lineage)
+
+
+def test_retrospective_budget_checks_the_same_clock_before_and_after_send(monkeypatch):
+    from ergora.improvement import rsi_policy
+
+    clock = [100.0]
+    monkeypatch.setattr(rsi_policy.time, "monotonic", lambda: clock[0])
+    budget = rsi_policy.ObserverBudget.from_task(10, 200, 0.2, 0.25)
+    calls = []
+    def send(request):
+        calls.append((request["timeout_seconds"], request["max_total_tokens"]))
+        clock[0] += 3
+        return {"tokens": 10, "response": {}}
+    for _ in range(2):
+        with pytest.raises(ValueError, match="wall or cost cap"):
+            budget.invoke(send, {})
+    assert calls == [(2.0, 50)]
+
+
+@pytest.mark.parametrize(("delta", "promote"), [
+    ({"score": .1}, True), ({"score": .1, "cost": 1}, False), ({"score": .1, "latency": 1}, False),
+    ({"score": -.1, "nodes": -1}, False), ({"latency": -.5}, True),
+    ({"nodes": -1, "prompt_bytes": 1}, False), ({"nodes": 1, "latency": -.5}, False),
+    ({"latency": -.1}, False), ({"nodes": -1, "score": -.001}, True),
+])
+def test_workflow_ratchet_uses_frozen_equivalence_and_pareto_ties(delta, promote):
+    from ergora.improvement import evaluation
+
+    base = dict(score=.5, cost=10, latency=2, prompt_bytes=100, nodes=2)
+    candidate = {k: v + delta.get(k, 0) for k, v in base.items()}
+    assert evaluation.workflow_verdict(base, candidate, {"score_tolerance": .01, "latency_tolerance_seconds": .2})[0] == promote

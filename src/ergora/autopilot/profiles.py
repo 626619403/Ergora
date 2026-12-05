@@ -739,10 +739,14 @@ def normalize_config(raw: dict[str, Any], *, require_goal: bool = False) -> dict
         from ergora.graph.loop import LoopNode
 
         rule = raw["loop"]
-        if not isinstance(rule, dict) or rule.keys() != {"feedback_node", "metric", "comparison", "target"}:
+        if not isinstance(rule, dict) or rule.keys() - {"benchmark"} != {"feedback_node", "metric", "comparison", "target"}:
             raise ValueError("Loop requires feedback_node, metric, comparison and target")
         validate_checkpoint_target(rule["feedback_node"])
         LoopNode(result["budget"]["max_rounds"], rule["metric"], rule["comparison"], rule["target"])
+        if "benchmark" in rule:
+            from ergora.autopilot.benchmark import validate_grant
+
+            validate_grant(rule)
         result["loop"] = dict(rule)
     if specialist_groups is not None:
         result["specialist_groups"] = specialist_groups

@@ -1,7 +1,7 @@
 """The original supervised packaging question and the reply it can consume."""
 
-from ergora.agents import native_sources
 from ergora.definitions import bundles, workflows
+from ergora.evidence import agent_sources
 
 REQUEST = 'packaging-request.json'
 REPLY = 'packaging-reply.json'
@@ -74,7 +74,7 @@ def request(receipt, route, checkpoint_sha, recovery, result, recipient_run_id):
                  'recipient': selected['recipient'], 'recipient_ref': selected['recipient_ref'],
                  'recipient_run_id': recipient_run_id, 'deadline_monotonic_ns': recovery['deadline_monotonic_ns']}
     payload = {'action': selected['action'], 'question': _QUESTION, **evidence}
-    return {'request_id': native_sources.sha([authority, payload]), 'authority': authority, 'payload': payload}
+    return {'request_id': agent_sources.sha([authority, payload]), 'authority': authority, 'payload': payload}
 
 
 def task(issued):
@@ -86,7 +86,7 @@ def task(issued):
 def reply(issued, attempt, result):
     if (attempt['instance'] != issued['authority']['recipient']
             or attempt['run_id'] != issued['authority']['recipient_run_id']):
-        raise native_sources.ArtifactIdentityError('Packaging reply differs from the original recipient run')
+        raise agent_sources.ArtifactIdentityError('Packaging reply differs from the original recipient run')
     try:
         answer = _answer(result)
     except (ValueError, RecursionError):
@@ -104,7 +104,7 @@ def reply(issued, attempt, result):
 
 
 def verify(directory, name, expected, *, durable=False):
-    observed = native_sources.packet(directory, name, confirm_durable=durable)
-    if native_sources.encode(observed) != native_sources.encode(expected):
-        raise native_sources.ArtifactIdentityError(f'Saved {name} differs from the original packaging consultation')
+    observed = agent_sources.packet(directory, name, confirm_durable=durable)
+    if agent_sources.encode(observed) != agent_sources.encode(expected):
+        raise agent_sources.ArtifactIdentityError(f'Saved {name} differs from the original packaging consultation')
     return observed

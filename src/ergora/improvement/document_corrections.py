@@ -18,9 +18,9 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from ergora._paths import DATA_ROOT
-from ergora.agents import native_sources
 from ergora.configuration import validation as contracts
 from ergora.definitions import bundles, workflows
+from ergora.evidence import agent_sources
 from ergora.improvement import retrospectives
 from ergora.storage.assets import fsync_directory, is_link, publish_directory
 from ergora.storage.git import GitMaterials, text_blob
@@ -106,7 +106,7 @@ def _record(directory: Path, *, confirm_durable: bool = False) -> dict:
     if is_link(directory) or is_link(path) or not stat.S_ISREG(path.stat().st_mode):
         raise ValueError('Document history requires original ordinary records')
     if confirm_durable:
-        raw = native_sources.artifact(directory, 'record.json', _RECORD_LIMIT, confirm_durable=True)
+        raw = agent_sources.artifact(directory, 'record.json', _RECORD_LIMIT, confirm_durable=True)
     else:
         with path.open('rb') as stream:
             raw = stream.read(_RECORD_LIMIT + 1)
@@ -183,7 +183,7 @@ def inspect_proposal(state: State, project_id: str, proposal_id: str, *, include
             return {**base, 'status': 'unknown',
                     'reason': 'Original native suggestion evidence lacks durable confirmation: ' + str(error)}
         evidence_present = (candidate['source'].get('kind') != 'native-session'
-                            or native_sources.records_present(state, candidate['source']['run_id']))
+                            or agent_sources.records_present(state, candidate['source']['run_id']))
         candidate_path = slot / 'candidate' / 'record.json'
         candidate_present = not is_link(candidate_path) and candidate_path.is_file()
         # This is an action affordance, not a cached source-current verdict.
@@ -492,7 +492,7 @@ def prepare_native(state: State, project_id: str, run_id: str, session: dict, su
                    max_material_bytes: int = MAX_MATERIAL_BYTES,
                    before_publish: Callable[[], None] | None = None) -> dict:
     """Freeze D once before native P/N, without importing the native executor."""
-    native_sources.session_id(run_id, 'Native run ID')
+    agent_sources.session_id(run_id, 'Native run ID')
     contracts.validate(max_material_bytes, _REQUEST['properties']['max_material_bytes'], 'Material byte limit')
     raw = submitted['prompt'].encode('utf-8')
     text = text_blob(raw)
@@ -504,7 +504,7 @@ def prepare_native(state: State, project_id: str, run_id: str, session: dict, su
     source = {'session_id': session['id'], 'run_id': run_id, 'parent_run_id': session['parent_run'],
         'ordinal': session['ordinal'], 'intent_id': submitted['intent_id'], 'project_revision': revision,
         'raw_prompt_sha256': hashlib.sha256(raw).hexdigest(),
-        'submitted_sha256': native_sources.sha(submitted), 'clock': clock}
+        'submitted_sha256': agent_sources.sha(submitted), 'clock': clock}
     slot = _slot(state.root, project_id, proposal_id)
     if slot.exists():
         task = _record(slot)
@@ -522,7 +522,7 @@ def prepare_native(state: State, project_id: str, run_id: str, session: dict, su
     baseline = _snapshot(project, path, max_material_bytes - len(raw))
     parent = None
     if session['parent_run'] is not None:
-        previous = native_sources.request(state, project_id, session['parent_run'])['request']
+        previous = agent_sources.request(state, project_id, session['parent_run'])['request']
         previous_id = previous.get('correction_suggestion', {}).get('proposal_id')
         if previous_id is not None:
             previous_slot = _slot(state.root, project_id, previous_id)
@@ -562,14 +562,14 @@ def native_prompt(task: dict) -> str:
 
 
 def _native_input(state: State, task: dict, run_id: str) -> dict:
-    source = native_sources.request(state, task['project'], run_id)
+    source = agent_sources.request(state, task['project'], run_id)
     original = source['request']
     native = task['correction']['native']
     expected = {'session_id': original['session']['id'], 'run_id': run_id,
         'parent_run_id': original['session']['parent_run'], 'ordinal': original['session']['ordinal'],
         'intent_id': original['submitted']['intent_id'], 'project_revision': source['document']['project_revision'],
         'raw_prompt_sha256': hashlib.sha256(original['submitted']['prompt'].encode('utf-8')).hexdigest(),
-        'submitted_sha256': native_sources.sha(original['submitted']), 'clock': original['clock']}
+        'submitted_sha256': agent_sources.sha(original['submitted']), 'clock': original['clock']}
     ref = original.get('correction_suggestion', {})
     if (native != expected or task['correction']['text'] != original['submitted']['prompt']
             or ref.get('proposal_id') != task['proposal_id']
@@ -625,7 +625,7 @@ def check_native(state: State, project_id: str, proposal_id: str, run_id: str) -
     binding = _native_input(state, task, run_id)
     if _record(slot / 'input') != binding:
         raise ValueError('Native correction input differs from its original binding')
-    source = native_sources.result(state, project_id, run_id)
+    source = agent_sources.result(state, project_id, run_id)
     proposal, span_sha = _native_segment(source['result'], task['request_sha256'])
     if proposal is None:
         proposal = {'schema_version': 1, 'request_sha256': task['request_sha256'], 'candidate': None}

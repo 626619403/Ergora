@@ -54,7 +54,24 @@ def local_dependencies(module_imports):
 def test_responsibility_packages_have_no_initialization_side_effects(module_paths):
     for module, path in module_paths.items():
         if module != "ergora" and path.name == "__init__.py":
-            assert not ast.parse(path.read_text(encoding="utf-8"), filename=str(path)).body, module
+            body = ast.parse(path.read_text(encoding="utf-8"), filename=str(path)).body
+            if module != "ergora.runtime.jobs":
+                assert not body, module
+                continue
+            *imports, exports = body
+            imported_names = set()
+            for node in imports:
+                assert isinstance(node, ast.ImportFrom)
+                assert resolve_name("." * node.level + (node.module or ""), module) in {
+                    "ergora.runtime.jobs.contract", "ergora.runtime.jobs.registry",
+                }
+                assert all(alias.name != "*" and alias.asname is None for alias in node.names)
+                imported_names.update(alias.name for alias in node.names)
+            assert isinstance(exports, ast.Assign) and len(exports.targets) == 1
+            assert isinstance(exports.targets[0], ast.Name) and exports.targets[0].id == "__all__"
+            assert isinstance(exports.value, ast.List | ast.Tuple)
+            assert all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in exports.value.elts)
+            assert set(ast.literal_eval(exports.value)) == imported_names
 
 
 def test_control_plane_import_graph_is_acyclic(local_dependencies):

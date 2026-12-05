@@ -79,8 +79,9 @@ async def _authorize(adapter: FileAdapter, payload: dict, project: dict, task_id
                 and existing['project_revision'] == payload['expected_revision'] and existing['actor_id'] == actor,
                 'Candidate check operation ID already binds a different original authorization')
         return await _observe(adapter, payload, task_id, existing, mode='status')
+    from ergora.agents import review_requests
     from ergora.definitions import graph_contracts, workflows
-    from ergora.development.review import packets, requests
+    from ergora.development.review import packets
 
     clock = budget_clock.authorize(source['wall_seconds'])
     budget = {**clock, 'sha256': canonical_sha(clock)}
@@ -98,7 +99,7 @@ async def _authorize(adapter: FileAdapter, payload: dict, project: dict, task_id
     require(checked['digest'] == source['manifest_digest'], 'Candidate check review manifest changed')
     graph = checked['composition']
     _, gated = graph_contracts.candidate_check_reviewer(graph, source['instance'])
-    requests._review_leaf(graph, source['instance'], packet, gated=gated)
+    review_requests._review_leaf(graph, source['instance'], packet, gated=gated)
     repository = GitMaterials(Path(project['repo']), git='/usr/bin/git')
     require(repository.read('cat-file', '-t', source['candidate_sha']).strip() == b'commit', 'Candidate is absent from the registered local repository')
     registration = project['registration']
@@ -193,7 +194,8 @@ def _require_completion(status: dict, *, waiting: bool) -> None:
 
 
 def _review_task_sha256(admission: dict, review: dict, candidate: str) -> str:
-    from ergora.development.review import packets, requests
+    from ergora.agents import review_requests
+    from ergora.development.review import packets
 
     request = admission['request']
     require(isinstance(review, dict) and review.keys() == {'manifest_digest', 'instance', 'task_sha256', 'packet_sha256'},
@@ -203,7 +205,7 @@ def _review_task_sha256(admission: dict, review: dict, candidate: str) -> str:
     require(review['packet_sha256'] == request['packet_sha256'], 'Graph packet differs from the original fixed check authorization')
     material = packets.read(Path(request['packet']), sha256=request['packet_sha256'])
     require(material['packet']['repository']['head'] == candidate, 'Original review packet targets another candidate')
-    task = requests._task(material, 'local', request['packet_sha256'], request['manifest_digest'])
+    task = review_requests._task(material, 'local', request['packet_sha256'], request['manifest_digest'])
     task_sha256 = hashlib.sha256(task).hexdigest()
     require(review['task_sha256'] == task_sha256, 'Graph root task differs from the complete original review packet')
     return task_sha256

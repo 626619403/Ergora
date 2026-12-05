@@ -21,10 +21,10 @@ from fixtures.review_support import (
     packet_git as git,
 )
 
+import ergora.agents.review_requests as review_requests
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.definitions.workflows as workflows
-import ergora.development.review.requests as review_requests
 import ergora.development.review.sources as review_sources
 import ergora.interfaces.cli as cli
 import ergora.issues.application as issues

@@ -1345,3 +1345,195 @@ def test_empty_operator_evidence_preserves_direct_input_identity(base):
     assert workflows.LEAF_SCOPE_NOTE.encode() not in (directory / "plain" / "prompt.txt").read_bytes()
     with pytest.raises(ValueError, match="workflow port"):
         workflows.prepare_input(*args, directory / "direct", 30_000, leaf_scope_note=True)
+
+
+@pytest.fixture
+def shared_leaf(base):
+    state, agent, root = base
+    imported(base, definition("shared", [leaf("left", agent), leaf("right", agent)]))
+    owner = root / "original"
+    manifest = workflows.prepare_manifest(state.root, "shared", "1.0.0", grant(), owner / "manifest")
+    raw = b"original evidence\r\n"
+    item = workflows.OperatorEvidence("same.txt", raw)
+    options = {"inventory_root": owner, "manifest_digest": manifest["digest"], "operator_evidence": (item, item)}
+
+    def prepare(destination):
+        return workflows.prepare_input_from_manifest(owner / "manifest", "root/left", b"Review.", destination,
+                                                     30_000, **options)
+
+    return owner, item, prepare
+
+
+def test_manifest_reinspection_isolates_material_and_checks_empty_directories(shared_leaf):
+    owner, _, _ = shared_leaf
+    source = owner / "manifest"
+    checked = workflows.inspect_manifest(source, material=True)
+    checked["composition"]["instances"].clear()
+    assert workflows.inspect_manifest(source, material=True)["composition"]["instances"]
+    # An empty directory leaves the file digest unchanged.
+    (source / "autopilot-owner.json").mkdir()
+    with pytest.raises(ValueError, match="owner marker must be a regular file"):
+        workflows.inspect_manifest(source)
+
+
+def test_repeated_manifest_inspection_detects_changes_during_inventory(shared_leaf, monkeypatch):
+    owner, _, _ = shared_leaf
+    source = owner / "manifest"
+    workflows.inspect_manifest(source)
+    inventory = workflows._bundle_inventory
+
+    def change_after_read(path):
+        result = inventory(path)
+        (source / "extra.txt").touch()
+        return result
+
+    monkeypatch.setattr(workflows, "_bundle_inventory", change_after_read)
+    with pytest.raises(ValueError, match="changed during verification"):
+        workflows.inspect_manifest(source)
+
+
+@pytest.mark.parametrize(("sealed", "new_evidence"), [(False, False), (True, False), (True, True)])
+def test_shared_input_rechecks_manifest_before_publication(shared_leaf, sealed, new_evidence):
+    owner, _, prepare = shared_leaf
+    if sealed:
+        prepare(owner / "first")
+    source = owner / "manifest"
+    checked = workflows.inspect_manifest(source, material=True, include_inventory=True)
+    member = source / "manifest.json"
+    member.write_bytes(member.read_bytes() + b"\n")
+    target = owner / "leaf"
+    evidence = workflows.OperatorEvidence("new.txt", b"new operator evidence")
+    with pytest.raises(ValueError, match="differs from its selected digest"):
+        workflows._stage_manifest_input(checked, "root/left", b"Review.", target, 30_000,
+                                        inventory_root=owner, manifest_digest=checked["digest"],
+                                        operator_evidence=(evidence,) if new_evidence else ())
+    assert not target.exists()
+    assert not (owner / "attachments" / hashlib.sha256(evidence.content).hexdigest()).exists()
+    assert (owner / ".attachment-manifest").exists() == sealed
+
+
+def test_shared_evidence_publishes_once_under_contention_and_exports_portably(shared_leaf, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    owner, item, prepare = shared_leaf
+    barrier = Barrier(3)
+
+    def publish(index):
+        barrier.wait(timeout=20)
+        return prepare(owner / str(index))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        inputs = list(pool.map(publish, range(3)))
+    assert len({doc["digest"] for doc in inputs}) == 1
+    request = inputs[0]["request"]
+    inventory = request["attachment_inventory"]
+    first, second = request["operator_evidence"]
+    a, b = (inventory["files"][entry["uri"]] for entry in (first, second))
+    assert first["uri"] != second["uri"] and a["sources"] != b["sources"]
+    assert a["relative_path"] == b["relative_path"] == "attachments/" + hashlib.sha256(item.content).hexdigest()
+    assert [p.name for p in (owner / "attachments").iterdir() if not p.name.startswith(".")] == [a["sha256"]]
+    exported = tmp_path / "export"
+    result = workflows.export_input(Path(inputs[0]["path"]), exported)
+    owner.rename(tmp_path / "offline")
+    checked = workflows.inspect_input(exported, material=True)
+    assert checked["digest"] == result["digest"] and "attachment_inventory" not in checked["request"]
+    assert all((exported / "assets" / entry["uri"]).read_bytes() == item.content for entry in (first, second))
+    assert checked["request"]["prompt_sha256"] == request["prompt_sha256"]
+
+
+@pytest.mark.parametrize("change", ["traversal", "writable-source", "size", "digest", "replaced", "hardlink", "symlink"])
+def test_shared_inventory_rejects_substituted_handles_and_objects(shared_leaf, change, tmp_path):
+    owner, item, prepare = shared_leaf
+    target = owner / "input"
+    result = prepare(target)
+    req = result["request"]
+    uri = req["operator_evidence"][0]["uri"]
+    handle = req["attachment_inventory"]["files"][uri]
+    body = owner / handle["relative_path"]
+    other = tmp_path / "same.txt"
+    other.write_bytes(item.content)
+    if change in ("traversal", "writable-source", "size", "digest"):
+        if change in ("size", "digest"):
+            handle["size" if change == "size" else "sha256"] = 1 if change == "size" else "0" * 64
+        else:
+            handle["relative_path"] = "../same.txt" if change == "traversal" else "same.txt"
+            (owner / "same.txt").write_bytes(item.content)
+        (target / "request.json").write_text(json.dumps(req), encoding="utf-8")
+    else:
+        body.chmod(0o600)
+        body.unlink()
+        if change == "replaced":
+            body.write_bytes(b"X" * len(item.content))
+            if os.name == "posix":
+                body.chmod(0o400)
+        elif change == "hardlink":
+            os.link(other, body)
+        else:
+            try:
+                body.symlink_to(other)
+            except OSError as error:
+                pytest.skip(f"Creating symlinks requires filesystem permission: {error}")
+        with pytest.raises((OSError, ValueError)):
+            prepare(owner / "next")
+    with pytest.raises((OSError, ValueError)):
+        workflows.inspect_input(target)
+
+
+def test_compact_definition_attachments_reuse_frozen_objects_with_distinct_sources(base):
+    state, agent, root = base
+    source = write_bundle(root / "shared-skill", definition("shared", [leaf("review", agent)]))
+    skill = source / "skills" / "guide"
+    for folder, data in (("a", b"first"), ("b", b"other"), ("c", b"first")):
+        (skill / folder).mkdir(parents=True)
+        (skill / folder / "sample.txt").write_bytes(data)
+    guide = b"---\nname: guide\ndescription: Read the data\n---\nSealed guidance\r\n"
+    (skill / "SKILL.md").write_bytes(guide)
+    document = json.loads((source / "workflow.json").read_bytes())
+    document["resources"] = [{"id": "guide", "kind": "skill", "path": "skills/guide", "digest": digest_tree(skill)[0]}]
+    (source / "workflow.json").write_text(json.dumps(document), encoding="utf-8")
+    workflows.import_bundle(state, source)
+    owner = root / "run"
+    manifest = owner / "manifest"
+    frozen = workflows.prepare_manifest(state.root, "shared", "1.0.0", grant(), manifest)
+    selected = workflows.prepare_input_from_manifest(manifest, "root/review", b"Review.", owner / "leaf", 30_000,
+        inventory_root=owner, manifest_digest=frozen["digest"], operator_evidence=(workflows.OperatorEvidence("sample.txt", b"first"),))
+    files = selected["request"]["attachment_inventory"]["files"]
+    a, b, c = [row for uri, row in sorted(files.items()) if uri.endswith("/sample.txt")]
+    operator = files[selected["request"]["operator_evidence"][0]["uri"]]
+    assert a["relative_path"] == c["relative_path"] == operator["relative_path"] != b["relative_path"]
+    assert (owner / a["relative_path"]).read_bytes() == b"first"
+    assert (owner / b["relative_path"]).read_bytes() == b"other"
+    assert not (owner / "attachments").exists()
+    assert guide in (owner / "leaf" / "prompt.txt").read_bytes()
+    assert all(uri.startswith(("definitions/", "operator-evidence/")) for uri in files)
+    canonical = owner / a["relative_path"]
+    canonical.chmod(0o600)
+    with pytest.raises(ValueError):
+        workflows.inspect_input(owner / "leaf")
+    with pytest.raises(ValueError):
+        workflows.prepare_input_from_manifest(manifest, "root/review", b"Review.", owner / "other", 30_000,
+                                               inventory_root=owner, manifest_digest=frozen["digest"])
+
+
+def test_interrupted_object_publication_retries_the_single_original_file(shared_leaf, monkeypatch):
+    owner, item, prepare = shared_leaf
+    publish = workflows.publish_directory
+    body = owner / "attachments" / hashlib.sha256(item.content).hexdigest()
+
+    def interrupt(staged, destination):
+        publish(staged, destination)
+        if destination == body:
+            raise OSError("Interrupted after exclusive rename")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workflows, "publish_directory", interrupt)
+        with pytest.raises(OSError, match="exclusive rename"):
+            prepare(owner / "first")
+    assert not (owner / "first").exists()
+    before = body.stat()
+    assert before.st_nlink == 1
+    result = prepare(owner / "second")
+    assert body.read_bytes() == item.content
+    assert os.path.samestat(before, body.stat()) and before.st_mtime_ns == body.stat().st_mtime_ns
+    assert workflows.inspect_input(owner / "second")["digest"] == result["digest"]

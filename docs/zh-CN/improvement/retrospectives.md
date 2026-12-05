@@ -2,6 +2,19 @@
 
 [English](../../improvement/retrospectives.md) · 简体中文 · [文档目录](../../README.zh-CN.md)
 
+## 观察已完成的运行并验证工作流提案
+
+选择已结算的自动驾驶运行、已安装的根工作流包摘要以及固定的 `workflow-replay` 套件。指定能计量用量的 HTTPS 推理端点，以及可使用的原运行耗时和提供方词元份额。两项份额均须大于零且不超过一。观察与两次回放共用这份额度。观察器只读原始回执、提示词、资源与用量，可以对允许编辑的指令或 Skill 文本提出一处连续修改，也可以增删一个已声明的可选节点。
+
+```bash
+ergora run retrospective observe PROJECT --run RUN_ID --snapshot ROOT_DIGEST --suite suite.json --endpoint https://inference.example/observe --wall-share 0.1 --cost-share 0.1
+ergora run retrospective verify PROJECT --proposal PROPOSAL_DIGEST --suite suite.json --expected-best ROOT_DIGEST
+```
+
+观察生成补丁时，将返回的 `proposal` 摘要传给 `verify`。验证器用同一组训练、验证和留出用例执行完整基线图与候选图。每个图回执绑定各自已校验的清单。回放支持纯数据的 Agent、工作流和汇合节点，要求有独立评审。套件固定评估器摘要、预期输出端口、质量检查、回放端点及容差。
+
+晋升要求所有必需输出和审批通过，各用例质量在容差内，且成本和延迟满足限制。质量相当时，若删除操作减少了提示词字节数或执行节点数，并满足套件的简化规则，即可晋升。仅追加的 `observer-results.jsonl` 记录裁决、回放引用、差值及选定摘要。当前最优版本已变化或证据不完整时，结果为 `no-change`。晋升会发布下一不可变工作流版本，供后续运行使用。[自动驾驶](../operations/autopilot.md)
+
 ## 为单个项目文档提出更正提案
 
 当一次行为纠正应当沉淀为持久的项目规则或经验教训时，使用此显式路径。在已登记项目仓库中选择一个现有 Markdown 文件（例如 `AGENTS.md`）。已经由开发任务授权的常规文档修改沿用该任务合同；导入的聊天文本仅作报告来源材料。符合条件的普通[项目原生会话](../operations/services.md#项目原生会话)也可在其当前轮次内建议具体改动（项目可选择退出），但后续仍须经过相同的精确操作员应用门禁。

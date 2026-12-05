@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "ergora-specialist-design",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Cross-domain experiment synthesis over upstream runtime probe and domain specialist screening outputs.",
   "resources": [
     {
@@ -41,8 +41,8 @@
       "ref": {
         "kind": "agent",
         "id": "ergora-experiment-designer",
-        "version": "2.1.5",
-        "digest": "9115bca80d06a136c6b16b398ee8d7519dd8a776a597f811492907b5e30a5bc8"
+        "version": "2.1.6",
+        "digest": "7bce2f4738d7fcb1c5624410f7d0f467343aee4f324e43272356591e0d5c736e"
       },
       "role": "experiment-planner",
       "depends_on": [],

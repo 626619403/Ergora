@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ergora.evidence import agent_sources
 from ergora.graph.frozen_plan import check_intent as receipt_check_intent
 from ergora.graph.frozen_plan import check_receipt as receipt_check_receipt
 from ergora.graph.frozen_plan import validate_tasks as receipt_validate_tasks
@@ -44,7 +45,7 @@ def test_campaign_fixed_task_plan_checks_exact_dag_and_source():
     from ergora.graph.frozen_plan import validate_tasks
     from ergora.graph.receipt_fields import FIXED_TASK_SOURCE
 
-    source = dict.fromkeys(FIXED_TASK_SOURCE, 'a' * 64)
+    source: dict[str, object] = dict.fromkeys(FIXED_TASK_SOURCE, 'a' * 64)
     source.update(project_revision=7, candidate_sha='a' * 40, operation_id='check',
                   job_id='check-' + 'a' * 40 + '-' + 'b' * 24)
     first = {'task_id': 'first', 'depends_on': [], 'source': source}
@@ -70,7 +71,7 @@ def test_campaign_fixed_task_plan_checks_exact_dag_and_source():
 def _goal_plan_fields(revision):
     from ergora.graph.receipt_fields import FIXED_TASK_SOURCE
 
-    source = dict.fromkeys(FIXED_TASK_SOURCE, 'a' * 64)
+    source: dict[str, object] = dict.fromkeys(FIXED_TASK_SOURCE, 'a' * 64)
     source.update(project_revision=revision, candidate_sha='a' * 40, operation_id='check',
                   job_id='check-' + 'a' * 40 + '-' + 'b' * 24)
     return {
@@ -129,7 +130,7 @@ def test_campaign_one_pending_readback_window_is_frozen():
     from ergora.graph.frozen_plan import validate_plan
     from ergora.graph.receipt_fields import FIXED_TASK_LOCATOR
 
-    source = dict.fromkeys(FIXED_TASK_LOCATOR, 'a' * 64)
+    source: dict[str, object] = dict.fromkeys(FIXED_TASK_LOCATOR, 'a' * 64)
     source.update(project_revision=7, candidate_sha='b' * 40, operation_id='check', pending=True,
                   job_id='check-' + 'a' * 40 + '-' + 'b' * 24)
     task = {'task_id': 'wait', 'depends_on': [], 'source': source, 'readback': {'due_at': 99, 'deadline_at': 100}}
@@ -165,7 +166,7 @@ def test_campaign_assignment_binds_one_generation_and_two_explicit_tasks():
     from ergora.graph.receipt_fields import FIXED_TASK_LOCATOR
     from ergora.graph.wake_evidence import assignment_intent
 
-    source = dict.fromkeys(FIXED_TASK_LOCATOR, 'a' * 64)
+    source: dict[str, object] = dict.fromkeys(FIXED_TASK_LOCATOR, 'a' * 64)
     source.update(project_revision=7, candidate_sha='b' * 40, operation_id='check', pending=True,
                   job_id='check-' + 'a' * 40 + '-' + 'b' * 24)
     recipient = {'session_id': 'first', 'parent_run_id': 'first', 'intent_id': 'result',
@@ -320,7 +321,7 @@ def test_assignment_launch_refuses_authority_changed_during_executable_preparati
     request = {'session': {'id': gate.declaration['session_id']}, 'native_id': gate.binding['native_id'],
                'context_digest': gate.binding['context_digest'], 'submitted': gate.submission(),
                'clock': budget_clock.authorize(30), 'timeout': 30}
-    saved = {'request_sha256': recipient_gate.native_sources.sha(request), 'role': role}
+    saved = {'request_sha256': agent_sources.sha(request), 'role': role}
     recorded = {'request_sha256': saved['request_sha256'], 'identity': owner}
     generations = []
     current = 7
@@ -344,9 +345,9 @@ def test_assignment_launch_refuses_authority_changed_during_executable_preparati
         pytest.fail('A stale assignment reached the inert launch hook')
 
     monkeypatch.setattr(recipient_gate, 'State', lambda root, *, read_only: state)
-    monkeypatch.setattr(recipient_gate.native_sources, 'record', lambda *args: saved)
-    monkeypatch.setattr(recipient_gate.native_sources, 'turn_folder', lambda *args: folder)
-    monkeypatch.setattr(recipient_gate.native_sources, 'packet', lambda path, *args: request if path == folder else recorded)
+    monkeypatch.setattr(agent_sources, 'record', lambda *args: saved)
+    monkeypatch.setattr(agent_sources, 'turn_folder', lambda *args: folder)
+    monkeypatch.setattr(agent_sources, 'packet', lambda path, *args: request if path == folder else recorded)
     monkeypatch.setattr(recipient_gate.processes, 'identity', lambda pid: owner)
     monkeypatch.setattr(recipient_gate.RecipientGate, 'load', lambda *args: gate)
     monkeypatch.setattr(recipient_gate, 'require_check_project', project)
@@ -386,6 +387,7 @@ with gate.leased_payload({}, 1):
     child = subprocess.Popen([sys.executable, '-P', '-c', helper, json.dumps(binding)], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
+        assert child.stdout is not None
         assert select.select([child.stdout], [], [], 10)[0] and child.stdout.readline() == b'leased exact bytes\n'
         try:
             changed = os.open(installed, os.O_WRONLY | os.O_NONBLOCK)
@@ -1036,7 +1038,9 @@ def test_receipt_recovery_only_accepts_original_receipt_and_reaped_processes(tmp
     handler = readback.CampaignReadback(files, opening, start, run)
 
     async def call():
-        return await env.run(handler.recovery_activity_for(task), grant)
+        activity = handler.recovery_activity_for(task)
+        assert activity is not None
+        return await env.run(activity, grant)
 
     if case in ('exact', 'exact_completed', 'original_worker_exited', 'original_worker_zero_ticks'):
         assert asyncio.run(call()) == {'recovery_activity_id': recovery, 'original_result': result,
@@ -1328,20 +1332,24 @@ def test_original_completion_history_checks_ancestry_and_known_cutoff(monkeypatc
         schedule_id = 0 if case == 'nonpositive-schedule' else 11
         start_id = 10 if case == 'start-before-schedule' else 12
         finish_id = start_id if case == 'completion-shares-start' else 13
-        events = [
-            HistoryEvent(event_id=schedule_id, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
-                         event_time={'seconds': 20}, activity_task_scheduled_event_attributes={
-                             'activity_id': activity, 'activity_type': {'name': record_readback_activity(task)},
-                             'task_queue': {'name': opening['task_queue']}, 'retry_policy': {'maximum_attempts': 1},
-                             'input': {'payloads': await converter.encode([grant])}}),
-            HistoryEvent(event_id=start_id, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED,
-                         event_time={'seconds': 21}, activity_task_started_event_attributes={
-                             'scheduled_event_id': schedule_id, 'attempt': 1}),
-            HistoryEvent(event_id=finish_id, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
-                         activity_task_completed_event_attributes={
-                             'scheduled_event_id': schedule_id, 'started_event_id': start_id,
-                             'result': {'payloads': await converter.encode([result])}}),
-        ]
+        scheduled = HistoryEvent(event_id=schedule_id, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED)
+        scheduled.event_time.seconds = 20
+        attributes = scheduled.activity_task_scheduled_event_attributes
+        attributes.activity_id = activity
+        attributes.activity_type.name = record_readback_activity(task)
+        attributes.task_queue.name = opening['task_queue']
+        attributes.retry_policy.maximum_attempts = 1
+        attributes.input.payloads.extend(await converter.encode([grant]))
+        started = HistoryEvent(event_id=start_id, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED)
+        started.event_time.seconds = 21
+        started.activity_task_started_event_attributes.scheduled_event_id = schedule_id
+        started.activity_task_started_event_attributes.attempt = 1
+        completed = HistoryEvent(event_id=finish_id, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED)
+        completion = completed.activity_task_completed_event_attributes
+        completion.scheduled_event_id = schedule_id
+        completion.started_event_id = start_id
+        completion.result.payloads.extend(await converter.encode([result]))
+        events = [scheduled, started, completed]
         wrong_types = {'wrong-schedule-type': 0, 'wrong-start-type': 1, 'wrong-completed-type': 2}
         if case in wrong_types:
             events[wrong_types[case]].event_type = EventType.EVENT_TYPE_TIMER_FIRED
@@ -1403,16 +1411,17 @@ def test_receipt_recovery_history_requires_original_activity_lineage(monkeypatch
     original_id = record_readback_id(grant)
     original_result = {'reader_cleanup_sha256': 'b'*64}
     reply = {'original_result': original_result, 'recovery_activity_id': recovery, 'recovery_receipt_sha256': 'c'*64}
-    old = [
-        HistoryEvent(event_id=11, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
-                     activity_task_scheduled_event_attributes={'activity_id': original_id}),
-        HistoryEvent(event_id=12, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED,
-                     activity_task_started_event_attributes={'scheduled_event_id': 11, 'attempt': 1}),
-        HistoryEvent(event_id=13, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT,
-                     activity_task_timed_out_event_attributes={
-            'scheduled_event_id': 11, 'started_event_id': 12, 'failure': {
-                'timeout_failure_info': {'timeout_type': TimeoutType.TIMEOUT_TYPE_HEARTBEAT}}}),
-    ]
+    scheduled = HistoryEvent(event_id=11, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED)
+    scheduled.activity_task_scheduled_event_attributes.activity_id = original_id
+    started = HistoryEvent(event_id=12, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED)
+    started.activity_task_started_event_attributes.scheduled_event_id = 11
+    started.activity_task_started_event_attributes.attempt = 1
+    expired = HistoryEvent(event_id=13, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT)
+    timeout = expired.activity_task_timed_out_event_attributes
+    timeout.scheduled_event_id = 11
+    timeout.started_event_id = 12
+    timeout.failure.timeout_failure_info.timeout_type = TimeoutType.TIMEOUT_TYPE_HEARTBEAT
+    old = [scheduled, started, expired]
     validated = []
 
     def readback_result(opened, selected, activity_id, result):
@@ -1426,19 +1435,22 @@ def test_receipt_recovery_history_requires_original_activity_lineage(monkeypatch
 
     async def exercise():
         converter = DataConverter.default
-        events = [
-            HistoryEvent(event_id=19, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
-                         activity_task_scheduled_event_attributes={
-                'activity_id': recovery, 'activity_type': {'name': recovery_type},
-                'task_queue': {'name': opening['task_queue']}, 'retry_policy': {'maximum_attempts': 1},
-                'input': {'payloads': await converter.encode([grant])}}),
-            HistoryEvent(event_id=20, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED,
-                         activity_task_started_event_attributes={'scheduled_event_id': 19, 'attempt': 1}),
-            HistoryEvent(event_id=21, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
-                         activity_task_completed_event_attributes={
-                'scheduled_event_id': 19, 'started_event_id': 20,
-                'result': {'payloads': await converter.encode([reply])}}),
-        ]
+        scheduled = HistoryEvent(event_id=19, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED)
+        attributes = scheduled.activity_task_scheduled_event_attributes
+        attributes.activity_id = recovery
+        attributes.activity_type.name = recovery_type
+        attributes.task_queue.name = opening['task_queue']
+        attributes.retry_policy.maximum_attempts = 1
+        attributes.input.payloads.extend(await converter.encode([grant]))
+        started = HistoryEvent(event_id=20, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED)
+        started.activity_task_started_event_attributes.scheduled_event_id = 19
+        started.activity_task_started_event_attributes.attempt = 1
+        completed = HistoryEvent(event_id=21, event_type=EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED)
+        completion = completed.activity_task_completed_event_attributes
+        completion.scheduled_event_id = 19
+        completion.started_event_id = 20
+        completion.result.payloads.extend(await converter.encode([reply]))
+        events = [scheduled, started, completed]
         if timestamp is not None:
             events[-1].event_time.seconds, events[-1].event_time.nanos = timestamp
         wrong_types = {'wrong-schedule-type': 0, 'wrong-start-type': 1, 'wrong-completion-type': 2}

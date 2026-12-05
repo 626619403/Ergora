@@ -713,7 +713,7 @@ def _validate_admission_group_list(raw: Any, expected: set[str], label: str, run
 
 def _verify_declared_skipped_list(
     raw_skipped: Any,
-    selection: _receipts.SpecialistSelection,
+    selection: specialist_selection.SpecialistSelection,
     run_id: str,
 ) -> None:
     if not isinstance(raw_skipped, list):
@@ -736,7 +736,7 @@ def _verify_declared_skipped_list(
 
 def _verify_specialist_admission_projection(
     admission_cov: dict[str, Any],
-    selection: _receipts.SpecialistSelection,
+    selection: specialist_selection.SpecialistSelection,
     run_id: str,
 ) -> None:
     if admission_cov.get("kind") != "specialist-fanout":
@@ -787,7 +787,7 @@ def _declared_skipped_leaf_paths(
             )
         return set()
 
-    selection = _receipts.historical_selection(run, manifest_agents, manifest_root)
+    selection = specialist_selection.historical_selection(run, manifest_agents, manifest_root)
     if isinstance(admission_cov, dict):
         _verify_specialist_admission_projection(admission_cov, selection, run_id)
     return set(selection.skipped_paths)
@@ -984,6 +984,7 @@ def _verify_live_run_for_handoff(
     acceptance = replace(acceptance, owner_head_sha256=owner_head)
     manifest_agents, manifest_root, omitted = _verify_manifest_on_disk(run_dir, run)
     skipped = omitted if omitted is not None else _declared_skipped_leaf_paths(run, manifest_agents, manifest_root)
+    _checkpoints.verify_benchmark_history(state, run_dir, run)
     verified_receipts = _verify_all_leaf_receipts(state, run, acceptance, manifest_agents, skipped)
     return acceptance, verified_receipts, canonical_sha256(verified_receipts)
 
@@ -1272,6 +1273,9 @@ def export_execution_handoff(
         "leaf_receipts": verified_receipts,
         "payload": kind_payload,
     }
+    if "decision_card" in run:
+        body["decision_card"] = run["decision_card"]
+        body["loop_stop_reason"] = run["loop_stop_reason"]
     if acceptance.owner_head_sha256 is not None:
         body["owner_head_sha256"] = acceptance.owner_head_sha256
     handoff_sha256 = canonical_sha256(body)
@@ -1345,7 +1349,9 @@ def _verify_handoff_matches_run(
 ) -> None:
     safe_run_id = str(run["run_id"])
     if (
-        record.get("project") != run.get("project")
+        record.get("decision_card") != run.get("decision_card")
+        or ("decision_card" in run and record.get("loop_stop_reason") != run["loop_stop_reason"])
+        or record.get("project") != run.get("project")
         or record.get("manifest_digest") != run.get("manifest_digest")
         or record.get("preview_sha256") != run.get("preview_sha256")
         or record.get("run_state_sha256") != run.get("state_sha256")

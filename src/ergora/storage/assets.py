@@ -322,7 +322,11 @@ def _read_regular_descriptor(
         if max_bytes is not None and details.st_size > max_bytes:
             raise ValueError(f'File exceeds {max_bytes} byte limit: {path.name}')
         with os.fdopen(descriptor, 'rb', closefd=False) as stream:
-            raw = stream.read(max_bytes + 1 if max_bytes is not None else -1)
+            # Size the common read to this file, even when the remaining tree budget is several MB.
+            raw = stream.read(details.st_size + 1 if max_bytes is not None else -1)
+            if max_bytes is not None and details.st_size < len(raw) <= max_bytes:
+                # The file grew after fstat. Read through EOF or the original overflow sentinel.
+                raw += stream.read(max_bytes + 1 - len(raw))
     finally:
         os.close(descriptor)
     if max_bytes is not None and len(raw) > max_bytes:

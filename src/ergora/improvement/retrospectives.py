@@ -3,13 +3,15 @@
 import base64
 import hashlib
 import json
+import shutil
 import tempfile
 from contextlib import contextmanager
 from copy import deepcopy
+from difflib import SequenceMatcher
 from itertools import pairwise
 from pathlib import Path
 
-import ergora.agents.invocation as agents
+import ergora.definitions.agents as agent_definitions
 import ergora.definitions.bundles as definition_bundles
 import ergora.definitions.skills as skill_assets
 import ergora.definitions.workflows as workflow_definitions
@@ -17,7 +19,12 @@ import ergora.evidence.handoff as handoff
 import ergora.improvement.memory as memory
 from ergora._paths import DATA_ROOT
 from ergora.configuration import validation as contracts
-from ergora.storage.assets import digest_tree, inventory_tree, manifest_digest, publish_directory
+from ergora.storage.assets import (
+    digest_tree,
+    inventory_tree,
+    manifest_digest,
+    publish_directory,
+)
 from ergora.storage.state import State
 
 BASELINE_LIMIT = 1_048_576
@@ -115,7 +122,7 @@ def _encoded(value) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
-def _read_files(directory: Path, files: dict) -> dict:
+def read_baseline_files(directory: Path, files: dict) -> dict:
     """Read complete bounded UTF-8 material against an original tree inventory."""
     selected, remaining = {}, BASELINE_LIMIT
     for name, details in files.items():
@@ -169,7 +176,7 @@ def prepare(state: State, project_id: str, packet: Path, selection: list[dict], 
     baseline = skill_assets.get(state, project_id, digest)
     if baseline['name'] != name:
         raise ValueError('Retrospective baseline belongs to a different Skill')
-    files = _read_files(Path(baseline['path']), baseline['files'])
+    files = read_baseline_files(Path(baseline['path']), baseline['files'])
     if manifest_digest(_file_manifest(files, name)) != digest:
         raise ValueError('Retrospective baseline differs from the original Skill identity')
     skill_assets.get(state, project_id, digest)
@@ -224,7 +231,7 @@ def _read_proposal(source: Path, result: Path, result_sha256: str | None,
         raise ValueError('Retrospective result differs from the expected original bytes')
     outer = definition_bundles.parse_json(raw.decode('utf-8-sig'), 'Retrospective result')
     leaf = next(item for item in prepared['composition']['instances'] if item['path'] == prepared['request']['instance'])
-    agents.validate_result(outer, agents.result_schema(['response'], leaf['role'] == 'reviewer'))
+    agent_definitions.validate_result(outer, agent_definitions.result_schema(['response'], leaf['role'] == 'reviewer'))
     proposal = definition_bundles.parse_json(outer['artifacts']['response'], 'Retrospective proposal')
     contracts.validate(proposal, proposal_schema, 'Retrospective proposal')
     return prepared, task, outer, proposal, observed_sha256
@@ -422,7 +429,7 @@ def prepare_workflow(state: State, project_id: str, packet: Path, selection: lis
         raise ValueError('Select a new immutable workflow version')
     before = inventory_tree(Path(checked['path']), label='Retrospective manifest', max_directories=1000, max_depth=48)
     _, files, directories = before
-    frozen = _read_files(Path(checked['path']), files)
+    frozen = read_baseline_files(Path(checked['path']), files)
     if (manifest_digest(files) != target_digest or
             workflow_definitions.inspect_manifest(target_manifest)['digest'] != target_digest or
             inventory_tree(Path(checked['path']), label='Retrospective manifest', max_directories=1000, max_depth=48) != before):
@@ -550,3 +557,105 @@ def export_workflow(source: Path, result: Path, destination: Path, *, result_sha
                 'definition': checked['revision_preview']['definition'], 'destination': str(destination),
                 'candidate_preview_sha256': checked['candidate_preview_sha256'],
                 'quality_evaluated': False, 'adoption_authorized': False, 'origin_authenticated': False}
+
+
+def observer_candidate(state: State, manifest: Path, scratch: Path, patch: dict, spec: dict) -> dict:
+    checked = workflow_definitions.inspect_manifest(manifest, material=True)
+    root = checked["manifest"]["root"]
+    # Revision, compilation and publication happen against a private copy of the original assets.
+    shutil.copytree(manifest / "assets", scratch, symlinks=True)
+    library = workflow_definitions.library(scratch)
+    original = library.get(root["id"], root["version"])
+    definition = deepcopy(original["definition"])
+    if original["digest"] != root["digest"] or root["id"] != spec["workflow"]:
+        raise ValueError("Replay target differs from the selected workflow")
+    major, minor, number = root["version"].split(".")
+    definition["version"] = f"{major}.{minor}.{int(number) + 1}"
+    bundle = scratch.parent / "revision"
+    library.export(root["id"], root["version"], bundle)
+    if set(patch) == {"path", "before", "after"}:
+        name, before, after = (patch[k] for k in ("path", "before", "after"))
+        eligible = {r["path"] for r in definition["resources"] if r["kind"] == "instructions"}
+        eligible.update(r["path"] + "/SKILL.md" for r in definition["resources"] if r["kind"] == "skill")
+        if name not in eligible.intersection(spec["editable_text"]) or original["files"][name]["executable_bits"]:
+            raise ValueError("Patch target is outside declared editable instruction or Skill text")
+        text = (Path(original["path"]) / name).read_bytes().decode()
+        if (not isinstance(before, str) or not isinstance(after, str) or not before or before == after
+                or text.count(before) != 1 or "\0" in after):
+            raise ValueError("One unambiguous text hunk with its exact before image is required")
+        revised = text.replace(before, after)
+        raw = revised.encode()
+        if len(raw) > BASELINE_LIMIT:
+            raise ValueError("Candidate text exceeds capacity")
+        diff = SequenceMatcher(None, text.splitlines(keepends=True), revised.splitlines(keepends=True))
+        if sum(tag != "equal" for tag, *_ in diff.get_opcodes()) != 1:
+            raise ValueError("Patch must change a single contiguous text hunk")
+        (bundle / name).write_bytes(raw)
+        for resource in definition["resources"]:
+            if resource["path"] == name:
+                resource["sha256"] = hashlib.sha256(raw).hexdigest()
+            elif resource["path"] + "/SKILL.md" == name:
+                resource["digest"] = digest_tree(bundle / resource["path"])[0]
+    elif set(patch) == {"operation", "optional_node"}:
+        slot = spec["optional_nodes"].get(patch["optional_node"])
+        if not isinstance(slot, dict):
+            raise ValueError("Node is outside the suite's declared optional nodes")
+        node, consumers = slot["node"], slot["consumers"]
+        nodes = {n["id"]: n for n in definition["nodes"]}
+        name = node["id"]
+        if (name != patch["optional_node"] or node["ref"]["kind"] != "agent" or node["role"] == "reviewer"
+                or set(node) != {"id", "depends_on", "inputs", "permissions", "ref", "role"}
+                or node["permissions"]["write"] or node["permissions"]["shell"] or node["permissions"]["network"]
+                or not set(consumers) <= nodes.keys() or name in consumers
+                or any(not set(node["depends_on"]) <= set(nodes[c]["depends_on"]) for c in consumers)
+                or any(v.get("node") == name for v in definition["outputs"].values())):
+            raise ValueError("Optional node would change protected gates, outputs or authority")
+        ports = slot.get("ports", {})
+        if not isinstance(ports, dict) or not ports.keys() <= set(consumers):
+            raise ValueError("Optional-node port wiring requires declared consumers")
+        for consumer, port in ports.items():
+            target = nodes[consumer]
+            if target.get("ref", {}).get("kind") != "agent" or target["role"] == "reviewer" or "required_flow_map" in target:
+                raise ValueError("Optional nodes cannot replace a protected review or verifier input")
+            bypass = node["inputs"]["task"]
+            connected = {"node": name, "output": "result"}
+            before, after = (connected, bypass) if patch["operation"] == "remove" else (bypass, connected)
+            if target["inputs"].get(port) != before:
+                raise ValueError("Optional-node port differs from the exact before image")
+            target["inputs"][port] = deepcopy(after)
+        if patch["operation"] == "remove" and nodes.get(name) == node:
+            if {k for k, n in nodes.items() if name in n["depends_on"]} != set(consumers):
+                raise ValueError("Optional-node wiring differs from the declared before image")
+            definition["nodes"].remove(nodes[name])
+            for consumer in consumers:
+                nodes[consumer]["depends_on"].remove(name)
+        elif patch["operation"] == "add" and name not in nodes:
+            ref = node["ref"]
+            agent = agent_definitions.library(state.root).get(ref["id"], ref["version"])
+            agent_definitions.library(scratch).import_bundle(Path(agent["path"]), expected_digest=ref["digest"])
+            definition["nodes"].append(deepcopy(node))
+            for consumer in consumers:
+                nodes[consumer]["depends_on"].append(name)
+        else:
+            raise ValueError("Optional-node operation differs from its before image")
+    else:
+        raise ValueError("Observer response must contain one atomic patch")
+    (bundle / "workflow.json").write_bytes(_encoded(definition) + b"\n")
+    library.import_bundle(bundle)
+    return workflow_definitions.prepare_manifest(scratch, root["id"], definition["version"], checked["manifest"]["grant"],
+                                                scratch.parent / "candidate-manifest")
+
+
+def observer_source(state, project, run, snapshot, spec, read):
+    telemetry = read(state, project, run, snapshot)
+    root = telemetry["root"]
+    if (telemetry["project"] != project or telemetry["run"] != run or root["digest"] != snapshot
+            or root["id"] != spec["workflow"]):
+        raise ValueError("Telemetry does not belong to the selected run and snapshot")
+    current = workflow_definitions.library(state.root).get(root["id"], root["version"])
+    if current["digest"] != snapshot:
+        raise ValueError("Installed workflow differs from the selected snapshot")
+    checked = workflow_definitions.inspect_manifest(Path(telemetry["manifest"]), include_inventory=True)
+    if checked["manifest"]["root"] != root or checked["digest"] != telemetry["manifest_digest"]:
+        raise ValueError("Telemetry differs from the exact frozen workflow manifest")
+    return telemetry, checked

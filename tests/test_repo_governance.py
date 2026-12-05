@@ -30,24 +30,9 @@ TESTS_DIR = ROOT / "tests"
 # Monotonic debt ratchets — lower these numbers as cleanup lands; never raise them.
 CROSS_TEST_IMPORT_RATCHET = 0
 
-# Frozen baseline of directed edges within legacy top-level package cycles (ADR 0008).
-# Neither runtime/ nor storage/ may depend on any other ergora package, and interfaces/
-# and native/ may never enter a 2-cycle or 3+-cycle SCC.
-ALLOWED_LEGACY_PACKAGE_CYCLE_EDGES = frozenset(
-    {
-        ("agents", "development"),
-        ("agents", "improvement"),
-        ("development", "agents"),
-        ("improvement", "agents"),
-    }
-)
-ALLOWED_LEGACY_SCC_PACKAGES = frozenset(
-    {
-        "agents",
-        "development",
-        "improvement",
-    }
-)
+# Top-level packages must form a directed acyclic graph.
+ALLOWED_LEGACY_PACKAGE_CYCLE_EDGES = frozenset()
+ALLOWED_LEGACY_SCC_PACKAGES = frozenset()
 
 CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/__init__.py",
@@ -64,7 +49,6 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/agents/backend_adapters/miniswe.py",
     "src/ergora/agents/backends.py",
     "src/ergora/agents/mcp.py",
-    "src/ergora/agents/native_sources.py",
     "src/ergora/agents/workflow_tools.py",
     "src/ergora/autopilot/__init__.py",
     "src/ergora/autopilot/_checkpoints.py",
@@ -92,6 +76,7 @@ CLEAN_COMPLEXITY_TARGETS = (
     "src/ergora/development/review/__init__.py",
     "src/ergora/development/review/hotspot_tool.py",
     "src/ergora/development/review/hotspots.py",
+    "src/ergora/evidence/agent_sources.py",
     "src/ergora/experiments/cancellation.py",
     "src/ergora/experiments/evidence.py",
     "src/ergora/experiments/execution_records.py",
@@ -147,9 +132,9 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/agents/graphs.py",
     "src/ergora/agents/invocation.py",
     "src/ergora/agents/job_tool.py",
-    "src/ergora/agents/native_sources.py",
     "src/ergora/agents/packaging_consultation.py",
     "src/ergora/agents/recipient_gate.py",
+    "src/ergora/agents/review_requests.py",
     "src/ergora/agents/runs.py",
     "src/ergora/agents/workflow_tools.py",
     "src/ergora/autopilot/__init__.py",
@@ -186,8 +171,8 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/development/review/hotspot_tool.py",
     "src/ergora/development/review/hotspots.py",
     "src/ergora/development/review/packets.py",
-    "src/ergora/development/review/requests.py",
     "src/ergora/development/review/sources.py",
+    "src/ergora/evidence/agent_sources.py",
     "src/ergora/evidence/mcp_cleanup.py",
     "src/ergora/experiments/baseline_evidence.py",
     "src/ergora/experiments/budget.py",
@@ -200,6 +185,7 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/experiments/execution_records.py",
     "src/ergora/experiments/inventory.py",
     "src/ergora/experiments/materials.py",
+    "src/ergora/experiments/mlflow.py",
     "src/ergora/experiments/preparation.py",
     "src/ergora/experiments/profile_evidence.py",
     "src/ergora/experiments/record_fields.py",
@@ -211,7 +197,6 @@ PYRIGHT_STANDARD_TARGETS = (
     "src/ergora/experiments/search_space.py",
     "src/ergora/experiments/service.py",
     "src/ergora/experiments/setup.py",
-    "src/ergora/experiments/tracking.py",
     "src/ergora/experiments/trial_records.py",
     "src/ergora/experiments/trials.py",
     "src/ergora/graph/acceptance_projection.py",
@@ -1315,7 +1300,6 @@ _GATE_SOURCES_AUDITED_EXTERNAL_IMPORTS = frozenset(
         "runtime/gpu_guard.py",
         "runtime/gpu_pool.py",
         "runtime/landlock.py",
-        "experiments/tracking.py",
     }
 )
 

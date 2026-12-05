@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import ergora.agents.backends as agent_backends
-import ergora.agents.invocation as agents
 import ergora.agents.runs as agent_runs
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
@@ -161,7 +160,7 @@ def _bound_result(observed: dict, composition: dict, instance: str, task_sha256:
             or prepared["request"]["task_sha256"] != task_sha256):
         role = "reviewer" if review else "validator"
         raise ValueError(f"Original run differs from the selected {role}, complete manifest or source task")
-    return agents.validate_result(observed["result"]["document"], agents.result_schema(["response"], review=review))
+    return agent_definitions.validate_result(observed["result"]["document"], agent_definitions.result_schema(["response"], review=review))
 
 
 def _require_utf8(text: str, label: str) -> None:

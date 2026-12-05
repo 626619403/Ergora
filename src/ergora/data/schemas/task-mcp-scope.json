@@ -1,27 +1,29 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Ergora fixed per-call task MCP resources v1",
+  "title": "Ergora fixed per-call task MCP resources",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "kind", "run_id", "input_digest", "instance", "tools", "files"],
   "properties": {
-    "schema_version": {"type": "integer", "const": 1},
+    "schema_version": {"type": "integer", "enum": [1, 2]},
     "kind": {"const": "task-mcp-scope"},
     "run_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
     "input_digest": {"$ref": "#/$defs/digest"},
     "instance": {"type": "string", "maxLength": 1100, "pattern": "^root(?:/[a-z0-9]+(?:-[a-z0-9]+)*)+$"},
     "tools": {"const": ["list", "read"]},
+    "inventory_root": {"type": "string", "minLength": 1, "maxLength": 4096},
     "files": {
       "type": "object", "maxProperties": 500,
       "propertyNames": {"type": "string", "maxLength": 1100},
       "additionalProperties": {
         "type": "object", "additionalProperties": false,
         "required": ["sha256", "size", "sources"],
-        "oneOf": [{"required": ["content_base64"]}, {"required": ["asset_path"]}],
+        "oneOf": [{"required": ["content_base64"]}, {"required": ["asset_path"]}, {"required": ["relative_path"]}],
         "properties": {
           "sha256": {"$ref": "#/$defs/digest"},
           "size": {"type": "integer", "minimum": 0, "maximum": 10000000},
           "content_base64": {"type": "string", "maxLength": 13333336},
+          "relative_path": {"type": "string", "minLength": 1, "maxLength": 1200},
           "asset_path": {"type": "string", "minLength": 1, "maxLength": 1200},
           "sources": {
             "type": "array", "minItems": 1, "maxItems": 1024,
@@ -34,6 +36,9 @@
       }
     }
   },
+  "if": {"properties": {"schema_version": {"const": 2}}},
+  "then": {"required": ["inventory_root"], "properties": {"files": {"additionalProperties": {"required": ["relative_path"]}}}},
+  "else": {"not": {"required": ["inventory_root"]}, "properties": {"files": {"additionalProperties": {"not": {"required": ["relative_path"]}}}}},
   "$defs": {
     "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "definitionSource": {

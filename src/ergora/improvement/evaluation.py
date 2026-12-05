@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Any
 
 import ergora.definitions.skills as skill_assets
-from ergora.agents import native_sources
 from ergora.configuration import validation as contracts
 from ergora.definitions.bundles import parse_json
+from ergora.evidence import agent_sources
 from ergora.runtime import processes
+from ergora.storage.assets import write_immutable_record
 from ergora.storage.state import State, now
 
 
@@ -143,8 +144,8 @@ def _suite_snapshot(manifest: dict) -> bytes:
 
 def _read_result(directory: Path, expected_identity: dict | None) -> tuple[dict, dict | None, str]:
     try:
-        raw = native_sources.artifact(directory, "stdout.txt", 1_000_000)
-    except native_sources.ArtifactCapacityError as error:
+        raw = agent_sources.artifact(directory, "stdout.txt", 1_000_000)
+    except agent_sources.ArtifactCapacityError as error:
         raise ValueError("Evaluator JSON response exceeded 1 MB") from error
     try:
         # The schema checks consumed numbers and leaves scored metadata opaque.
@@ -288,7 +289,7 @@ def _check_evaluation_input(row: dict, directory: Path, skill_path: str, case: d
     expected = {"skill_dir": skill_path, "case": case["input"]}
     # The original request adds a bounded set of per-call budget fields to these inputs.
     limit = len(json.dumps(expected).encode("utf-8")) + 4096
-    raw = native_sources.artifact(directory, "stdin.txt", limit)
+    raw = agent_sources.artifact(directory, "stdin.txt", limit)
     if "stdin_sha256" in row and hashlib.sha256(raw).hexdigest() != row["stdin_sha256"]:
         raise ValueError(f"case {case['id']} request differs from its recorded digest")
     observed = parse_json(raw.decode("utf-8"), "Evaluator request")
@@ -306,7 +307,7 @@ def _check_evaluation_archive(run: dict, specification: dict, skill_path: str) -
     directory = Path(run["output"])
     if directory.name != run["id"] or directory.parent.name != "evaluations":
         raise ValueError("archive path differs from the original evaluation")
-    raw = native_sources.artifact(directory, "suite.json", len(_suite_snapshot(specification)))
+    raw = agent_sources.artifact(directory, "suite.json", len(_suite_snapshot(specification)))
     snapshot = parse_json(raw.decode("utf-8"), "Evaluation suite snapshot")
     if manifest_sha256(snapshot) != run["suite"]:
         raise ValueError("archived suite differs from the registered manifest")
@@ -409,3 +410,144 @@ def compare(state: State, project_id: str, baseline_run: str, candidate_run: str
             "reported_cost": reported_cost,
             "reported_cost_complete": cost_complete,
             **({"execution_identity": expected_identity} if expected_identity is not None else {})}
+
+
+def workflow_suite_digest(path: Path) -> str:
+    return hashlib.sha256(agent_sources.artifact(path.absolute().parent, path.name, 1_048_576)).hexdigest()
+
+
+def workflow_suite(path: Path, digest: str | None = None) -> tuple[str, dict]:
+    """Pin the complete public benchmark, scorer implementation and comparison policy."""
+    raw = agent_sources.artifact(path.absolute().parent, path.name, 1_048_576)
+    actual = hashlib.sha256(raw).hexdigest()
+    if digest is not None and actual != digest:
+        raise ValueError("Registered workflow suite or benchmark bytes changed")
+    spec = parse_json(raw.decode(), "Workflow replay suite", finite=True, bounded=True)
+    if not isinstance(spec, dict) or spec.get("format") != "workflow-replay" or spec.get("partial"):
+        raise ValueError("A complete workflow replay suite is required")
+    if spec.get("evaluator_sha256") != hashlib.sha256(Path(__file__).read_bytes()).hexdigest():
+        raise ValueError("Pinned workflow evaluator bytes changed")
+    for field in ("score_tolerance", "latency_tolerance_seconds"):
+        value = spec[field]
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"Invalid frozen {field}")
+    if type(spec["max_leaf_tokens"]) is not int or spec["max_leaf_tokens"] < 1:
+        raise ValueError("Replay requires a positive fixed token cap per leaf")
+    if spec["score_tolerance"] > 1:
+        raise ValueError("Score equivalence tolerance exceeds the evaluator range")
+    order = spec.get("simplicity_order")
+    if order is not None and (not isinstance(order, list) or len(order) != 3
+                              or set(order) != {"nodes", "prompt_bytes", "latency"}):
+        raise ValueError("Simplicity order must rank nodes, prompt_bytes and latency")
+    for case in spec["cases"]:
+        if (not isinstance(case.get("required"), dict) or not case["required"]
+                or not isinstance(case.get("quality"), dict) or not case["quality"]
+                or not isinstance(case["input"].get("task"), str) or not case["input"]["task"].strip()):
+            raise ValueError("Every replay case needs a task, required outputs and quality measurements")
+    effective = [{**case, "input": case["input"].get("ports", {"task": case["input"]["task"]})}
+                 for case in spec["cases"]]
+    if overlap := split_overlap(effective):
+        raise ValueError(overlap)
+    return actual, spec
+
+
+def _output_matches(outputs: dict, expected: dict) -> list[bool]:
+    return [key in outputs and manifest_sha256({"value": outputs[key]}) == manifest_sha256({"value": value})
+            for key, value in expected.items()]
+
+
+def workflow_replay(manifest: Path, spec: dict, scratch: Path, replay, budget, limits: dict) -> dict:
+    """Measure final graph outputs; a model reply can neither score itself nor approve adoption."""
+    from ergora.definitions import workflows
+
+    scratch.mkdir()
+    checked = workflows.inspect_manifest(manifest, material=True)
+    nodes = checked["composition"]["instances"]
+    leaves = {n["path"]: n for n in nodes if n["kind"] == "agent"}
+    reviews = {path for path, n in leaves.items() if n["role"] == "reviewer" and n.get("review_requirement", "required") == "required"}
+    producers = {path for path, n in leaves.items() if n["role"] != "reviewer"}
+    if {leaves[p]["ref"]["digest"] for p in producers} & {leaves[p]["ref"]["digest"] for p in reviews}:
+        raise ValueError("A producer cannot supply its own required approval")
+    if not reviews or not producers or any(n["kind"] not in {"workflow", "agent", "join"} for n in nodes):
+        raise ValueError("Full replay needs producing agents and an independent required reviewer")
+    rows: list[dict] = []
+    failure = None
+    for index, case in enumerate(spec["cases"]):
+        try:
+            budget.remaining()
+            before = budget.tokens
+            case_dir = scratch / str(index)
+            started = time.monotonic()
+            observation = replay(checked, case["input"], case_dir, budget, limits)
+            latency = time.monotonic() - started
+            budget.remaining()
+            attempts = observation["leaves"]
+            if observation["status"] != "completed" or attempts.keys() != leaves.keys():
+                raise ValueError("Incomplete graph execution")
+            write_immutable_record(case_dir / "observed.json", observation)
+            outputs = observation["outputs"]
+            reason = None
+            if any(attempts[p]["result"].get("decision") != "approve" for p in reviews):
+                reason = "Missing required independent approval"
+            elif not all(_output_matches(outputs, case["required"])):
+                reason = "Required end-to-end outputs failed"
+            sizes = [a["prompt_bytes"] for a in attempts.values()]
+            costs = [a["tokens"] for a in attempts.values()]
+            if (any(type(size) is not int or not 0 < size <= limits["max_prompt_bytes"] for size in sizes)
+                    or any(type(cost) is not int or cost <= 0 for cost in costs)
+                    or sum(costs) != before - budget.tokens or not math.isfinite(latency) or latency <= 0):
+                raise ValueError("Incomplete graph cost, prompt or timing records")
+            quality = _output_matches(outputs, case["quality"])
+            rows.append(dict(id=case["id"], split=case["split"], score=sum(quality)/len(quality), latency=latency,
+                             cost=sum(costs), prompt_bytes=sum(sizes), nodes=len(sizes), reason=reason,
+                             observation=manifest_sha256(observation)))
+            if reason and not failure:
+                failure = f"Case {case['id']}: {reason}"
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            failure = f"Case {case['id']}: {error}"
+            break
+    complete = bool(rows) and [r["id"] for r in rows] == [c["id"] for c in spec["cases"]]
+    result = {"snapshot": checked["manifest"]["root"]["digest"], "suite": manifest_sha256(spec),
+              "cases": rows, "complete": complete, "reason": failure}
+    write_immutable_record(scratch / "result.json", result)
+    metrics: dict[str, float] | None = None
+    if complete:
+        metrics = {k: sum(r[k] for r in rows) for k in ("score", "cost", "latency", "prompt_bytes", "nodes")}
+        metrics["score"] = sum(r["score"] for r in rows) / len(rows)
+    return {"ref": manifest_sha256(result), "metrics": metrics, "reason": failure,
+            "complete": complete, "path": str(scratch / "result.json"),
+            "scores": [r["score"] for r in rows]}
+
+
+def confirm_workflow_replay(replay: dict, spec: dict, snapshot: str) -> None:
+    """Bind the selection receipt to both complete on-disk case archives."""
+    path = Path(replay["path"])
+    result = parse_json(agent_sources.artifact(path.parent, path.name, 1_048_576).decode(), "Workflow replay result")
+    expected = [(case["id"], case["split"]) for case in spec["cases"]]
+    if (not expected or manifest_sha256(result) != replay["ref"] or result["complete"] is not True
+            or result["snapshot"] != snapshot or result["suite"] != manifest_sha256(spec)
+            or [(row["id"], row["split"]) for row in result["cases"]] != expected):
+        raise ValueError("Workflow replay receipt differs from the complete pinned suite")
+    for index, row in enumerate(result["cases"]):
+        raw = agent_sources.artifact(path.parent / str(index), "observed.json", 16_777_216)
+        if manifest_sha256(parse_json(raw.decode(), "Workflow case observation")) != row["observation"]:
+            raise ValueError("Workflow case observation changed before selection")
+
+
+def workflow_verdict(baseline: dict, candidate: dict, spec: dict) -> tuple[bool, str, dict]:
+    delta = {k: v - baseline[k] for k, v in candidate.items()}
+    if not all(math.isfinite(v) for v in delta.values()):
+        raise ValueError("Nonfinite replay delta")
+    tolerance = spec["latency_tolerance_seconds"]
+    if delta["cost"] > 0 or delta["latency"] > tolerance or delta["score"] < -spec["score_tolerance"]:
+        return False, "End-to-end quality, cost or latency regressed", delta
+    if delta["score"] > spec["score_tolerance"]:
+        return True, "Strict end-to-end quality gain", delta
+    if order := spec.get("simplicity_order"):
+        for field in order:
+            if abs(delta[field]) > (tolerance if field == "latency" else 0):
+                return delta[field] < 0, f"Suite-defined simplicity order decided on {field}", delta
+    if delta["prompt_bytes"] <= 0 and delta["nodes"] <= 0 and (
+            delta["prompt_bytes"] < 0 or delta["nodes"] < 0 or delta["latency"] < -tolerance):
+        return True, "Equivalent quality with strictly simpler execution", delta
+    return False, "No unambiguous end-to-end simplicity gain", delta

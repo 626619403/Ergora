@@ -14,8 +14,9 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from ergora.agents import backends as agent_backends
-from ergora.agents import check_operations, native_sources
+from ergora.agents import check_operations
 from ergora.definitions.bundles import parse_json
+from ergora.evidence import agent_sources
 from ergora.execution import verification
 from ergora.runtime import processes
 from ergora.runtime.fixed_checks import PENDING_JOB_STATES, original_check_evidence
@@ -101,7 +102,7 @@ class _Stdio:
         return {'id': self.request_id, 'method': method, 'params': params}
 
     def send(self, message, *, once=False):
-        raw = native_sources.encode(message) + b'\n'
+        raw = agent_sources.encode(message) + b'\n'
         self.guard()
         if once:
             if len(raw) > os.fpathconf(self.in_fd, 'PC_PIPE_BUF'):
@@ -161,13 +162,13 @@ class _Stdio:
 
 
 def _scope(state, document, locator):
-    key = native_sources.sha({'project': document['project'], 'role': document['role'], 'source': locator})
+    key = agent_sources.sha({'project': document['project'], 'role': document['role'], 'source': locator})
     return state.root / 'runs' / ('active-fixed-check-' + key)
 
 
 def _optional(path):
     try:
-        return native_sources.packet(path, confirm_durable=True)
+        return agent_sources.packet(path, confirm_durable=True)
     except FileNotFoundError:
         return None
 
@@ -193,13 +194,13 @@ def _exact_item(item, client_id, text, *, cold=False):
 
 
 def _notice(locator, evidence, job):
-    return 'Original fixed check passed with confirmed cleanup. ' + native_sources.encode({
+    return 'Original fixed check passed with confirmed cleanup. ' + agent_sources.encode({
         'fixed_check': locator, 'observation_sha256': evidence, **job,
     }).decode('utf-8')
 
 
 def _save(publish, folder, record, guard):
-    raw = native_sources.encode(record)
+    raw = agent_sources.encode(record)
     errors = []
 
     def persist():
@@ -229,7 +230,7 @@ def _observe(state, document, locator, deadline, should_stop):
 
 def run(state, document, request, context, environment, inherited, remaining, *, should_stop, check_authority, publish):
     """Drive one original process. The inherited native supervisor remains the sole reaper."""
-    folder = native_sources.turn_folder(state, document['id'])
+    folder = agent_sources.turn_folder(state, document['id'])
     configuration = context['inference']
     locator = request['submitted']['active_fixed_check']
     scope = _scope(state, document, locator)
@@ -317,8 +318,8 @@ def run(state, document, request, context, environment, inherited, remaining, *,
                     intent = {'owner': original, 'source': observation, 'frame': steer}
                     _save(publish, folder / 'active-intent', intent, guard)
                     try:
-                        _save(publish, scope, {'run_id': document['id'], 'intent_sha256': native_sources.sha(intent),
-                            'frame_sha256': native_sources.sha(steer)}, guard)
+                        _save(publish, scope, {'run_id': document['id'], 'intent_sha256': agent_sources.sha(intent),
+                            'frame_sha256': agent_sources.sha(steer)}, guard)
                     except FileExistsError:
                         outcome['error'] = 'Original fixed-check notice already has a send attempt'
                         break
@@ -331,7 +332,7 @@ def run(state, document, request, context, environment, inherited, remaining, *,
                 if steer is not None and message.get('id') == steer['id']:
                     if message.get('result') == {'turnId': original['turn_id']}:
                         _save(publish, folder / 'active-ack',
-                              {'frame_sha256': native_sources.sha(steer), 'response': message}, guard)
+                              {'frame_sha256': agent_sources.sha(steer), 'response': message}, guard)
                     elif 'error' not in message:
                         raise ValueError('Active notice RPC response differs from the selected original turn')
                     continue
@@ -340,7 +341,7 @@ def run(state, document, request, context, environment, inherited, remaining, *,
                         and message.get('method') == 'item/completed'
                         and event.get('threadId') == original['thread_id'] and event.get('turnId') == original['turn_id']
                         and _exact_item(event.get('item', {}), client_id, payload)):
-                    observed = {'frame_sha256': native_sources.sha(steer), 'item_id': _identity(event['item']['id'])}
+                    observed = {'frame_sha256': agent_sources.sha(steer), 'item_id': _identity(event['item']['id'])}
                     _save(publish, folder / 'active-item', observed, guard)
                 finished = _turn_event(message, 'turn/completed', original)
                 if finished is not None:
@@ -387,11 +388,11 @@ def receipt(state, document, request, folder):
             return {**view, 'status': 'blocked', 'reason': 'original_notice_attempt_exists'}
         view['status'] = 'unresolved'
         owner = _optional(folder / 'active-owner')
-        if (owner is None or intent is None or attempt['intent_sha256'] != native_sources.sha(intent)
+        if (owner is None or intent is None or attempt['intent_sha256'] != agent_sources.sha(intent)
                 or owner['request_sha256'] != document['request_sha256'] or intent['owner'] != owner):
             raise ValueError('Original active notice lacks its immutable binding')
         frame = intent['frame']
-        digest = native_sources.sha(frame)
+        digest = agent_sources.sha(frame)
         args = frame['params']
         if (attempt['frame_sha256'] != digest or args['threadId'] != owner['thread_id']
                 or args['expectedTurnId'] != owner['turn_id']):
@@ -406,11 +407,11 @@ def receipt(state, document, request, folder):
                 raise ValueError('Original active acknowledgement differs from its send attempt')
             view['rpc_acknowledged'] = True
 
-        home = native_sources.session_folder(state, document['session']['id']) / 'native-home'
+        home = agent_sources.session_folder(state, document['session']['id']) / 'native-home'
         rollout = home / owner['rollout']
         if not rollout.is_relative_to(home) or rollout.resolve(strict=True) != rollout:
             raise ValueError('Original native rollout lies outside its selected home')
-        raw = native_sources.artifact(rollout.parent, rollout.name, _MAX_WIRE, confirm_durable=True)
+        raw = agent_sources.artifact(rollout.parent, rollout.name, _MAX_WIRE, confirm_durable=True)
         # Native JSONL uses LF framing; Unicode separators can occur inside JSON strings.
         lines = StringIO(raw.decode('utf-8'), newline='\n')
         records = [parse_json(line, 'Original Codex rollout record', finite=True) for line in lines]

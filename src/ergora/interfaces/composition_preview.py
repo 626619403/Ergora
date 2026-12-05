@@ -15,7 +15,8 @@ def _path(value, name):
 
 
 def _standalone(state, project, composition, selection, result):
-    from ergora.agents import graphs, native_sources, runs
+    from ergora.agents import graphs, runs
+    from ergora.evidence import agent_sources
 
     recoverable = selection.get('recoverable', False)
     if type(recoverable) is not bool:
@@ -58,7 +59,7 @@ def _standalone(state, project, composition, selection, result):
     if 'fixed_follow_up' in options:
         binding = options['fixed_follow_up']
         result['fixed_follow_up'] = {**{key: value for key, value in binding.items() if key != 'inputs'},
-                                     'inputs_sha256': native_sources.sha(binding['inputs'])}
+                                     'inputs_sha256': agent_sources.sha(binding['inputs'])}
 
 
 def _leaf(state, composition, selection, result):

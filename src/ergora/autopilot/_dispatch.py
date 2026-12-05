@@ -16,10 +16,19 @@ from typing import Any
 
 import ergora.agents.backends as agent_backends
 import ergora.agents.graphs as agent_graphs
-import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
 import ergora.definitions.workflows as workflow_definitions
-from ergora.autopilot import _checkpoints, _events, _owner_receipts, _receipts, _store, profiles, tool_nodes
+import ergora.evidence.agent_sources as agent_sources
+from ergora.autopilot import (
+    _agent_receipts,
+    _checkpoints,
+    _events,
+    _owner_receipts,
+    _receipts,
+    _store,
+    profiles,
+    tool_nodes,
+)
 from ergora.autopilot._types import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     MAX_SUMMARY_CHARS,
@@ -66,8 +75,8 @@ class LeafVerificationTarget:
     policy: RunVerificationPolicy | None = None
 
 
-effective_leaf_mode = _receipts.effective_leaf_mode
-_scoped_evidence = _receipts.scoped_evidence
+effective_leaf_mode = _agent_receipts.effective_leaf_mode
+_scoped_evidence = _agent_receipts.scoped_evidence
 
 
 def verify_run_binding(state: State, run: dict[str, Any]) -> None:
@@ -101,7 +110,7 @@ def _original_upstream_evidence(
     detail = f"cannot verify upstream evidence from {leaf['path']} (Run {run_id})"
     try:
         original = _receipts.verify_leaf(state, run, leaf, require_policy=True)
-    except _receipts.ReceiptVerificationError as error:
+    except _agent_receipts.ReceiptVerificationError as error:
         raise LeafAdmissionRejectionError(consumer, f"{detail}: {error}") from error
     supplied = original.supplied_input
     ref = original.receipt
@@ -346,14 +355,14 @@ def _render_single_upstream_entry(
 
 
 def render_original_upstream(reference: dict[str, str], document: dict[str, Any], role: str) -> list[str]:
-    summary, verdict, _ = _receipts.extract_structured_fields(document, role)
+    summary, verdict, _ = _agent_receipts.extract_structured_fields(document, role)
     verdict_text = f" verdict={verdict}" if verdict is not None else ""
     evidence = [
         f"- {reference['instance']} [run={reference['run_id']} input_sha256={reference['input_digest']} "
         f"result_sha256={reference['result_sha256']}{verdict_text}]",
         f"  Verified Summary: {summary or '(no summary)'}",
     ]
-    response = _receipts.response_text(document)
+    response = _agent_receipts.response_text(document)
     if response is None:
         evidence.append("  Structured Response Unavailable (original result has no response body).")
     else:
@@ -498,7 +507,7 @@ def shared_task_prefix(run: dict, path: str) -> bytes:
 
 
 def _opening_task(run: dict, leaf: dict, dispatch_round: int) -> LeafTask:
-    header = _receipts.task_header(run, leaf, dispatch_round)
+    header = _agent_receipts.task_header(run, leaf, dispatch_round)
     shared = shared_task_prefix(run, leaf["path"])
     if not shared:
         header.extend(_context_lines(run, leaf["path"]))
@@ -509,19 +518,40 @@ def _task_bytes(lines: list[str]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _benchmark_context(run):
+    rule = run["config"]["loop"]
+    recent = run.get("loop_feedback")
+    previous = [entry["loop_feedback"] for entry in run["round_history"]
+                if entry.get("loop_feedback", {}).get("falsified_constraints") and entry["loop_feedback"] != recent]
+    return json.dumps({
+        "candidates": rule["benchmark"]["candidates"], "metric": rule["metric"], "target": rule["target"],
+        "scoring": "Mean of candidate values (second column of paired_samples). Empty metrics for unscored trials.",
+        "comparison": rule["comparison"], "current_best": run.get("current_best"),
+        "recent_trial": recent, "previous_falsifications": previous[-2:],
+    }, separators=(",", ":"))
+
+
 def build_leaf_task(run: dict[str, Any], leaf: dict[str, Any], *, upstream: list[str] | None = None) -> LeafTask:
     opening = _opening_task(run, leaf, run["round"])
     lines = list(upstream or ())
     lines.extend(_render_advisory_blocker_lines(list(run.get("advisory_blocker_handoffs") or ())))
-    if run["feedback_notes"]:
+    notes = run["feedback_notes"]
+    if "benchmark" in run.get("config", {}).get("loop", {}):
+        lines.extend(["", _FEEDBACK_HEADING, _benchmark_context(run)])
+        if leaf["path"] in ("root/design/synthesize", "root/measurement/review"):
+            lines.append('Return artifacts.response as a JSON object. Design fields: candidate, optional ceiling_reached. '
+                         'Review fields: candidate, metrics, and for a verified ceiling, verdict, ceiling_sha256, evidence. '
+                         'A confirmed ceiling needs no successor candidate. Use the raw stream digest for evidence and SHA-256 of canonical compact sorted JSON for the card.')
+        notes = [note for note in notes if note["source"] != "loop-feedback"][-1:]
+    if notes:
         lines.extend(["", _FEEDBACK_HEADING])
-        lines.extend(f"- [round {note['round']} / {note['source']}] {note['note']}" for note in run["feedback_notes"])
+        lines.extend(f"- [round {note['round']} / {note['source']}] {note['note']}" for note in notes)
     return LeafTask(opening.content + _task_bytes(lines), opening.shared_size) if lines else opening
 
 
 def verify_opening_rendering(task: bytes, run: dict, leaf: dict, dispatch_round: int, request: dict) -> None:
     """Check the frozen task and its sealed layout against the original opening."""
-    if not _receipts.uses_scoped_rendering(run):
+    if not _agent_receipts.uses_scoped_rendering(run):
         return
     # The receipt reader has already bound the header at the sealed byte offset.
     # Rebuild the opening when corroborating operator evidence or an owner reservation.
@@ -703,7 +733,7 @@ def extract_advisory_blockers_for_leaf(
         direct = document.get("advisory_blocker_handoffs") or document.get("blocker_handoffs")
         if isinstance(direct, list):
             raw_items.extend(item for item in direct if isinstance(item, dict))
-        raw_items.extend(_extract_advisory_candidates_from_text(_receipts.response_text(document)))
+        raw_items.extend(_extract_advisory_candidates_from_text(_agent_receipts.response_text(document)))
     if not raw_items:
         return []
     attempt = max(1, int(nstate.get("attempts") or 1))
@@ -904,11 +934,11 @@ def outcome_from_custom_runner(
         err = str(result_doc.get("error") or status)
         return LeafOutcome(status=status, summary=err, verdict=None, output_sha256=None, response_excerpt=None, error=err)
     payload = result_doc.get("result")
-    summary, verdict, excerpt = _receipts.extract_structured_fields(payload, role)
+    summary, verdict, excerpt = _agent_receipts.extract_structured_fields(payload, role)
     if not summary and isinstance(result_doc.get("summary"), str) and result_doc["summary"].strip():
         summary = result_doc["summary"].strip()[:MAX_SUMMARY_CHARS]
     if verdict in (None, "unknown"):
-        direct_v = _receipts.classify_verdict_token(result_doc.get("verdict") or result_doc.get("decision"))
+        direct_v = _agent_receipts.classify_verdict_token(result_doc.get("verdict") or result_doc.get("decision"))
         if direct_v is not None:
             verdict = direct_v
     sha = str(result_doc.get("result_sha256") or canonical_sha256({"summary": summary, "verdict": verdict}))
@@ -946,7 +976,7 @@ def _verified_result_document(observed: dict[str, Any], target: LeafVerification
         or not prompt_obs.get("available")
         or run_meta.get("input_digest") != target.expected_input_digest
         or result_obs.get("sha256") != run_meta.get("result_sha256")
-        or not _receipts.matches_policy(run_meta, target.policy)
+        or not _agent_receipts.matches_policy(run_meta, target.policy)
     ):
         return None
     return result_document
@@ -960,7 +990,7 @@ def _verified_succeeded_outcome(observed: dict[str, Any], target: LeafVerificati
             f"inspect via `ergora run graph leaf {target.project_id} {target.agent_run_id}`"
         )
         return _reconciliation_outcome("needs_reconciliation", msg)
-    summary, verdict, excerpt = _receipts.extract_structured_fields(result_document, target.role)
+    summary, verdict, excerpt = _agent_receipts.extract_structured_fields(result_document, target.role)
     return LeafOutcome(
         status="succeeded",
         summary=summary or "(completed)",
@@ -972,7 +1002,7 @@ def _verified_succeeded_outcome(observed: dict[str, Any], target: LeafVerificati
 
 def _verified_failed_outcome(observed: dict[str, Any], target: LeafVerificationTarget) -> LeafOutcome:
     run_meta = observed["run"]
-    if run_meta.get("input_digest") != target.expected_input_digest or not _receipts.matches_policy(run_meta, target.policy):
+    if run_meta.get("input_digest") != target.expected_input_digest or not _agent_receipts.matches_policy(run_meta, target.policy):
         return _reconciliation_outcome(
             "needs_reconciliation",
             f"Original agent run {target.agent_run_id} failure differs from its dispatched input or policy",
@@ -1138,9 +1168,9 @@ def _stage_prepared_inputs(
     ctx: ExecContext,
     run: dict[str, Any],
     tasks: list[tuple[dict[str, Any], LeafTask, dict[str, Any] | None]],
+    manifest: dict[str, Any],
     window_started: float | None,
 ) -> tuple[list[tuple[dict[str, Any], Path, bytes, dict[str, Any], str]], float] | None:
-    manifest_dir = ctx.run_dir / "manifest"
     limit = int(run["config"]["budget"]["max_prompt_bytes"])
     initial_input_seq = int(run.get("input_seq", 0))
     staged_dirs: list[Path] = []
@@ -1154,16 +1184,24 @@ def _stage_prepared_inputs(
             staged_dirs.append(input_dir)
             if "capability" in leaf:
                 operation_id = uuid.uuid4().hex
-                prepared = tool_nodes.prepare(input_dir, tool_nodes.request(run, leaf, operation_id))
+                prepared = tool_nodes.prepare(input_dir, tool_nodes.request(ctx.state, run, leaf, operation_id))
                 prepared_items.append((leaf, input_dir, b"", prepared, operation_id))
                 continue
-            prepared = workflow_definitions.prepare_input_from_manifest(
-                manifest_dir,
+            route = _selected_route(run, leaf["path"])
+            # Antigravity's task MCP Landlock policy grants individual files in the native leaf snapshot.
+            local_files = effective_leaf_mode(run["config"], leaf["path"]) == "task-mcp" and (
+                route is None or route["tool"] == "antigravity-cli"
+            )
+            # Shared inputs recheck the run manifest before publication. A standalone copy verifies its own tree.
+            checked = workflow_definitions.inspect_manifest(ctx.run_dir / "manifest", material=True) if local_files else manifest
+            prepared = workflow_definitions._stage_manifest_input(
+                checked,
                 leaf["path"],
                 task.content,
                 input_dir,
                 limit,
                 manifest_digest=run["manifest_digest"],
+                inventory_root=None if local_files else ctx.run_dir,
                 leaf_envelope=envelope,
                 shared_task_bytes=task.shared_size,
                 operator_evidence=_scoped_evidence(run, leaf["path"]),
@@ -1332,8 +1370,8 @@ def _require_unsent_attempt(state: State, attempt: dict[str, Any]) -> None:
     if not isinstance(ident, str) or re.fullmatch(r"[a-f0-9]{32}", ident) is None:
         raise ValueError("Uncommitted Autopilot reservation lacks an original Agent ID")
     storage = state.root / "runs"
-    native_paths = [storage / (ident + suffix) for suffix in ("", ".input", ".protocol", ".scope.json")]
-    if native_sources.run_id_exists(state, ident) or any(path.exists() or path.is_symlink() for path in native_paths):
+    native_paths = [storage / (ident + suffix) for suffix in ("", ".input", ".inventory.json", ".protocol", ".scope.json")]
+    if agent_sources.run_id_exists(state, ident) or any(path.exists() or path.is_symlink() for path in native_paths):
         raise ValueError(f"Uncommitted Autopilot reservation {ident} already has native Agent evidence")
 
 
@@ -1354,18 +1392,20 @@ def _pending_input_ticket(
         raise ValueError("Uncommitted Autopilot reservation differs from its original leaf or input location")
     if "capability" in leaf:
         record = tool_nodes.original(path, attempt["input_digest"])
-        if record != tool_nodes.request(run, leaf, attempt["agent_run_id"]) or (path / "dispatch.json").exists():
+        if record != tool_nodes.request(ctx.state, run, leaf, attempt["agent_run_id"]) or (path / "dispatch.json").exists():
             raise ValueError("Uncommitted tool reservation differs from its original pending attempt")
         return _pending_budget_ticket(run, leaf, attempt, b"")
-    prepared = workflow_definitions.inspect_input(path, material=True)
+    prepared = workflow_definitions.inspect_input(
+        path, material=True, expected_digest=attempt["input_digest"], expected_owner=str(ctx.run_dir),
+    )
     request = prepared["request"]
     if (
-        prepared["digest"] != attempt["input_digest"] or request["preview_sha256"] != run["preview_sha256"]
+        request["preview_sha256"] != run["preview_sha256"]
         or request["instance"] != leaf["path"] or prepared.get("leaf_envelope") is None
         or request["task_sha256"] != attempt.get("task_sha256")
     ):
         raise ValueError("Uncommitted Autopilot reservation differs from its original prepared input")
-    _, task = _receipts.read_bound_leaf_task(prepared, run, leaf, run["round"])
+    _, task = _agent_receipts.read_bound_leaf_task(prepared, run, leaf, run["round"], ctx.run_dir)
     return _pending_budget_ticket(run, leaf, attempt, task)
 
 
@@ -1460,7 +1500,7 @@ def prepare_tickets_locked(
     window_started: float | None = None,
 ) -> list[DispatchTicket] | None:
     """Persist durable pre-dispatch identity under .state.lock for one or more independent leaves."""
-    tool_nodes.verify_grant(ctx.run_dir, run)
+    tool_nodes.verify_open_round(ctx.run_dir, run)
     if _remaining_wall_seconds(run, ctx, window_started) < 1.0:
         return None
     owner_recorded = "owner_clock" in run
@@ -1487,7 +1527,7 @@ def prepare_tickets_locked(
         return _recover_reservation_locked(ctx, run, leaves, pending)
     limit = int(run["config"]["budget"]["max_prompt_bytes"])
     tasks = _compile_leaf_tasks(ctx, run, leaves, composition, limit)
-    staged = _stage_prepared_inputs(ctx, run, tasks, window_started)
+    staged = _stage_prepared_inputs(ctx, run, tasks, manifest, window_started)
     if staged is None:
         return None
     prepared_items, remaining = staged

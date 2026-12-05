@@ -574,12 +574,21 @@ def _admit_graph_operations(state, project, previewed, config, allowed_tools):
                                     for item in previewed["instances"]):
         raise ValueError("Loop feedback_node must select an admitted Agent leaf")
     root_inputs = config["inputs"]["extra"]
+    if benchmark := config.get("loop", {}).get("benchmark"):
+        root_inputs = {**root_inputs, "benchmark-request": benchmark["request"]}
     tool_bindings = graphs.admit_tools(state, project, previewed, root_inputs, allowed_tools)
     nodes = {node["path"]: node for node in previewed["instances"]}
     for path, binding in tool_bindings.items():
         binding["request"] = root_inputs[graphs.root_input_port(nodes[path], nodes, "request")]
 
     return tool_bindings
+
+
+def _check_owner_leaf_modes(options, leaf_modes):
+    if options.owner_receipts:
+        for path, mode in leaf_modes.items():
+            if mode != "text-only":
+                raise ValueError(f"Owner receipts require text-only mode for every leaf, but {path} uses {mode}")
 
 
 def _prepare_start_admission(
@@ -615,24 +624,27 @@ def _prepare_start_admission(
             f"(selected groups: {', '.join(coverage_doc['selected_groups'])})"
         )
     definitions_root = state.root
-    if coverage_doc["skipped_leaf_paths"]:
+    benchmark = specialist_selection.benchmark_binding(config)
+    if benchmark and coverage_doc["kind"] != "specialist-fanout":
+        raise ValueError("Benchmark jobs require the specialist workflow")
+    if coverage_doc["skipped_leaf_paths"] or benchmark:
         assert raw_coverage is not None
         definitions_root = Path(staging.enter_context(TemporaryDirectory(prefix="ergora-specialists-")))
         previewed, selection_sha = specialist_selection.stage_selected_workflow(
-            state.root, definitions_root, previewed, raw_coverage, coverage_doc["selected_groups"],
+            state.root, definitions_root, previewed, raw_coverage, config,
         )
         selected_leaves = _scheduler.extract_leaves(previewed)
-        if selected_leaves != effective_leaves:
+        grant = previewed["grant"]
+        if benchmark:
+            coverage_doc["declared_leaves"] = [leaf["path"] for leaf in selected_leaves]
+        elif selected_leaves != effective_leaves:
             raise ValueError("Frozen specialist selection differs from the admitted leaf schedule")
         effective_leaves = selected_leaves
         root_id, root_version = previewed["root"]["id"], previewed["root"]["version"]
         coverage_doc.update(root_digest=previewed["root"]["digest"], skipped_leaf_paths=[], selection_sha256=selection_sha)
     tool_bindings = _admit_graph_operations(state, project, previewed, config, opts.allowed_tools)
     leaf_modes = {leaf["path"]: _dispatch.effective_leaf_mode(config, leaf["path"]) for leaf in effective_leaves}
-    if opts.owner_receipts:
-        for path, mode in leaf_modes.items():
-            if mode != "text-only":
-                raise ValueError(f"Owner receipts require text-only mode for every leaf, but {path} uses {mode}")
+    _check_owner_leaf_modes(opts, leaf_modes)
     workspace = agent_runs.readonly_tools_workspace(project) if "readonly-tools" in leaf_modes.values() else None
     base_resolved_checkpoints = _checkpoints.resolve_checkpoint_map(config["checkpoints"], effective_leaves)
     effective_checkpoints = _apply_runtime_checkpoint_overrides(base_resolved_checkpoints, config, effective_leaves, opts)
@@ -762,7 +774,8 @@ def start_run(
                 admission["tool_clock"] = tool_nodes.grant_clock(config["budget"]["wall_seconds"])
                 write_immutable_record(run_dir / "tool-grant.json", {
                     "run_id": run_id, "manifest_digest": run["manifest_digest"], "project_revision": run["project_revision"],
-                    "bindings": admission["tool_bindings"], "clock": admission["tool_clock"]})
+                    "bindings": admission["tool_bindings"], "clock": admission["tool_clock"],
+                    **tool_nodes.benchmark_grant(run)})
             persisted = _save_opening(run_dir, run)
             state_persisted = True
             _events.append_event(
@@ -819,6 +832,10 @@ def advance_run(
     """Continue a runnable Autopilot run until completion, checkpoint, or reconciliation."""
     run_dir, run = _store.load_run_state(state, run_id)
     _store.bind_frozen_review_requirements(run_dir, run)
+    if specialist_selection.benchmark_binding(run["config"]):
+        manifest = workflow_definitions.inspect_manifest(run_dir / "manifest", material=True, include_inventory=True)
+        specialist_selection.verify_frozen_selection(manifest, run, _scheduler.extract_leaves)
+    _checkpoints.verify_benchmark_history(state, run_dir, run)
     ctx = ExecContext(state, run_dir, leaf_runner, clock, on_event)
     return _scheduler.drive_run(ctx, run_id)
 
@@ -945,6 +962,8 @@ def decide_run(
     ctx = ExecContext(state, directory, opts.leaf_runner, opts.clock, opts.on_event, opts.heartbeat_interval_seconds)
     with _store.state_lock(directory):
         _, run = _store.load_run_state(state, run_id)
+        if action != "abort":
+            _checkpoints.verify_benchmark_history(state, directory, run)
         _checkpoints.require_checkpoint_clock(run, opts.clock)
         expected_id = opts.expected_decision_id
         entry = next((item for item in run["decision_history"] if item["decision_id"] == expected_id), None)
@@ -967,7 +986,8 @@ def decide_run(
 
 def inspect_run(state: State, run_id: str, *, clock: ClockFn | None = None) -> dict[str, Any]:
     """Read the verified run and flag an overdue decision against its stored deadline."""
-    _, run = _store.load_run_state(state, run_id)
+    directory, run = _store.load_run_state(state, run_id)
+    _checkpoints.verify_benchmark_history(state, directory, run)
     if "resource_meter" not in run:
         run["resource_meter"] = _store.resource_summary(run)
     if _checkpoints.checkpoint_is_due(run, clock):

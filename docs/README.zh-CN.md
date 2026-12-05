@@ -44,7 +44,7 @@
 |不可变 Skill、Agent、嵌套工作流、授权与冻结清单|[模块化组合：从原语到冻结清单](zh-CN/design/composition-and-definitions.md)|
 |就绪节点调度、作业句柄、提示词字节测量与有界轮次|[执行层、只读协议与持久长循环](zh-CN/design/execution-and-data-plane.md)|
 |权威 Owner Receipts、独立审查门禁、证据交接包与崩溃恢复机制|[权威性、证据链与崩溃恢复](zh-CN/design/authority-evidence-and-handoff.md)|
-|15 个子包、四条允许的循环依赖边与改进的显式采纳|[代码组织、自动治理与递归自我改进](zh-CN/design/interfaces-governance-and-rsi.md)|
+|15 个子包、无环依赖与改进的显式采纳|[代码组织、自动治理与递归自我改进](zh-CN/design/interfaces-governance-and-rsi.md)|
 
 ## 审查已有候选
 

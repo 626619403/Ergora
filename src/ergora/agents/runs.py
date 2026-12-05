@@ -22,11 +22,11 @@ from typing import Any, cast
 import ergora.agents.backends as agent_backends
 import ergora.agents.invocation as agents
 import ergora.agents.mcp as task_mcp
-import ergora.agents.native_sources as native_sources
 import ergora.configuration.projects as projects
 import ergora.configuration.routing as routing
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflow_definitions
+import ergora.evidence.agent_sources as agent_sources
 import ergora.improvement.document_corrections as document_corrections
 from ergora._paths import IMPORT_ROOT
 from ergora.agents.recipient_gate import (
@@ -150,7 +150,7 @@ def _prepare_role(state, project_id, role, prompt, timeout, skill_names, recall,
         contract = role_contracts.agent_contract(template)
         if role not in contract["agents"]:
             raise ValueError("This template does not use the selected agent role")
-        schema = agents.result_schema(contract["agents"][role]["artifacts"], role == "reviewer")
+        schema = agent_definitions.result_schema(contract["agents"][role]["artifacts"], role == "reviewer")
         prompt += _TEMPLATE_ROLE_HEADING + json.dumps(
             {"requirements": contract["agents"][role], "result_schema": schema}, ensure_ascii=False)
     return prompt, schema, {'project': project_id, 'role': role, 'binding': binding,
@@ -210,7 +210,7 @@ def readonly_tools_workspace(project: dict) -> dict:
     workspace = Path(project["repo"])
     if not workspace.is_absolute() or workspace.resolve(strict=True) != workspace:
         raise ValueError("Read-only tools require the registered checkout at its original path")
-    return {"path": str(workspace), "identity": native_sources.directory_identity(workspace)}
+    return {"path": str(workspace), "identity": agent_sources.directory_identity(workspace)}
 
 
 def check_restricted_permissions(permissions: dict, mode: str) -> None:
@@ -230,9 +230,7 @@ def _admit_input(state: State, project_id: str, source: Path, *, backend: str | 
                  binding_override: dict | None = None, input_digest: str | None = None,
                  _fixed_check_proof: dict | None = None) -> tuple[dict, dict]:
     """One current admission produces both the preview and the persisted call contract."""
-    prepared = workflow_definitions.inspect_input(source, material=True)
-    if input_digest is not None and prepared['digest'] != input_digest:
-        raise ValueError('Composition input differs from the explicitly selected digest')
+    prepared = workflow_definitions.inspect_input(source, material=True, expected_digest=input_digest)
     request = prepared['request']
     fixed = fixed_check_review(prepared['composition'])
     if fixed is not None:
@@ -258,7 +256,7 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
     leaf = next(item for item in prepared['composition']['instances'] if item['path'] == prepared['request']['instance'])
     permissions = leaf['permissions']
     reference = leaf["ref"]
-    definition = agent_definitions.library(Path(prepared["path"]) / "assets").get(reference["id"], reference["version"])
+    definition = agent_definitions.library(workflow_definitions.input_assets(prepared)).get(reference["id"], reference["version"])
     agent_definitions.validate_admission(definition)
     if allow_provider_switch and (not isinstance(reason, str) or not reason.strip()):
         raise ValueError("Provider switch requires an explicit non-empty backend reason")
@@ -274,6 +272,8 @@ def _admission(state, project_id, prepared, *, backend, model, reason, mode, cod
             binding_override=binding_override,
         ),
     )
+    if "inventory_root" in prepared and mode == "task-mcp" and binding["tool"] == "antigravity-cli":
+        raise ValueError("Antigravity task-mcp grants local snapshot files. Export a standalone input for this backend.")
     if "original_evidence" in prepared["request"] and (
         binding.get("tool") != "antigravity-cli" or mode != "readonly-tools"
     ):
@@ -411,24 +411,24 @@ def _admit_readonly_evidence(
     files: list[tuple[str, bytes]] = []
     for index, (reference, source) in enumerate(zip(references, manifest["sources"], strict=True), start=1):
         raw = _original_evidence_response(state, document["project"], reference)
-        minimum_source_bytes = len(native_sources.encode(source))
+        minimum_source_bytes = len(agent_sources.encode(source))
         source["response_bytes"] = len(raw)
-        index_bytes += len(native_sources.encode(source)) - minimum_source_bytes
+        index_bytes += len(agent_sources.encode(source)) - minimum_source_bytes
         workflow_definitions.check_readonly_evidence_index_size(index_bytes, limit)
         parts = source["parts"]
-        minimum_part_bytes = len(native_sources.encode(parts.pop()))
+        minimum_part_bytes = len(agent_sources.encode(parts.pop()))
         offset = 0
         for part, payload in enumerate(_readonly_evidence_chunks(raw), start=1):
             entry = workflow_definitions.readonly_evidence_part(index, part, offset, len(payload))
             # Replace the first reserved part. Each additional part also adds a comma.
-            index_bytes += len(native_sources.encode(entry)) + (1 if parts else -minimum_part_bytes)
+            index_bytes += len(agent_sources.encode(entry)) + (1 if parts else -minimum_part_bytes)
             workflow_definitions.check_readonly_evidence_index_size(index_bytes, limit)
             entry["sha256"] = hashlib.sha256(payload).hexdigest()
             parts.append(entry)
             files.append((entry["name"], payload))
             offset += len(payload)
         source["response_sha256"] = hashlib.sha256(raw).hexdigest()
-    payload = native_sources.encode(manifest)
+    payload = agent_sources.encode(manifest)
     workflow_definitions.check_readonly_evidence_index_size(len(payload), limit)
     document["readonly_evidence"] = {**manifest, "manifest_sha256": hashlib.sha256(payload).hexdigest()}
     return (("manifest.json", payload), *files)
@@ -451,7 +451,7 @@ def check_input(state: State, project_id: str, source: Path, *, backend: str | N
             item for item in prepared["composition"]["instances"]
             if item["path"] == prepared["request"]["instance"]
         )
-        attachments = task_mcp.uninlined_skill_attachments(Path(prepared["path"]) / "assets", leaf)
+        attachments = task_mcp.uninlined_skill_attachments(workflow_definitions.input_assets(prepared), leaf)
         if attachments:
             document.setdefault("diagnostics", []).extend([
                 task_mcp.text_only_skill_attachment_diagnostic(
@@ -497,7 +497,7 @@ def run_input(state: State, project_id: str, source: Path, timeout: int | None =
         raise ValueError("Registered checkout changed before the workflow leaf was admitted")
     evidence_files = _admit_readonly_evidence(state, document, readonly_evidence)
     if run_id is not None:
-        native_sources.session_id(run_id, 'Agent run ID')
+        agent_sources.session_id(run_id, 'Agent run ID')
         document['id'] = run_id
     agent_backends.attach_inference_routing(document, mode=mode, codex_config=codex_config, for_receipt=True)
     observe_direct_child_start = (run_id is not None and not supervised and mode == 'text-only'
@@ -544,16 +544,12 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
                   record_lifecycle=False, deadline=None, observe_direct_child_start=False,
                   allow_omitted_response=False, inactivity_timeout=None, readonly_evidence_files=()):
     """One immutable snapshot, MCP lifecycle and native invocation evidence owner."""
-    reference_input = (
-        mode == "task-mcp" and document.get("id") is None and not supervised and not record_lifecycle
-        and prepared["request"]["input_origin"] == "operator-supplied"
-    )
     run_id = document.get("id") or uuid.uuid4().hex
     output = state.root / "runs" / run_id
     snapshot = output.with_name(run_id + ".input")
     if snapshot.resolve().is_relative_to(Path(prepared["path"]).resolve()):
         raise ValueError("Run storage cannot be inside the prepared input directory")
-    schema = result_schema or agents.result_schema(["response"], document["role"] == "reviewer")
+    schema = result_schema or agent_definitions.result_schema(["response"], document["role"] == "reviewer")
     document.update(kind="composition-agent-run", id=run_id, started=now(), status="preparing", template=None)
     if inactivity_timeout is not None:
         document["inactivity_timeout"] = inactivity_timeout
@@ -568,7 +564,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
 
     def copy_resource(source, destination):
         active()
-        result = shutil.copy2(source, destination)
+        result = workflow_definitions.copy_input_member(source, destination)
         active()
         return result
 
@@ -578,12 +574,15 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
             processes.prepare_supervised()
         active()
         snapshot.parent.mkdir(parents=True, exist_ok=True)
+        if "inventory_root" in prepared:
+            workflow_definitions.bind_input_inventory(snapshot, prepared)
+            document["inventory_root"] = prepared["inventory_root"]
         shutil.copytree(prepared["path"], snapshot, symlinks=True, copy_function=copy_resource)
-        saved = workflow_definitions.inspect_input(snapshot, material=True)
+        saved = workflow_definitions.inspect_input(snapshot, material=True, expected_owner=prepared.get("inventory_root"))
         active()
-        if saved["digest"] != prepared["digest"]:
+        if (saved["digest"] != prepared["digest"] or saved.get("inventory_root") != prepared.get("inventory_root")):
             raise ValueError("Composition input changed while copying the run snapshot")
-        if record_lifecycle or reference_input:
+        if record_lifecycle or mode in ("task-mcp", "workspace-task-mcp"):
             confirm_original_input(saved, active=active)
         document.update(input_path=str(snapshot))
         native_mcp = None
@@ -591,7 +590,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         native_audit = None
         if mode in ("task-mcp", "workspace-task-mcp"):
             scope = task_mcp.freeze(
-                saved, run_id, output.with_name(run_id + ".scope.json"), reference_input=reference_input,
+                saved, run_id, output.with_name(run_id + ".scope.json"), reference_input=True,
             )
             active()
             document["task_mcp"] = {"scope": scope}
@@ -609,7 +608,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         if mode == "readonly-tools":
             scope = document["policy"]["workspace"]
             working = Path(scope["path"])
-            if working.resolve(strict=True) != working or native_sources.directory_identity(working) != scope["identity"]:
+            if working.resolve(strict=True) != working or agent_sources.directory_identity(working) != scope["identity"]:
                 raise ValueError("Registered checkout changed before the read-only Agent started")
         elif workspace is None:
             working.mkdir(mode=0o700)
@@ -643,7 +642,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
         document.update(invoked)
         if start is not None:
             receipt = {'binding': _process_start_binding(document, saved['request']), 'observation': start}
-            document.update(process_start_receipt=receipt, process_start_sha256=native_sources.sha(receipt))
+            document.update(process_start_receipt=receipt, process_start_sha256=agent_sources.sha(receipt))
         if mode in ("task-mcp", "workspace-task-mcp") and document["status"] == "succeeded":
             assert native_audit is not None and scope is not None
             document["task_mcp"]["native"] = task_mcp.verify_native(native_audit, scope["sha256"])
@@ -670,7 +669,7 @@ def _run_prepared(state, prepared, document, timeout, *, mode, codex_config, res
                 cleanup = {'schema_version': 1, 'kind': 'composition-preparation-cleanup',
                            'owner': processes.identity(os.getpid()), 'descendants': descendants,
                            'remaining_children': Path(f'/proc/{os.getpid()}/task/{os.getpid()}/children').read_text().split()}
-                _publish_session_packet(output.with_name(run_id + '.preparation-cleanup'), {'record.json': native_sources.encode(cleanup)})
+                _publish_session_packet(output.with_name(run_id + '.preparation-cleanup'), {'record.json': agent_sources.encode(cleanup)})
         except BaseException as error:
             cleanup_error = f'Original preparation cleanup is unconfirmed: {type(error).__name__}: {error}'
             previous_error = document.get('error')
@@ -710,11 +709,11 @@ def _analysis_identity(prepared, authority):
             or prepared['digest'] != authority['input_digest']
             or request['preview_sha256'] != authority['composition_preview_sha256']
             or request['prompt_sha256'] != authority['prompt_sha256']
-            or request['task_sha256'] != native_sources.sha(authority['packet'])
+            or request['task_sha256'] != agent_sources.sha(authority['packet'])
             or slot['packet_sha256'] != request['task_sha256']
             or authority['mode'] not in ('text-only', 'task-mcp')):
         raise ValueError('Analysis input differs from the complete frozen slot and packet')
-    if (Path(prepared['path']) / 'task.txt').read_bytes() != native_sources.encode(authority['packet']):
+    if (Path(prepared['path']) / 'task.txt').read_bytes() != agent_sources.encode(authority['packet']):
         raise ValueError('Analysis task is not the complete canonical packet')
     permissions = leaf['permissions']
     if permissions['write'] or permissions['shell'] or permissions['network']:
@@ -725,7 +724,7 @@ def _analysis_identity(prepared, authority):
         member = instances[path]
         chain.append(member)
         path = member['parent']
-    expected_run = native_sources.sha(slot)[:32]
+    expected_run = agent_sources.sha(slot)[:32]
     if authority['fixed_run_id'] != expected_run:
         raise ValueError('Analysis run differs from its deterministic original slot')
     return expected_run, leaf, list(reversed(chain))
@@ -738,7 +737,7 @@ def confirm_original_input(prepared, *, active=lambda: None):
     for name, details in files.items():
         active()
         path = root / name
-        raw = native_sources.artifact(path.parent, path.name, native_sources.PACKET_BYTES, confirm_durable=True)
+        raw = agent_sources.artifact(path.parent, path.name, agent_sources.PACKET_BYTES, confirm_durable=True)
         if hashlib.sha256(raw).hexdigest() != details['sha256']:
             raise ValueError('Agent input changed during original durable confirmation')
     active()
@@ -753,21 +752,21 @@ def confirm_original_result(state, observed, *, active):
     run_id = observed['run']['id']
     storage = state.root / 'runs'
     active()
-    prompt = native_sources.artifact(storage / (run_id + '.protocol'), 'prompt.txt',
+    prompt = agent_sources.artifact(storage / (run_id + '.protocol'), 'prompt.txt',
                                      saved['request']['prompt_bytes'], confirm_durable=True)
     if prompt != saved['prompt'].encode('utf-8'):
-        raise native_sources.ArtifactIdentityError('Original invocation prompt changed during durable confirmation')
+        raise agent_sources.ArtifactIdentityError('Original invocation prompt changed during durable confirmation')
     active()
     result = observed['result']
-    raw = native_sources.artifact(storage / run_id, 'result.json', result['bytes'], confirm_durable=True)
+    raw = agent_sources.artifact(storage / run_id, 'result.json', result['bytes'], confirm_durable=True)
     if hashlib.sha256(raw).hexdigest() != result['sha256']:
-        raise native_sources.ArtifactIdentityError('Original Agent result changed during durable confirmation')
+        raise agent_sources.ArtifactIdentityError('Original Agent result changed during durable confirmation')
     active()
 
 
 def _analysis_cleanup(state, intent, attempt, *, durable):
     storage, run_id = state.root / 'runs', intent['run_id']
-    raw = native_sources.artifact(storage / run_id, 'process-cleanup.json', native_sources.PACKET_BYTES, confirm_durable=durable)
+    raw = agent_sources.artifact(storage / run_id, 'process-cleanup.json', agent_sources.PACKET_BYTES, confirm_durable=durable)
     cleanup = parse_json(raw.decode('utf-8'), 'Original model cleanup', finite=True, bounded=True)
     if (cleanup.get('kind') != 'supervised-process-cleanup' or cleanup['owner'] != attempt['owner']
             or cleanup['model'] is None or cleanup['model_waited'] is not True
@@ -778,11 +777,11 @@ def _analysis_cleanup(state, intent, attempt, *, durable):
     result: dict[str, Any] = {'model': {'state': 'reaped', 'sha256': hashlib.sha256(raw).hexdigest(), 'observation': cleanup},
                               'MCP': {'state': 'not_requested'}}
     if intent['authority']['mode'] == 'task-mcp':
-        scope_raw = native_sources.artifact(storage, run_id + '.scope.json', task_mcp.MAX_SCOPE_BYTES, confirm_durable=durable)
+        scope_raw = agent_sources.artifact(storage, run_id + '.scope.json', task_mcp.MAX_SCOPE_BYTES, confirm_durable=durable)
         scope_sha = hashlib.sha256(scope_raw).hexdigest()
         mcp: dict[str, Any] = {'state': 'closed', 'scope_sha256': scope_sha}
         for phase in ('preflight', 'native'):
-            audit = native_sources.artifact(storage, run_id + '.mcp-' + phase + '.jsonl', 1_000_000, confirm_durable=durable)
+            audit = agent_sources.artifact(storage, run_id + '.mcp-' + phase + '.jsonl', 1_000_000, confirm_durable=durable)
             mcp[phase] = task_mcp.verify_cleanup(audit, scope_sha)
         result['MCP'] = mcp
     return result
@@ -790,7 +789,7 @@ def _analysis_cleanup(state, intent, attempt, *, durable):
 
 def _analysis_preparation_cleanup(state, run_id, attempt):
     folder = state.root / 'runs' / (run_id + '.preparation-cleanup')
-    raw = native_sources.artifact(folder, 'record.json', native_sources.PACKET_BYTES, confirm_durable=True)
+    raw = agent_sources.artifact(folder, 'record.json', agent_sources.PACKET_BYTES, confirm_durable=True)
     cleanup = parse_json(raw.decode('utf-8'), 'Original preparation cleanup', finite=True, bounded=True)
     if (cleanup['kind'] != 'composition-preparation-cleanup' or cleanup['owner'] != attempt['owner']
             or cleanup['remaining_children'] != [] or not isinstance(cleanup['descendants'], list)
@@ -802,10 +801,10 @@ def _analysis_preparation_cleanup(state, run_id, attempt):
 
 def inspect_cycle_analysis(state: State, project_id: str, run_id: str, *, authority: dict | None = None) -> dict:
     """Confirm the same original receipt; never admit, run, or recover an effect."""
-    native_sources.session_id(run_id, 'Analysis run ID')
+    agent_sources.session_id(run_id, 'Analysis run ID')
     state.project(project_id)
     if authority is None:
-        authority = native_sources.record(state, project_id, run_id)['cycle_analysis']
+        authority = agent_sources.record(state, project_id, run_id)['cycle_analysis']
     assert authority is not None
     slot = authority['slot']
     folder = cycle_analysis_path(state.root, slot['authorization_sha256'], slot['ordinal'], slot['phase'])
@@ -814,27 +813,27 @@ def inspect_cycle_analysis(state: State, project_id: str, run_id: str, *, author
                 'result_sha256': None, 'cleanup': {'model': {'state': 'unknown'}, 'MCP': {'state': 'unknown'}},
                 'receipt_sha256': None}
     try:
-        intent = native_sources.packet(folder, 'intent.json', confirm_durable=True)
-        attempt = native_sources.packet(folder, 'attempt.json', confirm_durable=True)
-        observed.update(intent_sha256=native_sources.sha(intent), attempt_sha256=native_sources.sha(attempt))
+        intent = agent_sources.packet(folder, 'intent.json', confirm_durable=True)
+        attempt = agent_sources.packet(folder, 'attempt.json', confirm_durable=True)
+        observed.update(intent_sha256=agent_sources.sha(intent), attempt_sha256=agent_sources.sha(attempt))
         if (intent['project'] != project_id or intent['run_id'] != run_id or intent['authority'] != authority
                 or attempt['intent_sha256'] != observed['intent_sha256']):
             raise ValueError('Analysis opportunity differs from its original intent/attempt')
         if (folder / 'interrupted').exists() or (folder / 'interrupted').is_symlink():
             raise ValueError('Original parent stopped during final analysis receipt synchronization')
-        final = native_sources.packet(folder / 'final', confirm_durable=True)
+        final = agent_sources.packet(folder / 'final', confirm_durable=True)
         receipt = final['receipt']
-        if (final['receipt_sha256'] != native_sources.sha(receipt) or receipt['slot'] != slot
+        if (final['receipt_sha256'] != agent_sources.sha(receipt) or receipt['slot'] != slot
                 or receipt['run_id'] != run_id or receipt['intent_sha256'] != observed['intent_sha256']
                 or receipt['attempt_sha256'] != observed['attempt_sha256']):
             raise ValueError('Analysis receipt differs from its original opportunity')
         if receipt['outcome'] == 'provisional':
-            confirmation = native_sources.packet(folder / 'confirmation', confirm_durable=True)
+            confirmation = agent_sources.packet(folder / 'confirmation', confirm_durable=True)
             if (confirmation['schema_version'] != 1 or confirmation['kind'] != 'training-cycle-analysis-confirmation'
                     or confirmation['run_id'] != run_id or confirmation['receipt_sha256'] != final['receipt_sha256']
                     or confirmation['intent_sha256'] != observed['intent_sha256']
                     or confirmation['attempt_sha256'] != observed['attempt_sha256']
-                    or confirmation['operation_sha256'] != native_sources.sha(authority['operation'])
+                    or confirmation['operation_sha256'] != agent_sources.sha(authority['operation'])
                     or confirmation['owner'] != attempt['owner'] or confirmation['boot_id'] != attempt['boot_id']
                     or type(confirmation['confirmed_ns']) is not int or confirmation['confirmed_ns'] < attempt['started_ns']
                     or type(confirmation['remaining_seconds']) not in (int, float)
@@ -843,7 +842,7 @@ def inspect_cycle_analysis(state: State, project_id: str, run_id: str, *, author
                 raise ValueError('Analysis has no original owner confirmation within its fixed allowance')
             origin = authority['preparation']
             path = Path(origin['path'])
-            raw_origin = native_sources.artifact(path.parent, path.name, origin['bytes'], confirm_durable=True)
+            raw_origin = agent_sources.artifact(path.parent, path.name, origin['bytes'], confirm_durable=True)
             preparation = parse_json(raw_origin.decode('utf-8'), 'Original slot preparation', finite=True, bounded=True)
             if (hashlib.sha256(raw_origin).hexdigest() != origin['sha256'] or len(raw_origin) != origin['bytes']
                     or preparation['kind'] != 'training-cycle-analysis-preparation'
@@ -859,12 +858,12 @@ def inspect_cycle_analysis(state: State, project_id: str, run_id: str, *, author
             saved = workflow_definitions.inspect_input(state.root / 'runs' / (run_id + '.input'), material=True)
             _analysis_identity(saved, authority)
             confirm_original_input(saved)
-            raw = native_sources.artifact(state.root / 'runs' / run_id, 'result.json', 8_388_608, confirm_durable=True)
+            raw = agent_sources.artifact(state.root / 'runs' / run_id, 'result.json', 8_388_608, confirm_durable=True)
             if hashlib.sha256(raw).hexdigest() != receipt['result_sha256']:
                 raise ValueError('Analysis result changed from the original receipt')
-            agents.validate_result(parse_json(raw.decode('utf-8'), 'Analysis result', finite=True, bounded=True),
-                                   agents.result_schema(['response'], final['role'] == 'reviewer'))
-            prompt = native_sources.artifact(state.root / 'runs' / (run_id + '.protocol'), 'prompt.txt',
+            agent_definitions.validate_result(parse_json(raw.decode('utf-8'), 'Analysis result', finite=True, bounded=True),
+                                   agent_definitions.result_schema(['response'], final['role'] == 'reviewer'))
+            prompt = agent_sources.artifact(state.root / 'runs' / (run_id + '.protocol'), 'prompt.txt',
                                saved['request']['prompt_bytes'], confirm_durable=True)
             if prompt != saved['prompt'].encode('utf-8'):
                 raise ValueError('Analysis original prompt differs from its complete snapshot')
@@ -873,7 +872,7 @@ def inspect_cycle_analysis(state: State, project_id: str, run_id: str, *, author
                 raise ValueError('Analysis cleanup differs from its original receipt')
         return {**receipt, 'receipt_sha256': final['receipt_sha256'],
                 'receipt': {'path': str(folder / 'final' / 'record.json'),
-                            'sha256': hashlib.sha256(native_sources.encode(final)).hexdigest()}}
+                            'sha256': hashlib.sha256(agent_sources.encode(final)).hexdigest()}}
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         return {**observed, 'error': str(error)}
 
@@ -890,7 +889,7 @@ def _reserve_analysis(state, project_id, prepared, authority, run_id, chain, fol
         execution = authorization['execution']
         experiment = plan['definition']['candidates'][slot['ordinal']]['experiment_id']
         submission = Path(execution['state_directory']) / 'ergora' / 'training-submissions'
-        native_sources.directory_identity(submission)
+        agent_sources.directory_identity(submission)
         reservation = file_lock(submission / (experiment + '.lock'), blocking=False)
     # The original submission lock precedes our single-slot lock. A skip and
     # an analyst opportunity can never both win their last admission.
@@ -907,9 +906,9 @@ def _reserve_analysis(state, project_id, prepared, authority, run_id, chain, fol
                   'run_id': run_id, 'authority': authority, 'ancestors': chain}
         boot, ticks = budget_clock.read_clock()
         attempt = {'schema_version': 1, 'kind': 'training-cycle-analysis-attempt',
-                   'intent_sha256': native_sources.sha(intent), 'owner': processes.identity(os.getpid()),
+                   'intent_sha256': agent_sources.sha(intent), 'owner': processes.identity(os.getpid()),
                    'boot_id': boot, 'started_ns': ticks}
-        _publish_session_packet(folder, {'intent.json': native_sources.encode(intent), 'attempt.json': native_sources.encode(attempt)})
+        _publish_session_packet(folder, {'intent.json': agent_sources.encode(intent), 'attempt.json': agent_sources.encode(attempt)})
         return intent, attempt
 
 
@@ -958,7 +957,7 @@ def run_cycle_analysis(state: State, project_id: str, prepared_input: Path, auth
         return stopped
 
     receipt = {'schema_version': 1, 'kind': 'training-cycle-analysis-receipt', 'slot': slot,
-               'run_id': run_id, 'intent_sha256': native_sources.sha(intent), 'attempt_sha256': native_sources.sha(attempt),
+               'run_id': run_id, 'intent_sha256': agent_sources.sha(intent), 'attempt_sha256': agent_sources.sha(attempt),
                'outcome': 'needs_reconciliation', 'result_sha256': None,
                'cleanup': {'model': {'state': 'unknown'}, 'MCP': {'state': 'unknown'}}}
     try:
@@ -979,14 +978,14 @@ def run_cycle_analysis(state: State, project_id: str, prepared_input: Path, auth
                     'model': _analysis_preparation_cleanup(state, run_id, attempt), 'MCP': {'state': 'not_requested'}})
         else:
             cleanup = _analysis_cleanup(state, intent, attempt, durable=True)
-            raw = native_sources.artifact(storage / run_id, 'result.json', 8_388_608, confirm_durable=True)
+            raw = agent_sources.artifact(storage / run_id, 'result.json', 8_388_608, confirm_durable=True)
             if hashlib.sha256(raw).hexdigest() != run['result_sha256'] or should_stop():
                 raise ValueError('Analysis result lost its original identity or parent allowance')
             receipt.update(outcome='provisional', result_sha256=run['result_sha256'], cleanup=cleanup)
     except (OSError, ValueError, KeyError, TypeError) as error:
         receipt['error'] = str(error)
-    final = {'receipt': receipt, 'receipt_sha256': native_sources.sha(receipt), 'role': leaf['role']}
-    _publish_session_packet(folder / 'final', {'record.json': native_sources.encode(final)})
+    final = {'receipt': receipt, 'receipt_sha256': agent_sources.sha(receipt), 'role': leaf['role']}
+    _publish_session_packet(folder / 'final', {'record.json': agent_sources.encode(final)})
     if receipt['outcome'] == 'provisional':
         try:
             if should_stop():
@@ -995,14 +994,14 @@ def run_cycle_analysis(state: State, project_id: str, prepared_input: Path, auth
             allowance = remaining()
             confirmation = {'schema_version': 1, 'kind': 'training-cycle-analysis-confirmation',
                 'run_id': run_id, 'receipt_sha256': final['receipt_sha256'],
-                'intent_sha256': native_sources.sha(intent), 'attempt_sha256': native_sources.sha(attempt),
-                'operation_sha256': native_sources.sha(authority['operation']), 'owner': attempt['owner'],
+                'intent_sha256': agent_sources.sha(intent), 'attempt_sha256': agent_sources.sha(attempt),
+                'operation_sha256': agent_sources.sha(authority['operation']), 'owner': attempt['owner'],
                 'boot_id': boot, 'confirmed_ns': ticks, 'remaining_seconds': allowance}
-            _publish_session_packet(folder / 'confirmation', {'record.json': native_sources.encode(confirmation)})
+            _publish_session_packet(folder / 'confirmation', {'record.json': agent_sources.encode(confirmation)})
             if should_stop():
                 raise ValueError('Original parent stopped during confirmation synchronization')
         except (OSError, ValueError, KeyError, TypeError) as error:
-            _publish_session_packet(folder / 'interrupted', {'record.json': native_sources.encode({
+            _publish_session_packet(folder / 'interrupted', {'record.json': agent_sources.encode({
                 'run_id': run_id, 'receipt_sha256': final['receipt_sha256'], 'reason': str(error)})})
     return inspect_cycle_analysis(state, project_id, run_id, authority=authority)
 
@@ -1028,8 +1027,8 @@ def _observe_process_start(run, saved_input, prompt):
                 or not isinstance(receipt['binding'], dict) or not isinstance(receipt['observation'], dict)):
             raise ValueError('Invalid historical direct-child start receipt')
         contracts.validate(digest, contracts.COMPOSITION_INPUT['$defs']['digest'], 'Process start receipt SHA256')
-        if native_sources.sha(receipt) != digest:
-            raise native_sources.ArtifactIdentityError('Historical direct-child start receipt differs from its recorded SHA256')
+        if agent_sources.sha(receipt) != digest:
+            raise agent_sources.ArtifactIdentityError('Historical direct-child start receipt differs from its recorded SHA256')
         for name, evidence in (('input', saved_input), ('prompt', prompt)):
             if not evidence['available']:
                 return {'available': False, 'state': evidence['state'],
@@ -1047,7 +1046,7 @@ def _observe_process_start(run, saved_input, prompt):
                                                       for key, value in expected.items()):
             raise ValueError('Invalid historical direct-child start binding')
         if recorded != expected:
-            raise native_sources.ArtifactIdentityError('Historical direct-child start differs from its original run or frozen input')
+            raise agent_sources.ArtifactIdentityError('Historical direct-child start differs from its original run or frozen input')
         observation = receipt['observation']
         if (observation.keys() == {'state', 'error'} and observation['state'] in ('missing', 'unknown', 'invalid')
                 and isinstance(observation['error'], str)):
@@ -1057,7 +1056,7 @@ def _observe_process_start(run, saved_input, prompt):
                 or str(uuid.UUID(process['boot_id'])) != process['boot_id']):
             raise ValueError('Invalid historical direct-child process identity')
     except (ValueError, RecursionError) as error:
-        return {'available': False, **native_sources.observation_failure(error)}
+        return {'available': False, **agent_sources.observation_failure(error)}
     return {'available': True, 'state': 'available', 'kind': 'historical-direct-child-start',
             'process': process, 'receipt_sha256': digest}
 
@@ -1091,14 +1090,14 @@ def _observe_stage_timing(document: dict[str, Any], storage: Path, run_id: str) 
         if has_digest:
             digest = document["stage_timing_sha256"]
             contracts.validate(digest, contracts.COMPOSITION_INPUT["$defs"]["digest"], "Stage timing SHA256")
-            raw = native_sources.artifact(storage / run_id, "stage-timing.json", native_sources.PACKET_BYTES)
+            raw = agent_sources.artifact(storage / run_id, "stage-timing.json", agent_sources.PACKET_BYTES)
             if hashlib.sha256(raw).hexdigest() != digest:
-                raise native_sources.ArtifactIdentityError("Stage timing differs from its original run SHA256")
+                raise agent_sources.ArtifactIdentityError("Stage timing differs from its original run SHA256")
             parsed = agents.validate_stage_timing(
                 parse_json(raw.decode("utf-8"), "Agent stage timing", finite=True, bounded=True)
             )
-            if has_inline and native_sources.encode(document["stage_timing"]) != native_sources.encode(parsed):
-                raise native_sources.ArtifactIdentityError(
+            if has_inline and agent_sources.encode(document["stage_timing"]) != agent_sources.encode(parsed):
+                raise agent_sources.ArtifactIdentityError(
                     "Recorded stage timing differs from its original run artifact"
                 )
             return {**parsed, "available": True, "state": "available", "sha256": digest, "bytes": len(raw)}
@@ -1115,14 +1114,14 @@ def _observe_stage_timing(document: dict[str, Any], storage: Path, run_id: str) 
             raise ValueError("Run stage timing lacks its verified artifact SHA256")
         return {**recorded, "available": True, "state": "pre_launch"}
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
-        return {"available": False, **native_sources.observation_failure(error)}
+        return {"available": False, **agent_sources.observation_failure(error)}
 
 
 def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes: int = 8_388_608) -> dict:
     """Observe original composition material without current admission or redispatch."""
     contracts.validate(run_id, {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"}, "Run ID")
     contracts.validate(max_result_bytes, {"type": "integer", "minimum": 1}, "Result byte limit")
-    document = native_sources.record(state, project_id, run_id)
+    document = agent_sources.record(state, project_id, run_id)
     if document.get("kind") != "composition-agent-run":
         raise ValueError("Select an original composition agent run")
     storage = state.root / "runs"
@@ -1133,11 +1132,14 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
     request = document.get("input_request")
     prepared: dict[str, Any] | None = None
     try:
-        prepared = workflow_definitions.inspect_input(storage / (run_id + ".input"), material=True)
-        if (prepared["digest"] != document.get("input_digest")
-                or native_sources.encode(prepared["request"]) != native_sources.encode(request)
+        prepared = workflow_definitions.inspect_input(storage / (run_id + ".input"), material=True,
+                                                      expected_digest=document.get("input_digest"),
+                                                      expected_owner=document.get("inventory_root"))
+        if (prepared.get("inventory_root") != document.get("inventory_root")
+                or prepared["digest"] != document.get("input_digest")
+                or agent_sources.encode(prepared["request"]) != agent_sources.encode(request)
                 or prepared["request"]["prompt_sha256"] != document.get("prompt_sha256")):
-            raise native_sources.ArtifactIdentityError("Saved input differs from the original run input identity")
+            raise agent_sources.ArtifactIdentityError("Saved input differs from the original run input identity")
         leaf = next(item for item in prepared['composition']['instances']
                     if item['path'] == prepared['request']['instance'])
         switch_ok = (
@@ -1147,22 +1149,24 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
         )
         _validate_leaf_minimum(leaf, document.get('binding'), switch_ok)
         observed["input"] = {"available": True, **prepared}
+    except workflow_definitions.InputDigestMismatch as error:
+        observed["input"] = {"available": False, "state": "mismatch", "error": str(error)}
     except (OSError, ValueError, RecursionError) as error:
-        observed["input"] = {"available": False, **native_sources.observation_failure(error)}
+        observed["input"] = {"available": False, **agent_sources.observation_failure(error)}
     try:
         contracts.validate(request, contracts.COMPOSITION_INPUT, "Original input request")
         assert isinstance(request, dict)
-        raw = native_sources.artifact(storage / (run_id + ".protocol"), "prompt.txt", request["prompt_bytes"])
+        raw = agent_sources.artifact(storage / (run_id + ".protocol"), "prompt.txt", request["prompt_bytes"])
         digest = hashlib.sha256(raw).hexdigest()
         if (len(raw) != request["prompt_bytes"] or digest != request["prompt_sha256"]
                 or digest != document.get("prompt_sha256")):
-            raise native_sources.ArtifactIdentityError("Original invocation prompt differs from its recorded identity")
+            raise agent_sources.ArtifactIdentityError("Original invocation prompt differs from its recorded identity")
         if prepared is not None and observed["input"]["available"] and raw != prepared["prompt"].encode("utf-8"):
-            raise native_sources.ArtifactIdentityError("Original invocation prompt differs from the frozen input")
+            raise agent_sources.ArtifactIdentityError("Original invocation prompt differs from the frozen input")
         observed["prompt"] = {"available": True, "bytes": len(raw), "sha256": digest,
                               "input_compared": observed["input"]["available"]}
     except (OSError, ValueError, RecursionError) as error:
-        observed["prompt"] = {"available": False, **native_sources.observation_failure(error)}
+        observed["prompt"] = {"available": False, **agent_sources.observation_failure(error)}
     observed['process_start'] = _observe_process_start(document, observed['input'], observed['prompt'])
     observed['stage_timing'] = _observe_stage_timing(document, storage, run_id)
     if document.get("result_sha256") is None:
@@ -1170,14 +1174,14 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
                               "error": "No original structured result identity was recorded"}
     else:
         try:
-            raw = native_sources.artifact(storage / run_id, "result.json", max_result_bytes)
+            raw = agent_sources.artifact(storage / run_id, "result.json", max_result_bytes)
             digest = hashlib.sha256(raw).hexdigest()
             if digest != document["result_sha256"]:
-                raise native_sources.ArtifactIdentityError("Structured result differs from its original run SHA256")
+                raise agent_sources.ArtifactIdentityError("Structured result differs from its original run SHA256")
             observed["result"] = {"available": True, "bytes": len(raw), "sha256": digest,
                                   "document": parse_json(raw.decode("utf-8"), "Agent result", finite=True, bounded=True)}
         except (OSError, ValueError, RecursionError) as error:
-            observed["result"] = {"available": False, **native_sources.observation_failure(error)}
+            observed["result"] = {"available": False, **agent_sources.observation_failure(error)}
     if "native_usage" in document:
         usage = document["native_usage"]
         try:
@@ -1187,19 +1191,19 @@ def inspect_run(state: State, project_id: str, run_id: str, *, max_result_bytes:
                 adapter = agent_backends.for_binding(document["binding"])
                 current = adapter.native_usage(storage / (run_id + ".protocol"), document["policy"]["mode"],
                                                expected_sha256=usage["source_sha256"])
-                if native_sources.encode(current) != native_sources.encode(usage):
-                    raise native_sources.ArtifactIdentityError("Native usage differs from the original recorded observation")
+                if agent_sources.encode(current) != agent_sources.encode(usage):
+                    raise agent_sources.ArtifactIdentityError("Native usage differs from the original recorded observation")
             elif usage["available"] or "sdk_tokens" in usage:
                 raise ValueError("Original native usage has no source identity")
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
-            usage = {"available": False, **native_sources.observation_failure(error)}
+            usage = {"available": False, **agent_sources.observation_failure(error)}
         observed["native_usage"] = usage
     return observed
 
 
 def output(state: State, project_id: str, run_id: str, *, native_history: bool = False,
            offset: int = 0, limit: int = 65_536, revision: str | None = None) -> dict:
-    document = native_sources.record(state, project_id, run_id)
+    document = agent_sources.record(state, project_id, run_id)
     if document.get('kind') == 'native-agent-run':
         document = _observe_session_run(state, document)
     streams = {}
@@ -1216,9 +1220,9 @@ def output(state: State, project_id: str, run_id: str, *, native_history: bool =
         result['result'] = {'available': False, 'reason': 'No complete original result identity was recorded'}
         if document.get('result_sha256') is not None:
             try:
-                request = native_sources.packet(native_sources.turn_folder(state, run_id), 'request.json')
+                request = agent_sources.packet(agent_sources.turn_folder(state, run_id), 'request.json')
                 name = 'result.json' if request['schema'] is not None else 'result.txt'
-                raw = native_sources.artifact(state.root / 'runs' / run_id, name, 8_388_608)
+                raw = agent_sources.artifact(state.root / 'runs' / run_id, name, 8_388_608)
                 if hashlib.sha256(raw).hexdigest() != document['result_sha256']:
                     raise ValueError('Final message differs from its original result SHA256')
                 result['result'] = {'available': True, 'text': raw.decode('utf-8'), 'bytes': len(raw),
@@ -1278,8 +1282,8 @@ class SessionRejected(ValueError):
 
 
 def _publish_session_packet(destination, values):
-    if any(len(raw) > native_sources.PACKET_BYTES for raw in values.values()):
-        raise ValueError(f'Complete encoded session packet exceeds {native_sources.PACKET_BYTES} bytes')
+    if any(len(raw) > agent_sources.PACKET_BYTES for raw in values.values()):
+        raise ValueError(f'Complete encoded session packet exceeds {agent_sources.PACKET_BYTES} bytes')
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     staged = Path(tempfile.mkdtemp(prefix='.session-', dir=destination.parent))
     try:
@@ -1290,10 +1294,10 @@ def _publish_session_packet(destination, values):
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
-        native_sources.sync_directory_chain(staged)
+        agent_sources.sync_directory_chain(staged)
         publish_directory(staged, destination)
         for name, raw in values.items():
-            if native_sources.artifact(destination, name, len(raw), confirm_durable=True) != raw:
+            if agent_sources.artifact(destination, name, len(raw), confirm_durable=True) != raw:
                 raise ValueError('Session packet changed after durable publication')
     finally:
         if staged.exists():
@@ -1309,8 +1313,8 @@ def _publish_session_packet(destination, values):
 
 
 def _session_request(folder, document):
-    request = native_sources.packet(folder, 'request.json')
-    if (not isinstance(request, dict) or native_sources.sha(request) != document.get('request_sha256')
+    request = agent_sources.packet(folder, 'request.json')
+    if (not isinstance(request, dict) or agent_sources.sha(request) != document.get('request_sha256')
             or request.get('run_id') != document['id']
             or any(request.get(key) != document.get(key) for key in ('project', 'session', 'submitted'))):
         raise ValueError('Session run differs from its original immutable request')
@@ -1320,7 +1324,7 @@ def _session_request(folder, document):
 def _store_session_final(state, folder, document, escaping=None):
     with _preserve_escaping_error(escaping, 'Could not persist original session outcome'):
         document['finished'] = now()
-        _publish_session_packet(folder / 'final', {'record.json': native_sources.encode(document)})
+        _publish_session_packet(folder / 'final', {'record.json': agent_sources.encode(document)})
         _store(state, document)
 
 
@@ -1329,12 +1333,12 @@ def _observe_session_run(state, document, *, full_preview=False):
 
 
 def _session_outcome(state, document, *, full_preview=False, request=None):
-    folder = native_sources.turn_folder(state, document['id'])
+    folder = agent_sources.turn_folder(state, document['id'])
     if request is None:
         request = _session_request(folder, document)
     stop_request = None
     if (folder / 'stop').exists():
-        stop_request = native_sources.packet(folder / 'stop')
+        stop_request = agent_sources.packet(folder / 'stop')
         if (not isinstance(stop_request, dict) or stop_request.get('run_id') != document['id']
                 or stop_request.get('project') != document['project']
                 or stop_request.get('session') != document['session']['id']
@@ -1346,7 +1350,7 @@ def _session_outcome(state, document, *, full_preview=False, request=None):
         active_notice = {'active_fixed_check': active.receipt(state, document, request, folder)}
     if (folder / 'final').exists():
         try:
-            final = native_sources.packet(folder / 'final', confirm_durable=True)
+            final = agent_sources.packet(folder / 'final', confirm_durable=True)
         except (OSError, ValueError) as error:
             unavailable = dict(document, status='unknown', execution_stopped=False, stop_request=stop_request,
                                error='Final packet durability is unconfirmed: ' + str(error))
@@ -1358,7 +1362,7 @@ def _session_outcome(state, document, *, full_preview=False, request=None):
                 or not isinstance(final.get('finished'), str) or type(final.get('execution_stopped')) is not bool):
             raise ValueError('Session final differs from the selected request')
         if final.get('status') == 'succeeded':
-            raw = native_sources.artifact(state.root / 'runs' / document['id'],
+            raw = agent_sources.artifact(state.root / 'runs' / document['id'],
                             'result.json' if request['schema'] is not None else 'result.txt', 8_388_608)
             if hashlib.sha256(raw).hexdigest() != final.get('result_sha256'):
                 raise ValueError('Session result differs from its original complete bytes')
@@ -1367,7 +1371,7 @@ def _session_outcome(state, document, *, full_preview=False, request=None):
                 **({'correction_suggestion': suggestion} if suggestion is not None else {})}, True
     observed = dict(document, status='unknown', execution_stopped=False, stop_request=stop_request)
     try:
-        owner = native_sources.packet(folder / 'owner')
+        owner = agent_sources.packet(folder / 'owner')
         if owner['request_sha256'] == document['request_sha256'] and processes.identity(owner['identity']['pid']) == owner['identity']:
             observed['status'] = 'running'
             observed['owner'] = owner['identity']
@@ -1420,10 +1424,10 @@ def _correction_policy(project, binding, template):
 
 
 def _read_session_context(state, root):
-    folder = native_sources.session_folder(state, root['session']['id']) / 'context'
+    folder = agent_sources.session_folder(state, root['session']['id']) / 'context'
     if inventory_tree(folder)[0] != root['context_digest']:
         raise ValueError('Frozen session context or resources changed')
-    return native_sources.packet(folder, 'context.json')
+    return agent_sources.packet(folder, 'context.json')
 
 
 class _SessionAuthorityRevoked(ValueError):
@@ -1460,12 +1464,12 @@ def _validate_session_authority(state, context, *, project=None, verify_executab
 
 
 def _session_turns(state, project, ident):
-    native_sources.session_id(ident)
+    agent_sources.session_id(ident)
     with state.connect() as db:
         rows = db.execute("SELECT document FROM agent_runs WHERE project=? AND json_extract(document,'$.session.id')=? ORDER BY rowid LIMIT ?",
                           (project, ident, _MAX_SESSION_TURNS + 1)).fetchall()
     if not rows:
-        raise native_sources.RunNotFound('Unknown session in this project')
+        raise agent_sources.RunNotFound('Unknown session in this project')
     if len(rows) > _MAX_SESSION_TURNS:
         raise ObservationLimitError(f'Session exceeds the {_MAX_SESSION_TURNS}-turn observation limit')
     turns = [_observe_session_run(state, parse_json(row[0], 'Session run', finite=True, bounded=True)) for row in rows]
@@ -1507,7 +1511,7 @@ def sessions(state: State, project_id: str, *, after: int = 0, limit: int = 20, 
     contracts.validate(limit, {'type': 'integer', 'minimum': 1, 'maximum': 100}, 'Session limit')
     predicate, parameters = '', [project_id]
     if intent_id is not None:
-        native_sources.session_id(intent_id, 'Birth intent')
+        agent_sources.session_id(intent_id, 'Birth intent')
         predicate = " AND json_extract(document,'$.submitted.intent_id')=?"
         parameters.append(intent_id)
     with state.connect() as db:
@@ -1538,7 +1542,7 @@ def _session_prompt(prompt, timeout):
 def _start_session(state, project_id, role, prompt, timeout, skill_names, recall, template,
                    intent, revision, codex_config, active_fixed_check=None):
     try:
-        native_sources.session_id(intent, 'Session intent')
+        agent_sources.session_id(intent, 'Session intent')
         _session_prompt(prompt, timeout)
         if sys.platform != 'linux':
             raise ValueError('Persistent native sessions require Linux/WSL2')
@@ -1550,21 +1554,21 @@ def _start_session(state, project_id, role, prompt, timeout, skill_names, recall
                  'codex_config': str(codex_config) if codex_config is not None else None, 'intent_id': intent}
     if active_fixed_check is not None:
         submitted['active_fixed_check'] = active_fixed_check
-    existing = native_sources.find_run(state, project_id, ident)
+    existing = agent_sources.find_run(state, project_id, ident)
     if existing is not None:
         if existing['submitted'] != submitted:
             raise ValueError('Session intent was already consumed by a different request')
         return _observe_session_run(state, existing)
     state.root.joinpath('runs').mkdir(exist_ok=True, mode=0o700)
     with file_lock(state.root / 'runs' / (ident + '.session.lock'), blocking=False) as lock:
-        if native_sources.find_run(state, project_id, ident) is not None:
+        if agent_sources.find_run(state, project_id, ident) is not None:
             return _start_session(state, project_id, role, prompt, timeout, skill_names, recall, template, intent,
                                   revision, codex_config, active_fixed_check)
         project = state.project(project_id)
         if revision != project['revision']:
             raise SessionRejected('Session start requires the current project revision', intent)
         clock = budget_clock.authorize(timeout)
-        folder = native_sources.session_folder(state, ident)
+        folder = agent_sources.session_folder(state, ident)
         folder.mkdir(mode=0o700)
         home = folder / 'native-home'
         home.mkdir(mode=0o700)
@@ -1581,15 +1585,15 @@ def _start_session(state, project_id, role, prompt, timeout, skill_names, recall
                 active.command(inference)
             requested = context['binding']
             context.update(binding=inference['binding'], requested_binding=requested, inference=inference,
-                           repo=project['repo'], repo_identity=native_sources.directory_identity(Path(project['repo'])),
-                           native_home=str(home), native_home_identity=native_sources.directory_identity(home), grant=None,
+                           repo=project['repo'], repo_identity=agent_sources.directory_identity(Path(project['repo'])),
+                           native_home=str(home), native_home_identity=agent_sources.directory_identity(home), grant=None,
                            sandbox=inference['sandbox'], authority_revision=projects.native_authority_revision(project, role))
             policy = _correction_policy(project, inference['binding'], template)
             if policy is not None:
                 context['correction_suggestions'] = policy
             context_file = staged / 'context.json'
             try:
-                context_file.write_bytes(native_sources.encode(context))
+                context_file.write_bytes(agent_sources.encode(context))
                 inventory_tree(staged)
             except ValueError:
                 if 'correction_suggestions' not in context:
@@ -1597,7 +1601,7 @@ def _start_session(state, project_id, role, prompt, timeout, skill_names, recall
                 # Optional policy must not reduce the original native material
                 # range. Absence is observed as unavailable, never backfilled.
                 context.pop('correction_suggestions')
-                context_file.write_bytes(native_sources.encode(context))
+                context_file.write_bytes(agent_sources.encode(context))
                 inventory_tree(staged)
             # Verify the whole frozen package before publishing any context.
             digest = inventory_tree(staged)[0]
@@ -1606,10 +1610,10 @@ def _start_session(state, project_id, role, prompt, timeout, skill_names, recall
                     with path.open('rb') as stream:
                         os.fsync(stream.fileno())
             for path in sorted((p for p in staged.rglob('*') if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-                native_sources.sync_directory_chain(path)
-            native_sources.sync_directory_chain(staged)
+                agent_sources.sync_directory_chain(path)
+            agent_sources.sync_directory_chain(staged)
             publish_directory(staged, folder / 'context')
-            native_sources.sync_directory_chain(folder / 'context')
+            agent_sources.sync_directory_chain(folder / 'context')
             if inventory_tree(folder / 'context')[0] != digest:
                 raise ValueError('Session context changed during publication')
         except (OSError, ValueError) as error:
@@ -1626,8 +1630,8 @@ def _start_session(state, project_id, role, prompt, timeout, skill_names, recall
 
 
 def continuation_run_id(session_id: str, intent_id: str) -> str:
-    native_sources.session_id(session_id)
-    native_sources.session_id(intent_id, 'Turn intent')
+    agent_sources.session_id(session_id)
+    agent_sources.session_id(intent_id, 'Turn intent')
     return uuid.uuid5(uuid.NAMESPACE_URL, 'ergora:native-turn:' + session_id + ':' + intent_id).hex
 
 
@@ -1658,7 +1662,7 @@ def prepare_campaign_recipient(state: State, project_id: str, revision: int, dec
 def _existing_campaign_session_lock(state, session_id):
     import fcntl
 
-    path = state.root / 'runs' / (native_sources.session_id(session_id) + '.session.lock')
+    path = state.root / 'runs' / (agent_sources.session_id(session_id) + '.session.lock')
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as lock:
         opened = os.fstat(lock.fileno())
@@ -1680,13 +1684,13 @@ def released_campaign_slot(state, project_id, session_id, run_id, binding, *, re
             if turn['id'] != run_id:
                 raise RecipientBlocked('stale_parent')
         else:
-            record = native_sources.record(state, project_id, run_id)
+            record = agent_sources.record(state, project_id, run_id)
             if record.get('kind') != 'native-agent-run' or record.get('session', {}).get('id') != session_id:
                 raise ValueError('Historical Campaign turn belongs to a different native slot')
             turn, verified = _session_outcome(state, record)
             if not verified:
                 raise ValueError('Historical Campaign turn lacks a durable final')
-        folder = native_sources.turn_folder(state, run_id)
+        folder = agent_sources.turn_folder(state, run_id)
         native_id = turn.get('native_session', {}).get('id')
         if native_id is None and turn['session']['parent_run'] is not None:
             # A stopped continuation can have a confirmed no-payload outcome.
@@ -1703,8 +1707,8 @@ def released_campaign_slot(state, project_id, session_id, run_id, binding, *, re
 
 def _require_campaign_cleanup(state, folder, turn):
     owner = _dispatch_packet(folder, 'owner', turn['request_sha256'])
-    raw = native_sources.artifact(state.root / 'runs' / turn['id'], 'process-cleanup.json',
-                                  native_sources.PACKET_BYTES, confirm_durable=True)
+    raw = agent_sources.artifact(state.root / 'runs' / turn['id'], 'process-cleanup.json',
+                                  agent_sources.PACKET_BYTES, confirm_durable=True)
     cleanup = parse_json(raw.decode('utf-8'), 'Original Campaign turn cleanup', finite=True, bounded=True)
     payload = turn.get('payload_exec')
     if (owner is None or not isinstance(cleanup, dict) or cleanup.get('kind') != 'supervised-process-cleanup'
@@ -1718,7 +1722,7 @@ def _require_campaign_cleanup(state, folder, turn):
 def _dispatch_packet(folder: Path, name: str, request_digest: str) -> dict | None:
     path = folder / name
     try:
-        packet = native_sources.packet(path, confirm_durable=name == 'native-start')
+        packet = agent_sources.packet(path, confirm_durable=name == 'native-start')
     except FileNotFoundError as error:
         if error.filename == str(path):
             return None
@@ -1747,13 +1751,13 @@ def _matches_continuation(record, receipt):
 
 def _continuation_without_reservation(state, project_id, folder, receipt):
     session_id = receipt['session_id']
-    root = native_sources.find_run(state, project_id, session_id)
+    root = agent_sources.find_run(state, project_id, session_id)
     if (root is None or root.get('kind') != 'native-agent-run'
             or root.get('session') != {'id': session_id, 'parent_run': None, 'ordinal': 0}):
         return receipt
     reason = 'Original continuation request evidence is incomplete'
     try:
-        request = native_sources.packet(folder, 'request.json')
+        request = agent_sources.packet(folder, 'request.json')
     except FileNotFoundError as error:
         if error.filename == str(folder):
             return receipt
@@ -1782,12 +1786,12 @@ def _payload_timing(request, run, process):
 def continuation_receipt(state: State, project_id: str, session_id: str, parent_run_id: str, intent_id: str) -> dict:
     """Observe one continuation and its existing dispatch evidence without sending it."""
     ident = continuation_run_id(session_id, intent_id)
-    native_sources.session_id(parent_run_id, 'Parent run')
+    agent_sources.session_id(parent_run_id, 'Parent run')
     state.project(project_id)
     receipt = {'session_id': session_id, 'parent_run_id': parent_run_id, 'intent_id': intent_id,
                'run_id': ident, 'dispatch': 'unrecorded', 'native_start': {'status': 'unrecorded'}, 'run': None}
-    folder = native_sources.turn_folder(state, ident)
-    saved = native_sources.find_run(state, project_id, ident)
+    folder = agent_sources.turn_folder(state, ident)
+    saved = agent_sources.find_run(state, project_id, ident)
     if saved is None:
         return _continuation_without_reservation(state, project_id, folder, receipt)
     if saved.get('kind') != 'native-agent-run' or not _matches_continuation(saved, receipt):
@@ -1836,7 +1840,7 @@ def continuation_receipt(state: State, project_id: str, session_id: str, parent_
                 or not isinstance(owner, dict) or not isinstance(process, dict) or not _process_identity(process)
                 or process['pid'] == owner['pid'] or process['boot_id'] != owner['boot_id']
                 or int(process['start_ticks']) < int(owner['start_ticks'])
-                or start.get('receipt_sha256') != native_sources.sha(binding)):
+                or start.get('receipt_sha256') != agent_sources.sha(binding)):
             receipt['native_start'] = {'status': 'incomplete', 'error': 'Native start differs from its original attempt or owner'}
         else:
             try:
@@ -1898,7 +1902,7 @@ def _continuation_parent(state, project_id, session_id, parent_run_id, ident, su
             raise
         revocation = error
     try:
-        native_sources.turn_folder(state, ident).lstat()
+        agent_sources.turn_folder(state, ident).lstat()
     except FileNotFoundError:
         pass
     else:
@@ -1957,13 +1961,13 @@ def continue_session(state: State, project_id: str, session_id: str, parent_run_
                      expected_revision: int, intent_id: str, timeout: int = 300, wait_for_slot: bool = False,
                      campaign_recipient: dict | None = None) -> dict:
     ident = continuation_run_id(session_id, intent_id)
-    native_sources.session_id(parent_run_id, 'Parent run')
+    agent_sources.session_id(parent_run_id, 'Parent run')
     _session_prompt(prompt, timeout)
     submitted = _continuation_submission(parent_run_id, prompt, expected_revision, intent_id, timeout,
                                         campaign_recipient)
 
     def observe_existing():
-        existing = native_sources.find_run(state, project_id, ident)
+        existing = agent_sources.find_run(state, project_id, ident)
         if existing is not None:
             if existing['submitted'] != submitted or existing['session']['id'] != session_id:
                 raise ValueError('Turn intent was already consumed by a different request')
@@ -1976,7 +1980,7 @@ def continue_session(state: State, project_id: str, session_id: str, parent_run_
     clock = None
     if wait_for_slot:
         clock = gate.native_clock if gate is not None and gate.native_clock is not None else budget_clock.authorize(timeout)
-        parent = native_sources.find_run(state, project_id, parent_run_id)
+        parent = agent_sources.find_run(state, project_id, parent_run_id)
         if parent is None or parent.get('session', {}).get('id') != session_id:
             raise ValueError('Wait requires a recorded parent from the selected session')
 
@@ -2114,17 +2118,17 @@ def _reserve_session_turn(state, project, root, parent, ident, ordinal, prompt, 
         request['correction_suggestion'] = correction
     try:
         try:
-            encoded_request = native_sources.encode(request)
+            encoded_request = agent_sources.encode(request)
         except ValueError:
             if correction is None:
                 raise
             request.pop('correction_suggestion')
             request['prompt'] = full_prompt = original_prompt
             task = None
-            encoded_request = native_sources.encode(request)
+            encoded_request = agent_sources.encode(request)
     except ValueError as error:
         raise SessionRejected(str(error), submitted['intent_id']) from error
-    folder = native_sources.turn_folder(state, ident)
+    folder = agent_sources.turn_folder(state, ident)
     admission = (gate.training_pending_admission(state, native_clock=clock, native_timeout=timeout)
                  if gate is not None else nullcontext(True))
     with admission as training_pending:
@@ -2144,7 +2148,7 @@ def _reserve_session_turn(state, project, root, parent, ident, ordinal, prompt, 
             document_corrections.bind_native(state, project, task['proposal_id'], ident)
         if budget_clock.remaining(clock, timeout) <= 0:
             return _observe_session_run(state, document)
-        _publish_session_packet(folder / 'attempt', {'record.json': native_sources.encode({'request_sha256': document['request_sha256']})})
+        _publish_session_packet(folder / 'attempt', {'record.json': agent_sources.encode({'request_sha256': document['request_sha256']})})
     except BaseException as error:
         # The attempt packet may be absent or unconfirmed. A final requires its original attempt.
         document.update(status='unknown', error=f'{type(error).__name__}: {error}')
@@ -2181,11 +2185,11 @@ def _reserve_session_turn(state, project, root, parent, ident, ordinal, prompt, 
 
 
 def stop_session(state: State, project_id: str, session_id: str, run_id: str, *, intent_id: str) -> dict:
-    native_sources.session_id(intent_id, 'Stop intent')
-    document = native_sources.record(state, project_id, native_sources.session_id(run_id))
-    if document.get('session', {}).get('id') != native_sources.session_id(session_id):
+    agent_sources.session_id(intent_id, 'Stop intent')
+    document = agent_sources.record(state, project_id, agent_sources.session_id(run_id))
+    if document.get('session', {}).get('id') != agent_sources.session_id(session_id):
         raise ValueError('Stop must select this project and session turn')
-    folder = native_sources.turn_folder(state, run_id)
+    folder = agent_sources.turn_folder(state, run_id)
     stop = {'project': project_id, 'session': session_id, 'run_id': run_id,
             'request_sha256': document['request_sha256'], 'intent_id': intent_id}
     recipient = document['submitted'].get('campaign_recipient')
@@ -2197,14 +2201,14 @@ def stop_session(state: State, project_id: str, session_id: str, run_id: str, *,
         admission = nullcontext()
     with admission:
         if (folder / 'stop').exists():
-            if native_sources.packet(folder / 'stop') != stop:
+            if agent_sources.packet(folder / 'stop') != stop:
                 raise ValueError('The original stop request is already recorded')
-            native_sources.sync_directory_chain(folder / 'stop')
+            agent_sources.sync_directory_chain(folder / 'stop')
         else:
-            _publish_session_packet(folder / 'stop', {'record.json': native_sources.encode(stop)})
+            _publish_session_packet(folder / 'stop', {'record.json': agent_sources.encode(stop)})
     notification = 'unconfirmed'
     try:
-        owner = native_sources.packet(folder / 'owner')
+        owner = agent_sources.packet(folder / 'owner')
         if owner['request_sha256'] != document['request_sha256']:
             raise ValueError('Turn owner differs from the stopped request')
         processes.notify_identity(owner['identity'], signal.SIGTERM)
@@ -2220,7 +2224,7 @@ def session_main():
     home, ident, inherited = sys.argv[1:]
     state = State(Path(home))
     fd = int(inherited)
-    document = native_sources.find_run(state, native_sources.packet(native_sources.turn_folder(state, ident), 'request.json')['project'], ident)
+    document = agent_sources.find_run(state, agent_sources.packet(agent_sources.turn_folder(state, ident), 'request.json')['project'], ident)
     if document is None:
         raise ValueError('Session turn has no original reservation')
     root = document['session']['id']
@@ -2229,10 +2233,10 @@ def session_main():
         raise ValueError('Session turn lacks its original inherited lifecycle lock')
     import fcntl
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    folder = native_sources.turn_folder(state, ident)
-    request = native_sources.packet(folder, 'request.json')
-    if (native_sources.sha(request) != document['request_sha256']
-            or native_sources.packet(folder / 'attempt')['request_sha256'] != document['request_sha256']):
+    folder = agent_sources.turn_folder(state, ident)
+    request = agent_sources.packet(folder, 'request.json')
+    if (agent_sources.sha(request) != document['request_sha256']
+            or agent_sources.packet(folder / 'attempt')['request_sha256'] != document['request_sha256']):
         raise ValueError('Session effect differs from its consumed attempt')
     owner = processes.identity(os.getpid())
     stopping = False
@@ -2281,8 +2285,8 @@ def session_main():
         def persist():
             nonlocal start_error
             try:
-                _publish_session_packet(folder / 'native-start', {'record.json': native_sources.encode({
-                    **binding, 'receipt_sha256': native_sources.sha(binding)})})
+                _publish_session_packet(folder / 'native-start', {'record.json': agent_sources.encode({
+                    **binding, 'receipt_sha256': agent_sources.sha(binding)})})
             except (OSError, ValueError) as error:
                 start_error = str(error)
 
@@ -2298,7 +2302,7 @@ def session_main():
     escaping = None
     document['execution_stopped'] = False
     try:
-        _publish_session_packet(folder / 'owner', {'record.json': native_sources.encode({
+        _publish_session_packet(folder / 'owner', {'record.json': agent_sources.encode({
             'identity': owner, 'request_sha256': document['request_sha256']})})
         signal.signal(signal.SIGTERM, cancel)
         signal.signal(signal.SIGINT, cancel)
@@ -2367,13 +2371,13 @@ def session_main():
                             raise ValueError('Native output archive contains a non-ordinary file')
                         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
                         try:
-                            native_sources.sync_descriptor(descriptor)
+                            agent_sources.sync_descriptor(descriptor)
                         finally:
                             os.close(descriptor)
-                    native_sources.sync_directory_chain(output)
+                    agent_sources.sync_directory_chain(output)
                 if document.get('result_sha256') is not None:
                     name = 'result.json' if request['schema'] is not None else 'result.txt'
-                    if hashlib.sha256(native_sources.artifact(state.root / 'runs' / ident, name, 8_388_608)).hexdigest() != document['result_sha256']:
+                    if hashlib.sha256(agent_sources.artifact(state.root / 'runs' / ident, name, 8_388_608)).hexdigest() != document['result_sha256']:
                         raise ValueError('Durable result readback differs from the original result')
             except (OSError, ValueError) as error:
                 document.update(status='unknown', error='Native artifacts lack durable confirmation: ' + str(error))

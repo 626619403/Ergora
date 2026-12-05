@@ -10,6 +10,7 @@ import threading
 import time
 import xmlrpc.client
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -181,6 +182,75 @@ def test_shutdown_reconciles_a_daemon_already_shutting_down(stack):
     assert result["outcome"] == "confirmed" and result["daemon"] == "not_running"
 
 
+@pytest.mark.parametrize("transition", ["socket-removed", "lost-reply", "shutdown-fault", "stale-pid"])
+def test_shutdown_observes_socket_and_pid_cleanup(stack, monkeypatch, transition):
+    state, runtime, _ = stack
+    _, execution, folder = services._context(state, "demo")
+    folder.mkdir()
+    (folder / "owner.json").write_text(json.dumps(
+        {"schema_version": 1, "control_directory": str(state.root), "execution": execution}))
+    pid = folder / "supervisord.pid"
+    pid.touch()
+    sock = folder / "s.sock"
+    requests = []
+    if transition in {"lost-reply", "shutdown-fault"}:
+        sock.touch()
+
+    def rpc(path, method, *args, **kwargs):
+        assert path == sock
+        if method == "getAllProcessInfo":
+            return []
+        assert method == "shutdown"
+        requests.append(method)
+        sock.unlink()
+        if transition == "shutdown-fault":
+            raise xmlrpc.client.Fault(6, "SHUTDOWN_STATE")
+        raise http.client.RemoteDisconnected("Supervisor closed the connection")
+
+    clock = [0.0]
+
+    def poll(delay):
+        if transition != "stale-pid":
+            pid.unlink()
+        clock[0] += delay
+
+    monkeypatch.setattr(services, "_rpc", rpc)
+    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=poll))
+    result = services.control(state, "demo", "shutdown", [], 1, confirm=True, timeout=1)
+    if transition == "stale-pid":
+        assert clock[0] == 1 and result["outcome"] == result["daemon"] == "unconfirmed"
+    else:
+        assert result["outcome"] == "confirmed" and result["daemon"] == "not_running"
+    assert len(requests) == int(transition in {"lost-reply", "shutdown-fault"})
+
+
+@pytest.mark.parametrize("action", ["stop", "shutdown"])
+@pytest.mark.parametrize("late", ["sleep", "observation"])
+def test_service_control_rejects_terminal_observations_after_deadline(tmp_path, monkeypatch, action, late):
+    (tmp_path / "owner.json").write_text("{}")
+    clock = [0.0]
+    probes = []
+
+    def sleep(delay):
+        clock[0] = 1.001
+
+    def snapshot(folder, **options):
+        terminal = clock[0] > 1
+        probes.append(clock[0])
+        if late == "observation" and "timeout" in options:
+            clock[0] = 1.001
+            terminal = True
+        return {"daemon": "not_running" if terminal and action == "shutdown" else "running",
+                "services": [{"name": "temporal", "statename": "STOPPED" if terminal else "RUNNING"}]}
+
+    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    monkeypatch.setattr(services, "_snapshot", snapshot)
+    monkeypatch.setattr(services, "_rpc", lambda *args, **kwargs: True)
+    names = ["temporal"] if action == "stop" else []
+    result = services._operate(tmp_path, "demo", action, names, {}, 1, None, socket_remedy="")
+    assert result["outcome"] == "unconfirmed" and all(start < 1 for start in probes)
+
+
 def test_non_utf8_bytes_are_visible_with_replacement(stack):
     state, runtime, _ = stack
     services.control(state, "demo", "start", ["temporal"], 1, timeout=5)
@@ -271,7 +341,7 @@ def test_mutations_require_revision_confirmation_and_consistent_registration(sta
     with pytest.raises(ValueError, match="revision"):
         services.control(state, "demo", "start", ["temporal"], 0)
     with pytest.raises(ValueError, match="revision"):
-        services.control(state, "demo", "start", ["temporal"], 1.0)
+        services.control(state, "demo", "start", ["temporal"], json.loads("1.0"))
     with pytest.raises(ValueError, match="explicit distinct"):
         services.control(state, "demo", "start", [], 1)
     path = config / "projects/demo.json"
@@ -306,8 +376,8 @@ def test_stale_pid_and_stopping_service_are_not_treated_as_restartable(stack, mo
     (folder / "supervisord.pid").unlink()
     services.control(state, "demo", "start", ["temporal"], 1, timeout=5)
     original = services._snapshot
-    def stopping(folder):
-        result = original(folder)
+    def stopping(folder, **options):
+        result = original(folder, **options)
         for item in result["services"]:
             if item["name"] == "temporal":
                 item["statename"] = "STOPPING"

@@ -23,3 +23,5 @@ Trace the exact baseline and candidate, code/config/data, workload, commands, so
 Zero supporting material fails closed. Operator-attested evidence stays `operator_attestation`. Measured adoption requires the original candidate, trusted Runner and quality receipts, matching provenance and decision authority. Return `request-changes` for missing candidate measurements at this stage, unmet gates, unverified provenance, incomplete matched-window/rank/variance checks or a kernel-only whole-step claim.
 
 Give the stage, explicit verdict, cited evidence, uncertainty, actionable gaps and smallest additional checks. Preserve failed, `no_gain`, noisy, missing and unknown outcomes. The original runner controls reruns, stop and recovery. Report the scoped review decision to the adoption owner.
+
+For a granted benchmark return the confirmed candidate and metrics from paired samples in artifacts.response JSON. Independently check a ceiling card’s arithmetic, provenance and immutable evidence. Confirm with inner verdict "ceiling-reached", ceiling_sha256 and evidence. Preserve the outer review decision.

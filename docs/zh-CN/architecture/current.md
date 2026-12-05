@@ -14,7 +14,7 @@ Ergora 在项目授权范围内编译不可变的 Agent 和工作流定义。whe
 
 ## 发布、CI 与治理门禁
 
-源码包含 15 个顶层 Python 子包及打包数据。循环依赖允许四条有向边。静态检查、已安装 wheel 验证、真实 Temporal 作业和双语站点构建各有独立证据。[模块地图](module-map.md) · [测试](testing.md)
+源码包含 15 个顶层 Python 子包及打包数据。包依赖图无环。静态检查、已安装 wheel 验证、真实 Temporal 作业和双语站点构建各有独立证据。[模块地图](module-map.md) · [测试](testing.md)
 
 ## 候选检查与审查
 

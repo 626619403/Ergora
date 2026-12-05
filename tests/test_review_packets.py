@@ -27,12 +27,12 @@ from fixtures.review_support import (
 import ergora.agents.backends as agent_backends
 import ergora.agents.graphs as graphs
 import ergora.agents.invocation as agents
-import ergora.agents.native_sources as native_sources
+import ergora.agents.review_requests as review_requests
 import ergora.agents.runs as agent_runs
 import ergora.configuration.projects as projects
 import ergora.definitions.workflows as workflows
 import ergora.development.review.packets as review_packets
-import ergora.development.review.requests as review_requests
+import ergora.evidence.agent_sources as agent_sources
 import ergora.interfaces.cli as cli
 from ergora.agents import workflow_tools
 from ergora.runtime import processes
@@ -258,7 +258,7 @@ def test_review_hotspots_workflow_run_and_original_readback(hotspot_workflow, tm
     assert run["outputs"]["report"] == report and not run["formal_execution_authorized"]
     assert not run["leaves"] and len(run["tool_runs"]) == 1
     assert run["tool_runs"][0]["intent"]["directory"] == str(packet)
-    assert run["tool_runs"][0]["input_sha256"] == native_sources.sha(request)
+    assert run["tool_runs"][0]["input_sha256"] == agent_sources.sha(request)
 
     stopped = tmp_path / "stopped"
     original_popen = subprocess.Popen

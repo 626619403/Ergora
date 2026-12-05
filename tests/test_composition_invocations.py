@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fixtures.presets_support import _selected_engineering_review, install_fixed_check_reviewer
@@ -16,12 +17,12 @@ from fixtures.workflow_support import definition as workflow_definition
 
 import ergora.agents.backends as agent_backends
 import ergora.agents.invocation as agents
-import ergora.agents.native_sources as native_sources
 import ergora.agents.runs as agent_runs
 import ergora.configuration.bindings as bindings
 import ergora.configuration.projects as projects
 import ergora.definitions.agents as agent_definitions
 import ergora.definitions.workflows as workflows
+import ergora.evidence.agent_sources as agent_sources
 from ergora._paths import IMPORT_ROOT
 from ergora.interfaces.cli import main
 from ergora.runtime import processes
@@ -54,7 +55,7 @@ def test_recoverable_graph_save_retries_the_run_directory_sync_once(tmp_path, mo
     monkeypatch.setattr(os, 'fsync', interrupt_first_run_directory_sync)
     receipt = {'status': 'running'}
     owner = SimpleNamespace(directory=directory, receipt=receipt, recovery=True, check_owner=lambda: None)
-    graphs._GraphRun.save(owner)
+    graphs._GraphRun.save(cast(graphs._GraphRun, owner))
     assert json.loads((directory / 'run.json').read_bytes()) == receipt
     first, second = attempts
     assert first == second
@@ -128,12 +129,12 @@ def test_standalone_graph_executes_nested_ports_and_keeps_original_attempts(prep
         compiled = []
         compile_input = workflows.compile_input
 
-        def observe(comp, instance, *args, **kwargs):
+        def observe_compilation(comp, instance, *args, **kwargs):
             compiled.append(instance)
             return compile_input(comp, instance, *args, **kwargs)
 
         with monkeypatch.context() as patch:
-            patch.setattr(workflows, 'compile_input', observe)
+            patch.setattr(workflows, 'compile_input', observe_compilation)
             assert main([*invocation, '--grant', str(grant_path), '--admission', str(route_path)]) == 0
         assert compiled == ['root/nested/review']
         inspected = json.loads(capsys.readouterr().out)
@@ -205,9 +206,17 @@ Path(sys.argv[1]).write_text(json.dumps({'summary': 'Review', 'artifacts': {'res
                                                  'root/followup': {'result': calls[1]}}, 'original': supplied}
     assert [leaf['instance'] for leaf in receipt['leaves']] == (
         ['root/nested/review'] if fail_first else ['root/nested/review', 'root/followup'])
-    for leaf in receipt['leaves']:
+    for ordinal, leaf in enumerate(receipt['leaves'], 1):
         observed = agent_runs.inspect_run(state, 'demo', leaf['run_id'])
         assert observed['input']['digest'] == leaf['input_digest']
+        original = destination / f"input-{ordinal}"
+        snapshot = Path(observed['input']['path'])
+        assert {p.name for p in original.iterdir()} == {p.name for p in snapshot.iterdir()} == {
+            'prompt.txt', 'task.txt', 'request.json',
+        }
+        inventory = observed['input']['request']['attachment_inventory']
+        assert observed['input']['inventory_root'] == str(destination) and inventory['manifest_sha256'] == selected['digest']
+        assert all((destination / row['relative_path']).is_file() for row in inventory['files'].values())
         assert observed['input']['request']['input_origin'] == 'workflow-port'
     assert main(bound) == 2
     assert len(call_log.read_text(encoding='utf-8').splitlines()) == len(calls)
@@ -331,12 +340,13 @@ result.write_text(json.dumps({'summary': task, 'artifacts': {'response': 'review
     assert {item['id']: item for item in agent_runs.runs(state, 'demo')} == original_records
 
     if case == 'success':
+        assert other is not None
         other_record = original_records[other['run_id']]
         partial = {**omitted, names[0]: run_record[names[0]]}
         swapped = {**run_record, **{name: other_record[name] for name in names}}
         invalid = json.loads(json.dumps(run_record))
         invalid[names[0]]['observation']['process']['boot_id'] = '0' * 36
-        invalid[names[1]] = native_sources.sha(invalid[names[0]])
+        invalid[names[1]] = agent_sources.sha(invalid[names[0]])
         escaped_surrogate = json.loads(json.dumps(run_record))
         escaped_surrogate[names[0]]['observation']['process']['boot_id'] = '\ud800'
         for modified, status in ((omitted, 'not_recorded'), (partial, 'missing'),
@@ -789,7 +799,7 @@ def test_branch_completion_corroborates_its_own_reservation(branch_completion):
 
     # Even an internally consistent copied row and witness cannot change the original graph's allocated run ID.
     witness = {**json.loads(original_reservation), 'run_id': foreign['run_id']}
-    reservation_path.write_bytes(native_sources.encode(witness) + b'\n')
+    reservation_path.write_bytes(agent_sources.encode(witness) + b'\n')
     readback('mismatch', 'mismatch')
 
     receipt_path.write_bytes(original_receipt)
@@ -1328,7 +1338,7 @@ raise SystemExit(main(sys.argv[6:]))
         assert settled['status'] == 'failed' and 'remaining' in settled['error'] and 'outputs' not in settled
         next_result = agent_runs.inspect_run(state, 'demo', next_leaf['run_id'])['result']
         sizes = first_result['bytes'], next_result['bytes']
-        assert max(sizes) <= result_limit < sum(sizes)
+        assert result_limit is not None and max(sizes) <= result_limit < sum(sizes)
     else:
         assert settled['status'] == 'succeeded' and settled['outputs']['result'] == observed[1]['result']
         assert len(agent_runs.runs(state, 'demo')) == 2
@@ -1387,7 +1397,7 @@ def test_nondurable_artifact_read_opens_an_ordinary_file_with_guarded_flags(tmp_
 
     monkeypatch.setattr(os, 'open', observe_open)
     monkeypatch.setattr(os, 'fsync', forbidden_sync)
-    assert native_sources.artifact(tmp_path, witness.name, len(original)) == original
+    assert agent_sources.artifact(tmp_path, witness.name, len(original)) == original
     assert len(opened) == 1
     guarded = os.O_NOFOLLOW | os.O_NONBLOCK
     assert opened[0] & guarded == guarded and opened[0] & os.O_ACCMODE == os.O_RDONLY
@@ -1587,7 +1597,7 @@ def test_standalone_graph_readonly_tools_recovery_requires_the_original_mode_and
         protocol.mkdir()
         (protocol / 'prompt.txt').write_bytes(prompt.encode('utf-8'))
         output.mkdir()
-        raw = native_sources.encode(native_result)
+        raw = agent_sources.encode(native_result)
         (output / 'result.json').write_bytes(raw)
         calls.append(output.name)
         return {'status': 'succeeded', 'result_sha256': hashlib.sha256(raw).hexdigest(), 'returncode': 0}
@@ -1621,7 +1631,7 @@ def test_standalone_graph_readonly_tools_recovery_requires_the_original_mode_and
     assert first['status'] == 'succeeded' and calls == [first['run_id']]
     resume = (state.root, 'demo', destination, selected['digest'])
     changed = {key: value for key, value in original.items() if key not in ('mode', 'workspace')}
-    receipt_path.write_bytes(native_sources.encode(changed))
+    receipt_path.write_bytes(agent_sources.encode(changed))
     with pytest.raises(ValueError, match='Recovery authorization differs'):
         graphs.resume_graph(*resume)
     receipt_path.write_bytes(original_raw)
@@ -1633,7 +1643,7 @@ def test_standalone_graph_readonly_tools_recovery_requires_the_original_mode_and
     repository.rename(tmp_path / 'replacement-repository')
     retained.rename(repository)
 
-    first_run = native_sources.record(state, 'demo', first['run_id'])
+    first_run = agent_sources.record(state, 'demo', first['run_id'])
 
     def store_first_run(document):
         with state.connect() as database:
@@ -1823,7 +1833,7 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
         captured = capsys.readouterr()
         if diagnostic is not None:
             assert diagnostic in captured.err
-        return json.loads(captured.out) if captured.out else None
+        return json.loads(captured.out) if captured.out else {}
 
     timeout = 7 if case == 'expired' else 45
     launch = ['workflow', 'run', 'demo', str(manifest), '--manifest-digest', selected['digest'], '--inputs', str(inputs),
@@ -2139,13 +2149,13 @@ output.write_text(json.dumps({'summary': 'Private marker in the original review'
                           lambda *parts: original_binding(*parts, admit=False))
         paused = graphs.run_graph(*args, **options)
     assert paused['status'] == 'awaiting_route_decision'
-    selector = {'route_checkpoint': native_sources.sha(paused['route_checkpoint']), 'route_action': 'follow-up'}
+    selector = {'route_checkpoint': agent_sources.sha(paused['route_checkpoint']), 'route_action': 'follow-up'}
     scope = (state.root, 'demo', directory, frozen['digest'])
     marker = directory / packaging_consultation.REPLY
     if case.startswith('sync-'):
         run_id = (paused['leaves'][0]['run_id'] if case == 'sync-request'
                   else graphs._recovery_run_id(paused, 'root/dependency'))
-        read = native_sources.artifact
+        read = agent_sources.artifact
 
         def interrupt_confirmation(folder, name, limit, *, confirm_durable=False):
             if confirm_durable and folder.name == run_id + '.protocol' and name == 'prompt.txt':
@@ -2153,7 +2163,7 @@ output.write_text(json.dumps({'summary': 'Private marker in the original review'
             return read(folder, name, limit, confirm_durable=confirm_durable)
 
         with monkeypatch.context() as patch:
-            patch.setattr(native_sources, 'artifact', interrupt_confirmation)
+            patch.setattr(agent_sources, 'artifact', interrupt_confirmation)
             aborted = graphs.resume_graph(*scope, **selector)
         assert aborted['status'] == 'failed' and 'outputs' not in aborted
         assert aborted['error'] == 'Original protocol prompt durability unavailable'
@@ -2214,8 +2224,8 @@ output.write_text(json.dumps({'summary': 'Private marker in the original review'
 
 @pytest.mark.parametrize('with_siblings', [False, True], ids=['root-review', 'review-with-siblings'])
 def test_independent_candidate_check_uses_nominated_review_scope(tmp_path, with_siblings):
+    from ergora.agents import review_requests
     from ergora.definitions.graph_contracts import RouteBlocked, candidate_check_reviewer
-    from ergora.development.review import requests
 
     state = State(tmp_path / 'state')
     root = install_fixed_check_reviewer(state, tmp_path)
@@ -2239,7 +2249,7 @@ def test_independent_candidate_check_uses_nominated_review_scope(tmp_path, with_
     leaf, gated = candidate_check_reviewer(graph, instance)
     assert gated is False and leaf['path'] == instance
     packet = {'source': {key: {'files': ['src/train.py']} for key in ('base', 'diff_base', 'head')}}
-    assert requests._review_leaf(graph, instance, packet, gated=gated) == leaf
+    assert review_requests._review_leaf(graph, instance, packet, gated=gated) == leaf
     if with_siblings:
         with pytest.raises(RouteBlocked, match='requires one review leaf and its all-join'):
             candidate_check_reviewer(graph, 'root/architecture')
@@ -2370,7 +2380,7 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
         assert report['capability'] == {'route': 'standalone-graph', 'status': 'admitted'}
         assert report['runtime_status'] == 'not_queried' and not report['execution_started_by_operation']
         assert report['fixed_follow_up']['manifest_digest'] == bound.manifest_digest
-        assert report['fixed_follow_up']['inputs_sha256'] == native_sources.sha(inputs)
+        assert report['fixed_follow_up']['inputs_sha256'] == agent_sources.sha(inputs)
         assert 'inputs' not in report['fixed_follow_up']
 
         for wrong, instance in (
@@ -2397,16 +2407,16 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
     if cut == 'completed':
         original = paused['fixed_follow_up']
         assert report['fixed_follow_up'] == {**{key: value for key, value in original.items() if key != 'inputs'},
-                                           'inputs_sha256': native_sources.sha(original['inputs'])}
+                                           'inputs_sha256': agent_sources.sha(original['inputs'])}
         with pytest.raises(ValueError, match='pinned fixed-review branch requires the original follow-up'):
             graphs.resume_graph(state.root, 'demo', directory, parent['digest'],
-                route_checkpoint=native_sources.sha(paused['route_checkpoint']),
+                route_checkpoint=agent_sources.sha(paused['route_checkpoint']),
                 route_action='select', route_branch='root/dependency')
         assert not reads and not (directory / 'route-operator-decision.json').exists()
 
     def resume():
         return graphs.resume_graph(state.root, 'demo', directory, parent['digest'],
-            route_checkpoint=native_sources.sha(paused['route_checkpoint']), route_action='follow-up')
+            route_checkpoint=agent_sources.sha(paused['route_checkpoint']), route_action='follow-up')
 
     def inspect():
         with monkeypatch.context() as patch:
@@ -2426,7 +2436,7 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
 
     def child_directory():
         invocation_record = json.loads(marker.read_bytes())
-        return directory / ('follow-up-' + native_sources.sha(invocation_record))
+        return directory / ('follow-up-' + agent_sources.sha(invocation_record))
 
     if cut in ('failed', 'agent-expiry', 'status-expiry', 'proof-expiry', 'child-stop'):
         outcome = resume()
@@ -2453,17 +2463,17 @@ output.write_text(json.dumps({'summary': 'Review', 'decision': 'approve', 'artif
 
     with monkeypatch.context() as patch:
         if cut != 'unknown':
-            original = graphs._GraphRun.read_fixed_follow_up
+            read_follow_up = graphs._GraphRun.read_fixed_follow_up
 
             def after_result(run, *args):
-                original(run, *args)
+                read_follow_up(run, *args)
                 raise CoordinatorLost
             patch.setattr(graphs._GraphRun, 'read_fixed_follow_up', after_result)
         else:
-            original = graphs._GraphRun.check_leaf_admission
+            check_admission = graphs._GraphRun.check_leaf_admission
 
             def before_submit(run):
-                result = original(run)
+                result = check_admission(run)
                 if run.receipt.get('follow_up_parent') and run.receipt['leaves']:
                     raise CoordinatorLost
                 return result
@@ -2558,11 +2568,11 @@ if analyzer and task['choice'] is not None:
     output['artifacts']['route'] = task['choice']
 result.write_text(json.dumps(output), encoding='utf-8')
 ''', encoding='utf-8')
-    original = agent_backends.CodexBackend.command
+    codex_command = agent_backends.CodexBackend.command
     schemas = []
 
     def command(backend, request):
-        argv, prompt = original(backend, request)
+        argv, prompt = codex_command(backend, request)
         artifacts = request.schema['properties']['artifacts']
         schemas.append(artifacts)
         analyzing = 'route' in artifacts['required']
@@ -3291,7 +3301,7 @@ def test_cycle_analysis_late_artifacts_cannot_replace_original_terminal_receipt(
         value['remaining_children'] = ['123']
         target.write_text(json.dumps(value))
     else:
-        original_sync = native_sources.sync_directory_chain
+        original_sync = agent_sources.sync_directory_chain
 
         def replace(directory):
             original_sync(directory)
@@ -3300,7 +3310,7 @@ def test_cycle_analysis_late_artifacts_cannot_replace_original_terminal_receipt(
                 other.write_bytes(target.read_bytes())
                 other.replace(target)
 
-        monkeypatch.setattr(native_sources, 'sync_directory_chain', replace)
+        monkeypatch.setattr(agent_sources, 'sync_directory_chain', replace)
     observed = agent_runs.run_cycle_analysis(state, 'demo', source, authority, stop_requested=lambda: False)
     assert first['outcome'] == 'provisional' and observed['outcome'] == 'needs_reconciliation'
     assert calls.count('model') == 1
@@ -3308,7 +3318,7 @@ def test_cycle_analysis_late_artifacts_cannot_replace_original_terminal_receipt(
 
 def test_cycle_analysis_stop_during_input_preparation_consumes_attempt_without_model(cycle_analysis_case, monkeypatch):
     state, source, authority, calls = cycle_analysis_case
-    original = shutil.copy2
+    original = workflows.copy_input_member
     stopped = False
 
     def copy(*args, **kwargs):
@@ -3317,7 +3327,7 @@ def test_cycle_analysis_stop_during_input_preparation_consumes_attempt_without_m
         stopped = True
         return result
 
-    monkeypatch.setattr(shutil, 'copy2', copy)
+    monkeypatch.setattr(workflows, 'copy_input_member', copy)
     observed = agent_runs.run_cycle_analysis(state, 'demo', source, authority, stop_requested=lambda: stopped)
     assert observed['outcome'] == 'failed' and calls.count('model') == 0
     assert observed['cleanup']['model']['state'] == 'not_started'
@@ -3581,6 +3591,7 @@ def test_cycle_analysis_fixed_task_mcp_confirms_both_actual_source_lifecycles_on
     model_port = processes.run
 
     def model(*args, **kwargs):
+        assert native is not None
         result = asyncio.run(task_mcp.probe(native, tmp_path / 'source-native-stderr.txt',
             stop_requested=kwargs['stop_requested'], remaining=lambda: args[3]))
         assert result['read_only_probe'] == 'succeeded'
@@ -4419,7 +4430,7 @@ def test_independent_call_denied_allowance_leaves_only_preparation_cleanup(prepa
 @pytest.mark.skipif(sys.platform != 'linux', reason='Original supervised cleanup requires Linux')
 def test_independent_call_stop_during_snapshot_confirms_preparation_cleanup(prepared, monkeypatch):
     state, _, source = prepared()
-    copy = shutil.copy2
+    copy = workflows.copy_input_member
     stopped = False
 
     def stop_copy(*args, **kwargs):
@@ -4428,7 +4439,7 @@ def test_independent_call_stop_during_snapshot_confirms_preparation_cleanup(prep
         stopped = True
         return result
 
-    monkeypatch.setattr(shutil, 'copy2', stop_copy)
+    monkeypatch.setattr(workflows, 'copy_input_member', stop_copy)
     monkeypatch.setattr(processes, 'prepare_supervised', lambda: None)
     monkeypatch.setattr(processes, '_reap_children', lambda: [])
     monkeypatch.setattr(agents, 'invoke', lambda *a, **k: pytest.fail('Stopped snapshot cannot invoke'))
@@ -4962,6 +4973,7 @@ else:
         artifact.rename(hidden)
         try:
             limited = graphs.inspect_graph(state, 'demo', destination, frozen['digest'])
+            assert isinstance(expected, dict)
             assert limited['flow_map_blocks']==[{**expected, 'reason_state':'receipt-reported'}]
         finally:
             hidden.rename(artifact)

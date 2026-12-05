@@ -8,7 +8,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ergora.autopilot import _events, _receipts, _store, experiment_cards, profiles
+from ergora.autopilot import (
+    _agent_receipts,
+    _events,
+    _receipts,
+    _store,
+    benchmark,
+    experiment_cards,
+    profiles,
+    tool_nodes,
+)
 from ergora.autopilot._types import (
     ClockFn,
     EventCallback,
@@ -17,7 +26,7 @@ from ergora.autopilot._types import (
     format_epoch,
 )
 from ergora.graph.loop import LoopNode
-from ergora.storage.assets import canonical_sha256
+from ergora.storage.assets import canonical_sha256, decode_record, read_raw, write_immutable_record
 from ergora.storage.state import now
 
 
@@ -253,6 +262,8 @@ def begin_next_round(
         "completed_at": now(),
         "node_states": {k: dict(v) for k, v in run["node_states"].items()},
     }
+    if "benchmark_sha256" in run:
+        history_entry["benchmark_sha256"] = run.pop("benchmark_sha256")
     if "loop_feedback" in run:
         history_entry["loop_feedback"] = run["loop_feedback"]
     if run.get("advisory_blocker_handoffs"):
@@ -292,7 +303,116 @@ def finalize_stopped(
     return _store.save_run_state(run_dir, run)
 
 
+def _benchmark_verdict(state, run, leaves, previous):
+    rule = run["config"]["loop"]
+    receipts = {leaf["path"]: _receipts.verify_leaf(state, run, leaf, require_policy=True)
+                for leaf in leaves if leaf["path"] in (benchmark.JOB, benchmark.DESIGN, benchmark.REVIEW)}
+    if any(original.dispatch_round != run["round"] for original in receipts.values()):
+        raise ValueError("Benchmark verdict requires receipts from the current round")
+    reviewer = receipts[benchmark.REVIEW]
+    required = next(leaf for leaf in leaves if leaf["path"] == benchmark.REVIEW)["review_requirement"] == "required"
+    design = _agent_receipts.benchmark_response(receipts[benchmark.DESIGN])
+    review = _agent_receipts.benchmark_response(reviewer)
+    observed = _agent_receipts.benchmark_response(receipts[benchmark.JOB])
+    result = benchmark.verdict(rule, run["round"], previous, observed, design, review,
+                               required and reviewer.receipt["verdict"] == "approve")
+    loop = LoopNode(run["config"]["budget"]["max_rounds"], rule["metric"], rule["comparison"], rule["target"])
+    best = result["current_best"]
+    if result["reason"] in ("metric_mismatch", "review_rejected"):
+        reason = result["reason"]
+    elif result["decision_card"]:
+        reason = "ceiling_reached"
+    elif not best:
+        reason = "no_incumbent"
+    else:
+        reason = None
+    result["decision"] = loop.decide(run["round"], stopped=False, repeat=True,
+                                     metrics={rule["metric"]: best["value"]} if best else {},
+                                     verified_stop_reason=reason)
+    if result["decision"] != "continue":
+        result["next_candidate"] = None
+    return {**result, "round": run["round"], "run_id": run["run_id"],
+            "sources": {path: orig.receipt["result_sha256"] for path, orig in receipts.items()}}
+
+
+def verify_benchmark_history(state, directory, run):
+    """Verify published decisions from original measurements on cold readback."""
+    tool_nodes.verify_grant(directory, run)
+    if "benchmark" not in run.get("config", {}).get("loop", {}):
+        if "decision_card" in run or run.get("loop_stop_reason") == "ceiling_reached":
+            raise ValueError("Ceiling decision lacks its original benchmark grant")
+        return
+    if len(run["round_history"]) != run["round"] - 1:
+        raise ValueError("Benchmark history is incomplete")
+    if run["status"] in ("completed", "awaiting_acceptance") and "benchmark_sha256" not in run:
+        raise ValueError("Benchmark final status lacks a committed verdict")
+    previous = _replay_benchmark_rounds(state, directory, run)
+    if previous and (run.get("current_best") != previous["current_best"]
+                     or run.get("decision_card") != previous["decision_card"]
+                     or run.get("loop_stop_reason") != previous["decision"]):
+        raise ValueError("Benchmark status differs from its committed round")
+
+
+def _replay_benchmark_rounds(state, directory, run):
+    previous = None
+    for number, snapshot in enumerate([*run["round_history"], run], 1):
+        unpublished = snapshot is run and "benchmark_sha256" not in run
+        path = directory / "benchmark" / f"round-{number}.json"
+        if unpublished and not path.exists():
+            break
+        if snapshot["round"] != number:
+            raise ValueError("Benchmark round order changed")
+        saved = decode_record(read_raw(path, 65_536)) if unpublished else benchmark.read_round(directory, run, number)
+        expected = _benchmark_verdict(state, {**run, **snapshot}, run["leaves"], previous)
+        _schedule_diagnostic(run["config"]["loop"], expected, saved["available_seconds"])
+        if canonical_sha256(saved) != canonical_sha256(expected):
+            raise ValueError("Benchmark history differs from its original job and decision receipts")
+        if snapshot is not run and saved["decision"] != "continue":
+            raise ValueError("Benchmark history extends a terminal grant")
+        if not unpublished:
+            previous = saved
+    return previous
+
+
+def _schedule_diagnostic(rule, verdict, available):
+    diag = rule["benchmark"].get("diagnostic")
+    verdict["available_seconds"] = available
+    verdict["next_diagnostic"] = bool(verdict["stall"] and diag and available >= 180 and verdict["decision"] == "continue")
+    if verdict["stall"] and not verdict["next_diagnostic"]:
+        verdict["missing_evidence"] = "Diagnostic authorization, time or rounds exhausted"
+
+
+def _commit_benchmark(ctx, run, leaves):
+    number = run["round"]
+    rule = run["config"]["loop"]
+    previous = benchmark.read_round(ctx.run_dir, run, number - 1) if number > 1 else None
+    verdict = _benchmark_verdict(ctx.state, run, leaves, previous)
+    path = ctx.run_dir / "benchmark" / f"round-{number}.json"
+    available = tool_nodes.remaining_budget(run)
+    cap = run["config"]["budget"]["leaf_timeout_seconds"]
+    if cap is not None:
+        available = min(available, cap)
+    if path.exists():
+        saved = decode_record(read_raw(path, 65_536))
+        available = saved["available_seconds"]
+    _schedule_diagnostic(rule, verdict, max(0, int(available)))
+    write_immutable_record(path, verdict)
+    run["benchmark_sha256"] = canonical_sha256(verdict)
+    run["loop_stop_reason"] = verdict["decision"]
+    run["current_best"] = verdict["current_best"]
+    if verdict["decision_card"]:
+        run["decision_card"] = verdict["decision_card"]
+    run["loop_feedback"] = {k: verdict[k] for k in ("round", "reason", "receipt", "experiment_cards", "falsified_constraints")}
+    if "missing_evidence" in verdict:
+        run["loop_feedback"]["missing_evidence"] = verdict["missing_evidence"]
+    return verdict["decision"], "See the committed benchmark round " + run["benchmark_sha256"]
+
+
 def _round_decision(ctx, run, leaves, report, rejected):
+    if "benchmark" in run["config"].get("loop", {}):
+        if failure := _receipt_failure(report):
+            raise ValueError(failure)
+        return _commit_benchmark(ctx, run, leaves)
     if _receipt_failure(report):
         return "unverified", ""
     rule = run["config"].get("loop", {})
@@ -302,8 +422,8 @@ def _round_decision(ctx, run, leaves, report, rejected):
     leaf = next(item for item in leaves if item["path"] == rule["feedback_node"])
     custom = _store.live_runner_outcome(ctx, run, leaf["path"])
     response = (custom.response_excerpt if custom else
-                _receipts.response_text(_receipts.verify_leaf(ctx.state, run, leaf).document))
-    feedback, carried = loop.feedback(response, experiment_cards.format_experiment_cards)
+                _agent_receipts.response_text(_receipts.verify_leaf(ctx.state, run, leaf).document))
+    feedback, carried = loop.feedback(response, experiment_cards.parse_loop_feedback)
     decision = loop.decide(run["round"], stopped=False, repeat=True, metrics=feedback["metrics"])
     run["loop_feedback"] = {"round": run["round"], **feedback}
     run["loop_stop_reason"] = decision
@@ -322,7 +442,9 @@ def finish_round_or_loop(ctx: ExecContext, run: dict[str, Any]) -> dict[str, Any
         return finalize_stopped(ctx.run_dir, run, stop, on_event=ctx.on_event)
     try:
         decision, carried = _round_decision(ctx, run, leaves, report, bool(rejected))
-    except (ValueError, RecursionError) as error:
+        if decision in ("review_rejected", "metric_mismatch", "no_incumbent"):
+            raise ValueError(decision)
+    except (OSError, ValueError, RecursionError) as error:
         run.update(status="failed", stop_reason=f"Invalid loop feedback: {error}", finished_at=now())
         _events.append_event(ctx.run_dir, "run_failed", {"reason": run["stop_reason"]}, on_event=ctx.on_event)
         return _store.save_run_state(ctx.run_dir, run)
@@ -355,7 +477,7 @@ def _final_acceptance_reason_and_options(
     rejected: bool,
     evidence_trust: dict[str, Any] | None,
 ) -> tuple[str, list[str]]:
-    at_max = run["round"] >= run["config"]["budget"]["max_rounds"]
+    at_max = "benchmark_sha256" in run or run["round"] >= run["config"]["budget"]["max_rounds"]
     failure = _receipt_failure(report)
     if evidence_trust is not None and not evidence_trust["measured_adoption_eligible"]:
         reason = (
@@ -455,6 +577,8 @@ def pause_at_leaf(
         options = ["approve", "abort"] if run["round"] >= run["config"]["budget"]["max_rounds"] else ["approve", "revise", "abort"]
     expires_epoch, expires_iso = checkpoint_expiry(run, ctx.clock)
     decision_id = new_decision_id(run, leaf["path"], phase)
+    if phase == "after" and "benchmark" in run["config"].get("loop", {}):
+        options = [v for v in options if v != "revise"]
     run["pending_decision"] = {
         "decision_id": decision_id,
         "kind": kind,
@@ -696,6 +820,10 @@ def apply_node_decision(ctx: ExecContext, run: dict, request: DecisionRequest) -
 def _apply_transition(ctx: ExecContext, run: dict, request: DecisionRequest) -> tuple[str, dict] | None:
     final = run["pending_decision"]["kind"] == "final_acceptance"
     leaves = _store.bind_frozen_review_requirements(ctx.run_dir, run, complete=final and request.action == "approve")
+    if request.action == "revise" and "benchmark" in run["config"].get("loop", {}) and (
+        final or run["pending_decision"]["phase"] == "after"
+    ):
+        raise ValueError("A benchmark round requires its committed design and review before another job")
     if request.action == "abort":
         run["status"] = "aborted"
         run["stop_reason"] = request.note or "aborted by operator"

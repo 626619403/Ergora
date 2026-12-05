@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from ergora.agents import native_sources
+from ergora.evidence import agent_sources
 from ergora.experiments import registered_process as training_native
 from ergora.graph.acceptance_projection import require_claim_receipt
 from ergora.graph.frozen_plan import check_receipt
@@ -508,12 +508,12 @@ def _exec(home, project, ident, lock_fd, argv):
     import fcntl
 
     state = State(Path(home), read_only=True)
-    saved = native_sources.record(state, project, ident)
-    folder = native_sources.turn_folder(state, ident)
-    request = native_sources.packet(folder, 'request.json')
-    owner = native_sources.packet(folder / 'owner')
-    attempt = native_sources.packet(folder / 'attempt')
-    if (native_sources.sha(request) != saved['request_sha256'] or owner['request_sha256'] != saved['request_sha256']
+    saved = agent_sources.record(state, project, ident)
+    folder = agent_sources.turn_folder(state, ident)
+    request = agent_sources.packet(folder, 'request.json')
+    owner = agent_sources.packet(folder / 'owner')
+    attempt = agent_sources.packet(folder / 'attempt')
+    if (agent_sources.sha(request) != saved['request_sha256'] or owner['request_sha256'] != saved['request_sha256']
             or attempt['request_sha256'] != saved['request_sha256'] or owner['identity'] != processes.identity(os.getppid())):
         raise ValueError('Recipient launch requires the exact native request and original supervision process')
     gate = RecipientGate.load(state.root, project, request['submitted']['campaign_recipient'])

@@ -23,7 +23,7 @@ For behavior-preserving reorganization, retain configuration, persistent formats
 
 ## Agents and external sources
 
-The shared Agent backend interface is [AgentBackend](../../src/ergora/agents/backend_adapters/base.py). The backend registry in `agents/backends.py` owns selection. [agents](../../src/ergora/agents/invocation.py) calls the same interface and owns result schemas and process results. To extend an actual backend:
+The shared Agent backend interface is [AgentBackend](../../src/ergora/agents/backend_adapters/base.py). The backend registry in `agents/backends.py` owns selection. `agents.invocation` calls this interface and reads process results. Agent result schemas and their validation belong to [definitions.agents](../../src/ergora/definitions/agents.py). To extend an actual backend:
 
 1. Implement native commands, stdin, result extraction, diagnostics, and actually supported modes. If archiving or continuation is supported, add original session identity and resource recovery under the interface. When [CommandBackend](../../src/ergora/agents/backend_adapters/command.py)'s `stage-json` already satisfies the requirement, use the existing configurable command entry first.
 2. Register in the family factory and, where needed, declare configuration/role capabilities and platform support in the [component catalog](../../src/ergora/data/components.json); optional SDKs still belong in extras or separate tool environments. `agents`, task scheduling, CLI, and pages continue to call the shared interface, without adding another dispatch path by new backend name.

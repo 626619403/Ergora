@@ -4,7 +4,7 @@
 
 ## 源码治理
 
-运行 `python -m pytest tests/test_repo_governance.py tests/test_architecture_boundaries.py`。这些测试检查公开文件卫生、双语文件与链接、CLI 对应关系、写入归属、Ruff/Pyright 目标及四条允许的有向循环依赖边。图和作业测试覆盖 STOP、有界轮次、原 ID 恢复与执行器清理。提示词测试比较实际共享字节与逐次尝试的测量值。[源码地图](module-map.md)
+运行 `python -m pytest tests/test_repo_governance.py tests/test_architecture_boundaries.py`。这些测试检查公开文件卫生、双语文件与链接、CLI 对应关系、写入归属、Ruff/Pyright 目标及顶层包无环约束。图和作业测试覆盖 STOP、有界轮次、原 ID 恢复与执行器清理。提示词测试比较实际共享字节与逐次尝试的测量值。[源码地图](module-map.md)
 
 ## 已安装 wheel 的验证
 

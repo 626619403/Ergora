@@ -11,9 +11,8 @@ from functools import partial
 from pathlib import Path
 
 from ergora.graph.kernel import WorkflowTool
-from ergora.runtime.jobs.contract import JobHandle, JobSpec, resource_name
-from ergora.runtime.jobs.k8s import render_manifest
-from ergora.runtime.jobs.registry import get_job_runner
+from ergora.runtime.jobs import JobHandle, JobSpec, get_job_runner
+from ergora.runtime.jobs.contract import resource_name
 from ergora.storage.assets import (
     canonical_sha256,
     check_input_path,
@@ -44,6 +43,8 @@ def prepare(provider, state, project_id, revision, request):
         intent["working_directory"] = project["repo"]
     spec = _spec(intent, "admission", request["timeout_seconds"])
     if provider == "k8s":
+        from ergora.runtime.jobs.k8s import render_manifest
+
         if not isinstance(request["context"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,255}", request["context"]):
             raise ValueError("Kubernetes job requires an explicit context")
         render_manifest(spec, request["namespace"])

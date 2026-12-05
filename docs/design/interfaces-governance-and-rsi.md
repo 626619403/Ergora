@@ -4,7 +4,7 @@ English · [简体中文](../zh-CN/design/interfaces-governance-and-rsi.md) · [
 
 ## Dependency rules
 
-The [module map](../architecture/module-map.md) lists all 15 responsibility packages. The shared graph kernel schedules work. Project policies, Agent calls, experiment execution and evidence interpretation each remain with their owner. CLI and HTTP handlers call these owners. The runtime and storage packages have zero outgoing dependencies on other Ergora packages. Governance permits four directed cycle edges between agents, development and improvement.
+The [module map](../architecture/module-map.md) lists all 15 responsibility packages. The shared graph kernel schedules work. Project policies, Agent calls, experiment execution and evidence interpretation each remain with their owner. CLI and HTTP handlers call these owners. The runtime and storage packages have zero outgoing dependencies on other Ergora packages. Governance checks the entire top-level package graph for cycles.
 
 ## Adopting a change
 

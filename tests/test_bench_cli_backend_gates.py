@@ -20,6 +20,7 @@ from ergora.agents import invocation as agents
 from ergora.agents.backend_adapters import antigravity
 from ergora.agents.backends import Invocation
 from ergora.configuration import catalog as components
+from ergora.definitions import agents as agent_definitions
 from ergora.interfaces import cli
 from ergora.runtime import landlock
 
@@ -357,7 +358,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "statu
         encoding="utf-8",
     )
     cli_path.chmod(0o700)
-    schema = agents.result_schema(["response"], review=True)
+    schema = agent_definitions.result_schema(["response"], review=True)
     out_dir = tmp_path / f"run-{case}"
     report = agents.invoke(
         {"tool": "antigravity-cli", "executable": str(cli_path), "effort": "xhigh"},
@@ -398,7 +399,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "statu
 def test_antigravity_invalid_effort_rejected_at_first_admission_gate(tmp_path, model, effort, error):
     worktree = tmp_path / "worktree"
     worktree.mkdir()
-    schema = agents.result_schema(["response"], review=True)
+    schema = agent_definitions.result_schema(["response"], review=True)
     with pytest.raises(ValueError, match=error):
         agents.invoke(
             {"tool": "antigravity-cli", "model": model, "effort": effort, "executable": str(tmp_path / "should-not-start")},

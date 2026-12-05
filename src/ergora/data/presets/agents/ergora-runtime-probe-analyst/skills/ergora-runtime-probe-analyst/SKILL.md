@@ -14,3 +14,5 @@ description: Inventory runtime traces, memory snapshots, sequence packing, sourc
    - **Effective configuration**: Contrast requested flags against initialized runtime paths (precision, overlap, dispatcher, compile/graph, allocator, cache state) and flag silent fallbacks and inapplicable domains for downstream pruning.
 
 If trace, source or critical-path evidence is absent, give the smallest next probe. Identify inapplicable domains explicitly.
+
+From supplied profiler data report up to three subsystem shares, scoring window, ranks, denominator and overlap treatment. Report unavailable when absent. Use no additional profiler, job or model call.

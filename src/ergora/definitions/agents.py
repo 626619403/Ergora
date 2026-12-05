@@ -9,6 +9,25 @@ from ergora.configuration import validation as contracts
 from ergora.storage.state import State
 
 
+def result_schema(names: list[str], review: bool = False) -> dict:
+    properties = {"summary": {"type": "string", "pattern": r"\S"}, "artifacts": {"type": "object", "properties":
+                  {name: {"type": "string", "pattern": r"\S"} for name in names}, "required": names, "additionalProperties": False}}
+    if review:
+        properties["decision"] = {"type": "string", "enum": ["approve", "request-changes"]}
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def validate_result(result: dict, schema: dict, *, allow_omitted_response: bool = False) -> dict:
+    candidate = result
+    if allow_omitted_response:
+        artifacts = result.get("artifacts") if isinstance(result, dict) else None
+        if isinstance(artifacts, dict) and "response" not in artifacts:
+            # Validate missing evidence through the declared nullable field, preserving the original result.
+            candidate = {**result, "artifacts": {**artifacts, "response": None}}
+    contracts.validate(candidate, schema, "Agent result")
+    return result
+
+
 def _inspect_bundle(source: Path, *, material: bool = False) -> dict:
     return definition_bundles.inspect_bundle(source, "agent.json", {1: contracts.AGENT_DEFINITION}, "Agent", material=material)
 
