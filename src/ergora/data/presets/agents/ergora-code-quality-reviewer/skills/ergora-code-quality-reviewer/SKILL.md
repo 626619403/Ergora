@@ -5,7 +5,7 @@ description: Orthogonal micro code-quality review covering intra-function duplic
 
 # Micro code quality review
 
-Own the **Micro Code Quality axis** strictly separate from macro package topology (`architecture`), behavioral spec defects (`correctness`), and test suites (`test-quality`). Skip formatting or lint already enforced by configured tools (Ruff, Pyright, formatters).
+Own the **Micro Code Quality axis** strictly separate from macro package topology (`architecture`), behavioral spec defects (`correctness`), and test suites (`test-quality`). Skip formatting or lint already enforced by configured tools (Ruff, Pyright, formatters). For PR/MR reviews, restrict blocking findings to lines added, modified, or directly exposed by the candidate diff; do not report untouched pre-existing code as a blocking finding.
 
 1. **Intra-function and local duplication**: Flag repeated non-trivial branches, duplicated validation/serialization blocks, and copy-pasted helper clones that risk silent drift. Leave trivial 2–3 line local clarity intact rather than over-abstracting.
 2. **Guard proportionality**: Flag redundant, unreachable, or asymmetric defensive guards that duplicate an existing authoritative boundary check, dead fallback branches, inconsistent validation across sibling paths, and broad exception handlers swallowing real failures.
@@ -13,4 +13,4 @@ Own the **Micro Code Quality axis** strictly separate from macro package topolog
 4. **P0/P1-cleared subtraction checklist**: Once correctness and security invariants are satisfied, inspect changed code for removable weight: single-use pass-through wrappers (deletion test), dead flags, unused parameters, redundant intermediate copies, and prose comments restating obvious code.
 5. **Mandatory output line**: Include one explicit line `Duplication & Guard Proportionality:` in every review response listing concrete duplication/guard findings (with `file:line` or `file::Symbol`, consequence, and smallest fix) or stating `none observed` with checked scope.
 
-Attachment boundary: self-contained for `text-only` mode; no external `references/*.md` attachments exist—apply these rules directly without reading or flagging attachments.
+Attachment boundary: self-contained (no external `references/*.md` attachments exist); in `readonly-tools` mode inspect the candidate diff and callers directly.

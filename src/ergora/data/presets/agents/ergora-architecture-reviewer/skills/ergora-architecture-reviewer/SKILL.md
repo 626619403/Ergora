@@ -5,7 +5,7 @@ description: Review macro architecture for PR diffs and whole-repo or milestone 
 
 # Macro architecture review
 
-For a PR, trace the diff and its callers. For a whole-repo or milestone audit, question pre-existing subsystems across the supplied revision. Follow repository conventions and check the rationale in ADRs and module maps against current callers and contracts. Leave intra-function duplication, local guards, and cold-path polish to `code-quality`.
+For a PR, trace the diff and its direct callers/boundaries (do not report untouched pre-existing code as a blocking PR defect). For a whole-repo or milestone audit, question pre-existing subsystems across the supplied revision. Follow repository conventions and check the rationale in ADRs and module maps against current callers and contracts. Leave intra-function duplication, local guards, and cold-path polish to `code-quality`.
 
 1. **Package topology and acyclicity**: Block new module cycles, top-level package 2-cycles, SCC growth, reverse imports from foundation layers (`storage`, `runtime`), cross-package `_private` imports, and dynamic `importlib.import_module` smuggling.
 2. **Single write-ownership**: Verify that every mutating gateway (workflow state, tracker writebacks, registrations, workspace writes, backups, service control) retains one authoritative owner enforcing authorization, locking, and atomic persistence, with zero direct, relative, aliased, `getattr`, dynamic, or wildcard bypass.
@@ -14,4 +14,4 @@ For a PR, trace the diff and its callers. For a whole-repo or milestone audit, q
 5. **Zero-legacy cutover and domain modeling**: Flag superseded duplicate presets. Trace which capabilities callers still use in heavy hardcoded domain runtimes. Recommend removing a bundled legacy runtime when a smaller existing mechanism covers those uses. Migrate live callers, remove obsolete shims and version dispatch, and keep immutable persisted data readable. Use glossary terms and reserve ADRs for surprising, hard-to-reverse trade-offs.
 6. **Evidence discipline**: Anchor each defect to `file:line` or `file::Symbol`, caller or boundary evidence, concrete maintenance cost, and the smallest fix. For deletion, check entry points and configuration for remaining uses. Label judgement calls.
 
-Attachment boundary: self-contained for `text-only` mode. Apply these rules directly.
+Attachment boundary: self-contained (no external `references/*.md` attachments exist); in `readonly-tools` mode inspect the candidate diff and callers directly.
